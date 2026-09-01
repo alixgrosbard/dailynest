@@ -284,3 +284,30 @@ class TestFragmentTitle:
         assert ('event', 'e-frag', 'fragment_title') in s.db.marks
 
 
+# ---------------------------------------------------------------------------
+# FIX 4 — the possessive strip must not leave a pronoun dangling
+# ---------------------------------------------------------------------------
+
+class TestDanglingPronoun:
+
+    def test_predicate(self):
+        from row_hygiene import possessive_strip_dangles
+        assert possessive_strip_dangles(JASPER, 'Jasper') is True
+        assert possessive_strip_dangles(
+            "RSVP for Jasper's After School Practice", 'Jasper') is False
+
+    def test_renderer_keeps_jasper(self, flag_on):
+        s = _sender()
+        assert s._v2_strip_kid_prefix(JASPER, 'Jasper') == JASPER
+
+    def test_renderer_still_strips_when_nothing_dangles(self, flag_on):
+        s = _sender()
+        out = s._v2_strip_kid_prefix("RSVP for Jasper's After School Practice", 'Jasper')
+        assert out == 'RSVP for After School Practice'
+
+    def test_off_reproduces_the_dangling_sentence(self, flag_off):
+        s = _sender()
+        assert s._v2_strip_kid_prefix(JASPER, 'Jasper') == \
+            'Send a book to Epic inbox to celebrate his reading progress'
+
+

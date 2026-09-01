@@ -514,6 +514,28 @@ def fold_duplicates(rows: List[dict], kind: str,
 
 
 # ---------------------------------------------------------------------------
+# FIX 4 — possessive strip must not leave a dangling pronoun
+# ---------------------------------------------------------------------------
+
+def possessive_strip_dangles(title: str, name: str) -> bool:
+    """True when removing ``Name's`` from ``title`` would leave a pronoun
+    (his / her / their ...) with nothing to refer to. The caller keeps the
+    name in that case."""
+    t = title or ''
+    n = (name or '').strip()
+    if not t or not n:
+        return False
+    pat = re.compile(r'\b' + re.escape(n) + r"['’]s\s+", re.IGNORECASE)
+    m = pat.search(t)
+    if not m:
+        return False
+    remainder = pat.sub('', t, count=1)
+    words = [w.strip("\"'“”‘’(),.;:!?").lower()
+             for w in remainder.split()]
+    return any(w in DANGLING_PRONOUNS for w in words)
+
+
+# ---------------------------------------------------------------------------
 # The pass
 # ---------------------------------------------------------------------------
 

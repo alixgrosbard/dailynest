@@ -8380,6 +8380,18 @@ class DigestSender:
                 # \b<name>['’]s\s+  — possessive form followed by whitespace.
                 # Only one substitution per pass to avoid over-stripping.
                 pattern = r'\b' + esc + r"['’]s\s+"
+                # FIX 4 (ROW_HYGIENE_ENABLED, unset = ON): "Send a book to
+                # Jasper's Epic inbox to celebrate his reading progress"
+                # must keep "Jasper's" — stripping it leaves "his" pointing
+                # at nothing. The pill says who; the sentence still has to
+                # parse. Only strip when no pronoun would dangle.
+                if _row_hygiene_enabled():
+                    try:
+                        from row_hygiene import possessive_strip_dangles
+                        if possessive_strip_dangles(result, candidate):
+                            break
+                    except Exception:
+                        pass
                 stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
                 if stripped != result and stripped.strip():
                     result = stripped.strip()
