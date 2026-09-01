@@ -270,6 +270,75 @@ class TestConserveAndSeed(unittest.TestCase):
             children=CHILDREN, as_of='2026-08-31')
         self.assertEqual(parsed.get('coming_up') or [], [])
 
+    def test_seed_does_not_treat_mea_as_labor_day(self):
+        parsed = {
+            'events': [],
+            'coming_up': [{
+                'title': 'Labor Day, no school, Kid Zone closed',
+                'child': 'Malachi,Mecca,Vanessa',
+                'date': '2026-09-07',
+            }],
+        }
+        stored = _curated(
+            title='MEA - no school, Kid Zone closed',
+            child='Malachi,Mecca,Vanessa',
+            child_name='Malachi,Mecca,Vanessa',
+            date='2026-10-15', start_time='2026-10-15')
+        od.seed_coming_up_from_store(
+            parsed, [stored], children=CHILDREN, as_of='2026-08-31')
+        titles = [e.get('title', '') for e in parsed.get('coming_up') or []]
+        self.assertTrue(any('MEA' in t for t in titles), titles)
+
+    def test_seed_does_not_treat_picture_retake_as_picture_day(self):
+        parsed = {
+            'events': [],
+            'coming_up': [{
+                'title': 'Picture Day at Eisenhower',
+                'child': 'Malachi,Mecca',
+                'date': '2026-09-15',
+            }],
+        }
+        stored = _curated(
+            title='Picture retake day at Eisenhower',
+            child='Malachi,Mecca', child_name='Malachi,Mecca',
+            date='2026-10-22', start_time='2026-10-22')
+        od.seed_coming_up_from_store(
+            parsed, [stored], children=CHILDREN, as_of='2026-08-31')
+        titles = [e.get('title', '') for e in parsed.get('coming_up') or []]
+        self.assertTrue(any('retake' in t.lower() for t in titles), titles)
+
+    def test_persist_does_not_hide_curated_store_row(self):
+        hidden = []
+
+        class _DB:
+            def add_pending_event(self, **kw):
+                return 'curated-id'
+
+            def get_pending_event(self, event_id):
+                return {'event_id': event_id,
+                        'source_sender': ce.CURATED_SENDER,
+                        'title': "Eisenhower: Mecca's first day of first grade"}
+
+            def mark_event_hidden(self, user_id, event_id, reason):
+                hidden.append((event_id, reason))
+                return True
+
+            def is_event_dismissed(self, event_id):
+                return False
+
+        item = {
+            'title': "Eisenhower: Mecca's first day of first grade",
+            'date': '2026-08-31', 'child': 'Mecca',
+            '_check_hidden': 'stale',
+        }
+        parsed = {'events': [item], 'action_items': []}
+        flags = [{'cls': 'stale', 'action': 'hide', 'kind': 'event',
+                  'idx': 0, 'title': item['title']}]
+        od.persist_parsed(_DB(), 'uid', parsed, 'https://dailynest.io',
+                          hide_flags=flags)
+        self.assertEqual(hidden, [])
+        self.assertEqual(len(parsed.get('events') or []), 1)
+
 
 class TestHardDrops(unittest.TestCase):
     def test_congregation_adult_does_not_drop_curated(self):

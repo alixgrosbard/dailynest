@@ -2985,7 +2985,8 @@ def _roster_kids_on_row(title, child, children):
 
 
 def _store_already_covers(stored, existing_titles, children=None,
-                         stored_child=None, existing_children=None):
+                         stored_child=None, existing_children=None,
+                         exact=False):
     """Skip a saved row only when 2.0 already has that homework.
 
     Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
@@ -2996,6 +2997,11 @@ def _store_already_covers(stored, existing_titles, children=None,
     Hamilton 2026-08-23: Carter's Awana attendee form ate Quinn's
     because the titles shared 7 of 8 tokens. Same headline + two
     kid pills is the same miss.
+
+    exact=True (hand-checked rows): only an identical headline counts.
+    80% token overlap is how Nora's MEA lost to Labor Day and picture
+    retake lost to picture day — same "no school / Kid Zone / picture"
+    words, different days.
     """
     stored_tok = _tokens(stored)
     if not stored_tok:
@@ -3011,6 +3017,8 @@ def _store_already_covers(stored, existing_titles, children=None,
             continue
         if (t or '').strip().lower() == stored_low:
             return True
+        if exact:
+            continue
         exist = _tokens(t)
         if not exist:
             continue
@@ -6697,7 +6705,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             continue
         if _store_already_covers(
                 title, existing, children=children,
-                stored_child=kid, existing_children=existing_kids):
+                stored_child=kid, existing_children=existing_kids,
+                exact=curated):
             continue
         # This row is copied straight out of the store, so its clock is
         # right here -- slicing the day off it (as this builder always
@@ -6786,10 +6795,16 @@ _PHASE_IN_SCHEDULE_RE = re.compile(
 # morning is a repeated row a parent already expects to see; the cost of
 # under-conserving it is losing the single highest-stakes date the product
 # exists to never miss.
+# "first day of first grade" (Nora / Mecca, 2026-08-31) is the same
+# class as "first day of 1st grade". The digit-ordinal arm does not
+# see spelled grades, and the lock then treats a real first day as
+# stale junk.
 _FIRST_LAST_DAY_SCHOOL_RE = re.compile(
     r'\b(?:first|last)\s+day\s+of\s+(?:school|class(?:es)?)\b|'
     r'\b(?:first|last)\s+day\s+(?:for|of)\s+(?:kindergarten|pre-?k|'
-    r'\d{1,2}(?:st|nd|rd|th)\s+grade)\b',
+    r'\d{1,2}(?:st|nd|rd|th)\s+grade|'
+    r'(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|'
+    r'tenth|eleventh|twelfth)\s+grade)\b',
     re.IGNORECASE)
 
 
@@ -7249,7 +7264,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         elif _store_already_covers(
                 title, existing_event_titles, children=children,
                 stored_child=kid,
-                existing_children=existing_event_children):
+                existing_children=existing_event_children,
+                exact=curated):
             continue
         if _visible_floor_has_store(
                 events, 'event', title, flags,
@@ -7881,12 +7897,26 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
             if _row_is_hidden(item, 'event', hide_flags):
+                # A checker hide aimed at a writer twin must not stamp
+                # the hand-checked store row (Nora: Mecca's first day).
+                curated_store = False
                 try:
-                    db.mark_event_hidden(user_id, event_id, 'oneshot_check')
-                    hidden_ids.append(('event', event_id, title))
-                except Exception as e:
-                    print(f'[oneshot] hide-event failed (non-fatal): {e}')
-                continue
+                    from curated_events import is_curated_row
+                    stored = (db.get_pending_event(event_id)
+                              if hasattr(db, 'get_pending_event') else None)
+                    curated_store = is_curated_row(stored or {})
+                except Exception:
+                    curated_store = False
+                if curated_store:
+                    print('[oneshot] hide skipped — curated store row '
+                          f'{str(title)[:80]!r}')
+                else:
+                    try:
+                        db.mark_event_hidden(user_id, event_id, 'oneshot_check')
+                        hidden_ids.append(('event', event_id, title))
+                    except Exception as e:
+                        print(f'[oneshot] hide-event failed (non-fatal): {e}')
+                    continue
             item = dict(item)
             item['event_id'] = event_id
             filtered_events.append(item)
