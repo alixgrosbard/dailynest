@@ -33502,9 +33502,19 @@ def admin_source_links():
     every morning's letters (2026-08-26 outage): verification is opt-in,
     metadata-format only, and capped at `max_ids` distinct messages.
 
+      REPAIR (&repair=1, the fix) — verify only ever REPORTED. Repair
+      points the button at the mail the row's facts came from: a stored
+      subject naming exactly ONE message wins that message; one naming
+      none, or several, has its id CLEARED so the button degrades to a
+      Gmail subject search rather than opening a stranger's mail. A row
+      storing no subject is reported and never touched — clearing it
+      would leave no button at all. Dry run unless &execute=1.
+
     Usage:
       /admin/source-links?key=...&user=lcfreeman@gmail.com
       /admin/source-links?key=...&user=...&days=7&verify=1&max_ids=40
+      /admin/source-links?key=...&user=...&days=30&repair=1
+      /admin/source-links?key=...&user=...&days=30&repair=1&execute=1
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -33518,13 +33528,25 @@ def admin_source_links():
         days = int(request.args.get('days', '3'))
     except (TypeError, ValueError):
         days = 3
-    days = max(1, min(days, 60))
+    # 365 for the repair path, not 60: `created_at` is when the row was
+    # first STORED, and conserve carries a row forward for months, so a
+    # 60-day cap silently skips exactly the old wrong ids this exists to
+    # clean up. The read is indexed and bounded by max_ids either way.
+    days = max(1, min(days, 365))
     verify = (request.args.get('verify') or '').strip() in ('1', 'true', 'yes')
     try:
         max_ids = int(request.args.get('max_ids', '40'))
     except (TypeError, ValueError):
         max_ids = 40
     max_ids = max(1, min(max_ids, 200))
+    repair = (request.args.get('repair') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true',
+                                                              'yes')
+    try:
+        max_searches = int(request.args.get('max_searches', '40'))
+    except (TypeError, ValueError):
+        max_searches = 40
+    max_searches = max(1, min(max_searches, 200))
 
     db = Database()
     user_id = user_email = None
@@ -33549,13 +33571,15 @@ def admin_source_links():
         conn.row_factory = _sqlite3.Row
         cur = conn.cursor()
         cur.execute(
-            """SELECT title AS label, source_email_id, source_subject
+            """SELECT event_id AS id, title AS label, source_email_id,
+                      source_subject
                FROM pending_events
                WHERE user_id = ? AND created_at >= datetime('now', ?)""",
             (user_id, cutoff))
         rows += [dict(r, kind='event') for r in cur.fetchall()]
         cur.execute(
-            """SELECT task AS label, source_email_id, source_subject
+            """SELECT item_id AS id, task AS label, source_email_id,
+                      source_subject
                FROM action_items
                WHERE user_id = ? AND created_at >= datetime('now', ?)""",
             (user_id, cutoff))
@@ -33639,8 +33663,89 @@ def admin_source_links():
             'detail': bad[:60],
         }
 
+    if repair:
+        # Verify only ever REPORTED a wrong link. This repairs it: a row
+        # whose stored subject names exactly one message gets pointed at
+        # that message, and one that names none (or several) has its id
+        # cleared so the button degrades to a subject search instead of
+        # opening a stranger's mail. Dry run unless &execute=1.
+        import source_link_repair as _slr
+        out['repair'] = _run_source_link_repair(
+            _slr, db, user_id, rows, max_ids=max_ids,
+            max_searches=max_searches, execute=execute)
+
     from flask import jsonify
     return jsonify(out)
+
+
+def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
+                            max_searches, execute):
+    """Gmail I/O for the repair. The decisions live in
+    source_link_repair.plan_repairs, which takes these two closures, so
+    the policy is testable without a mailbox and the dry run walks the
+    identical code path as the real one."""
+    try:
+        creds = get_user_credentials(user_id)
+    except Exception as e:                                # noqa: BLE001
+        return {'error': f'credentials failed: {e}'}
+    if not creds:
+        return {'error': 'no Gmail credentials for this user'}
+
+    from googleapiclient.discovery import build as gbuild
+    service = gbuild('gmail', 'v1', credentials=creds)
+
+    def _subject_of(gid):
+        msg = service.users().messages().get(
+            userId='me', id=gid, format='metadata',
+            metadataHeaders=['Subject']).execute()
+        headers = (msg.get('payload') or {}).get('headers') or []
+        return (next((h.get('value') for h in headers
+                      if (h.get('name') or '').lower() == 'subject'), '')
+                or '')
+
+    def _real_subject_for(gid):
+        try:
+            return (_subject_of(gid), True)
+        except Exception:
+            # Deleted, or an id that was never hers. Either way the
+            # button is broken; the caller falls through to the search.
+            return (None, False)
+
+    def _find_by_subject(subject):
+        """Message ids whose REAL subject agrees with `subject`.
+
+        Gmail's `subject:` operator is a word match, not an equality
+        test, so every candidate is re-read and compared. Without that
+        second read a search for "Library books" would happily hand
+        back the enrichment newsletter that mentions the library.
+        """
+        q = 'subject:("%s")' % subject.replace('"', ' ').strip()
+        res = service.users().messages().list(
+            userId='me', q=q, maxResults=5).execute()
+        out_ids = []
+        for m in (res.get('messages') or [])[:5]:
+            mid = m.get('id')
+            if not mid:
+                continue
+            try:
+                if _slr.subjects_agree(subject, _subject_of(mid)):
+                    out_ids.append(mid)
+            except Exception:
+                continue
+        return out_ids
+
+    actions, stats = _slr.plan_repairs(
+        rows, _real_subject_for, _find_by_subject,
+        max_ids=max_ids, max_searches=max_searches)
+    applied = _slr.apply_repairs(db, user_id, actions, execute=execute)
+    acting = [a for a in actions if a['verdict'] in _slr.ACTING_VERDICTS]
+    return {
+        'executed': bool(execute),
+        'stats': stats,
+        'applied': applied,
+        'would_change' if not execute else 'changed': len(acting),
+        'detail': acting[:60],
+    }
 
 
 @app.route('/admin/inspect-email-body')

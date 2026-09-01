@@ -11934,6 +11934,51 @@ class Database:
                 print(f"[DB] unhide_action failed: {e}")
                 return False
 
+    # Which table + key column each repairable row kind lives in. Both
+    # are interpolated into SQL, so they MUST come from this hard map (a
+    # table or column identifier cannot be a bound parameter) and the
+    # kind is looked up, never formatted in.
+    _SOURCE_LINK_TABLES = {
+        'event': ('pending_events', 'event_id'),
+        'action': ('action_items', 'item_id'),
+    }
+
+    def set_row_source_email_id(self, kind: str, row_id: str,
+                                gmail_id: str, user_id: str = '') -> bool:
+        """Point one stored row's "See email" button at a different
+        message, or at none.
+
+        `gmail_id=''` clears the id and deliberately LEAVES
+        source_subject alone: digest_sender._v2_source_url falls back to
+        a Gmail search on that subject, so the button survives and lands
+        her in the right conversation. Clearing both would render no
+        button at all.
+
+        Scoped to `user_id` when given — every caller has it, and a
+        repair that can reach across accounts is not one worth having.
+        Touches this one column: no hide, no dismiss, no delete.
+        """
+        table_key = self._SOURCE_LINK_TABLES.get((kind or '').strip())
+        if not table_key or not row_id:
+            print(f"[DB] set_row_source_email_id refused kind={kind!r}")
+            return False
+        table, key_col = table_key
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                sql = (f"UPDATE {table} SET source_email_id = ? "
+                       f"WHERE {key_col} = ?")
+                params = [(gmail_id or '').strip() or None, row_id]
+                if user_id:
+                    sql += " AND user_id = ?"
+                    params.append(user_id)
+                cursor.execute(sql, params)
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] set_row_source_email_id failed: {e}")
+                return False
+
     # ============ Critic historical-cleanup sweep (2026-06-13) ============
     # The critic sweep reviews already-stored renderable items with the same
     # AI critic used at extraction. These helpers are its store interface:
