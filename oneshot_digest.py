@@ -8496,6 +8496,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
+        # Fresh slate per family: a crashed build must not credit its
+        # fetches to the next family's rows.
+        try:
+            import link_value
+            link_value.reset()
+        except Exception:
+            pass
         one_brain = _one_brain_enabled_for_run(
             user_email, caller_prefix, strict_shadow=strict_shadow)
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
@@ -8798,6 +8805,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
         parsed = attach_source_from_store(parsed, open_events, open_actions)
+        # Did any link we followed actually reach this parent? Log-only;
+        # see link_value.py. Never raises.
+        try:
+            import link_value
+            link_value.audit(user_email, parsed)
+        except Exception as _lv_e:
+            print(f'[link-value] skipped (non-fatal): {_lv_e}')
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(

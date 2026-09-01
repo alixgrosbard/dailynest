@@ -257,6 +257,17 @@ class GmailClient:
                         raw_html, sender, subject,
                         http_get=link_fetcher._urllib_http_get)
                     if _appended:
+                        # Measure whether this fetch ever reaches a
+                        # parent (2026-09-01). Records the tokens the
+                        # page added that the email did not already
+                        # say; link_value.audit() checks the finished
+                        # letter for them. Log-only, fails silent.
+                        try:
+                            import link_value
+                            link_value.record(message_id, sender, subject,
+                                              body, _appended)
+                        except Exception:
+                            pass
                         body = (body or '') + _appended
                     # The outcomes were previously DISCARDED, so a camp email
                     # whose whole newsletter sits behind a click-through could
