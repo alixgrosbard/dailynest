@@ -373,6 +373,48 @@ def test_source_failure_does_not_overwrite_prior_state(db):
     assert engine.load_state(FOUNDER, path=path) == before
 
 
+@pytest.mark.parametrize('response_text,stop_reason', [
+    ('{"ops": [', 'max_tokens'),
+    ('this was not JSON', 'end_turn'),
+])
+def test_failed_ops_response_does_not_consume_mail_or_save_state(
+        db, monkeypatch, response_text, stop_reason):
+    store, uid = db
+    first_mail = _mail('MEA is October 15.', 'g1')
+    live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[first_mail],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'MEA', 'date': '2026-10-15', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        })
+    path = live.state_path(FOUNDER)
+    before = engine.load_state(FOUNDER, path=path)
+
+    block = MagicMock()
+    block.text = response_text
+    response = MagicMock()
+    response.content = [block]
+    response.stop_reason = stop_reason
+    response.usage.input_tokens = 10
+    response.usage.output_tokens = 10
+    client = MagicMock()
+    client.messages.create.return_value = response
+    monkeypatch.setattr(
+        'oneshot_digest._log_oneshot_call', lambda *_a, **_k: None)
+
+    failed = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02',
+        emails=[first_mail, _mail('Field Day is September 18.', 'g2')],
+        client=client, model='claude-test')
+
+    assert failed.get('error')
+    assert engine.load_state(FOUNDER, path=path) == before
+    assert 'g2' not in before['seen_gmail_ids']
+
+
 def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
     store, uid = db
     path = live.state_path(FOUNDER)
@@ -411,7 +453,8 @@ def test_published_source_failure_does_not_overwrite_prior_state(
 
     failed = live.build_letter(
         store, uid, FOUNDER, day='2026-09-02',
-        emails=[_mail('MEA is October 15.', 'g1')])
+        emails=[_mail('MEA is October 15.', 'g1')],
+        request_ops_fn=lambda *_a, **_k: ([], {'model': 'test'}))
 
     assert 'school source down' in failed['error']
     assert engine.load_state(FOUNDER, path=path) == before
@@ -578,7 +621,8 @@ def test_kid_calendar_notice_bypasses_mailbox_roundup_exclusion(
     assert parsed['events'][0]['gmail_id'] == 'cal-direct'
 
 
-def test_unparsed_calendar_notice_is_not_consumed(db, monkeypatch):
+def test_calendar_parser_exception_degrades_to_an_undated_source_row(
+        db, monkeypatch):
     store, uid = db
     calendar = _mail(
         '', 'cal-broken', subject='Updated invitation: Lucie Field Day',
@@ -596,8 +640,58 @@ def test_unparsed_calendar_notice_is_not_consumed(db, monkeypatch):
         })
 
     assert not parsed.get('error'), parsed
+    assert [row['title'] for row in parsed['events']] == ['Lucie Field Day']
+    assert parsed['events'][0]['date'] == ''
     state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
-    assert 'cal-broken' not in state['seen_gmail_ids']
+    assert 'cal-broken' in state['seen_gmail_ids']
+
+
+def test_unparseable_calendar_when_still_admits_the_proven_title(db):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-odd-when',
+        subject='Lucie Field Day @ sometime after the big assembly',
+        sender='calendar-notification@google.com')
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    assert [row['title'] for row in parsed['events']] == ['Lucie Field Day']
+    assert parsed['events'][0]['date'] == ''
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert state['seen_gmail_ids'] == ['cal-odd-when']
+
+
+def test_calendar_parser_exception_preserves_a_cancellation_notice(
+        db, monkeypatch):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-canceled',
+        subject='Canceled event: Lucie Soccer Practice',
+        sender='calendar-notification@google.com')
+    monkeypatch.setattr(
+        'calendar_alert.extract_kid_events',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError('calendar parser down')))
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    assert [row['title'] for row in parsed['events']] == [
+        'Canceled: Lucie Soccer Practice']
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert state['rows']['r1']['canceled'] is True
+    assert state['seen_gmail_ids'] == ['cal-canceled']
 
 
 def test_calendar_notice_is_consumed_after_deterministic_admission(db):
@@ -809,3 +903,58 @@ def test_flag_off_keeps_the_existing_live_writer_path(monkeypatch):
 
     assert out is parsed
     assert calls == ['existing-writer', 'send']
+
+
+def test_flag_off_rechecks_duplicate_after_the_writer_before_send(
+        monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+    calls = []
+    checks = []
+    db = MagicMock()
+    db.get_digest_job.return_value = {
+        'trigger_source': 'scheduled', 'status': 'running',
+    }
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True, '_email_count': 1,
+        'events': [{'title': 'Existing path row'}], 'action_items': [],
+    }
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+
+    def duplicate_check(*_args, **_kwargs):
+        checks.append('check')
+        return len(checks) == 2
+
+    monkeypatch.setattr(main, '_already_sent_recently', duplicate_check)
+    monkeypatch.setattr('oneshot_digest.first_letter_may1_enabled',
+                        lambda: False)
+    monkeypatch.setattr('oneshot_digest.maybe_spawn_cutover_deep_scan',
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        'oneshot_digest.run_oneshot_digest',
+        lambda *a, **k: calls.append('existing-writer') or parsed)
+
+    class Sender:
+        _quiet_start_took_over = False
+
+        def __init__(self, *_a, **_k):
+            pass
+
+        def generate_and_send(self, *_a, **_k):
+            calls.append('send')
+            return True
+
+    monkeypatch.setattr(main, 'DigestSender', Sender)
+    monkeypatch.setattr('first_letter_freeze.arm_sender_for_job',
+                        lambda *_a, **_k: False)
+    monkeypatch.setattr('oneshot_format.stamp_live_format', lambda _s: None)
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job2', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is None
+    assert checks == ['check', 'check']
+    assert calls == ['existing-writer']

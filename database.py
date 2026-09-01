@@ -18,6 +18,31 @@ from typing import List, Dict, Optional
 from entitlement import entitled_sql as _entitled_sql
 
 
+def _held_release_requeue_status(delivery_state, source_status='releasing'):
+    """Lifecycle to resume after a stale immutable-snapshot release claim.
+
+    Once the primary recipient is durably marked sent, the row is partial
+    even if the worker died before closing the claim. Returning it to `held`
+    would let the same-day supersede check abandon every pending co-recipient.
+    """
+    if str(source_status or '') == 'releasing_partial':
+        return 'released_partial'
+    try:
+        state = (json.loads(delivery_state or '{}')
+                 if isinstance(delivery_state, str)
+                 else (delivery_state or {}))
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        return 'held'
+    primary = str(state.get('primary') or '').strip().lower()
+    recipients = state.get('recipients') or {}
+    progress = recipients.get(primary) if isinstance(recipients, dict) else None
+    if isinstance(progress, dict) and progress.get('status') == 'sent':
+        return 'released_partial'
+    return 'held'
+
+
 def _extract_payment_amount(task: str):
     """Return the normalized dollar amount in a payment task as a float
     (e.g. "Pay $35.00 (Extended Day)" -> 35.0, "$1,200 tuition" -> 1200.0), or
@@ -20014,16 +20039,22 @@ class Database:
         """Recover a worker crash after claim, before lifecycle completion."""
         minutes = max(1, min(int(minutes or 40), 120))
         with self._connection() as conn:
-            cur = conn.execute(
-                "UPDATE held_digests SET status = CASE "
-                "WHEN status = 'releasing_partial' THEN 'released_partial' "
-                "ELSE 'held' END, "
-                "release_claimed_at = NULL "
+            rows = conn.execute(
+                "SELECT id, status, delivery_state FROM held_digests "
                 "WHERE status IN ('releasing', 'releasing_partial') "
                 "AND release_claimed_at IS NOT NULL "
                 "AND release_claimed_at < datetime('now', ?)",
-                (f'-{minutes} minutes',))
-            return int(cur.rowcount or 0)
+                (f'-{minutes} minutes',)).fetchall()
+            recovered = 0
+            for hold_id, source_status, delivery_state in rows:
+                target = _held_release_requeue_status(
+                    delivery_state, source_status)
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = NULL WHERE id = ? AND status = ?",
+                    (target, hold_id, source_status))
+                recovered += int(cur.rowcount or 0)
+            return recovered
 
     def update_held_digest_content(self, hold_id, html: str = None,
                                    subject: str = None,

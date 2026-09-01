@@ -694,6 +694,41 @@ def extract_kid_events(email, children=None, today=None,
     return out
 
 
+def fallback_kid_events(email, children=None):
+    """One conservative undated row when detailed parsing cannot run.
+
+    The trusted provider and kid-shaped title already prove that an event
+    exists. This fallback preserves only those source-stated facts: the clean
+    title, a child named in the subject, cancellation state, and source id.
+    It never guesses a date, time, location, recurrence, or child.
+    """
+    if not is_kid_calendar_notice(email, children):
+        return []
+    em = email or {}
+    subject = str(em.get('subject') or '').strip()
+    title, _when = split_subject(subject)
+    if not title:
+        return []
+    names = _roster_hits(title, children)
+    child = names[0] if len(names) == 1 else ''
+    gid = _gid(em)
+    return [{
+        'title': title,
+        'date': '',
+        'time': '',
+        'child': child,
+        'location': '',
+        'description': '',
+        'source_subject': subject,
+        'gmail_id': gid,
+        'source_email_id': gid,
+        '_calendar_alert': True,
+        '_recovered_from': 'calendar_alert_title_fallback',
+        'recurrence': '',
+        'canceled': is_canceled_calendar_notice(subject),
+    }]
+
+
 def _sig_tokens(text):
     return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
             if len(w) > 2}

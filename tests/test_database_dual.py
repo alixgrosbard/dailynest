@@ -1823,6 +1823,40 @@ def test_stale_release_claim_can_retry_with_the_same_snapshot(db):
     assert retriable['release_claimed_at'] is None
 
 
+def test_stale_first_claim_with_primary_sent_recovers_as_partial(db):
+    user_id = _make_user(db, email='primary@example.com')
+    hold_id = db.create_held_digest(
+        user_id, 'primary@example.com', reasons='advance_snapshot|{}',
+        html='a', recipients=json.dumps([
+            'primary@example.com', 'co@example.com']))
+    state = {
+        'version': 1,
+        'primary': 'primary@example.com',
+        'order': ['primary@example.com', 'co@example.com'],
+        'history_written': False,
+        'recipients': {
+            'primary@example.com': {
+                'address': 'primary@example.com', 'status': 'sent',
+            },
+            'co@example.com': {
+                'address': 'co@example.com', 'status': 'pending',
+            },
+        },
+    }
+    assert db.update_held_digest_delivery_state(hold_id, state) is True
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'releasing') is True
+    _set_held_digest_fields(
+        db, hold_id,
+        release_claimed_at=(
+            datetime.now(timezone.utc) - timedelta(minutes=45)))
+
+    assert db.requeue_stale_held_digest_releases(minutes=40) == 1
+    recovered = db.get_held_digest(hold_id)
+    assert recovered['status'] == 'released_partial'
+    assert recovered['release_claimed_at'] is None
+
+
 def test_partial_recipient_progress_is_durable_and_recovers_to_partial(db):
     user_id = _make_user(db)
     hold_id = db.create_held_digest(

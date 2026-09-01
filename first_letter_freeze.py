@@ -726,7 +726,18 @@ def arm_sender_for_job(sender, db, user, job_id, automatic=False,
     That race can disable the intended marker, but it may never turn an early
     build into an early customer send. Ordinary jobs remain untouched.
     """
-    if not is_advance_build_job(db, job_id):
+    try:
+        advance_job = is_advance_build_job(db, job_id)
+    except Exception:
+        # An ordinary flag-off send did not opt into the advance subsystem.
+        # Preserve its historical fail-open behavior when the optional job
+        # lookup is temporarily unavailable. Once either advance mode is
+        # active, or this call already knows it is automatic, uncertainty must
+        # remain fail-closed so an early build can never become an early send.
+        if not automatic and not freeze_enabled():
+            return False
+        raise
+    if not advance_job:
         return False
     if automatic:
         marked = maybe_mark_advance_sender(

@@ -79,6 +79,7 @@ from database import (
     # dashboard poll cannot expire a slow 2.0 brief at 10 minutes while
     # the watchdog waits 25.
     STALE_DIGEST_JOB_MINUTES,
+    _held_release_requeue_status,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -4606,16 +4607,24 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE held_digests SET status = CASE "
-                "WHEN status = 'releasing_partial' THEN 'released_partial' "
-                "ELSE 'held' END, "
-                "release_claimed_at = NULL "
+                "SELECT id, status, delivery_state FROM held_digests "
                 "WHERE status IN ('releasing', 'releasing_partial') "
                 "AND release_claimed_at IS NOT NULL "
                 "AND release_claimed_at < CURRENT_TIMESTAMP "
                 "- (%s * INTERVAL '1 minute')",
                 (minutes,))
-            return int(cursor.rowcount or 0)
+            rows = cursor.fetchall()
+            recovered = 0
+            for hold_id, source_status, delivery_state in rows:
+                target = _held_release_requeue_status(
+                    delivery_state, source_status)
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = %s AND status = %s",
+                    (target, hold_id, source_status))
+                recovered += int(cursor.rowcount or 0)
+            return recovered
 
     def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
         """Stamp BEFORE attempting the fresh re-render; also records the

@@ -236,3 +236,21 @@ not as content patches:
     beyond the conservative idempotency safety window.
 13. Flush the ledger file before atomic replacement, and preserve click order
     when an Undo follows a Hide queued during a build.
+
+## Exact-head Fable release review
+
+1. Restore the final duplicate-send check immediately before provider delivery
+   on the ordinary flag-off 2.0 path. Keep the existing early check as a cheap
+   guard, but do not treat it as concurrency protection.
+2. Treat a token-truncated response, missing JSON object, or non-list `ops` as a
+   failed build. Do not save the ledger or mark source mail read.
+3. Fail open only for advance-job lookup failure on an ordinary automatic-off
+   send. Live advance and freeze-enabled paths remain fail closed.
+4. Recover a stale initial release claim from durable per-recipient state. If
+   the primary already succeeded, return to partial release so same-day
+   supersession cannot abandon a co-recipient.
+5. Challenge the proposed calendar failure with a direct test. Ordinary
+   unparseable time text already produces an undated row. Add the missing hard
+   parser-exception fallback at the source seam, preserving only the trusted
+   title, explicit child, source identity, and cancellation state.
+6. Re-run focused and full tests, then ask Fable to review the new exact head.

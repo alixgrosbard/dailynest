@@ -1105,6 +1105,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         raise RuntimeError(error)
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
+    # The early check avoids wasting a full writer call when another job
+    # already completed. The existing 2.0 path still needs this late check:
+    # two jobs can overlap for minutes and both can pass the early read before
+    # the first one writes digest_history. Advance builds park bytes instead
+    # of sending, so their release CAS owns duplicate prevention separately.
+    if (not _use_letter_ledger and _already_sent_recently(
+            db, user_id, job_id, user_email,
+            allow_repeat=allow_repeat)):
+        return None
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:

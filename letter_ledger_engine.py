@@ -615,9 +615,17 @@ def request_ops(children, rows, emails, today_iso, client=None, model=None,
         od._log_oneshot_call(resp, 'letter_ledger.ops', model, user_id)
     except Exception:
         pass
-    data = _extract_json(od._response_text(resp)) or {}
-    ops = data.get('ops')
-    return (list(ops) if isinstance(ops, list) else []), {
+    stop_reason = getattr(resp, 'stop_reason', None)
+    if (isinstance(stop_reason, str)
+            and stop_reason.strip().lower() in ('max_tokens', 'length')):
+        raise RuntimeError(
+            'letter ledger ops response was truncated before completion')
+    data = _extract_json(od._response_text(resp))
+    if not isinstance(data, dict) or not isinstance(data.get('ops'), list):
+        raise RuntimeError(
+            'letter ledger ops response was not a complete JSON ops object')
+    ops = data['ops']
+    return list(ops), {
         'model': model, 'prompt_chars': len(prompt),
         'rows_in': len(rows), 'mail_in': len(emails or [])}
 
@@ -1252,9 +1260,10 @@ def inject_calendar_alert_rows(state, emails, children, day,
                                return_consumed=False):
     """Admit trusted kid calendar notices before the editorial writer.
 
-    A notice is consumed only after deterministic parsing produced at least
-    one event and the source admission completed. A transient parser failure
-    or an unparsed notice remains unread so the next build can try again.
+    A notice is consumed only after source admission produced at least one
+    row. Detailed parsing carries every stated field; if it fails, the trusted
+    kid-shaped subject still becomes a conservative undated source row rather
+    than aging out of the inbox window unseen.
     """
     try:
         import calendar_alert as ca
@@ -1271,8 +1280,11 @@ def inject_calendar_alert_rows(state, emails, children, day,
             events = ca.extract_kid_events(
                 em, children, today=day, include_cancellations=True)
         except Exception as err:
-            print(f'[letter-ledger] calendar-alert extract skipped: {err}')
-            continue
+            print(f'[letter-ledger] calendar-alert extract degraded to '
+                  f'proven title: {err}')
+            events = ca.fallback_kid_events(em, children)
+        if not events and ca.is_kid_calendar_notice(em, children):
+            events = ca.fallback_kid_events(em, children)
         if not events:
             continue
         consumed.append(em)

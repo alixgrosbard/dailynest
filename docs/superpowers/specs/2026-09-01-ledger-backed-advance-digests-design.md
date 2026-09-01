@@ -300,6 +300,18 @@ The implementation is ready for a draft PR when tests prove:
     classifier would exclude generated mail.
 29. The primary household address cannot be omitted by a stale recipient
     snapshot, and crash retries cannot create a second history row.
+30. The ordinary flag-off 2.0 path repeats its duplicate-send check immediately
+    before provider delivery, so overlapping writers cannot both mail.
+31. A malformed or token-truncated ops response fails the advance build without
+    saving ledger state or consuming unread source mail.
+32. Failure to inspect advance jobs cannot abort an ordinary flag-off scheduled
+    send, while the live advance path still fails closed on the same uncertainty.
+33. If a process dies after the primary recipient succeeds, stale-claim recovery
+    reads durable recipient outcomes, preserves partial release, and retries only
+    the unsent co-recipient.
+34. A trusted kid calendar notice whose detailed parser crashes survives as a
+    conservative undated row carrying only source-stated facts, including a
+    cancellation marker when present.
 
 ## Final review adjudication
 
@@ -324,3 +336,15 @@ proof where useful:
 The legacy safety-gate collision was valid and is fixed. Automatic snapshots
 bypass that human-review lifecycle, cannot be auto-released by it, and remain
 timed transport records only.
+
+Fable's exact-head release review found four additional valid boundary holes.
+They are fixed at the shared contracts: the ordinary path regained its final
+duplicate check; malformed or truncated ops cannot spend the evidence cursor;
+flag-off sends tolerate an unavailable advance-job lookup; and stale release
+recovery derives its lifecycle from durable per-recipient delivery state. The
+review's broader claim that an unparseable calendar time disappears was not
+correct: ordinary unparseable time text already becomes an undated row. A real
+neighboring failure did exist when the detailed parser raised, so the source
+admission seam now preserves a conservative undated row rather than retrying
+until the mailbox lookback expires. These changes add no content-specific rule,
+second reader, deletion authority, or human hold.

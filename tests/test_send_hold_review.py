@@ -442,6 +442,64 @@ def test_stale_partial_claim_recovers_to_partial_not_held(tmp_path):
     assert db.get_held_digest(hold_id)['status'] == 'released_partial'
 
 
+def test_crash_after_primary_send_retries_only_the_pending_coparent(
+        monkeypatch, tmp_path):
+    import digest_recovery
+    import email_service
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'primary-crash.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        subject='Exact',
+        recipients='["one@example.com","two@example.com"]')
+    state = {
+        'version': 1,
+        'primary': 'one@example.com',
+        'order': ['one@example.com', 'two@example.com'],
+        'history_written': False,
+        'recipients': {
+            'one@example.com': {
+                'address': 'one@example.com', 'status': 'sent',
+                'attempts': 1,
+            },
+            'two@example.com': {
+                'address': 'two@example.com', 'status': 'pending',
+                'attempts': 0,
+            },
+        },
+    }
+    db.update_held_digest_delivery_state(hold_id, state)
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'releasing') is True
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET release_claimed_at = "
+            "datetime('now','-45 minutes') WHERE id = ?", (hold_id,))
+
+    sent = []
+    monkeypatch.setattr(ws, 'Database', lambda: db)
+    monkeypatch.setattr(shr, 'notify_roster', lambda _db: 0)
+    monkeypatch.setattr(shr, 'notify_timeout_unreviewed', lambda _rows: None)
+    monkeypatch.setattr(
+        digest_recovery, 'has_letter_today',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('partial release reached same-day supersede')))
+    monkeypatch.setattr(
+        email_service, 'send_email',
+        lambda **kwargs: sent.append(kwargs['to']) or {'id': 'sent'})
+
+    ws._release_expired_review_holds()
+
+    assert sent == ['two@example.com']
+    assert db.get_held_digest(hold_id)['status'] == 'released'
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
+            (uid,)).fetchone()[0] == 1
+
+
 def test_releaser_defined_before_scheduler_start():
     """P0 regression pin (2026-08-14): _start_scheduler references
     _release_expired_review_holds by name at boot; when the function was

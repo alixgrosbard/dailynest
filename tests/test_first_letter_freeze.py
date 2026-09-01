@@ -122,6 +122,37 @@ class TestFlagOff:
             flf.arm_sender_for_job(
                 S(), db, db.get_user(uid), jid, automatic=False)
 
+    def test_normal_sender_survives_an_unavailable_job_lookup(
+            self, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise RuntimeError('database busy')
+
+        class S:
+            pass
+
+        assert flf.arm_sender_for_job(
+            S(), BrokenDB(), {'email': 'normal@example.com'}, 'job-normal',
+            automatic=False) is False
+
+    def test_enabled_freeze_keeps_an_unavailable_job_lookup_fail_closed(
+            self, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise RuntimeError('database busy')
+
+        class S:
+            pass
+
+        with pytest.raises(RuntimeError, match='database busy'):
+            flf.arm_sender_for_job(
+                S(), BrokenDB(), {'email': 'normal@example.com'},
+                'job-normal', automatic=False)
+
 
 # ------------------------------------------------------------ due clock
 
