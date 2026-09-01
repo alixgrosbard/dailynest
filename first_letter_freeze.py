@@ -519,9 +519,18 @@ def maybe_mark_sender(sender, db, user, job_id):
         trigger = ((job or {}).get('trigger_source') or '').strip()
         if trigger != 'freeze_build':
             return False
-        if not within_first_letters(db, user.get('id')):
+        if (not within_first_letters(db, user.get('id'))
+                and not in_cohort(user)):
             # Raced past the window (e.g. a manual send landed between
             # dispatch and here) — send normally rather than park letter 3.
+            #
+            # 2026-09-01: this is the THIRD gate, and widening the other
+            # two without it is what mailed skreismann's 5pm letter at
+            # 12:12pm. eligible() decides whether to BUILD early;
+            # _candidates() decides who to consider; this decides whether
+            # the built letter PARKS. A cohort family that passes the
+            # first two and fails this one gets the worst of both: an
+            # early build AND an early send. All three must agree.
             return False
         sender._freeze_park = {
             'release_at': release_at_for(user),

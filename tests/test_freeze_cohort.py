@@ -235,3 +235,134 @@ class TestGuardsStillApply:
         ok, why = flf.eligible(db, db.get_user(uid), _now_local(1))
         assert ok is False
         assert 'outside the lead window' in why
+
+
+# --------------------------------------- the third gate: does it PARK? (live bug)
+
+class TestCohortBuildActuallyParks:
+    """2026-09-01, in production: with FREEZE_COHORT_HOURS set fleet-wide,
+    skreismann's pre-build dispatched at 16:04 UTC and MAILED at 16:12 —
+    about five hours before their ~21:00 slot.
+
+        [freeze] build dispatched for skreismann@gmail.com — parks for
+                 review, sends at their slot
+        [send-hold] reviewer skip — manual-review park cut, sending now
+        Email sent to skreismann@gmail.com via Resend
+
+    Three gates decide a freeze letter's fate and all three must agree:
+    eligible() decides whether to BUILD early, _candidates() decides who
+    is considered, and maybe_mark_sender() decides whether the built
+    letter PARKS. Widening the first two and not the third gives a
+    cohort family the worst of both worlds — an early build AND an early
+    send. These pin the third gate, which nothing covered before.
+    """
+
+    class _Sender:
+        pass
+
+    def _freeze_job(self, db, uid, trigger='freeze_build'):
+        return db.create_digest_job(uid, trigger_source=trigger)
+
+    def test_cohort_family_gets_the_park_stamp(self, db, monkeypatch):
+        """The regression itself. Established (letters=9) evening family,
+        their hour in the cohort: the build must park, not send."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '17')
+        uid = _mk_user(db, 'skreismann@x.com', 'g1',
+                       digest_time='17:00', letters=9)
+        user = db.get_user(uid)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, user, self._freeze_job(db, uid)) is True
+        assert getattr(sender, '_freeze_park', None)
+        assert sender._freeze_park['user_email'] == 'skreismann@x.com'
+
+    def test_first_letters_family_still_parks(self, db, monkeypatch):
+        """The original behavior is untouched by the widening."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(COHORT, raising=False)
+        uid = _mk_user(db, 'new@x.com', 'g2', letters=0)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), self._freeze_job(db, uid)) is True
+
+    def test_established_family_outside_the_cohort_does_not_park(
+            self, db, monkeypatch):
+        """A 7am family while only the evening wave is enrolled is not a
+        freeze family at all — nothing should have dispatched them, and
+        if something did, the letter sends rather than parking forever."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '17')
+        uid = _mk_user(db, 'morning@x.com', 'g3',
+                       digest_time='07:00', letters=9)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), self._freeze_job(db, uid)) is False
+        assert getattr(sender, '_freeze_park', None) is None
+
+    def test_established_family_never_parks_when_cohort_unset(
+            self, db, monkeypatch):
+        """OFF is byte-identical: the flag being unset restores exactly
+        the first-letters-only behavior."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(COHORT, raising=False)
+        uid = _mk_user(db, 'established@x.com', 'g4',
+                       digest_time='17:00', letters=9)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), self._freeze_job(db, uid)) is False
+
+    def test_a_normal_scheduled_run_never_parks(self, db, monkeypatch):
+        """Only a job the pre-builder itself dispatched may park. A
+        cohort family's ordinary 5pm scheduled run must still mail."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '17')
+        uid = _mk_user(db, 'skreismann@x.com', 'g5',
+                       digest_time='17:00', letters=9)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid),
+            self._freeze_job(db, uid, trigger='scheduled')) is False
+
+    def test_flag_off_never_parks(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '0')
+        monkeypatch.setenv(COHORT, '17')
+        uid = _mk_user(db, 'skreismann@x.com', 'g6',
+                       digest_time='17:00', letters=9)
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), self._freeze_job(db, uid)) is False
+
+    def test_missing_digest_time_does_not_park(self, db, monkeypatch):
+        """Same fail-closed rule as in_cohort: we will not park a letter
+        against a send slot we cannot prove."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '7')
+        uid = _mk_user(db, 'nulltime@x.com', 'g7', letters=9)
+        with db._connection() as conn:
+            conn.execute("UPDATE users SET digest_time = NULL WHERE id = ?",
+                         (uid,))
+        sender = self._Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), self._freeze_job(db, uid)) is False
+
+    def test_every_dispatch_gate_agrees_with_the_park_gate(
+            self, db, monkeypatch):
+        """The invariant behind the bug, stated directly: anyone the
+        pre-builder is willing to BUILD early must also be someone it
+        will PARK. If these two ever disagree again, this fails."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '7,17')
+        monkeypatch.setenv('FREEZE_LEAD_HOURS', '10')
+        for email, gid, slot in (('a@x.com', 'h1', '07:00'),
+                                 ('b@x.com', 'h2', '17:00')):
+            uid = _mk_user(db, email, gid, digest_time=slot, letters=9)
+            user = db.get_user(uid)
+            now = _now_local(int(slot[:2])) - timedelta(hours=4)
+            ok, why = flf.eligible(db, user, now)
+            assert ok is True, why
+            sender = self._Sender()
+            assert flf.maybe_mark_sender(
+                sender, db, user, self._freeze_job(db, uid)) is True, (
+                f'{email} builds early but does not park — that is the '
+                'skreismann bug')
