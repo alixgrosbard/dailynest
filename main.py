@@ -804,10 +804,15 @@ def _finalize_freeze_park(db, job_id, sender):
     try:
         if not getattr(sender, '_freeze_parked', False):
             return False
-        db.complete_digest_job(
-            job_id, status='skipped',
-            error='parked: frozen for review, releases at the slot')
-        print(f"[freeze] job {job_id} closed as skipped (parked, not sent)")
+        automatic = bool((getattr(sender, '_freeze_park', None) or {}).get(
+            'automatic_advance_snapshot'))
+        reason = ('parked: automatic advance snapshot releases at the slot'
+                  if automatic else
+                  'parked: frozen for review, releases at the slot')
+        db.complete_digest_job(job_id, status='skipped', error=reason)
+        label = 'advance snapshot' if automatic else 'frozen letter'
+        print(f"[freeze] job {job_id} closed as skipped "
+              f"({label} parked, not sent)")
         return True
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] park job-status write failed (non-fatal): {e}")
@@ -965,6 +970,28 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
+    # LETTER LEDGER LIVE (default off, founder only). This path is allowed to
+    # write the letter only from the hours-early freeze job. A scheduled,
+    # direct, or recovery job may release a stored snapshot elsewhere, but it
+    # may never reconstruct the letter at send time.
+    _letter_ledger_live = None
+    _use_letter_ledger = False
+    _ledger_switch = str(
+        os.environ.get('LETTER_LEDGER_LIVE_ENABLED') or '').strip().lower()
+    if _ledger_switch in ('1', 'true', 'yes', 'on'):
+        import letter_ledger_live as _letter_ledger_live
+        _use_letter_ledger = _letter_ledger_live.enabled_for(user_email)
+    if _use_letter_ledger and not _letter_ledger_live.is_advance_build_job(
+            db, job_id):
+        error = 'live letter ledger requires an advance snapshot build'
+        print(f"[letter-ledger-live] refusing send-time rebuild for "
+              f"{user_email} (job {job_id})")
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error)
+        except Exception:
+            pass
+        return None
+
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
     # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
     # THAT — the lookback is in the letter, not a background job for
@@ -977,25 +1004,34 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # flag is on); do not rebuild them on a 2-day slice. Dual-trial
     # persist=False never spends the claim; the live persist of that
     # graded letter does.
-    may1_first = (
-        graded is None and oneshot_digest.first_letter_may1_enabled())
-    try:
-        if not may1_first:
-            oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
-    except Exception as _deep_err:
-        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
+    if _use_letter_ledger:
+        if graded is not None:
+            parsed = {'error': (
+                'live letter ledger cannot accept a separately written '
+                'graded letter')}
+        else:
+            parsed = _letter_ledger_live.build_letter(
+                db, user_id, user_email, base_url=base_url)
+    else:
+        may1_first = (
+            graded is None and oneshot_digest.first_letter_may1_enabled())
+        try:
+            if not may1_first:
+                oneshot_digest.maybe_spawn_cutover_deep_scan(
+                    user_id, user_email)
+        except Exception as _deep_err:
+            print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
-    # first_double_check is always on: the engine itself decides whether
-    # this family still has an unspent opening-letter slot. It used to be
-    # `graded is None`, which meant a new family's graded FIRST letter —
-    # the one that decides whether they stay — was the only letter the
-    # deep read never saw, and the pass landed on letter 2 instead.
-    parsed = oneshot_digest.run_oneshot_digest(
-        db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest',
-        first_double_check=True,
-        parsed=graded,
-        may1_first=may1_first)
+        # first_double_check is always on: the engine itself decides whether
+        # this family still has an unspent opening-letter slot. It used to be
+        # `graded is None`, which meant a new family's graded FIRST letter was
+        # the only letter the deep read never saw.
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, user_id, days=2, persist=True, base_url=base_url,
+            caller_prefix='oneshot_digest',
+            first_double_check=True,
+            parsed=graded,
+            may1_first=may1_first)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -1016,15 +1052,28 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
-    # FIRST-LETTER FREEZE (2026-08-30): a run dispatched with
-    # trigger_source='freeze_build' parks its final bytes for review
-    # instead of sending; the releaser sends the exact snapshot at their
-    # slot. Fail-open = no stamp = sends now (early beats never).
+    # A freeze_build parks final bytes for the exact-snapshot releaser. The
+    # legacy path keeps its current fail-open behavior. The live ledger uses
+    # the automatic advance marker and fails closed if it cannot arm.
+    _freeze_marked = False
     try:
         import first_letter_freeze as _flf_mark
-        _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+        if _use_letter_ledger:
+            _freeze_marked = _flf_mark.maybe_mark_advance_sender(
+                sender, db, user, job_id)
+        else:
+            _freeze_marked = _flf_mark.maybe_mark_sender(
+                sender, db, user, job_id)
     except Exception as _flf_err:
         print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
+    if _use_letter_ledger and not (
+            _freeze_marked and getattr(sender, '_freeze_park', None)):
+        error = 'live letter ledger advance build could not arm its snapshot'
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error)
+        except Exception:
+            pass
+        raise RuntimeError(error)
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
     success = sender.generate_and_send(
@@ -1032,7 +1081,11 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     if not success:
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
-    print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    if _use_letter_ledger and not getattr(sender, '_freeze_parked', False):
+        raise RuntimeError(
+            'live letter ledger returned without storing its advance snapshot')
+    print(f"[oneshot] LIVE output completed for {recipient_emails} "
+          f"for {user_email}")
     # A parked freeze is not a delivered letter: close the job as
     # non-sending and skip the delivery bookkeeping below.
     if _finalize_freeze_park(db, job_id, sender):
@@ -5980,4 +6033,3 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             pass
 
         raise
-

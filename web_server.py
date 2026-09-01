@@ -40524,7 +40524,7 @@ def admin_freeze_list():
     rows = db.list_held_digests(status=None, limit=100)
     out = []
     for r in rows:
-        if not _flf.is_freeze_hold(r.get('reasons')):
+        if not _flf.is_reviewable_freeze_hold(r.get('reasons')):
             continue
         meta = _flf.freeze_meta(r.get('reasons'))
         out.append({
@@ -40551,6 +40551,9 @@ def admin_freeze_view():
     hold = db.get_held_digest(request.args.get('id'))
     if not hold:
         return {'error': 'no such frozen letter'}, 404
+    import first_letter_freeze as _flf
+    if not _flf.is_reviewable_freeze_hold(hold.get('reasons')):
+        return {'error': 'not a reviewable frozen letter'}, 404
     if (request.args.get('raw') or '') == '1':
         return hold.get('html') or '(empty)'
     # Simple review page: the letter inline plus an edit form that posts
@@ -40590,6 +40593,11 @@ def admin_freeze_edit():
         return {'error': 'id and html are required'}, 400
     if not (html or '').strip():
         return {'error': 'refusing to store an empty letter'}, 400
+    hold = db.get_held_digest(hold_id)
+    import first_letter_freeze as _flf
+    if (not hold or hold.get('status') != 'held'
+            or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
+        return {'error': 'not a reviewable frozen letter'}, 409
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -40638,7 +40646,7 @@ def admin_freeze_discard():
                 break
         if not row:
             return {'error': 'no still-held row with that id'}, 404
-        if not _flf.is_freeze_hold(row.get('reasons')):
+        if not _flf.is_reviewable_freeze_hold(row.get('reasons')):
             return {'error': 'not a frozen letter — refusing'}, 409
         if not db.update_held_digest_status(hold_id, 'superseded'):
             return {'error': 'not held any more (already released?)'}, 409
@@ -44959,6 +44967,19 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    #   LETTER_LEDGER_LIVE_ENABLED (2026-09-01) — founder-only live W4.
+    #     The first advance build seeds a permanent family fact list from
+    #     the one-brain writer. Later builds apply only evidence-backed ops
+    #     and direct trusted-source changes, then render every due row once
+    #     in chronological order. The completed subject/html/text is stored
+    #     hours early as an automatic advance snapshot; the scheduled slot
+    #     releases those exact bytes without writing again and without a
+    #     human review gate. LETTER_LEDGER_LIVE_ACCOUNTS may only narrow the
+    #     built-in founder scope. Default OFF. SUNSET: after static review,
+    #     founder shadow proof, and two clean live founder weeks with zero
+    #     conservation failures or missing protected facts, make the ledger
+    #     the sole Digest 2.0 content path and delete the switch.
+    ('LETTER_LEDGER_LIVE_ENABLED', 'bool', None),
     #   DIGEST_POLICY_GATE_ENABLED — overnight, send-free comparison of
     #     four post-writer policies over the exact same writer rows and
     #     checker findings (digest_policy_gate.py, 2026-08-28). The named
@@ -45899,6 +45920,10 @@ _KNOWN_FLAGS = (
     # new founder yes.
     ('FIRST_LETTER_FREEZE', 'bool', None),
     ('FIRST_LETTER_FREEZE_COUNT', 'int', None),
+    # Hours before a family's own local slot when the automatic builder may
+    # start. Default 3, clamped 1-12 in first_letter_freeze.lead_hours. This
+    # controls timing only; it cannot widen the founder-only live-ledger scope.
+    ('FREEZE_LEAD_HOURS', 'int', None),
     # 2026-08-30 founder: "the keyword list is VERY SHORT... anything with
     # the registered kids' names, schools or camps." The signup deep look's
     # older tier (day 31 -> May 1) was a static global query that never

@@ -1433,6 +1433,210 @@ def test_one_brain_renderer_keeps_render_manifest_conservation(monkeypatch):
     assert {row['kind'] for row in manifest['rows']} == {'event', 'action'}
 
 
+def test_one_brain_renderer_emits_each_letter_ledger_id_once():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_due_ids': ['r1', 'r2'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02',
+            'gmail_id': 'mail-1', '_ledger_id': 'r1',
+        }],
+        'action_items': [{
+            'task': 'Return the permission slip',
+            'deadline': '2026-09-03', 'gmail_id': 'mail-2',
+            '_ledger_id': 'r2',
+        }],
+    }
+
+    html = sender._generate_html_v2(parsed, 2)
+
+    assert html.count('data-dn-ledger-id="r1"') == 1
+    assert html.count('data-dn-ledger-id="r2"') == 1
+    emitted = [
+        item.get('_ledger_id')
+        for _kind, item in sender._v2_rendered_op_items
+    ]
+    assert emitted == ['r1', 'r2']
+
+
+def test_one_brain_renderer_links_a_published_source_without_calling_it_email():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-18',
+            'source_url': 'https://school.example/calendar',
+            'source_label': 'Avenues published calendar',
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 0)
+
+    assert 'href="https://school.example/calendar"' in html
+    assert '>Avenues published calendar</a>' in html
+    assert 'See email' not in html
+
+
+def test_letter_ledger_conservation_fails_before_a_missing_row_can_send():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [], 'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='missing=r1'):
+        sender.generate_and_send('alix@example.com', parsed, 1, dry_run=True)
+
+
+def test_letter_ledger_conservation_fails_on_a_repeated_row():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [
+            {'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1'},
+            {'title': 'Field Day again', 'date': '2026-09-03',
+             '_ledger_id': 'r1'},
+        ],
+        'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='repeated=r1'):
+        sender.generate_and_send('alix@example.com', parsed, 1, dry_run=True)
+
+
+def test_letter_ledger_conservation_accepts_exact_and_proven_empty_letters():
+    sender = _one_brain_sender()
+    exact = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+    rendered = sender.generate_and_send(
+        'alix@example.com', exact, 1, dry_run=True)
+    assert rendered['html']
+    assert exact['_letter_ledger_manifest']['conservation_ok'] is True
+
+    empty_sender = _one_brain_sender()
+    empty = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': [],
+        '_empty_proven': True,
+        '_empty_explanation': 'We checked every connected family source.',
+        'events': [], 'action_items': [],
+    }
+    rendered_empty = empty_sender.generate_and_send(
+        'alix@example.com', empty, 0, dry_run=True)
+    assert 'We checked every connected family source.' in rendered_empty['html']
+
+
+def _live_ledger_parsed():
+    return {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_version': 7,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02',
+            '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+
+
+def _live_ledger_parking_sender():
+    db = MagicMock()
+    db.get_user.return_value = {'email': FOUNDER}
+    db.get_open_hold_for_user.return_value = None
+    db.replace_held_digest.return_value = 77
+    sender = DigestSender(
+        gmail_client=None, base_url='https://dailynest.io',
+        database=db, user_id='u-founder')
+    sender._use_v2_layout = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._cached_user_email = FOUNDER
+    sender._freeze_park = {
+        'release_at': '2026-09-02T11:01:00+00:00',
+        'automatic_advance_snapshot': True,
+    }
+    return sender
+
+
+def test_live_ledger_proven_empty_cannot_be_replaced_by_quiet_start(
+        monkeypatch):
+    sender = _live_ledger_parking_sender()
+    monkeypatch.setattr(
+        sender, '_maybe_send_quiet_start',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('quiet-start replaced proven empty ledger copy')))
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_version': 7,
+        '_letter_ledger_due_ids': [],
+        '_empty_proven': True,
+        '_empty_explanation': 'We checked the available family sources.',
+        'events': [], 'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 0) is True
+    assert sender._freeze_parked is True
+
+
+def test_live_ledger_park_failure_never_falls_through_to_an_early_send(
+        monkeypatch):
+    sender = _live_ledger_parking_sender()
+    sender.db.replace_held_digest.side_effect = RuntimeError(
+        'disk unavailable')
+    provider = MagicMock()
+    monkeypatch.setattr(sender, '_send_via_provider', provider, raising=False)
+
+    with pytest.raises(RuntimeError, match='advance snapshot park failed'):
+        sender.generate_and_send([FOUNDER], _live_ledger_parsed(), 1)
+
+    provider.assert_not_called()
+
+
+def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
+    sender = _live_ledger_parking_sender()
+    parsed = _live_ledger_parsed()
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    prefix, raw = reason.split('|', 1)
+    meta = json.loads(raw)
+    assert prefix == 'advance_snapshot'
+    assert meta['letter_ledger_version'] == 7
+    assert meta['letter_ledger_manifest']['conservation_ok'] is True
+    assert meta['letter_ledger_manifest']['due_ids'] == ['r1']
+
+
+def test_live_ledger_snapshot_uses_atomic_replacement():
+    sender = _live_ledger_parking_sender()
+
+    assert sender.generate_and_send(
+        [FOUNDER], _live_ledger_parsed(), 1) is True
+
+    sender.db.replace_held_digest.assert_called_once()
+    assert sender.db.replace_held_digest.call_args.kwargs[
+        'replace_reason_prefixes'] == (
+            'first_letter_freeze', 'advance_snapshot')
+    sender.db.create_held_digest.assert_not_called()
+    sender.db.update_held_digest_status.assert_not_called()
+
+
 def test_one_brain_skips_post_render_contract_subtraction(monkeypatch):
     """Catches a later contract deleting a writer-approved rendered row."""
     sender = _one_brain_sender()

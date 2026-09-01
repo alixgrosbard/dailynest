@@ -188,6 +188,22 @@ class TestOnWidens:
         ids = flf._candidates(db)
         assert len(ids) == len(set(ids))
 
+    def test_established_freeze_build_is_parked_for_its_slot(
+            self, db, monkeypatch):
+        """A cohort build is an advance snapshot, never an early send."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '7')
+        uid = _mk_user(db, 'meg@x.com', 'g1', letters=9)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class Sender:
+            pass
+
+        sender = Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), jid) is True
+        assert sender._freeze_park['release_at']
+
 
 # ------------------------------------------- widening is SCOPE ONLY (north star Q1)
 

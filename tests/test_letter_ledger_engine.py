@@ -284,6 +284,29 @@ def test_new_mail_from_school_beats_her_correction_but_says_so():
     assert 'date' not in row['corrected_fields']
 
 
+def test_an_update_points_see_email_at_the_message_that_proves_the_change():
+    state = seeded([{
+        'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
+        'date': '2026-09-20', 'gmail_id': 'g-old',
+        'source_subject': 'Original recital date',
+    }])
+    ops = [{
+        'op': 'update', 'id': 'r1', 'field': 'date',
+        'value': '2026-09-25', 'email': 1,
+        'quote': 'the recital has moved to September 25',
+    }]
+    state, log = e.apply_ops(
+        state, ops, [mail(
+            'The recital has moved to September 25.',
+            gmail_id='g-change', subject='New recital date')], DAY)
+
+    assert log[0]['verdict'] == 'applied'
+    row = e.open_entries(state)[0]
+    assert row['gmail_id'] == 'g-change'
+    assert row['source_subject'] == 'New recital date'
+    assert row['source_history'][0]['gmail_id'] == 'g-old'
+
+
 def test_a_row_she_settled_does_not_come_back():
     state = seeded([{'kind': 'action', 'title': 'Pay the camp deposit',
                      'child': 'Jack', 'date': '2026-09-10'}])
@@ -384,6 +407,26 @@ def test_the_ledger_renders_as_the_parsed_shape_the_renderer_eats():
     assert parsed['action_items'][0]['deadline'] == '2026-09-05'
     assert parsed['action_items'][0]['parent_actionable'] == 1
     assert parsed['_email_count'] == 12
+
+
+def test_the_ledger_selects_the_complete_chronological_renderer():
+    state = seeded([
+        {'kind': 'event', 'title': 'Field Day', 'child': 'Lucie',
+         'date': '2026-09-08', 'gmail_id': 'mail-1',
+         'source_subject': 'September dates'},
+        {'kind': 'action', 'title': 'Return the field trip form',
+         'child': 'Jack', 'date': '2026-09-05', 'gmail_id': 'mail-2',
+         'source_subject': 'Field trip form'},
+    ])
+
+    parsed = e.to_parsed(state, email_count=2)
+
+    assert parsed['_one_brain_two_layer'] is True
+    assert parsed['_letter_ledger_due_ids'] == ['r1', 'r2']
+    assert parsed['events'][0]['_ledger_id'] == 'r1'
+    assert parsed['events'][0]['gmail_id'] == 'mail-1'
+    assert parsed['action_items'][0]['_ledger_id'] == 'r2'
+    assert parsed['action_items'][0]['gmail_id'] == 'mail-2'
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +570,148 @@ def test_a_full_run_seeds_then_takes_ops_and_never_writes_twice(tmp_path):
     assert day2['new_mail'] == 1       # only the mail it had not read
     assert day2['rows'] == 2
     assert day2['ops_applied'] == 1
+
+
+def test_seed_day_keeps_a_calendar_fact_even_when_writer_omits_it(tmp_path):
+    captured = {}
+    cal = mail(
+        '', gmail_id='cal-1',
+        subject='Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        sender='calendar-notification@google.com')
+
+    def render(parsed):
+        captured['parsed'] = parsed
+        return '<html/>', '', 'calendar'
+
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-01',
+        emails=[cal], children=[{'name': 'Ellie'}],
+        full_brief=lambda: {'events': [], 'action_items': []},
+        render=render, shipped_html='', path=str(tmp_path / 'calendar.json'))
+
+    assert out['ok'] is True
+    assert out['source_rows_added'] == 1
+    assert [row['title'] for row in captured['parsed']['events']] == [
+        'Ellie Soccer Practice']
+
+
+def test_calendar_fact_is_not_also_offered_to_the_ops_writer(
+        tmp_path, monkeypatch):
+    path = str(tmp_path / 'calendar-ops.json')
+    state = seeded([{
+        'kind': 'event', 'title': 'Existing school day',
+        'date': '2026-09-08',
+    }])
+    e.save_state(state, 'alixgrosbard@gmail.com', path=path)
+    cal = mail(
+        '', gmail_id='cal-2',
+        subject='Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        sender='calendar-notification@google.com')
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('calendar facts went through the editorial writer')
+
+    monkeypatch.setattr(e, 'request_ops', forbidden)
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-01',
+        emails=[cal], children=[{'name': 'Ellie'}],
+        render=lambda parsed: ('<html/>', '', 'calendar'),
+        shipped_html='', path=path)
+
+    assert out['ok'] is True
+    assert out['source_rows_added'] == 1
+    assert out['mode'] == 'source'
+
+
+def test_published_school_facts_enter_without_choosing_a_child():
+    class SchoolDb:
+        def get_school_calendar_events_for_user(self, *_args, **_kwargs):
+            return [{
+                'title': 'Field Day', 'date': '2026-09-18',
+                'kind': 'school_day', 'school_name': 'Avenues',
+                'raw_uid': 'field-day-2026',
+            }]
+
+    state, added = e.inject_published_school_rows(
+        e.blank_state('alixgrosbard@gmail.com'), SchoolDb(), 'u1',
+        '2026-09-01', children=[{'name': 'Mecca', 'school': 'Avenues'}])
+
+    assert added == ['r1']
+    row = e.open_entries(state)[0]
+    assert row['title'] == 'Field Day'
+    assert row['child'] == ''
+    assert row['provenance'] == 'school_calendar'
+    assert row['source_label'] == 'Avenues published calendar'
+
+
+def test_published_school_source_uid_updates_one_row_in_place():
+    class SchoolDb:
+        date = '2026-09-18'
+
+        def get_school_calendar_events_for_user(self, *_args, **_kwargs):
+            return [{
+                'title': 'Field Day', 'date': self.date,
+                'kind': 'school_day', 'school_name': 'Avenues',
+                'raw_uid': 'field-day-2026',
+                'source_url': 'https://school.example/calendar',
+            }]
+
+    source = SchoolDb()
+    state, added = e.inject_published_school_rows(
+        e.blank_state('alixgrosbard@gmail.com'), source, 'u1',
+        '2026-09-01')
+    assert added == ['r1']
+
+    source.date = '2026-09-19'
+    state, changed = e.inject_published_school_rows(
+        state, source, 'u1', '2026-09-02')
+
+    assert changed == ['r1']
+    rows = e.open_entries(state)
+    assert len(rows) == 1
+    assert rows[0]['date'] == '2026-09-19'
+    assert rows[0]['source_url'] == 'https://school.example/calendar'
+
+
+def test_same_calendar_uid_at_two_schools_keeps_two_facts():
+    class SchoolDb:
+        def get_school_calendar_events_for_user(self, *_args, **_kwargs):
+            return [
+                {
+                    'title': 'Field Day', 'date': '2026-09-18',
+                    'school_key': 'avenues', 'school_name': 'Avenues',
+                    'raw_uid': 'field-day',
+                },
+                {
+                    'title': 'Field Day', 'date': '2026-09-25',
+                    'school_key': 'breck', 'school_name': 'Breck',
+                    'raw_uid': 'field-day',
+                },
+            ]
+
+    state, added = e.inject_published_school_rows(
+        e.blank_state('alixgrosbard@gmail.com'), SchoolDb(), 'u1',
+        '2026-09-01')
+
+    assert added == ['r1', 'r2']
+    assert [(row['location'], row['date']) for row in e.open_entries(state)] \
+        == [('Avenues', '2026-09-18'), ('Breck', '2026-09-25')]
+
+
+def test_one_off_past_event_ages_without_aging_an_overdue_task():
+    state = seeded([
+        {'kind': 'event', 'title': 'Yesterday field day',
+         'date': '2026-08-31'},
+        {'kind': 'action', 'title': 'Return the overdue form',
+         'date': '2026-08-31'},
+    ])
+
+    changed = e.advance_and_age_rows(state, '2026-09-01')
+
+    assert changed == ['r1']
+    assert [row['title'] for row in e.open_entries(state)] == [
+        'Return the overdue form']
+    assert state['rows']['r1']['status'] == 'aged'
 
 
 def test_the_read_receipt_list_is_bounded(monkeypatch):
@@ -1135,7 +1320,7 @@ def test_the_subject_names_a_row_the_letter_actually_shows(temp_db):
     here, because the ledger renders with an empty summary and the
     preheader falls back to a greeting."""
     import oneshot_digest as od
-    from letter_grader import parse_letter
+    from letter_grader import check_subject_matches_body, parse_letter
     uid = temp_db.create_user('alixgrosbard@gmail.com', 'Alix')
     temp_db.add_child(uid, 'Lucie')
     state = e.blank_state('alixgrosbard@gmail.com')
@@ -1149,10 +1334,8 @@ def test_the_subject_names_a_row_the_letter_actually_shows(temp_db):
     assert parsed['summary'] == ''
     html, _text, subject = od.render_oneshot_html(temp_db, uid, parsed)
     shown = parse_letter(html)
-    titles = ' | '.join(r['title'] for r in shown['rows']).lower()
-    named = subject.split(':', 1)[-1].split(' + ')[0].strip().lower()
-    assert named
-    assert named.split(' ')[0] in titles
+    assert len(shown['rows']) == 2
+    assert check_subject_matches_body(subject, shown) == []
 
 
 # ---------------------------------------------------------------------------

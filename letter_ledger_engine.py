@@ -88,10 +88,11 @@ whole-list dedup floor, because a visible duplicate is recoverable and a
 silent fold is not.
 """
 
+import copy
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import letter_ledger as ll
 
@@ -216,6 +217,27 @@ def save_state(state, email=None, path=None):
     return p
 
 
+def _copy_state(state):
+    """Isolate a proposed state change without dropping coordinator metadata.
+
+    The shadow engine originally knew only four top-level keys. The live
+    coordinator also owns its version and initialization marker. Rebuilding a
+    four-key dict inside an engine operation silently reset those live fields,
+    so every advance build looked like version one. Deep-copying the whole
+    envelope keeps this module open to future non-editorial metadata while
+    still ensuring a failed operation cannot mutate the saved state in place.
+    """
+    cloned = copy.deepcopy(state or {})
+    cloned.setdefault('email', '')
+    if not isinstance(cloned.get('rows'), dict):
+        cloned['rows'] = {}
+    if not isinstance(cloned.get('seen_gmail_ids'), list):
+        cloned['seen_gmail_ids'] = []
+    if not isinstance(cloned.get('history'), list):
+        cloned['history'] = []
+    return cloned
+
+
 # ---------------------------------------------------------------------------
 # Evidence and quotes
 # ---------------------------------------------------------------------------
@@ -330,12 +352,24 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
         'title': title,
         'child': _clean(data.get('child'), 60),
         'date': _day(data.get('date') or data.get('deadline')),
+        'end_date': _day(data.get('end_date')),
         'time': _clean(data.get('time'), 30),
         'location': _clean(data.get('location'), 120),
         'description': _clean(data.get('description'), 400),
         'urgency': _clean(data.get('urgency'), 20) or 'medium',
         'gmail_id': _clean(data.get('gmail_id') or data.get('source_email_id'), 60),
         'source_subject': _clean(data.get('source_subject'), 200),
+        'source_kind': _clean(data.get('source_kind'), 40),
+        'source_label': _clean(data.get('source_label'), 200),
+        'source_url': _clean(data.get('source_url'), 500),
+        'source_uid': _clean(data.get('source_uid'), 240),
+        'source_uids': [
+            _clean(data.get('source_uid'), 240)
+        ] if data.get('source_uid') else [],
+        'source_history': list(data.get('source_history') or [])[-20:],
+        'recurrence': _clean(data.get('recurrence'), 160),
+        'canceled': bool(data.get('canceled')),
+        'visible_through': _day(data.get('visible_through')),
         'evidence': evidence,
         'confidence': confidence,
         'provenance': provenance,
@@ -350,7 +384,7 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
 def open_entries(state):
     """Ledger rows still live, oldest first so the letter is stable."""
     rows = [dict(e) for e in (state.get('rows') or {}).values()
-            if (e or {}).get('status') not in ('dismissed', 'done')]
+            if (e or {}).get('status') not in ('dismissed', 'done', 'aged')]
     return sorted(rows, key=lambda e: (str(e.get('first_seen') or ''),
                                        str(e.get('id') or '')))
 
@@ -634,10 +668,7 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
     yesterday's row untouched, which is the whole promise -- degrade to
     stale, never to rewritten.
     """
-    state = {'email': state.get('email', ''),
-             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
-             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
-             'history': list(state.get('history') or [])}
+    state = _copy_state(state)
     rows = state['rows']
     log = []
     # Same stamp the ops prompt showed. A quote of next Tuesday from
@@ -793,6 +824,27 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
         was = target.get(field) or ''
         superseded = field in set(target.get('corrected_fields') or [])
         target[field] = _day(value) if field == 'date' else value
+        # The customer-visible source link must prove the current fact, not
+        # point at the older message whose value this op just replaced.
+        prior_source = {
+            'gmail_id': target.get('gmail_id') or '',
+            'source_subject': target.get('source_subject') or '',
+            'source_kind': target.get('source_kind') or 'primary_email',
+        }
+        incoming_gid = (source or {}).get('gmail_id') or ''
+        incoming_subject = _clean((source or {}).get('subject'), 200)
+        if (prior_source['gmail_id'] or prior_source['source_subject']) and (
+                prior_source['gmail_id'] != incoming_gid
+                or prior_source['source_subject'] != incoming_subject):
+            history = list(target.get('source_history') or [])
+            if prior_source not in history:
+                history.append(prior_source)
+            target['source_history'] = history[-20:]
+        target['gmail_id'] = incoming_gid
+        target['source_subject'] = incoming_subject
+        target['source_kind'] = 'primary_email'
+        target['evidence'] = evidence
+        target['provenance'] = 'mail'
         target['last_seen'] = day
         target['confidence'] = HIGH
         if superseded:
@@ -903,30 +955,187 @@ def scrub_unsure_kids(state, children):
     return n
 
 
-def inject_calendar_alert_rows(state, emails, children, day):
-    """Deterministic adds for kid Google Calendar mail. Not model ops.
+def _base_source_title(value):
+    raw = re.sub(r'(?i)^\s*cancell?ed\s*:\s*', '', str(value or ''))
+    return ll.normalize_title(raw)
 
-    Skip lookalike / tombstone checks: a dated calendar notification is
-    the family's own signal, not a guess we should fold away. Still skip
-    a row the ledger already lists (title + date).
+
+def _source_uids(row):
+    values = list((row or {}).get('source_uids') or [])
+    if (row or {}).get('source_uid'):
+        values.append(row['source_uid'])
+    return {str(value) for value in values if value}
+
+
+def _source_field_value(field, value):
+    if field in ('date', 'end_date', 'visible_through'):
+        return _day(value)
+    if field == 'canceled':
+        return bool(value)
+    cap = {
+        'title': 240, 'child': 60, 'time': 30, 'location': 120,
+        'description': 400, 'gmail_id': 60, 'source_subject': 200,
+        'source_kind': 40, 'source_label': 200, 'source_url': 500,
+        'source_uid': 240, 'recurrence': 160,
+    }.get(field, 240)
+    return _clean(value, cap)
+
+
+def _apply_source_candidate(row, data, day, children, overwrite=False):
+    """Apply fields stated by one trusted source. Empty input never erases."""
+    changed = False
+    canceled = bool(data.get('canceled'))
+    fields = (
+        'title', 'date', 'end_date', 'time', 'location', 'description',
+        'gmail_id', 'source_subject', 'source_kind', 'source_label',
+        'source_url', 'source_uid', 'recurrence',
+    )
+    for field in fields:
+        incoming = _source_field_value(field, data.get(field))
+        if not incoming:
+            continue
+        if field == 'title' and not overwrite:
+            continue
+        if overwrite or not row.get(field):
+            if row.get(field) != incoming:
+                row[field] = incoming
+                changed = True
+
+    incoming_uid = _source_field_value('source_uid', data.get('source_uid'))
+    aliases = list(row.get('source_uids') or [])
+    if incoming_uid and incoming_uid not in aliases:
+        aliases.append(incoming_uid)
+        row['source_uids'] = aliases[-20:]
+        changed = True
+
+    incoming_child = _source_field_value('child', data.get('child'))
+    if incoming_child.lower() in ('unknown', 'n/a', 'none'):
+        incoming_child = ''
+    if incoming_child and _child_proved(
+            incoming_child, data.get('title'), data.get('title'),
+            data.get('description'), children):
+        if overwrite or not row.get('child'):
+            if row.get('child') != incoming_child:
+                row['child'] = incoming_child
+                changed = True
+
+    evidence = str(data.get('_evidence') or '')
+    if evidence and row.get('evidence') != evidence:
+        row['evidence'] = evidence
+        changed = True
+
+    if canceled:
+        base = re.sub(r'(?i)^\s*cancell?ed\s*:\s*', '',
+                      row.get('title') or data.get('title') or '').strip()
+        canceled_title = ('Canceled: ' + base) if base else 'Canceled event'
+        if row.get('title') != canceled_title:
+            row['title'] = canceled_title
+            changed = True
+        if not row.get('canceled'):
+            row['canceled'] = True
+            changed = True
+        visible = _day(data.get('date')) or _day(day)
+        if row.get('visible_through') != visible:
+            row['visible_through'] = visible
+            changed = True
+    elif data.get('_source_change') == 'update' and row.get('canceled'):
+        row['canceled'] = False
+        row['visible_through'] = ''
+        row['title'] = _clean(data.get('title'))
+        changed = True
+
+    if changed:
+        row['last_seen'] = day
+        row['confidence'] = HIGH
+        row['provenance'] = data.get('_provenance') or row.get(
+            'provenance') or 'source'
+        if (row.get('status') == 'aged' and row.get('date')
+                and row['date'] >= _day(day)):
+            row['status'] = 'open'
+    _blank_unproved_child(row, children, quote=data.get('title') or '')
+    return changed
+
+
+def admit_source_rows(state, candidates, day, children=None):
+    """One deterministic admission seam for every non-email source.
+
+    Stable source identity may update a row in place. A trusted calendar
+    update or cancellation may also act on one exact-title calendar row. If
+    identity is ambiguous, a new row remains visible instead of being folded.
     """
+    state = _copy_state(state)
+    changed_ids = []
+    for raw in candidates or []:
+        if not isinstance(raw, dict):
+            continue
+        data = dict(raw)
+        title = _clean(data.get('title') or data.get('task'))
+        if not title:
+            continue
+        data['title'] = title
+        source_uid = _source_field_value('source_uid', data.get('source_uid'))
+        exact = [
+            row for row in state['rows'].values()
+            if isinstance(row, dict) and source_uid
+            and source_uid in _source_uids(row)
+        ]
+        target = exact[0] if len(exact) == 1 else None
+        identity_match = target is not None
+
+        if target is None and data.get('source_kind') == 'google_calendar':
+            base = _base_source_title(title)
+            matches = [
+                row for row in state['rows'].values()
+                if isinstance(row, dict)
+                and row.get('status') not in ('dismissed', 'done', 'aged')
+                and (row.get('source_kind') == 'google_calendar'
+                     or row.get('provenance') == 'seed')
+                and _base_source_title(row.get('title')) == base
+            ]
+            if len(matches) == 1:
+                old = matches[0]
+                incoming_date = _day(data.get('date'))
+                target_date = _day(old.get('date'))
+                source_change = data.get('_source_change')
+                if (data.get('canceled') or source_change == 'update'
+                        or data.get('recurrence') or not target_date
+                        or not incoming_date or incoming_date == target_date):
+                    target = old
+
+        if target is not None:
+            if _apply_source_candidate(
+                    target, data, day, children,
+                    overwrite=(identity_match
+                               or data.get('_source_change') in
+                               ('update', 'cancel'))):
+                changed_ids.append(target.get('id'))
+            continue
+
+        row_id = ll.next_id(state['rows'])
+        row = new_row(
+            row_id, data, day, evidence=data.get('_evidence') or '',
+            confidence=HIGH,
+            provenance=data.get('_provenance') or 'source')
+        if not row['title']:
+            continue
+        if data.get('canceled'):
+            _apply_source_candidate(
+                row, data, day, children, overwrite=True)
+        else:
+            _blank_unproved_child(row, children, quote=title)
+        state['rows'][row_id] = row
+        changed_ids.append(row_id)
+    return state, changed_ids
+
+
+def inject_calendar_alert_rows(state, emails, children, day):
+    """Admit trusted kid calendar notices before the editorial writer."""
     try:
         import calendar_alert as ca
     except Exception as err:
         print(f'[letter-ledger] calendar-alert import skipped: {err}')
         return state, []
-    state = {'email': state.get('email', ''),
-             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
-             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
-             'history': list(state.get('history') or [])}
-    # Live row dicts, not open_entries copies: already_listed fills an
-    # empty date in place, and that fill must land in state.
-    existing = [
-        row for row in (state.get('rows') or {}).values()
-        if isinstance(row, dict)
-        and row.get('status') not in ('dismissed', 'done')
-    ]
-    added = []
+    candidates = []
     for em in emails or []:
         if not isinstance(em, dict):
             continue
@@ -935,27 +1144,176 @@ def inject_calendar_alert_rows(state, emails, children, day):
         except Exception as err:
             print(f'[letter-ledger] calendar-alert extract skipped: {err}')
             continue
+        subject = str(em.get('subject') or '')
+        change = ('cancel' if ca.is_canceled_calendar_notice(subject)
+                  else 'update' if re.match(
+                      r'(?i)^\s*updated\s+invitation\s*:', subject)
+                  else 'event')
         for ev in events:
-            if ca.already_listed(existing, ev):
-                continue
             data = dict(ev)
-            child = (data.get('child') or '').strip()
-            if child.lower() in ('unknown', 'n/a', 'none'):
-                data['child'] = ''
-            row_id = ll.next_id(state['rows'])
-            row = new_row(row_id, data, day,
-                          evidence=evidence_of(em),
-                          confidence=HIGH,
-                          provenance='calendar_alert')
-            if not row['title']:
+            data.update({
+                'source_kind': 'google_calendar',
+                'source_label': 'Google Calendar notification',
+                'source_uid': '|'.join((
+                    str(data.get('gmail_id') or ''),
+                    str(data.get('title') or ''),
+                )),
+                '_source_change': change,
+                '_provenance': 'calendar_alert',
+                '_evidence': evidence_of(em),
+            })
+            candidates.append(data)
+    state, changed = admit_source_rows(
+        state, candidates, day, children=children)
+    if changed:
+        print(f'[letter-ledger] admitted {len(changed)} kid calendar row(s)')
+    return state, changed
+
+
+def inject_published_school_rows(state, db, user_id, day, children=None,
+                                 strict=False):
+    """Admit dated facts from a school calendar already mapped to this user.
+
+    The source states the title and date. No validator assigns a kid. A stable
+    calendar uid, or the source plus title and date when no uid exists, makes a
+    repeated read idempotent. This reads current stored sources only. Source
+    discovery remains PR 277's job.
+    """
+    if db is None or not user_id:
+        return state, []
+    try:
+        start = _day(day)
+        finish = (datetime.strptime(start, '%Y-%m-%d').date()
+                  + timedelta(days=60)).isoformat()
+        facts = db.get_school_calendar_events_for_user(
+            user_id, start=start, end=finish) or []
+    except Exception as err:
+        if strict:
+            raise
+        print(f'[letter-ledger] school-calendar read skipped: {err}')
+        return state, []
+    candidates = []
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        title = _clean(fact.get('title'))
+        date = _day(fact.get('date'))
+        if not title or not date:
+            continue
+        try:
+            import school_calendar as _school
+            if _school._is_adult_service_not_school_day(title):
                 continue
-            _blank_unproved_child(row, children, quote=row.get('title') or '')
-            state['rows'][row_id] = row
-            existing.append(row)
-            added.append(row_id)
-    if added:
-        print(f'[letter-ledger] injected {len(added)} kid calendar row(s)')
-    return state, added
+        except Exception:
+            pass
+        school = _clean(fact.get('school_name'), 160)
+        school_key = _clean(
+            fact.get('school_key') or ll.normalize_title(school), 120)
+        raw_uid = _clean(fact.get('raw_uid'), 160)
+        source_uid = _clean('|'.join((
+            'school_calendar', school_key,
+            raw_uid or '|'.join((title, date)),
+        )), 240)
+        data = {
+            'kind': 'event', 'title': title, 'date': date,
+            'end_date': _day(fact.get('end_date')),
+            'time': '', 'location': school, 'child': '',
+            'description': 'From the published school calendar.',
+            'source_subject': 'published school calendar',
+            'source_kind': 'school_calendar',
+            'source_label': ((school + ' published calendar').strip()
+                             or 'Published school calendar'),
+            'source_url': fact.get('source_url') or '',
+            'source_uid': source_uid,
+            '_provenance': 'school_calendar',
+        }
+        candidates.append(data)
+    state, changed = admit_source_rows(
+        state, candidates, day, children=children)
+    if changed:
+        print(f'[letter-ledger] admitted {len(changed)} school calendar row(s)')
+    return state, changed
+
+
+_RECURRENCE_WEEKDAYS = {
+    'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3,
+    'friday': 4, 'saturday': 5, 'sunday': 6,
+}
+
+
+def _next_weekly_occurrence(current, recurrence, today):
+    """Next stated weekday while preserving an every-N-weeks cadence."""
+    text = str(recurrence or '').strip().lower()
+    names = re.findall(
+        r'\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b',
+        text)
+    weekdays = {_RECURRENCE_WEEKDAYS[name] for name in names}
+    if not weekdays or not ('weekly' in text or 'weeks' in text):
+        return None
+    interval_match = re.search(r'\bevery\s+(\d+)\s+weeks?\b', text)
+    interval = int(interval_match.group(1)) if interval_match else 1
+    interval = max(1, min(interval, 52))
+    try:
+        anchor = datetime.strptime(_day(current), '%Y-%m-%d').date()
+        cursor = datetime.strptime(_day(today), '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+    anchor_week = anchor - timedelta(days=anchor.weekday())
+    horizon = 7 * interval + 7
+    for offset in range(horizon + 1):
+        candidate = cursor + timedelta(days=offset)
+        if candidate.weekday() not in weekdays:
+            continue
+        candidate_week = candidate - timedelta(days=candidate.weekday())
+        week_delta = (candidate_week - anchor_week).days // 7
+        if week_delta >= 0 and week_delta % interval == 0:
+            return candidate.isoformat()
+    return None
+
+
+def advance_and_age_rows(state, day):
+    """Advance recurrence and age only facts whose end is provably past.
+
+    An overdue task remains open. A one-off event whose date or end date is
+    before today becomes `aged`, which removes it from the due set without
+    erasing its identity or provenance. Recurring calendar rows advance to the
+    next stated weekday first.
+    """
+    today = _day(day)
+    changed = []
+    for row in (state.get('rows') or {}).values():
+        if not isinstance(row, dict):
+            continue
+        if row.get('status') in ('dismissed', 'done', 'aged'):
+            continue
+        row_id = row.get('id')
+        if (row.get('kind') == 'event' and row.get('recurrence')
+                and not row.get('canceled') and row.get('date')
+                and _day(row['date']) < today):
+            next_date = _next_weekly_occurrence(
+                row.get('date'), row.get('recurrence'), today)
+            if not next_date:
+                try:
+                    import calendar_alert as ca
+                    next_date, _clock, _note = ca.parse_when(
+                        row.get('recurrence'), today)
+                except Exception:
+                    next_date = None
+            if next_date and next_date >= today:
+                row['date'] = next_date
+                row['last_seen'] = today
+                changed.append(row_id)
+                continue
+        visible_through = _day(row.get('visible_through'))
+        end = (_day(row.get('end_date')) or _day(row.get('date')))
+        expired_cancel = bool(row.get('canceled') and visible_through
+                              and visible_through < today)
+        expired_event = bool(row.get('kind') == 'event' and end and end < today)
+        if expired_cancel or expired_event:
+            row['status'] = 'aged'
+            row['last_seen'] = today
+            changed.append(row_id)
+    return changed
 
 
 def seed_from_parsed(state, parsed, emails, day, children=None):
@@ -978,10 +1336,7 @@ def seed_from_parsed(state, parsed, emails, day, children=None):
             parsed = apply_unsure_family_blank(parsed, children)
         except Exception as err:
             print(f'[letter-ledger] seed blank-unsure skipped (non-fatal): {err}')
-    state = {'email': state.get('email', ''),
-             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
-             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
-             'history': list(state.get('history') or [])}
+    state = _copy_state(state)
     by_gid = {(e or {}).get('gmail_id'): e for e in (emails or [])}
     seeded = []
     for kind, key in (('event', 'events'), ('action', 'action_items')):
@@ -1019,7 +1374,9 @@ def to_parsed(state, email_count=0):
     as it did yesterday, which is the point being tested.
     """
     events, actions = [], []
+    due_ids = []
     for row in open_entries(state):
+        due_ids.append(row.get('id'))
         if row.get('kind') == 'action':
             actions.append({
                 'task': row.get('title', ''),
@@ -1029,6 +1386,9 @@ def to_parsed(state, email_count=0):
                 'description': row.get('description') or '',
                 'source_subject': row.get('source_subject') or '',
                 'gmail_id': row.get('gmail_id') or '',
+                'source_kind': row.get('source_kind') or '',
+                'source_label': row.get('source_label') or '',
+                'source_url': row.get('source_url') or '',
                 'parent_actionable': 1,
                 '_ledger_id': row.get('id'),
             })
@@ -1036,17 +1396,23 @@ def to_parsed(state, email_count=0):
             events.append({
                 'title': row.get('title', ''),
                 'date': row.get('date') or '',
+                'end_date': row.get('end_date') or '',
                 'time': row.get('time') or '',
                 'child': row.get('child') or '',
                 'location': row.get('location') or '',
                 'description': row.get('description') or '',
                 'source_subject': row.get('source_subject') or '',
                 'gmail_id': row.get('gmail_id') or '',
+                'source_kind': row.get('source_kind') or '',
+                'source_label': row.get('source_label') or '',
+                'source_url': row.get('source_url') or '',
                 '_ledger_id': row.get('id'),
             })
     return {'summary': '', 'events': events, 'action_items': actions,
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
-            '_email_count': email_count, '_from_letter_ledger': True}
+            '_email_count': email_count, '_from_letter_ledger': True,
+            '_one_brain_two_layer': True,
+            '_letter_ledger_due_ids': due_ids}
 
 
 # ---------------------------------------------------------------------------
@@ -1538,6 +1904,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         state = load_state(user_email, path=path)
         first_letter = not state.get('rows')
+        advance_and_age_rows(state, day)
 
         if emails is None:
             fetch = fetch_emails or (
@@ -1552,6 +1919,22 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         if children is None and db is not None:
             children = _children(db, user_id)
 
+        # Trusted kid calendar notifications are direct facts. They are
+        # admitted deterministically and are not also offered to the model,
+        # which would create two independent writers for the same source.
+        calendar_mail = []
+        model_mail = []
+        try:
+            import calendar_alert as _calendar
+            for em in fresh:
+                if _calendar.is_kid_calendar_alert(em, children):
+                    calendar_mail.append(em)
+                else:
+                    model_mail.append(em)
+        except Exception:
+            model_mail = list(fresh)
+            calendar_mail = []
+
         if first_letter:
             # ONE full write, once, ever. Day one is today's engine.
             # Hand it the window we already fetched. Two reasons, both
@@ -1565,14 +1948,14 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             # this run emails nobody.
             brief = full_brief or (
                 lambda: __import__('oneshot_digest').run_oneshot_digest(
-                    db, user_id, days=days, emails=emails, persist=False,
+                    db, user_id, days=days, emails=model_mail, persist=False,
                     caller_prefix='letter_ledger.seed'))
             parsed = brief() or {}
             if parsed.get('error'):
                 report['error'] = str(parsed['error'])
                 return report
             state, seeded = seed_from_parsed(
-                state, parsed, emails, day, children=children)
+                state, parsed, model_mail, day, children=children)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
             log = []
@@ -1581,7 +1964,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             if n:
                 print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
             offered = [r['id'] for r in repairable_rows(open_entries(state))]
-            if not has_work(state, fresh):
+            if not has_work(state, model_mail):
                 # Nothing to ask. Not a failure -- the commonest good day.
                 ops, log, meta = [], [], {}
                 report['mode'] = 'quiet'
@@ -1589,10 +1972,10 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 children = (children if children is not None
                             else _children(db, user_id))
                 ops, meta = request_ops(
-                    children, open_entries(state), fresh, day,
+                    children, open_entries(state), model_mail, day,
                     client=client, model=model, user_id=user_id,
                     parent_first=_first_name(db, user_id))
-                state, log = apply_ops(state, ops, fresh, day,
+                state, log = apply_ops(state, ops, model_mail, day,
                                        self_email=_norm_email(user_email),
                                        children=children)
                 report['mode'] = 'ops'
@@ -1606,6 +1989,19 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['ops_applied'] = sum(1 for r in log if r['verdict'] == 'applied')
             report['ops_skipped'] = [r for r in log if r['verdict'] == 'skipped']
             report['op_log'] = log
+
+        state, calendar_added = inject_calendar_alert_rows(
+            state, calendar_mail, children, day)
+        # Calendar mail bypassed apply_ops, so record its read receipt here.
+        _mark_read(state, calendar_mail)
+        state, school_added = inject_published_school_rows(
+            state, db, user_id, day, children=children)
+        source_added = list(calendar_added) + list(school_added)
+        report['source_rows_added'] = len(source_added)
+        report['source_row_ids'] = source_added
+        if (not first_letter and report.get('mode') == 'quiet'
+                and source_added):
+            report['mode'] = 'source'
 
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))

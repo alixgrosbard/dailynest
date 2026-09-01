@@ -1666,6 +1666,45 @@ def test_get_open_hold_for_user_none_when_nothing_held(db):
     assert db.get_open_hold_for_user(user_id) is None
 
 
+def test_replace_held_digest_keeps_one_matching_snapshot(db):
+    user_id = _make_user(db)
+    old = db.create_held_digest(
+        user_id, "p@x.com",
+        reasons='first_letter_freeze|{"release_at":"later"}',
+        html="old")
+    unrelated = db.create_held_digest(
+        user_id, "p@x.com", reasons='["major"]', html="safety")
+
+    new = db.replace_held_digest(
+        user_id, "p@x.com",
+        reasons='advance_snapshot|{"release_at":"later"}',
+        html="new", subject="New", text_body="new text",
+        recipients='["p@x.com"]',
+        replace_reason_prefixes=(
+            'first_letter_freeze', 'advance_snapshot'))
+
+    assert db.get_held_digest(old)['status'] == 'superseded'
+    assert db.get_held_digest(new)['status'] == 'held'
+    assert db.get_held_digest(new)['html'] == 'new'
+    assert db.get_held_digest(unrelated)['status'] == 'held'
+
+    newest = db.replace_held_digest(
+        user_id, "p@x.com",
+        reasons='advance_snapshot|{"release_at":"later"}',
+        html="newest",
+        replace_reason_prefixes=(
+            'first_letter_freeze', 'advance_snapshot'))
+    assert db.get_held_digest(new)['status'] == 'superseded'
+    assert db.get_held_digest(newest)['status'] == 'held'
+    matching = [
+        row for row in db.list_held_digests(status='held', limit=20)
+        if row['user_id'] == user_id and (
+            row['reasons'].startswith('first_letter_freeze')
+            or row['reasons'].startswith('advance_snapshot'))
+    ]
+    assert [row['id'] for row in matching] == [newest]
+
+
 def test_list_held_digests_excludes_throttle_markers_by_default(db):
     user_id = _make_user(db)
     db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a", status='held')

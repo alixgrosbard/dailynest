@@ -271,12 +271,14 @@ def _roster_hits(text, children):
 
 
 def is_kid_calendar_alert(email, children=None):
-    """A calendar alert that belongs in a kid briefing.
+    """A calendar notice that belongs in a kid briefing.
 
     Kid-shape is the event TITLE only. Organizer notes are not a way
-    to make a work meeting look like Jack's picnic.
+    to make a work meeting look like Jack's picnic. Trusted cancellation
+    notices count too: a canceled practice changes a parent's day and may not
+    disappear merely because the old scanner called it something else.
     """
-    if not is_google_calendar_alert(email):
+    if not is_calendar_notice(email):
         return False
     title, _when = split_subject((email or {}).get('subject') or '')
     if _roster_hits(title, children):
@@ -674,6 +676,8 @@ def extract_kid_events(email, children=None, today=None):
             'source_email_id': gid,
             '_calendar_alert': True,
             '_recovered_from': 'calendar_alert',
+            'recurrence': ev.get('recurrence') or '',
+            'canceled': bool(ev.get('canceled')),
         })
     return out
 

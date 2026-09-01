@@ -114,6 +114,18 @@ class TestRefusesNonFreezeRows:
         assert r.status_code == 409
         db.update_held_digest_status.assert_not_called()
 
+    def test_an_automatic_advance_snapshot_is_not_a_reviewable_hold(
+            self, client, db):
+        db.list_held_digests.return_value = [{
+            'id': '268', 'user_email': 'x@y.com', 'status': 'held',
+            'reasons': flf.ADVANCE_SNAPSHOT_PREFIX
+                       + '|{"release_at":"later"}',
+        }]
+        r = client.post(f'/admin/freeze/discard?key={KEY}',
+                        data={'id': '268'})
+        assert r.status_code == 409
+        db.update_held_digest_status.assert_not_called()
+
     def test_already_released_is_409_not_500(self, client, db):
         db.update_held_digest_status.return_value = False
         r = client.post(f'/admin/freeze/discard?key={KEY}',

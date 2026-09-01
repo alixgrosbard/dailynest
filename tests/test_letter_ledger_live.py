@@ -1,0 +1,469 @@
+"""Founder-only live letter ledger coordinator.
+
+The coordinator has one job: advance the durable fact list, then hand the
+complete chronological due set to the existing one-brain renderer. It never
+sends mail.
+"""
+
+import copy
+from unittest.mock import MagicMock
+
+import pytest
+
+import letter_ledger_engine as engine
+import letter_ledger_live as live
+import main
+from database import Database
+
+
+FOUNDER = 'alixgrosbard@gmail.com'
+DAY = '2026-09-01'
+
+
+@pytest.fixture(autouse=True)
+def _scope(monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ACCOUNTS', raising=False)
+    monkeypatch.setattr(live, 'live_dir', lambda: str(tmp_path / 'live'))
+
+
+@pytest.fixture
+def db(tmp_path):
+    store = Database(db_path=str(tmp_path / 'live.db'))
+    uid = store.create_user(FOUNDER, 'g-founder', 'Alix Grosbard')
+    store.add_child(uid, 'Lucie')
+    return store, uid
+
+
+def _mail(body, gid, subject='School update', sender='office@school.org'):
+    return {
+        'gmail_id': gid, 'subject': subject, 'sender': sender,
+        'date': DAY, 'body': body,
+    }
+
+
+def test_flag_is_default_off_and_founder_only(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+    assert live.enabled_for(FOUNDER) is False
+
+    monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+    assert live.enabled_for(FOUNDER) is True
+    assert live.enabled_for('customer@example.com') is False
+
+
+def test_live_flag_is_reported_by_the_admin_registry():
+    from web_server import _KNOWN_FLAGS
+
+    assert ('LETTER_LEDGER_LIVE_ENABLED', 'bool', None) in _KNOWN_FLAGS
+    assert ('FREEZE_LEAD_HOURS', 'int', None) in _KNOWN_FLAGS
+
+
+def test_account_env_can_narrow_and_never_widen(monkeypatch):
+    monkeypatch.setenv(
+        'LETTER_LEDGER_LIVE_ACCOUNTS',
+        'customer@example.com,' + FOUNDER)
+    assert live.scope() == frozenset({FOUNDER})
+
+    monkeypatch.setenv('LETTER_LEDGER_LIVE_ACCOUNTS', 'customer@example.com')
+    assert live.scope() == frozenset()
+
+
+def test_live_state_paths_do_not_collide_across_email_domains():
+    assert live.state_path('parent@example.com') != live.state_path(
+        'parent@example.org')
+
+
+def test_first_build_seeds_once_then_later_build_uses_ops(db):
+    store, uid = db
+    calls = {'brief': 0, 'ops': 0}
+
+    def brief():
+        calls['brief'] += 1
+        return {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'First day of school', 'date': '2026-09-08',
+                'child': 'Lucie', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        }
+
+    first = live.build_letter(
+        store, uid, FOUNDER, day=DAY,
+        emails=[_mail('First day is September 8.', 'g1')],
+        full_brief=brief)
+    assert not first.get('error')
+    assert calls == {'brief': 1, 'ops': 0}
+
+    def ops(children, rows, emails, today_iso, **_kwargs):
+        calls['ops'] += 1
+        assert [row['title'] for row in rows] == ['First day of school']
+        assert [email['gmail_id'] for email in emails] == ['g2']
+        return ([{
+            'op': 'add', 'kind': 'event', 'title': 'Field Day',
+            'date': '2026-09-18', 'child': '', 'email': 1,
+            'quote': 'Field Day is September 18',
+        }], {'model': 'test'})
+
+    second = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02',
+        emails=[_mail('First day is September 8.', 'g1'),
+                _mail('Field Day is September 18.', 'g2')],
+        full_brief=lambda: (_ for _ in ()).throw(
+            AssertionError('the full writer ran twice')),
+        request_ops_fn=ops)
+
+    assert not second.get('error')
+    assert calls == {'brief': 1, 'ops': 1}
+    assert first['_letter_ledger_version'] == 1
+    assert second['_letter_ledger_version'] == 2
+    assert [row['title'] for row in second['events']] == [
+        'First day of school', 'Field Day']
+
+
+def test_quiet_build_keeps_the_same_fact_bytes_without_a_model_call(db):
+    store, uid = db
+    mail = _mail('Picture retake is September 21.', 'g1')
+    first = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[mail],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+                'events': [{
+                    'title': 'Picture retake', 'date': '2026-09-21',
+                    'time': '9:00 AM', 'child': 'Lucie', 'gmail_id': 'g1',
+                }],
+            'action_items': [],
+        })
+    before = copy.deepcopy(first['events'])
+
+    second = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02', emails=[mail],
+        full_brief=lambda: (_ for _ in ()).throw(
+            AssertionError('full writer ran on a quiet day')),
+        request_ops_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('ops writer ran on a quiet day')))
+
+    assert not second.get('error'), second
+    assert second['events'] == before
+    assert second['_letter_ledger_mode'] == 'quiet'
+
+
+def test_source_failure_does_not_overwrite_prior_state(db):
+    store, uid = db
+    live.build_letter(
+        store, uid, FOUNDER, day=DAY,
+        emails=[_mail('MEA is October 15.', 'g1')],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'MEA', 'date': '2026-10-15', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        })
+    path = live.state_path(FOUNDER)
+    before = engine.load_state(FOUNDER, path=path)
+
+    failed = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02', emails=None,
+        fetch_emails=lambda: (_ for _ in ()).throw(RuntimeError('Gmail down')))
+
+    assert 'Gmail down' in failed['error']
+    assert engine.load_state(FOUNDER, path=path) == before
+
+
+def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
+    store, uid = db
+    path = live.state_path(FOUNDER)
+    __import__('pathlib').Path(path).parent.mkdir(parents=True, exist_ok=True)
+    __import__('pathlib').Path(path).write_text('{broken', encoding='utf-8')
+
+    failed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[],
+        full_brief=lambda: (_ for _ in ()).throw(
+            AssertionError('corrupt memory triggered a replacement seed')))
+
+    assert 'live ledger state is unreadable' in failed['error']
+    assert __import__('pathlib').Path(path).read_text(
+        encoding='utf-8') == '{broken'
+
+
+def test_published_source_failure_does_not_overwrite_prior_state(
+        db, monkeypatch):
+    store, uid = db
+    live.build_letter(
+        store, uid, FOUNDER, day=DAY,
+        emails=[_mail('MEA is October 15.', 'g1')],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'MEA', 'date': '2026-10-15', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        })
+    path = live.state_path(FOUNDER)
+    before = engine.load_state(FOUNDER, path=path)
+    monkeypatch.setattr(
+        store, 'get_school_calendar_events_for_user',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError('school source down')))
+
+    failed = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02',
+        emails=[_mail('MEA is October 15.', 'g1')])
+
+    assert 'school source down' in failed['error']
+    assert engine.load_state(FOUNDER, path=path) == before
+
+
+def test_seed_writer_never_receives_machine_roundup_mail(
+        db, monkeypatch):
+    store, uid = db
+    captured = {}
+    monkeypatch.setattr(
+        engine, 'is_primary',
+        lambda item, _self='': item.get('gmail_id') != 'roundup')
+
+    def seed(_db, _uid, emails, *_args, **_kwargs):
+        captured['ids'] = [item['gmail_id'] for item in emails]
+        return {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        }
+
+    monkeypatch.setattr(live, '_default_seed', seed)
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY,
+        emails=[
+            _mail('A real field day is September 18.', 'primary'),
+            _mail('Google summary of your week.', 'roundup'),
+        ])
+
+    assert not parsed.get('error'), parsed
+    assert captured['ids'] == ['primary']
+
+
+def test_first_ledger_build_uses_the_full_opening_lookback(db, monkeypatch):
+    store, uid = db
+    calls = []
+    monkeypatch.setattr(
+        live, '_default_initial_fetch',
+        lambda got_uid, got_day: calls.append(
+            ('opening', got_uid, got_day)) or [])
+    monkeypatch.setattr(
+        live, '_default_fetch',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('short daily window seeded the permanent ledger')))
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=None,
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    assert calls == [('opening', uid, DAY)]
+
+
+def test_incremental_fetch_reaches_back_to_the_last_successful_build(
+        db, monkeypatch):
+    store, uid = db
+    live.build_letter(
+        store, uid, FOUNDER, day='2026-08-20', emails=[],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+    calls = []
+    monkeypatch.setattr(
+        live, '_default_fetch',
+        lambda got_uid, got_days, user_email='': calls.append(
+            (got_uid, got_days, user_email)) or [])
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=None,
+        request_ops_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('an empty catch-up window called the model')))
+
+    assert not parsed.get('error'), parsed
+    assert calls[0][0] == uid
+    assert calls[0][1] >= 13
+    assert calls[0][2] == FOUNDER
+
+
+def test_completed_empty_read_produces_visible_proven_copy(db, monkeypatch):
+    store, uid = db
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert parsed['_empty_proven'] is True
+    assert parsed['_empty_explanation']
+    html, text, _subject = __import__('oneshot_digest').render_oneshot_html(
+        store, uid, parsed)
+    assert parsed['_empty_explanation'] in html
+    assert parsed['_empty_explanation'] in text
+
+
+def test_calendar_notification_is_a_direct_source_not_an_ops_guess(db):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-1',
+        subject=('Lucie Soccer Practice @ Weekly from 5:05pm to 6:05pm '
+                 'on Tuesday'),
+        sender='calendar-notification@google.com')
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        },
+        request_ops_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('calendar notification reached ops writer')))
+
+    assert [row['title'] for row in parsed['events']] == [
+        'Lucie Soccer Practice']
+    assert parsed['events'][0]['gmail_id'] == 'cal-1'
+
+
+def test_only_an_advance_build_job_may_write_the_live_letter(db):
+    store, uid = db
+    advance = store.create_digest_job(uid, trigger_source='freeze_build')
+    scheduled = store.create_digest_job(uid, trigger_source='scheduled')
+
+    assert live.is_advance_build_job(store, advance) is True
+    assert live.is_advance_build_job(store, scheduled) is False
+    assert live.is_advance_build_job(store, None) is False
+
+
+def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):
+    calls = []
+    db = MagicMock()
+    db.get_digest_job.return_value = {'trigger_source': 'freeze_build'}
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        '_email_count': 1,
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-18', '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+    monkeypatch.setattr(live, 'build_letter',
+                        lambda *a, **k: calls.append('ledger') or parsed)
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    monkeypatch.setattr(main, '_already_sent_recently',
+                        lambda *a, **k: False)
+
+    class Sender:
+        def __init__(self, *_a, **_k):
+            self._freeze_park = None
+            self._freeze_parked = False
+
+        def generate_and_send(self, recipients, got, count):
+            assert self._freeze_park
+            assert got is parsed
+            calls.append('park')
+            self._freeze_parked = True
+            return True
+
+    monkeypatch.setattr(main, 'DigestSender', Sender)
+    monkeypatch.setattr(
+        'first_letter_freeze.maybe_mark_advance_sender',
+        lambda sender, *_a, **_k: setattr(
+            sender, '_freeze_park', {
+                'release_at': 'later',
+                'automatic_advance_snapshot': True,
+            }) or True)
+    monkeypatch.setattr('oneshot_format.stamp_live_format', lambda _s: None)
+    monkeypatch.setattr(
+        'oneshot_digest.run_oneshot_digest',
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('the nightly full writer ran')))
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job1', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is parsed
+    assert calls == ['ledger', 'park']
+
+
+def test_scheduled_live_job_cannot_rebuild_at_send_time(monkeypatch):
+    db = MagicMock()
+    db.get_digest_job.return_value = {'trigger_source': 'scheduled'}
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    monkeypatch.setattr(
+        live, 'build_letter',
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('scheduled job invoked the ledger writer')))
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job1', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is None
+    assert db.complete_digest_job.call_args.kwargs['status'] == 'failed'
+    assert 'advance snapshot' in db.complete_digest_job.call_args.kwargs['error']
+
+
+def test_flag_off_keeps_the_existing_live_writer_path(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+    calls = []
+    db = MagicMock()
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True, '_email_count': 1,
+        'events': [{'title': 'Existing path row'}], 'action_items': [],
+    }
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    monkeypatch.setattr(main, '_already_sent_recently',
+                        lambda *a, **k: False)
+    monkeypatch.setattr('oneshot_digest.first_letter_may1_enabled',
+                        lambda: False)
+    monkeypatch.setattr('oneshot_digest.maybe_spawn_cutover_deep_scan',
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        'oneshot_digest.run_oneshot_digest',
+        lambda *a, **k: calls.append('existing-writer') or parsed)
+    monkeypatch.setattr(
+        live, 'build_letter',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('flag-off path called the ledger')))
+
+    class Sender:
+        _quiet_start_took_over = False
+
+        def __init__(self, *_a, **_k):
+            pass
+
+        def generate_and_send(self, recipients, got, count):
+            assert got is parsed
+            calls.append('send')
+            return True
+
+    monkeypatch.setattr(main, 'DigestSender', Sender)
+    monkeypatch.setattr('first_letter_freeze.maybe_mark_sender',
+                        lambda *_a, **_k: False)
+    monkeypatch.setattr('oneshot_format.stamp_live_format', lambda _s: None)
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job1', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is parsed
+    assert calls == ['existing-writer', 'send']

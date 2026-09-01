@@ -19754,6 +19754,42 @@ class Database:
                  subject, text_body, recipients, status))
             return cur.lastrowid
 
+    def replace_held_digest(self, user_id: str, user_email: str, reasons: str,
+                            html: str, subject: str = None,
+                            text_body: str = None, recipients: str = None,
+                            replace_reason_prefixes=()) -> int:
+        """Atomically store one snapshot and supersede its predecessors.
+
+        The insert and supersede happen in one write transaction. If the new
+        snapshot cannot be stored, the prior one remains held. Prefixes keep
+        this transport operation from touching unrelated safety-gate holds.
+        """
+        prefixes = tuple(str(value or '') for value in
+                         replace_reason_prefixes if str(value or ''))
+        if not prefixes:
+            raise ValueError('replace_reason_prefixes is required')
+        clauses = []
+        params = [user_id]
+        for prefix in prefixes:
+            clauses.append('substr(COALESCE(reasons, \'\'), 1, ?) = ?')
+            params.extend((len(prefix), prefix))
+        with self._connection() as conn:
+            # Serialize snapshot replacements across SQLite processes. The
+            # transaction rolls back both statements if the insert fails.
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute(
+                "UPDATE held_digests SET status = 'superseded' "
+                "WHERE user_id = ? AND status = 'held' AND ("
+                + ' OR '.join(clauses) + ')', params)
+            cur = conn.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'held')""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients))
+            return cur.lastrowid
+
     def get_held_digest(self, hold_id) -> Optional[Dict]:
         """Full row (including the html snapshot) for the release endpoint."""
         with self._connection() as conn:

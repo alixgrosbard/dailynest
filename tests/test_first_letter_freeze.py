@@ -76,6 +76,23 @@ class TestFlagOff:
               datetime.now(timezone.utc).isoformat())
         assert flf.skip_for_open_freeze(db, uid) is False
 
+    def test_live_ledger_advance_marker_is_not_a_review_flag(self, db,
+                                                              monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        monkeypatch.setattr(
+            flf, 'release_at_for',
+            lambda _user: '2026-09-02T11:01:00+00:00')
+
+        class S:
+            pass
+
+        sender = S()
+        assert flf.maybe_mark_advance_sender(
+            sender, db, db.get_user(uid), jid) is True
+        assert sender._freeze_park['automatic_advance_snapshot'] is True
+
 
 # ------------------------------------------------------------ due clock
 
@@ -102,6 +119,15 @@ class TestFreezeDue:
             is True
         assert flf.freeze_due(flf.REASON_PREFIX) is True
 
+    def test_automatic_advance_snapshot_uses_the_same_timed_releaser(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'release_at': later})
+        assert flf.is_freeze_hold(reason) is True
+        assert flf.is_reviewable_freeze_hold(reason) is False
+        assert flf.freeze_due(reason) is False
+
 
 # ---------------------------------------------------------- eligibility
 
@@ -123,6 +149,20 @@ class TestEligibility:
         now = self._now_before_slot(db, uid, 90)
         ok, why = flf.eligible(db, db.get_user(uid), now)
         assert ok, why
+
+    def test_live_ledger_founder_gets_an_advance_build_without_review_flag(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '0')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok, why
+        assert uid in flf._candidates(db)
 
     def test_too_close_to_slot_is_not(self, db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')

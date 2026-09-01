@@ -4531,6 +4531,59 @@ class DigestSender:
             return fixed_html
         return html
 
+    def _enforce_letter_ledger_conservation(self, parsed_data):
+        """Every due live-ledger row must render exactly once.
+
+        This runs against the renderer's actual emitted item list, after HTML,
+        text, and subject exist but before any quiet-start, snapshot, review,
+        or email path. It has no editorial authority. Equality passes; any
+        missing, repeated, or unexpected id fails closed.
+        """
+        parsed_data = parsed_data or {}
+        if not parsed_data.get('_letter_ledger_live'):
+            return None
+        due = [str(value) for value in
+               (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        emitted = []
+        for _kind, item in (getattr(
+                self, '_v2_rendered_op_items', None) or []):
+            row_id = str((item or {}).get('_ledger_id') or '').strip()
+            if row_id:
+                emitted.append(row_id)
+
+        from collections import Counter
+        due_counts = Counter(due)
+        emitted_counts = Counter(emitted)
+        missing = sorted(row_id for row_id in due_counts
+                         if emitted_counts[row_id] == 0)
+        repeated = sorted(row_id for row_id, count in emitted_counts.items()
+                          if count > 1 or due_counts[row_id] > 1)
+        unexpected = sorted(row_id for row_id in emitted_counts
+                            if row_id not in due_counts)
+        if not due and not parsed_data.get('_empty_proven'):
+            missing = ['empty-proof']
+        manifest = {
+            'due_ids': due,
+            'rendered_ids': emitted,
+            'missing_ids': missing,
+            'repeated_ids': repeated,
+            'unexpected_ids': unexpected,
+            'conservation_ok': not (missing or repeated or unexpected),
+        }
+        parsed_data['_letter_ledger_manifest'] = manifest
+        if not manifest['conservation_ok']:
+            detail = []
+            if missing:
+                detail.append('missing=' + ','.join(missing))
+            if repeated:
+                detail.append('repeated=' + ','.join(repeated))
+            if unexpected:
+                detail.append('unexpected=' + ','.join(unexpected))
+            raise RuntimeError(
+                'letter ledger conservation failed: ' + '; '.join(detail))
+        print(f"[letter-ledger-live] conservation ok rows={len(due)}")
+        return manifest
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -4567,6 +4620,7 @@ class DigestSender:
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
+        self._enforce_letter_ledger_conservation(parsed_data)
         try:
             if never_claim_day_clear_enabled():
                 _n_read = int(email_count or 0)
@@ -4673,7 +4727,8 @@ class DigestSender:
         # Kill switch QUIET_START_EMAIL=0. Fully fail-open: any error here
         # falls through and the ordinary digest goes out.
         try:
-            if self._maybe_send_quiet_start(to_emails):
+            if (not (parsed_data or {}).get('_letter_ledger_live')
+                    and self._maybe_send_quiet_start(to_emails)):
                 # B1 amendment A: this branch is a real send that returns
                 # ABOVE the manifest block below, so record an explicit
                 # zero-row manifest (flag-gated inside; fail-open) — the
@@ -4878,21 +4933,18 @@ class DigestSender:
         # row for this user is superseded (a watchdog-retried build must
         # not leave two rows that both release at the slot). Fail-open:
         # any error falls through to the normal send — early beats never.
+        #
+        # The live ledger reuses only this exact-byte release transport. It
+        # stores an automatic advance snapshot, never creates a review task,
+        # and fails closed if storage fails. That prevents an hours-early
+        # build from falling through into an hours-early customer send.
         try:
             _fz = getattr(self, '_freeze_park', None)
             if _fz and not dry_run and self.db and self.user_id:
                 import json as _fz_json
                 import first_letter_freeze as _flf
-                _fz_prior = None
-                try:
-                    _fz_prior = _flf.open_freeze_hold(self.db, self.user_id)
-                except Exception:
-                    _fz_prior = None
-                if _fz_prior:
-                    self.db.update_held_digest_status(
-                        _fz_prior['id'], 'superseded')
-                    print(f"[freeze] superseded stale frozen letter "
-                          f"hold_id={_fz_prior['id']}")
+                _fz_is_advance = bool(
+                    (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = (
                     len(parsed_data.get('events', []) or [])
                     + len(parsed_data.get('action_items', []) or [])
@@ -4904,19 +4956,31 @@ class DigestSender:
                     'items_count': _fz_items,
                     'digest_state': getattr(self, '_v2_digest_state', None),
                     'base_subject': (base_subject or '').strip() or None,
+                    'letter_ledger_version': (
+                        parsed_data.get('_letter_ledger_version')
+                        if _fz_is_advance else None),
+                    'letter_ledger_manifest': (
+                        parsed_data.get('_letter_ledger_manifest')
+                        if _fz_is_advance else None),
                 })
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
-                _fz_hold_id = self.db.create_held_digest(
+                _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
-                    _flf.REASON_PREFIX + '|' + _fz_meta,
+                    (_flf.ADVANCE_SNAPSHOT_PREFIX if _fz_is_advance
+                     else _flf.REASON_PREFIX) + '|' + _fz_meta,
                     base_html,
                     subject=_fz_subject,
                     text_body=base_text,
                     recipients=_fz_json.dumps(list(to_emails)),
+                    replace_reason_prefixes=(
+                        _flf.REASON_PREFIX,
+                        _flf.ADVANCE_SNAPSHOT_PREFIX),
                 )
+                if not _fz_hold_id:
+                    raise RuntimeError('snapshot store returned no id')
                 # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
                 # caller finalizes this job on a True return, and a plain
                 # success row makes digest_recovery.has_letter_today read
@@ -4927,7 +4991,9 @@ class DigestSender:
                 # caller reads this flag and records a non-sending status
                 # instead.
                 self._freeze_parked = True
-                print(f"[freeze] letter frozen for review "
+                _fz_label = ('advance snapshot stored' if _fz_is_advance
+                             else 'letter frozen for review')
+                print(f"[freeze] {_fz_label} "
                       f"(hold_id={_fz_hold_id}, user={self.user_id}, "
                       f"release_at={_fz.get('release_at')})")
                 try:
@@ -4935,15 +5001,19 @@ class DigestSender:
                     # to the founder (2026-08-30: she is not the
                     # reviewer) — the manifest goes to the app log where
                     # a reviewer reads it before the slot.
-                    _flf.log_review_manifest(
-                        _fz_hold_id, _fz_user.get('email') or '',
-                        _fz_subject or '', _fz.get('release_at') or '',
-                        parsed_data=parsed_data, html=base_html)
+                    if not _fz_is_advance:
+                        _flf.log_review_manifest(
+                            _fz_hold_id, _fz_user.get('email') or '',
+                            _fz_subject or '', _fz.get('release_at') or '',
+                            parsed_data=parsed_data, html=base_html)
                 except Exception as _fz_note_err:  # noqa: BLE001
                     print(f"[freeze] review manifest skipped "
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            if (parsed_data or {}).get('_letter_ledger_live'):
+                raise RuntimeError(
+                    f'advance snapshot park failed: {_fz_err}') from _fz_err
             print(f"[freeze] park failed open — sending now: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
@@ -6267,6 +6337,11 @@ class DigestSender:
                     str(item.get('source_subject') or ''))
                 if source_url:
                     lines.append('  See email: ' + source_url)
+                direct_source_url = str(item.get('source_url') or '').strip()
+                if re.match(r'(?i)^https?://', direct_source_url):
+                    direct_label = str(
+                        item.get('source_label') or 'See source').strip()
+                    lines.append(f'  {direct_label}: {direct_source_url}')
                 lines.append('')
         lines.extend([
             'Open Dashboard: ' + self.base_url + '/dashboard',
@@ -24871,6 +24946,11 @@ class DigestSender:
             str(item.get('source_subject') or ''))
         if source_url:
             links.append(('See email', source_url))
+        direct_source_url = str(item.get('source_url') or '').strip()
+        if re.match(r'(?i)^https?://', direct_source_url):
+            direct_label = str(
+                item.get('source_label') or 'See source').strip()
+            links.append((direct_label, direct_source_url))
         if not links:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
@@ -24886,8 +24966,12 @@ class DigestSender:
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
+        ledger_id = str(item.get('_ledger_id') or '').strip()
+        ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
+                       if ledger_id else '')
         row_html = (
-            '<table class="dn-row" data-dn-one-brain-row="1">'
+            '<table class="dn-row" data-dn-one-brain-row="1"'
+            + ledger_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'

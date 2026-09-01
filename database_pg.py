@@ -4383,6 +4383,46 @@ class PostgresDatabase:
                  subject, text_body, recipients, status))
             return cursor.fetchone()[0]
 
+    def replace_held_digest(self, user_id: str, user_email: str, reasons: str,
+                            html: str, subject: str = None,
+                            text_body: str = None, recipients: str = None,
+                            replace_reason_prefixes=()) -> int:
+        """Atomically replace matching held snapshots for one family.
+
+        A transaction-scoped advisory lock serializes concurrent builders for
+        the same user. A failed insert rolls back the supersede, preserving the
+        last sendable snapshot. Unrelated safety holds are outside the named
+        prefix set and remain untouched.
+        """
+        prefixes = tuple(str(value or '') for value in
+                         replace_reason_prefixes if str(value or ''))
+        if not prefixes:
+            raise ValueError('replace_reason_prefixes is required')
+        clauses = []
+        params = [user_id]
+        for prefix in prefixes:
+            clauses.append(
+                "LEFT(COALESCE(reasons, ''), char_length(%s)) = %s")
+            params.extend((prefix, prefix))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT pg_advisory_xact_lock(hashtext(%s))',
+                (str(user_id),))
+            cursor.execute(
+                "UPDATE held_digests SET status = 'superseded' "
+                "WHERE user_id = %s AND status = 'held' AND ("
+                + ' OR '.join(clauses) + ')', params)
+            cursor.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, 'held')
+                   RETURNING id""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients))
+            return cursor.fetchone()[0]
+
     def get_held_digest(self, hold_id) -> Optional[Dict]:
         """Full row (including the html snapshot) for the release endpoint."""
         with self._connection() as conn:

@@ -78,6 +78,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 REASON_PREFIX = 'first_letter_freeze'
+ADVANCE_SNAPSHOT_PREFIX = 'advance_snapshot'
 
 # Don't start a freeze build inside this margin — too close to the slot
 # to finish + be reviewed; the normal scheduled path owns it instead.
@@ -114,6 +115,28 @@ def _truthy(raw) -> bool:
 
 def freeze_enabled() -> bool:
     return _truthy(os.environ.get('FIRST_LETTER_FREEZE'))
+
+
+def automatic_advance_enabled_for(user) -> bool:
+    """The live-ledger build clock, independent of the review experiment."""
+    if not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED')):
+        return False
+    try:
+        import letter_ledger_live
+        return letter_ledger_live.enabled_for((user or {}).get('email'))
+    except Exception as e:  # noqa: BLE001
+        print(f"[advance-snapshot] scope check failed: {e}")
+        return False
+
+
+def automatic_advance_scope() -> set:
+    if not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED')):
+        return set()
+    try:
+        import letter_ledger_live
+        return set(letter_ledger_live.scope())
+    except Exception:
+        return set()
 
 
 def freeze_count() -> int:
@@ -199,6 +222,19 @@ def in_cohort(user, now=None) -> bool:
 # ------------------------------------------------------------- hold shape
 
 def is_freeze_hold(reason) -> bool:
+    """Rows released at the family's slot by the exact-byte transport.
+
+    `first_letter_freeze` is the legacy reviewable first-letter product.
+    `advance_snapshot` is automatic and cannot be edited, approved, or
+    discarded by that review surface. Both share only the timed releaser.
+    """
+    raw = str(reason or '')
+    return (raw.startswith(REASON_PREFIX)
+            or raw.startswith(ADVANCE_SNAPSHOT_PREFIX))
+
+
+def is_reviewable_freeze_hold(reason) -> bool:
+    """True only for the legacy human-review row, never live-ledger bytes."""
     return str(reason or '').startswith(REASON_PREFIX)
 
 
@@ -347,10 +383,11 @@ def eligible(db, user, now=None):
     now = now or datetime.now(timezone.utc)
     email = (user.get('email') or '').lower()
 
+    automatic = automatic_advance_enabled_for(user)
     accounts = freeze_accounts()
-    if accounts and email not in accounts:
+    if not automatic and accounts and email not in accounts:
         return False, 'not in FIRST_LETTER_FREEZE_ACCOUNTS'
-    if (not within_first_letters(db, user.get('id'))
+    if (not automatic and not within_first_letters(db, user.get('id'))
             and not in_cohort(user, now)):
         return False, 'past the first-letters window'
     quiet = digest_recovery._intentionally_quiet(db, user)
@@ -411,6 +448,15 @@ def _candidates(db):
                     if r[0] not in seen:
                         seen.add(r[0])
                         ids.append(r[0])
+            for email in automatic_advance_scope():
+                try:
+                    user = db.get_user_by_email_ci(email) or {}
+                except Exception:
+                    user = {}
+                user_id = user.get('id')
+                if user_id and user_id not in seen and user.get('is_active', 1):
+                    seen.add(user_id)
+                    ids.append(user_id)
         return ids
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] candidate query failed: {e}")
@@ -455,7 +501,7 @@ def freeze_tick(db, now=None):
     """Watchdog-sweep rider. Never raises."""
     out = {'checked': 0, 'dispatched': 0, 'skips': []}
     try:
-        if not freeze_enabled():
+        if not freeze_enabled() and not automatic_advance_scope():
             out['skips'].append('flag off')
             return out
         now = now or datetime.now(timezone.utc)
@@ -483,8 +529,11 @@ def freeze_tick(db, now=None):
                 maybe_release_wasted_lookback(db, user, now)
             job_id = _dispatch(db, user_id)
             out['dispatched'] += 1
+            automatic = automatic_advance_enabled_for(user)
+            label = ('stores an automatic snapshot' if automatic
+                     else 'parks for review')
             print(f"[freeze] build dispatched for {user.get('email')} "
-                  f"(job {job_id}) — parks for review, sends at their slot")
+                  f"(job {job_id}) — {label}, sends at their slot")
         # ONE LINE PER PASS, even when nothing happened. A tick that skips
         # every candidate was previously silent, which is
         # indistinguishable from a tick that never ran — and "did the
@@ -508,9 +557,10 @@ def freeze_tick(db, now=None):
 def maybe_mark_sender(sender, db, user, job_id):
     """Called where main builds the DigestSender. When this run was
     dispatched as a freeze build (job trigger_source='freeze_build') and
-    the family is still in its first-letters window, stamp the sender so
-    digest_sender parks the final bytes instead of sending. Fail-open =
-    no stamp = the build sends immediately (early but delivered)."""
+    the family is still in its first-letters window OR its configured
+    advance-build cohort, stamp the sender so digest_sender parks the final
+    bytes instead of sending. Fail-open = no stamp = the build sends
+    immediately (early but delivered)."""
     try:
         if not freeze_enabled() or not job_id:
             return False
@@ -522,7 +572,7 @@ def maybe_mark_sender(sender, db, user, job_id):
         if (not within_first_letters(db, user.get('id'))
                 and not in_cohort(user)):
             # Raced past the window (e.g. a manual send landed between
-            # dispatch and here) — send normally rather than park letter 3.
+            # dispatch and here): send normally rather than park letter 3.
             #
             # 2026-09-01: this is the THIRD gate, and widening the other
             # two without it is what mailed skreismann's 5pm letter at
@@ -539,6 +589,31 @@ def maybe_mark_sender(sender, db, user, job_id):
         return True
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] sender mark failed open (sends now): {e}")
+        return False
+
+
+def maybe_mark_advance_sender(sender, db, user, job_id):
+    """Arm an automatic advance snapshot for the live ledger.
+
+    The caller owns the founder-only live flag. This function proves only the
+    delivery fact it can know: the job was created by the hours-early builder.
+    It does not consult the legacy review flag, first-letter count, or cohort
+    window, and it never creates a human approval dependency.
+    """
+    try:
+        if not job_id or not hasattr(db, 'get_digest_job'):
+            return False
+        job = db.get_digest_job(job_id) or {}
+        if str(job.get('trigger_source') or '').strip() != 'freeze_build':
+            return False
+        sender._freeze_park = {
+            'release_at': release_at_for(user),
+            'user_email': user.get('email') or '',
+            'automatic_advance_snapshot': True,
+        }
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[advance-snapshot] sender mark failed: {e}")
         return False
 
 
@@ -685,7 +760,7 @@ def discard_rejected_holds(db) -> int:
     dropped = 0
     try:
         for row in (db.list_held_digests(status='held', limit=200) or []):
-            if not is_freeze_hold(row.get('reasons')):
+            if not is_reviewable_freeze_hold(row.get('reasons')):
                 continue
             if str(row.get('id')) not in ids:
                 continue
