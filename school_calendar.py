@@ -90,11 +90,184 @@ ECFS_SHORT_CALENDAR_2026_27 = (
      'kind': 'first_last_day'},
 )
 
+# Avenues New York Family Calendar 2026-27. Grace Ormond emailed the
+# screenshot 2026-08-31; dates in red (Eid, May conferences) are stored
+# as published and still subject to the school's own change note.
+AVENUES_NY_FAMILY_CALENDAR_2026_27 = (
+    {'date': '2026-09-07', 'title': 'Labor Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-09-09',
+     'title': 'First day for LD & UD, phase-in begins for ELC',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-10-09',
+     'title': 'Professional Development, no classes for students',
+     'kind': 'pd_day'},
+    {'date': '2026-10-12',
+     'title': "Indigenous Peoples' Day, campus closed",
+     'kind': 'no_school'},
+    {'date': '2026-11-23', 'end_date': '2026-11-24',
+     'title': 'ELC, LD, & UD virtual conferences, no classes for students',
+     'kind': 'conference'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-12-21', 'end_date': '2027-01-03',
+     'title': 'Winter break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-02-11', 'end_date': '2027-02-12',
+     'title': 'ELC virtual conferences, no classes for ELC students only',
+     'kind': 'conference'},
+    {'date': '2027-02-15', 'title': "Presidents' Day, campus closed",
+     'kind': 'no_school'},
+    {'date': '2027-02-16',
+     'title': 'Professional Development, no classes for students',
+     'kind': 'pd_day'},
+    {'date': '2027-03-09', 'title': 'Eid al Fitr, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-28',
+     'title': 'Spring break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-04-22', 'title': 'Passover, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-04-23', 'end_date': '2027-04-26',
+     'title': 'UD virtual conferences, no classes for UD students',
+     'kind': 'conference'},
+    {'date': '2027-05-27', 'end_date': '2027-05-28',
+     'title': 'ELC & LD virtual conferences, no classes for ELC & LD students',
+     'kind': 'conference'},
+    {'date': '2027-05-31', 'title': 'Memorial Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-06-04',
+     'title': 'Graduation, no classes for UD students only',
+     'kind': 'conference'},
+    {'date': '2027-06-18',
+     'title': 'Last day of school, half day for students',
+     'kind': 'first_last_day'},
+)
+
+# Hopkins Public Schools 2026-27 (PDF rev 3/16/2026). Nora's roster says
+# Eisenhower; Malachi/Mecca are at Eisenhower Elementary. E-12 and E-5
+# closures only — middle/high conference days stay out.
+HOPKINS_EISENHOWER_2026_27 = (
+    {'date': '2026-08-31',
+     'title': 'First day of school, grades 1-5',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-01',
+     'title': 'First day of school, kindergarten',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school',
+     'kind': 'no_school'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur, no school',
+     'kind': 'no_school'},
+    {'date': '2026-10-12',
+     'title': 'Grading day and professional development, no school E-5',
+     'kind': 'pd_day'},
+    {'date': '2026-10-13', 'end_date': '2026-10-14',
+     'title': 'Conferences, no school E-5',
+     'kind': 'conference'},
+    {'date': '2026-10-15', 'end_date': '2026-10-16',
+     'title': 'MEA, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-03',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-30',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2026-12-21', 'end_date': '2027-01-01',
+     'title': 'Winter break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-22', 'title': 'Grading day, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-02-15',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-03-05',
+     'title': 'Grading day and professional development, no school E-5',
+     'kind': 'pd_day'},
+    {'date': '2027-03-08', 'end_date': '2027-03-09',
+     'title': 'Conferences, no school E-5',
+     'kind': 'conference'},
+    {'date': '2027-03-10', 'title': 'Eid al-Fitr, no school',
+     'kind': 'no_school'},
+    {'date': '2027-03-26',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-03-29', 'end_date': '2027-04-02',
+     'title': 'Spring break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-17', 'title': 'Eid al-Adha, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-31', 'title': 'Memorial Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-06-09', 'title': 'Last day of school',
+     'kind': 'first_last_day'},
+)
+
+# Fort Worth ISD Traditional 2026-27 for Waverly Park. Alix: use Ft. Worth
+# (not Lynbrook NY). Student days only.
+FWISD_WAVERLY_PARK_2026_27 = (
+    {'date': '2026-08-10', 'title': 'First day of school',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school',
+     'kind': 'no_school'},
+    {'date': '2026-09-21', 'title': 'Student holiday, no school',
+     'kind': 'no_school'},
+    {'date': '2026-10-08', 'end_date': '2026-10-12',
+     'title': 'Fall break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-23', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-12-21', 'end_date': '2027-01-04',
+     'title': 'Winter break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-02-15',
+     'title': "Presidents' Day, no school",
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-19',
+     'title': 'Spring break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-03-26', 'title': 'Good Friday, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-21', 'title': 'Last day of school',
+     'kind': 'first_last_day'},
+)
+
 PRESETS = {
     'ecfs-2026-27': {
         'school_key': 'ecfs.org',
         'school_name': 'Ethical Culture Fieldston School',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
+    },
+    'avenues-ny-2026-27': {
+        'school_key': 'avenues-the-world',
+        'school_name': 'Avenues The World School',
+        'dates': AVENUES_NY_FAMILY_CALENDAR_2026_27,
+    },
+    'hopkins-eisenhower-2026-27': {
+        'school_key': 'eisenhower',
+        'school_name': 'Eisenhower',
+        'dates': HOPKINS_EISENHOWER_2026_27,
+    },
+    'fwisd-waverly-park-2026-27': {
+        'school_key': 'waverly-park',
+        'school_name': 'Waverly Park',
+        'dates': FWISD_WAVERLY_PARK_2026_27,
     },
 }
 
@@ -1104,12 +1277,52 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
     return db.get_school_calendar_by_key(key)
 
 
-def seed_presets_for_user(db, user_id, children):
-    """Store published dates for this family's schools if none sit yet.
+def _preset_dates_fully_stored(existing_rows, preset_dates):
+    """True when every preset start-date already sits on the calendar.
 
-    Does not wipe an active calendar that already has closure rows.
-    Fills Remember when SCHOOL_CALENDAR_SPINE is on, without an admin
-    set-dates click.
+    A thin year (first day + two conference windows) must not block the
+    rest of a published preset. Merge fills the holes; this only skips
+    a no-op rewrite.
+    """
+    have = {(r.get('date') or '')[:10] for r in (existing_rows or [])
+            if (r.get('date') or '')[:10]}
+    want = {(d.get('date') or '')[:10] for d in (preset_dates or [])
+            if isinstance(d, dict) and (d.get('date') or '')[:10]}
+    return bool(want) and want.issubset(have)
+
+
+def _seed_one_preset(db, preset, log_uid=''):
+    """Merge one published year. Returns True when apply_dates ran."""
+    key = (school_key(preset.get('school_key'))
+           or school_key(preset.get('school_name')))
+    dates = list(preset.get('dates') or [])
+    if not key or not dates:
+        return False
+    try:
+        existing = find_calendar(db, preset.get('school_name') or key)
+    except Exception:
+        existing = None
+    if existing and (existing.get('status') or '') == 'active':
+        try:
+            rows = db.get_school_calendar_events(existing['id']) or []
+        except Exception:
+            rows = []
+        if _preset_dates_fully_stored(rows, dates):
+            return False
+    apply_dates(
+        db, key, preset.get('school_name') or '',
+        dates, source='web', merge=True)
+    extra = (' uid=%s' % log_uid) if log_uid else ''
+    print('[school-calendar] seeded preset %s%s' % (key, extra))
+    return True
+
+
+def seed_presets_for_user(db, user_id, children):
+    """Store published dates for this family's schools.
+
+    Merges a published year onto a thin calendar (Grace's Avenues first
+    day plus two conference windows must still get Labor Day / winter
+    break). Does not wipe extra rows the preset does not mention.
     """
     seeded = 0
     seen = set()
@@ -1123,23 +1336,20 @@ def seed_presets_for_user(db, user_id, children):
             continue
         seen.add(key)
         try:
-            existing = find_calendar(db, preset.get('school_name') or key)
-        except Exception:
-            existing = None
-        if existing and (existing.get('status') or '') == 'active':
-            try:
-                rows = db.get_school_calendar_events(existing['id']) or []
-            except Exception:
-                rows = []
-            if any((r.get('kind') or '') in STRUCTURE_KINDS for r in rows):
-                continue
+            if _seed_one_preset(db, preset, log_uid=user_id):
+                seeded += 1
+        except Exception as e:
+            print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
+    return seeded
+
+
+def seed_all_presets(db):
+    """Merge every published year. Safe on boot; skip when already full."""
+    seeded = 0
+    for preset in PRESETS.values():
         try:
-            apply_dates(
-                db, key, preset.get('school_name') or '',
-                list(preset.get('dates') or []), source='web')
-            seeded += 1
-            print('[school-calendar] seeded preset %s uid=%s' % (
-                key, user_id))
+            if _seed_one_preset(db, preset):
+                seeded += 1
         except Exception as e:
             print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
     return seeded

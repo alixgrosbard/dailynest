@@ -901,6 +901,20 @@ def _start_scheduler():
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
 
+        # Published school years (Avenues, ECFS, …) merge onto disk at
+        # boot so a family whose calendar we already know does not wait
+        # until their next letter. merge=True; already-full years no-op.
+        def _seed_school_calendar_presets():
+            try:
+                import school_calendar as _sc
+                n = _sc.seed_all_presets(Database())
+                if n:
+                    print('[school-calendar] boot seeded %s preset(s)' % n)
+            except Exception as e:  # noqa: BLE001
+                print('[school-calendar] boot seed skipped (non-fatal): %s' % e)
+        threading.Thread(target=_seed_school_calendar_presets, daemon=True,
+                         name='school-calendar-seed').start()
+
         # Retro cleanup for the 2026-08-12 spend-cap outage
         # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
         # failed-open classifier persisted while every AI call was erroring,
