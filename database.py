@@ -17099,6 +17099,82 @@ class Database:
             print(f"[DB] get_reauth_paused_users failed: {e}")
             return []
 
+    def get_gmail_broken_users_audit(self) -> List[Dict]:
+        """Read-only, wider-than-`reauth_required_at` scan for every active
+        user whose Gmail connection is broken or missing.
+
+        WHY WIDER: `main._is_reauth_error` only matches the phrasings
+        'expired or revoked' / 're-authenticate' / 'no oauth tokens' /
+        'invalid_grant' — so `token_manager.get_credentials`'s catch-all
+        branch (a RefreshError that doesn't say invalid_grant/invalid_scope,
+        e.g. "The credentials do not contain the necessary fields need to
+        refresh the access token" — a token row with an access_token and NO
+        refresh_token, which can never self-heal) gets re-raised as
+        "Transient token refresh error" instead. That string does NOT match
+        `_is_reauth_error`, so `_handle_reauth_pause` never runs and
+        `reauth_required_at` is never stamped. A query that only reads
+        `reauth_required_at` silently misses every user in that shape — this
+        is exactly why the 2026-09-01 count of 7 (found by accident in a
+        pre-builder's skip-reason log) undercounts. This method finds them
+        two other ways: (1) `user_tokens` rows that structurally cannot
+        refresh (no refresh_token) regardless of whether any digest attempt
+        ever hit the error path, and (2) the most recent digest_jobs failure
+        per user, text-matched for the same OAuth-shaped phrasings, for a
+        user reauth_required_at never caught.
+
+        Excludes users mid-signup (`google_id LIKE 'pending:%'`) on purpose
+        — a customer who hasn't connected Gmail yet is unfinished
+        onboarding, not a dead connection (see the separate roadmap item
+        "Don't treat a dead Gmail as unfinished signup").
+
+        Returns one row per active user with a real signal, carrying enough
+        raw fields for the caller to classify shape / days-silent / paying
+        state / told-yet without a second query. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT
+                        u.id, u.email, u.display_name, u.created_at,
+                        u.is_active, u.google_id,
+                        u.reauth_required_at, u.reauth_email_sent_at,
+                        u.reconnect_episode_id,
+                        u.digests_stopped_at, u.pause_until,
+                        u.grandfathered, u.stripe_customer_id,
+                        u.stripe_subscription_id, u.trial_ends_at,
+                        t.access_token IS NOT NULL AS has_access_token,
+                        t.refresh_token AS refresh_token_raw,
+                        t.updated_at AS token_updated_at,
+                        (SELECT MAX(sent_at) FROM digest_history dh
+                          WHERE dh.user_id = u.id) AS last_digest_at,
+                        (SELECT COUNT(*) FROM digest_history dh2
+                          WHERE dh2.user_id = u.id) AS total_digests_sent,
+                        (SELECT dj.status FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_status,
+                        (SELECT dj.error FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_error,
+                        (SELECT dj.created_at FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_at,
+                        (SELECT COUNT(*) FROM digest_jobs dj4
+                          WHERE dj4.user_id = u.id
+                            AND dj4.status = 'skipped_reauth') AS skipped_reauth_count,
+                        (SELECT MAX(ls.created_at) FROM lifecycle_sends ls
+                          WHERE ls.user_id = u.id AND ls.campaign = 'reconnect'
+                            AND ls.send_status = 'sent') AS last_reconnect_lifecycle_sent_at
+                    FROM users u
+                    LEFT JOIN user_tokens t ON t.user_id = u.id
+                    WHERE u.is_active = 1
+                      AND (u.google_id IS NULL OR u.google_id NOT LIKE 'pending:%')
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_gmail_broken_users_audit failed: {e}")
+            return []
+
     def ensure_reconnect_episode(self, user_id: str) -> str:
         """Return the current reconnect episode id, minting one if empty.
         Does not stamp reauth_required_at. Fail-safe -> new uuid (not
