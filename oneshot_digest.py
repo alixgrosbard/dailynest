@@ -2241,15 +2241,29 @@ def recover_standing_class_events(parsed, emails, children):
     return parsed
 
 
-def recover_published_school_days(parsed, children, today_iso):
+def _school_user_ctx(db, user_id):
+    """Family context for school_calendar.preset_applies (timezone plus
+    the sender domains the scanner has already seen). None on any
+    failure, which makes a generic preset NOT apply — the safe side."""
+    try:
+        import school_calendar as _sc
+        return _sc.user_context(db, user_id)
+    except Exception as e:
+        print('[oneshot] school user context skipped (non-fatal): %s' % e)
+        return None
+
+
+def recover_published_school_days(parsed, children, today_iso, user_ctx=None):
     """Put published closed days in the letter from the school name.
 
     The brief is bad at finding a calendar in email. The kids already
-    have the school on file. Fail-open if the lookup misses.
+    have the school on file. Fail-open if the lookup misses. A generic
+    preset (Eisenhower) needs `user_ctx` or it adds nothing.
     """
     try:
         import school_calendar as _sc
-        return _sc.merge_published_school_days(parsed, children, today_iso)
+        return _sc.merge_published_school_days(
+            parsed, children, today_iso, user_ctx=user_ctx)
     except Exception as e:
         print('[oneshot] published school days skipped (non-fatal): %s' % e)
         return parsed or {}
@@ -2877,6 +2891,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': f'user {user_id} not found'}
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
+        school_ctx = _school_user_ctx(db, user_id)
         one_brain = one_brain_two_layer_enabled_for(user.get('email'))
 
         if emails is None:
@@ -2903,7 +2918,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 '_email_count': 0, '_model': model or _config_model(),
             }
             parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                parsed, children, today_iso, user_ctx=school_ctx)
             if one_brain:
                 return finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
@@ -2932,7 +2947,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = apply_shared_school_family_floor(parsed, children)
             parsed = apply_unsure_family_blank(parsed, children)
         parsed = recover_published_school_days(
-            parsed, children, today_iso)
+            parsed, children, today_iso, user_ctx=school_ctx)
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
             parsed = finalize_one_brain_letter(
@@ -8749,8 +8764,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
+        school_ctx = _school_user_ctx(db, user_id)
         parsed = recover_published_school_days(
-            parsed, children, today_iso)
+            parsed, children, today_iso, user_ctx=school_ctx)
 
         if should_run_school_start_lookback(
                 gathered_via_may1, parsed, children, emails, today_iso,
@@ -8771,7 +8787,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 one_brain=one_brain, open_events=open_events)
             if not one_brain:
                 parsed = recover_published_school_days(
-                    parsed, children, today_iso)
+                    parsed, children, today_iso, user_ctx=school_ctx)
 
         # An empty letter re-searches the spring before it may claim the
         # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
@@ -10615,12 +10631,13 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         gathered = _stamp_calendar_facts(gathered, today_iso, children)
         model = _oneshot_model(model)
 
+        school_ctx = _school_user_ctx(db, user_id)
         if not gathered:
             parsed = _empty_parsed(model)
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
             parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                parsed, children, today_iso, user_ctx=school_ctx)
             return parsed
 
         if client is None:
@@ -10646,7 +10663,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
-        parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso, user_ctx=school_ctx)
 
         hide_flags = []
         deep_check_client, deep_check_model = None, None

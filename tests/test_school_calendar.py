@@ -136,12 +136,15 @@ def test_avenues_preset_matches_grace_roster():
 
 
 def test_waverly_park_and_eisenhower_presets_match_roster():
-    w = sc.preset_for_school('Waverly Park')
+    # Generic names: the family's inbox has to carry the school's mail.
+    w = sc.preset_for_school(
+        'Waverly Park', user_ctx={'sender_domains': {'fwisd.org'}})
     assert w is sc.PRESETS['fwisd-waverly-park-2026-27']
     assert w['dates'][0]['date'] == '2026-08-10'
     last = [d for d in w['dates'] if d['kind'] == 'first_last_day'][-1]
     assert last['date'] == '2027-05-21'
-    e = sc.preset_for_school('Eisenhower')
+    e = sc.preset_for_school(
+        'Eisenhower', user_ctx={'sender_domains': {'hopkinsschools.org'}})
     assert e is sc.PRESETS['hopkins-eisenhower-2026-27']
     by_date = {d['date']: d for d in e['dates']}
     assert by_date['2026-08-31']['kind'] == 'first_last_day'
