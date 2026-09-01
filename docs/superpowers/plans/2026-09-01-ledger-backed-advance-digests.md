@@ -1,0 +1,161 @@
+# Ledger backed advance Digests implementation plan
+
+> Execute with the test driven development and verification skills. Keep the
+> feature default off and founder only. Do not deploy, restart, change an
+> environment variable, or send a customer email.
+
+**Goal:** Replace the founder's daily full rewrite with a durable fact list,
+render every due fact exactly once in chronological order, and require the
+finished bytes to be built and parked hours before the scheduled send.
+
+**Architecture:** Reuse the proven W3 letter ledger state and ops engine as the
+content authority. Add a narrow live coordinator that owns atomic state,
+source admission, and the due set. The current one brain renderer remains the
+presentation layer, with a fail closed conservation contract. The current
+advance build and exact snapshot releaser remain the delivery wrapper during
+the founder rollout.
+
+**Stack:** Python, pytest, SQLite and Postgres database adapters already in the
+repository, existing Digest 2.0 writer and renderer, existing advance build
+snapshot releaser.
+
+## Task 1: Correct the hours early cohort contract
+
+**Files:**
+
+* Modify: `tests/test_freeze_cohort.py`
+* Modify: `first_letter_freeze.py`
+
+1. Add a failing test proving an established user in
+   `FREEZE_COHORT_HOURS` gets `_freeze_park` on a `freeze_build` job.
+2. Run only that test and observe the early send bug.
+3. Change `maybe_mark_sender` so the same scope predicate used by eligibility
+   also controls parking. Preserve the race guard for a user who is no longer
+   first letter or cohort eligible.
+4. Run freeze cohort and first letter freeze tests.
+
+## Task 2: Make ledger output the complete chronological contract
+
+**Files:**
+
+* Modify: `tests/test_letter_ledger_engine.py`
+* Modify: `letter_ledger_engine.py`
+* Modify: `tests/test_one_brain_two_layer.py`
+* Modify: `digest_sender.py`
+
+1. Add failing tests that `to_parsed` selects the one brain chronological
+   renderer, carries the due ledger ids, and preserves `See email` fields.
+2. Add a failing renderer test that each ledger id appears once in HTML and in
+   the renderer's emitted item list.
+3. Stamp `_one_brain_two_layer`, `_letter_ledger_due_ids`, and each row's
+   `_ledger_id` in `to_parsed`.
+4. Add a non editorial `data-dn-ledger-id` attribute to emitted rows.
+5. Run the targeted engine and renderer tests.
+
+## Task 3: Admit direct calendar and published school facts upstream
+
+**Files:**
+
+* Modify: `tests/test_calendar_alert.py`
+* Modify: `tests/test_letter_ledger_engine.py`
+* Modify: `letter_ledger_engine.py`
+
+1. Add failing end to end tests proving trusted kid calendar invitations,
+   updates, recurrence, and cancellation facts enter the ledger once.
+2. Add a failing test that calendar alert mail is not also offered to the ops
+   writer after deterministic admission.
+3. Add a failing test for published school calendar rows entering with source
+   provenance and no validator selected child.
+4. Add a generic source row admission function. Stable source identity and
+   exact date keep repeated source reads idempotent. Ambiguity keeps both rows.
+5. Wire existing calendar alert and school calendar sources through that
+   function. Do not add PR 277 discovery code.
+6. Run calendar, school calendar, and ledger engine tests.
+
+## Task 4: Build the live ledger once, then apply changes
+
+**Files:**
+
+* Create: `letter_ledger_live.py`
+* Create: `tests/test_letter_ledger_live.py`
+* Modify: `scripts/flag_inventory.py`
+* Modify: `CLAUDE.md`
+
+1. Add failing flag tests for default off, built in founder scope, and an
+   environment list that may narrow but never widen.
+2. Add a failing seed then ops test. The first build may call the existing 2.0
+   writer once. A later build must not call it and must preserve quiet rows
+   byte for byte.
+3. Add a failing source failure test. An unreadable mailbox must not overwrite
+   prior state or claim an empty letter.
+4. Add a failing empty proof test. A completed source read with zero rows must
+   produce visible neutral copy and no blank letter.
+5. Implement a separate live state directory under the persistent letter
+   ledger disk. Use an interprocess file lock and atomic replace. Never share
+   W3 shadow state with the live path.
+6. Implement `build_letter` with one full seed once, then one evidence backed
+   ops call only when new evidence or a repair exists. Admit direct sources,
+   save the new state, and return the chronological parsed shape.
+7. Register and document `LETTER_LEDGER_LIVE_ENABLED` and its narrow account
+   variable.
+8. Run the new live tests and the W3 engine tests.
+
+## Task 5: Enforce conservation on the bytes that can send
+
+**Files:**
+
+* Modify: `tests/test_one_brain_two_layer.py`
+* Modify: `digest_sender.py`
+
+1. Add a failing test that a due id missing from the actual emitted rows raises
+   before any park or send.
+2. Add a failing test that a repeated rendered id also raises.
+3. Add a passing test for exact equality and for a proven empty letter.
+4. Add a fail closed conservation check immediately after the base render and
+   before quiet start, park, review, or email code.
+5. Persist the manifest inside the freeze reason metadata for later delivered
+   HTML verification.
+6. Run renderer and send path tests.
+
+## Task 6: Put the live ledger only on the advance build path
+
+**Files:**
+
+* Modify: `tests/test_oneshot_live.py` or the closest current live path test
+* Create or modify: `tests/test_letter_ledger_live.py`
+* Modify: `main.py`
+* Modify: `digest_sender.py`
+
+1. Add a failing test that flag off calls the existing 2.0 writer unchanged.
+2. Add a failing test that a founder `freeze_build` calls the live ledger,
+   requires `_freeze_park`, and parks the rendered snapshot.
+3. Add a failing test that a scheduled or direct production job cannot invoke
+   the ledger writer or reconstruct a letter at send time.
+4. Select the live ledger in `_run_oneshot_live_digest` only after its narrow
+   flag is true. Require the job to be `freeze_build` and require the sender
+   park marker before rendering.
+5. On this path, a park failure raises. It must never fall through and send
+   hours early. Keep existing flag off failure behavior unchanged.
+6. Label this stored row as an automatic advance snapshot. Do not add an
+   approval or review dependency.
+7. Run live path, freeze, sender, and duplicate send tests.
+
+## Task 7: Prove the architecture and open a draft PR
+
+**Files:**
+
+* Modify: relevant docs only if verification changes the design
+
+1. Run focused tests for the ledger, source admission, one brain renderer,
+   advance build, exact snapshot release, and duplicate send protection.
+2. Run the repository's required test suite from `CLAUDE.md`.
+3. Run `git diff --check`, inspect the complete diff, and verify no secret or
+   production configuration was added.
+4. Ask Claude Fable to review the exact branch diff against the design and
+   product rules. Challenge feedback that proposes a second reader, deletion,
+   a human hold, or policy gate work. Fix valid findings with tests first.
+5. Push the feature branch and open a draft PR. Do not merge it.
+6. Update the existing Cursor Task and Roadmap with the PR and static test
+   evidence. Do not write a Production Log shipped entry because nothing was
+   merged or deployed.
+
