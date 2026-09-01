@@ -3016,6 +3016,36 @@ class PostgresDatabase:
                 print(f"[DB] unhide_action failed: {e}")
                 return False
 
+    # Translation of database.Database.set_row_source_email_id. Same hard
+    # kind->table map (imported by name rather than re-listed, so the two
+    # backends cannot drift on which rows are repairable), %s placeholders.
+    def set_row_source_email_id(self, kind: str, row_id: str,
+                                gmail_id: str, user_id: str = '') -> bool:
+        """Point one stored row's "See email" button at a different
+        message, or at none. gmail_id='' clears the id and leaves
+        source_subject so the button degrades to a subject search."""
+        from database import Database as _SqliteDatabase
+        table_key = _SqliteDatabase._SOURCE_LINK_TABLES.get(
+            (kind or '').strip())
+        if not table_key or not row_id:
+            print(f"[DB] set_row_source_email_id refused kind={kind!r}")
+            return False
+        table, key_col = table_key
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                sql = (f"UPDATE {table} SET source_email_id = %s "
+                       f"WHERE {key_col} = %s")
+                params = [(gmail_id or '').strip() or None, row_id]
+                if user_id:
+                    sql += " AND user_id = %s"
+                    params.append(user_id)
+                cursor.execute(sql, params)
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] set_row_source_email_id failed: {e}")
+                return False
+
     def is_action_hidden(self, item_id: str) -> bool:
         try:
             with self._connection() as conn:
