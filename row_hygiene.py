@@ -284,6 +284,134 @@ def is_stale_todo(row, today_iso: str,
 
 
 # ---------------------------------------------------------------------------
+# FIX 2 — duplicate rows
+# ---------------------------------------------------------------------------
+
+def _stem(tok: str) -> str:
+    for suf in ('ations', 'ation', 'ings', 'ing', 'ies', 'ers', 'er', 'es',
+                'ed', 's'):
+        if len(tok) - len(suf) >= 4 and tok.endswith(suf):
+            return tok[:-len(suf)]
+    return tok
+
+
+def significant_tokens(title: str, kid_names: Iterable[str] = (),
+                       org_names: Iterable[str] = ()) -> frozenset:
+    """Lowercased, stemmed content words of a title: stopwords, kid names,
+    org-name words and parenthetical qualifiers removed."""
+    t = _PAREN_RE.sub(' ', title or '')
+    drop = set(STOPWORDS)
+    for n in kid_names or ():
+        for w in _WORD_RE.findall((n or '').lower()):
+            drop.add(w.strip("'’"))
+            drop.add(w.split("'")[0].split('’')[0])
+    for n in org_names or ():
+        for w in _WORD_RE.findall((n or '').lower()):
+            drop.add(w.strip("'’"))
+    out = set()
+    for w in _WORD_RE.findall(t.lower()):
+        w = w.split("'")[0].split('’')[0]
+        if len(w) < 2 or w in drop:
+            continue
+        out.add(_stem(w))
+    return frozenset(out)
+
+
+def _same_kid_or_blank(a: str, b: str) -> bool:
+    ka, kb = kid_set(a), kid_set(b)
+    if not ka or not kb:
+        return True
+    return ka == kb
+
+
+def _same_source(ra, rb) -> bool:
+    ia, ib = source_id(ra), source_id(rb)
+    if ia and ib and ia == ib:
+        return True
+    da = sender_domain(str((ra or {}).get('source_sender') or ''))
+    db_ = sender_domain(str((rb or {}).get('source_sender') or ''))
+    return bool(da and db_ and da == db_)
+
+
+def token_overlap(a: frozenset, b: frozenset) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / float(min(len(a), len(b)))
+
+
+def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
+                   org_names: Iterable[str] = (),
+                   threshold: float = DUPLICATE_OVERLAP) -> bool:
+    """Same kid (or one blank), same source email OR sender domain, and
+    >= threshold of significant tokens shared. Two rows carrying two
+    DIFFERENT dates are two occurrences, never a duplicate."""
+    if not isinstance(ra, dict) or not isinstance(rb, dict):
+        return False
+    if not _same_kid_or_blank(row_kid(ra), row_kid(rb)):
+        return False
+    if not _same_source(ra, rb):
+        return False
+    da, db_ = row_date(ra, kind), row_date(rb, kind)
+    if da and db_ and da != db_:
+        return False
+    orgs = list(org_names or ())
+    ta = significant_tokens(row_title(ra, kind), kid_names, orgs)
+    tb = significant_tokens(row_title(rb, kind), kid_names, orgs)
+    if min(len(ta), len(tb)) < 2:
+        return False
+    return token_overlap(ta, tb) >= threshold
+
+
+def _specificity(row, kind: str, kid_names, org_names) -> Tuple[int, int]:
+    title = row_title(row, kind)
+    return (len(significant_tokens(title, kid_names, org_names)), len(title))
+
+
+def fold_duplicates(rows: List[dict], kind: str,
+                    kid_names: Iterable[str] = (),
+                    org_names: Iterable[str] = ()):
+    """Return (kept, folded) where folded is a list of (twin, survivor).
+
+    Survivor = the more specific title (more significant tokens, then the
+    longer string). A curated row is never the twin. The last copy is
+    never dropped by construction: every fold leaves its survivor in
+    ``kept``.
+    """
+    kept: List[dict] = []
+    folded: List[Tuple[dict, dict]] = []
+    kid_names = list(kid_names or ())
+    org_names = list(org_names or ())
+    for row in rows or []:
+        if not isinstance(row, dict):
+            kept.append(row)
+            continue
+        matched = None
+        for i, k in enumerate(kept):
+            if isinstance(k, dict) and are_duplicates(
+                    k, row, kind, kid_names, org_names):
+                matched = i
+                break
+        if matched is None:
+            kept.append(row)
+            continue
+        other = kept[matched]
+        # Choose the survivor. Curated beats everything; then specificity.
+        if is_curated(row) and not is_curated(other):
+            survivor, twin = row, other
+        elif is_curated(other) and not is_curated(row):
+            survivor, twin = other, row
+        else:
+            if _specificity(row, kind, kid_names, org_names) > \
+                    _specificity(other, kind, kid_names, org_names):
+                survivor, twin = row, other
+            else:
+                survivor, twin = other, row
+        kept[matched] = survivor
+        folded.append((twin, survivor))
+    return kept, folded
+
+
+# ---------------------------------------------------------------------------
 # The pass
 # ---------------------------------------------------------------------------
 
@@ -341,6 +469,18 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
                 res.hidden.append((kind, row, REASON_STALE))
                 continue
             kept.append(row)
+        # Duplicate fold runs last so a twin that was also stale is
+        # already out and the fold is judged on the rows that render.
+        all_orgs = list(org_names)
+        if sender_org_of is not None:
+            for r in kept:
+                if isinstance(r, dict):
+                    for o in _row_orgs(r):
+                        if o not in all_orgs:
+                            all_orgs.append(o)
+        kept, folded = fold_duplicates(kept, kind, kid_names, all_orgs)
+        for twin, survivor in folded:
+            res.folded.append((kind, twin, survivor))
         return kept
 
     res.actions = _screen(actions, 'action')

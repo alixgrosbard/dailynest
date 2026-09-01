@@ -164,3 +164,74 @@ class TestStaleTodo:
         assert s.db.marks == []
 
 
+# ---------------------------------------------------------------------------
+# FIX 2 — the same row twice
+# ---------------------------------------------------------------------------
+
+class TestDuplicateFold:
+
+    def test_dana_my_gym_rows_fold_to_the_specific_one(self):
+        from row_hygiene import fold_duplicates
+        a = {'task': DANA_A, 'child': 'Jasper', 'source_sender': MYGYM, 'gmail_id': 'm1'}
+        b = {'task': DANA_B, 'child': 'Jasper', 'source_sender': MYGYM, 'gmail_id': 'm2'}
+        kept, folded = fold_duplicates([a, b], 'action', ['Jasper'], ['My Gym City Point'])
+        assert [k['task'] for k in kept] == [DANA_B]
+        assert [(t['task'], sv['task']) for t, sv in folded] == [(DANA_A, DANA_B)]
+
+    def test_grace_pier_40_registration_rows_fold(self):
+        from row_hygiene import are_duplicates
+        a = {'task': 'Register for Pier 40 baseball camp', 'child': 'Leo',
+             'source_sender': 'Pier 40 Baseball <info@pier40baseball.org>'}
+        b = {'task': 'Complete Pier 40 Baseball Camp registration form', 'child': '',
+             'source_sender': 'Pier 40 Baseball <hello@pier40baseball.org>'}
+        assert are_duplicates(a, b, 'action', ['Leo'], []) is True
+
+    def test_bettys_three_health_forms_stay_three(self):
+        from row_hygiene import fold_duplicates
+        rows = [{'task': 'Complete Breck health form', 'child': k,
+                 'source_sender': 'Breck School <nurse@breckschool.org>',
+                 'gmail_id': 'same'} for k in ('Ava', 'Ben', 'Cy')]
+        kept, folded = fold_duplicates(rows, 'action', ['Ava', 'Ben', 'Cy'], [])
+        assert len(kept) == 3 and folded == []
+
+    def test_two_dates_are_two_occurrences(self):
+        from row_hygiene import are_duplicates
+        a = {'title': 'Game 1 vs Yonkers Force', 'child': 'Max', 'date': '2026-10-24',
+             'source_sender': 'League <x@league.org>'}
+        b = {'title': 'Game 6 vs Yonkers Force', 'child': 'Max', 'date': '2026-11-14',
+             'source_sender': 'League <x@league.org>'}
+        assert are_duplicates(a, b, 'event', ['Max'], []) is False
+
+    def test_different_senders_never_fold(self):
+        from row_hygiene import are_duplicates
+        a = {'task': 'RSVP for the open house', 'child': '', 'source_sender': 'a@gymone.com'}
+        b = {'task': 'RSVP for the open house', 'child': '', 'source_sender': 'b@gymtwo.com'}
+        assert are_duplicates(a, b, 'action', [], []) is False
+
+    def test_shared_gmail_domain_is_not_same_sender(self):
+        from row_hygiene import are_duplicates, sender_domain
+        assert sender_domain('Mom <mom@gmail.com>') == ''
+        a = {'task': 'RSVP for the open house', 'child': '', 'source_sender': 'a@gmail.com'}
+        b = {'task': 'RSVP for the open house', 'child': '', 'source_sender': 'b@gmail.com'}
+        assert are_duplicates(a, b, 'action', [], []) is False
+
+    def test_renderer_folds_twin_recoverably_and_keeps_survivor(self, flag_on):
+        s = _sender()
+        actions, _ = _bucket_titles(s, _tonight_rows())
+        assert DANA_B in actions
+        assert DANA_A not in actions
+        assert ('action', 'a-dana-a', 'duplicate_fold') in s.db.marks
+        assert ('action', 'a-dana-b', 'duplicate_fold') not in s.db.marks
+
+    def test_renderer_never_drops_the_last_copy(self, flag_on):
+        s = _sender(children=[{'name': n} for n in ('Ava', 'Ben', 'Cy')])
+        parsed = {'action_items': [
+            {'task': 'Complete Breck health form', 'child': k, 'deadline': '2026-09-05',
+             'source_sender': 'Breck School <nurse@breckschool.org>',
+             'gmail_id': 'm-%s' % k, '_action_id': 'a-%s' % k}
+            for k in ('Ava', 'Ben', 'Cy')], 'events': []}
+        actions, _ = _bucket_titles(s, parsed)
+        assert len(actions) == 3
+        assert s.db.marks == []
+
+
