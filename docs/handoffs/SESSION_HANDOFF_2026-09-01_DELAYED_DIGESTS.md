@@ -216,7 +216,7 @@ Recorded because they are the same class as the bugs being fixed.
 
 | # | Item | Priority |
 |---|---|---|
-| 1 | **Worker crashes, exit 255, undiagnosed.** Dozens/day. Root cause of everything above | **P0** |
+| 1 | ~~**Worker crashes, exit 255.** Root cause of everything above~~ — **WRONG, see `CRASH_DIAGNOSIS_2026-09-01_EXIT_255.md`.** They are a gunicorn log artifact: those pids were never workers, the worker never died, and no letter was ever lost to them. What still needs finding is which dependency forks the children | P2 |
 | 2 | **7 families with dead Gmail tokens** getting nothing, nobody told. `REAUTH_RESCUE_ENABLED` is off | **P0** |
 | 3 | **Capacity.** One process writes every letter (flock in `_start_scheduler`). More gunicorn workers do NOT help | P1 |
 | 4 | **Postgres.** Rehearsal paused since Aug 3, died on `claude_calls` (~155k rows), diagnostics added, never re-run. Blocks the worker split — Render disks are 1:1 with a service, so a second service cannot open the SQLite file | P1 |

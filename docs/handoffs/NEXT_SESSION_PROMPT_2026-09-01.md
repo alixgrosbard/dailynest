@@ -26,19 +26,18 @@ back again and `FREEZE_COHORT_HOURS=""` rolls it out.
 
 **Work the open list in this order.**
 
-1. **P0 — why does the site keep dying?** Exit 255, no traceback, memory
-   is fine since the instance was raised. Dozens a day. This is the
-   actual illness; building early only shields the letters from it.
-   **Nobody has diagnosed this — do not assume the handoff doc knows.**
-   Concrete first moves, none of them tried yet: pull the 60 seconds of
-   logs before several exits and look for what they share (same
-   endpoint? same family? same hour?); check whether the exits line up
-   with Render health-check timeouts, which kill a worker that stops
-   answering `/health` while a digest thread holds the GIL; check
-   whether `--timeout 600` is being hit by a request rather than a
-   thread; and add a heartbeat so a working job is distinguishable from
-   a dead one instead of guessed from elapsed time (`CLAUDE.md` already
-   names this as the durable fix for the watchdog).
+1. **The "site keeps dying" P0 is closed — read
+   `docs/handoffs/CRASH_DIAGNOSIS_2026-09-01_EXIT_255.md` before you
+   spend a minute on it.** The exit-255 lines are a gunicorn log
+   artifact: it logs `Worker (pid:N) exited with code 255` for *any*
+   child it reaps, before checking whether that pid is one of its
+   workers. In the 80-minute window with 22 of those lines there is not
+   one `Booting worker` line and `/health` never gapped — the worker
+   never died and no letter was ever lost to them. What is left is a
+   small P2: find which dependency forks the children, then stop
+   counting these as crashes. Do **not** hunt a memory leak or tune
+   gunicorn timeouts on the strength of these lines.
+
 2. **P0 — seven families have dead Gmail connections** and are getting
    nothing, and nobody has told them. `timjasoncc`, `indigodymond`,
    `linzkgeorge`, `kevin.p.king`, `kalyanivasan`, `stegman223`, plus
