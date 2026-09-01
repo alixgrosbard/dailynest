@@ -44536,6 +44536,13 @@ _KNOWN_FLAGS = (
     ('GRADE_GUARD_NAMELIST_FULL', 'bool', 'GRADE_GUARD_NAMED_FAILOPEN'),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
     ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
+    # 2026-09-01: kid Google Calendar invites are a writer source
+    # (calendar_alert). Unset = ON fleet-wide; only KID-shaped invites
+    # (roster name / school / activity / kid vocabulary) are stamped, an
+    # adult 1:1 / LIRR / spin never reaches the letter. Set 0 for the
+    # byte-identical pre-feature prompt and emails. SUNSET: retire when
+    # the letter ledger's own calendar admission (W4) replaces the stamp.
+    ('CALENDAR_ALERTS_AS_SOURCE', 'killsw', None),
     ('QUIET_COPY_DEDUPE', 'killsw', None),
     ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
     # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.

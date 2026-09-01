@@ -910,26 +910,34 @@ def _child_line(child: dict) -> str:
 
 
 def _calendar_writer_rule():
-    """Kid Google Calendar facts ride on rule 2, not a new numbered line."""
+    """Kid Google Calendar facts ride on rule 2, not a new numbered line.
+
+    Returns the rule with its leading space, or '' when
+    CALENDAR_ALERTS_AS_SOURCE is off, so the OFF prompt is byte-identical
+    to the pre-feature rule 2 line (no trailing space).
+    """
     try:
         import calendar_alert as _cal
-        return _cal.WRITER_RULE
+        rule = _cal.writer_rule()
+        return (' ' + rule) if rule else ''
     except Exception as e:
         print(f'[oneshot] calendar-alert prompt skipped (non-fatal): {e}')
         return ''
 
 
-def _stamp_calendar_facts(emails, today_iso):
+def _stamp_calendar_facts(emails, today_iso, children=None):
     """Stamp next-Tuesday facts onto the list the writer AND checker read.
 
     build_oneshot_prompt used to stamp a local copy. run_check still
     got the original bodies, so next Tuesday was not in source_excerpt
     and a second reader could hide or undate a real calendar row.
-    annotate_emails is idempotent via `_calendar_facts`.
+    annotate_emails is idempotent via `_calendar_facts`. `children`
+    is the roster: a registered kid / school / activity in the invite
+    title makes it kid-shaped; an adult invite is never stamped.
     """
     try:
         import calendar_alert as _cal_ann
-        return _cal_ann.annotate_emails(emails, today_iso)
+        return _cal_ann.annotate_emails(emails, today_iso, children=children)
     except Exception as e:
         print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
         return list(emails or [])
@@ -1034,7 +1042,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
-    emails = _stamp_calendar_facts(list(emails or []), today_iso)
+    emails = _stamp_calendar_facts(list(emails or []), today_iso, children)
 
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
@@ -1124,7 +1132,7 @@ Rules:
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
-   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday). {cal_rule}
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).{cal_rule}
 3. "child" must be one of the registered names ({child_values}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
@@ -2700,7 +2708,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             (user or {}).get('email'))
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
-    source = _stamp_calendar_facts(source, today_iso)
+    source = _stamp_calendar_facts(source, today_iso, children)
     prompt = build_oneshot_prompt(
         user, children, source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
@@ -2886,7 +2894,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
         today_iso = datetime.now().strftime('%Y-%m-%d')
-        emails = _stamp_calendar_facts(emails, today_iso)
+        emails = _stamp_calendar_facts(emails, today_iso, children)
 
         if not emails:
             parsed = {
@@ -8644,7 +8652,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif may1_first:
             gathered_via_may1 = True
         emails = _writer_source_emails(emails, user_email, one_brain)
-        emails = _stamp_calendar_facts(emails, today_iso)
+        emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -10345,7 +10353,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             (user or {}).get('email'))
     emails = _writer_source_emails(
         emails, (user or {}).get('email') or '', one_brain)
-    emails = _stamp_calendar_facts(emails, today_iso)
+    emails = _stamp_calendar_facts(emails, today_iso, children)
     if not emails:
         return None
     chunks = []
@@ -10604,7 +10612,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
-        gathered = _stamp_calendar_facts(gathered, today_iso)
+        gathered = _stamp_calendar_facts(gathered, today_iso, children)
         model = _oneshot_model(model)
 
         if not gathered:

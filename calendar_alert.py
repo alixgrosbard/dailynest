@@ -14,10 +14,27 @@ or drop a real cancellation.
 """
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, datetime, timedelta
 
 from date_reader import find_first_date, _find_time
+
+
+def calendar_alerts_as_source_enabled():
+    """CALENDAR_ALERTS_AS_SOURCE — kill switch, unset = ON.
+
+    Set to 0 / false / no / off and the whole calendar-as-source feature
+    is dark: no [Calendar facts:] stamp on any email, no writer rule, no
+    ledger ops rule, no scanner capture tier. The prompt and the emails
+    the writer reads are then byte-identical to before the feature
+    shipped (2026-08-31). Read at call time.
+
+    SUNSET: retire when the letter ledger's own calendar admission
+    (W4) replaces this stamp; delete the flag and the OFF branch together.
+    """
+    raw = (os.environ.get('CALENDAR_ALERTS_AS_SOURCE') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 # Same high-precision cancel prefix the scanner already drops.
@@ -70,24 +87,63 @@ _EVERY_N_RE = re.compile(
 )
 
 # After we already know this is a calendar alert: does the event look
-# like taking care of a kid? Bare "class" is not enough (spin class).
+# like taking care of a kid? This is THE kid-shape test. The 1.0 scanner
+# tier (smart_scanner, tier=calendar_alert) imports it by name as
+# scanner_should_capture, and the 2.0 writer stamp (annotate_emails /
+# facts_block) reads the same predicate, so an invite that reaches the
+# writer is exactly an invite the scanner would have captured.
+# Adult shapes are checked FIRST (spin class is a class; a 1:1 is not a
+# lesson), then kid vocabulary. A registered kid's name, school,
+# activity, or camp in the title always wins.
 _KID_SHAPED_RE = re.compile(
     r'(?i)\b(?:'
-    r'picnic|practice|game|recital|playdate|spirit(?:\s+day)?|'
+    r'picnic|practice|game|recital|playdate|play\s*date|spirit(?:\s+day)?|'
     r'pajama|picture\s*day|field[\s-]?trip|preschool|pre-?k|'
     r'kindergarten|soccer|baseball|softball|basketball|gymnastics|'
-    r'ballet|swim(?:ming)?(?:\s+meet)?|\bcamp\b|homework|teacher|'
-    r'\bpta\b|\bpto\b|pick[\s-]?up|drop[\s-]?off|after[\s-]?school|'
-    r'childcare|pediatric|orthodont|class\s+picnic|school\s+picnic|'
-    r'tie[\s-]?dye|theme\s+day'
+    r'ballet|swim(?:ming)?(?:\s+meet)?|camp|homework|teacher|'
+    r'pta|pto|pick[\s-]?up|drop[\s-]?off|after[\s-]?school|'
+    r'childcare|day\s*care|nanny|babysit(?:ter|ting)?|sitter|carpool|'
+    r'pediatric(?:ian)?|orthodont(?:ist|ia)?|well[\s-]?(?:child|visit)|'
+    r'class|lesson|school|tutor(?:ing)?|scouts?|'
+    r'karate|taekwondo|tae\s*kwon\s*do|jiu[\s-]?jitsu|tennis|hockey|'
+    r'lacrosse|football|volleyball|track|cross[\s-]?country|dance|'
+    r'piano|violin|guitar|cello|choir|band\s+practice|art\s+class|'
+    r'chess|coding|robotics|birthday|sleepover|playgroup|story\s*time|'
+    r'orientation|back[\s-]?to[\s-]?school|open\s+house|'
+    r'parent[\s-]?teacher|conferences?|curriculum\s+night|'
+    r'speech\s+therapy|occupational\s+therapy|'
+    r'tie[\s-]?dye|theme\s+day|early\s+dismissal|half\s+day|no\s+school'
     r')\b'
 )
 
 _ADULT_CAL_RE = re.compile(
     r'(?i)\b(?:1\s*:\s*1|one[\s-]?on[\s-]?one|stand[\s-]?up|'
     r'all[\s-]?hands|sprint\s+planning|performance\s+review|'
-    r'\blirr\b|offsite|zoom\s+with)\b'
+    r'lirr|metro[\s-]?north|nj\s*transit|amtrak|offsite|zoom\s+with|'
+    r'spin|peloton|soulcycle|yoga|pilates|barre|crossfit|workout|'
+    r'happy\s+hour|board\s+meeting|interview|weekly\s+sync|'
+    r'team\s+sync|retro(?:spective)?|okrs?|budget\s+review|'
+    r'date\s+night|book\s+club|hair(?:cut)?|colorist|manicure|'
+    r'therapy\s+with|therapist)\b'
 )
+
+# Roster fields whose words make a calendar title kid-shaped. Generic
+# words alone ("school", "elementary") never do; "PS 87" or "Eisenhower"
+# or "Rockets" do.
+_PROFILE_FIELDS = ('school', 'activities', 'camp', 'keywords', 'class',
+                   'programs', 'detected_camps')
+_PROFILE_GENERIC = frozenset({
+    'school', 'schools', 'elementary', 'middle', 'high', 'junior',
+    'senior', 'academy', 'public', 'private', 'charter', 'magnet',
+    'the', 'and', 'for', 'camp', 'camps', 'day', 'center', 'centre',
+    'club', 'team', 'park', 'saint', 'street', 'avenue', 'road',
+    'north', 'south', 'east', 'west', 'upper', 'lower', 'little',
+    'kids', 'children', 'childrens', 'program', 'programs', 'class',
+    'classes', 'group', 'summer', 'winter', 'spring', 'fall',
+    'preschool', 'nursery', 'district', 'unified', 'independent',
+    'community', 'family', 'jewish', 'christian', 'catholic',
+    'sports', 'music', 'arts', 'learning', 'international',
+})
 
 # Whole line only. A match inside Description is organizer notes.
 _ICS_TITLE_RE = re.compile(
@@ -143,6 +199,16 @@ LEDGER_OPS_RULE = (
     "Tuesday. A canceled event is a schedule change. Name a kid only "
     "when the notice names them."
 )
+
+
+def writer_rule():
+    """WRITER_RULE when the feature is on, else '' (pre-feature prompt)."""
+    return WRITER_RULE if calendar_alerts_as_source_enabled() else ''
+
+
+def ledger_ops_rule():
+    """LEDGER_OPS_RULE when the feature is on, else ''."""
+    return LEDGER_OPS_RULE if calendar_alerts_as_source_enabled() else ''
 
 
 def _today(today):
@@ -270,20 +336,94 @@ def _roster_hits(text, children):
     return found
 
 
-def is_kid_calendar_alert(email, children=None):
-    """A calendar alert that belongs in a kid briefing.
+def _profile_terms(children):
+    """(phrase, distinctive tokens) for each registered school / activity /
+    camp / keyword. Empty when nothing usable is on file."""
+    out = []
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        for field in _PROFILE_FIELDS:
+            vals = child.get(field)
+            if not vals:
+                continue
+            if isinstance(vals, str):
+                vals = [vals]
+            elif not isinstance(vals, (list, tuple, set)):
+                continue
+            for v in vals:
+                if isinstance(v, dict):
+                    v = v.get('name') or v.get('camp') or ''
+                phrase = re.sub(r'[^a-z0-9]+', ' ', str(v or '').lower()).strip()
+                if not phrase:
+                    continue
+                toks = {t for t in phrase.split()
+                        if len(t) >= 4 and t not in _PROFILE_GENERIC
+                        and not t.isdigit()}
+                out.append((phrase, toks))
+    return out
+
+
+def _profile_hits(text, children):
+    """A registered school / activity / camp named in `text`.
+
+    Whole phrase ("ps 87", "camp birchwood") or one distinctive word
+    ("eisenhower", "rockets"). Generic words alone never match.
+    """
+    blob = ' ' + re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()) + ' '
+    if not blob.strip():
+        return False
+    for phrase, toks in _profile_terms(children):
+        if len(phrase) >= 3 and (' ' + phrase + ' ') in blob:
+            return True
+        for t in toks:
+            if re.search(r'\b' + re.escape(t) + r'\b', blob):
+                return True
+    return False
+
+
+def _kid_shaped_title(title, children=None):
+    """THE kid-shape test on a calendar event TITLE.
+
+    Registered kid name, registered school / activity / camp, or
+    kid-shaped vocabulary. Adult-shaped titles (1:1, standup, LIRR,
+    spin) are out unless a registered kid is named. Shared by name
+    between the 1.0 scanner tier (scanner_should_capture) and the 2.0
+    writer stamp (annotate_emails) — one comparator, never two copies.
+    """
+    if _roster_hits(title, children):
+        return True
+    if _profile_hits(title, children):
+        return True
+    if _ADULT_CAL_RE.search(title or ''):
+        return False
+    return bool(_KID_SHAPED_RE.search(title or ''))
+
+
+def is_kid_shaped_calendar_notice(email, children=None):
+    """A Google Calendar notice (cancellations included) whose event
+    title is kid-shaped. This is what may reach the writer as facts.
 
     Kid-shape is the event TITLE only. Organizer notes are not a way
     to make a work meeting look like Jack's picnic.
     """
-    if not is_google_calendar_alert(email):
+    if not calendar_alerts_as_source_enabled():
+        return False
+    if not is_calendar_notice(email):
         return False
     title, _when = split_subject((email or {}).get('subject') or '')
-    if _roster_hits(title, children):
-        return True
-    if _ADULT_CAL_RE.search(title):
+    return _kid_shaped_title(title, children)
+
+
+def is_kid_calendar_alert(email, children=None):
+    """A calendar alert that belongs in a kid briefing.
+
+    Same kid-shape test as is_kid_shaped_calendar_notice, minus
+    cancellations (the 1.0 cancel-skip stays in charge of those).
+    """
+    if not is_google_calendar_alert(email):
         return False
-    return bool(_KID_SHAPED_RE.search(title))
+    return is_kid_shaped_calendar_notice(email, children)
 
 
 def scanner_should_capture(email, children=None):
@@ -600,8 +740,12 @@ def _notice_rows(email, today=None):
     return out
 
 
-def facts_block(email, today=None):
-    """Plain facts for the writer. Empty if this is not a calendar notice."""
+def facts_block(email, today=None, children=None):
+    """Plain facts for the writer. Empty if this is not a KID calendar
+    notice: an adult invite (1:1, standup, LIRR, spin, the parent's own
+    dentist) never reaches the writer as facts, fleet-wide."""
+    if not is_kid_shaped_calendar_notice(email, children):
+        return ''
     rows = _notice_rows(email, today)
     if not rows:
         return ''
@@ -620,11 +764,15 @@ def facts_block(email, today=None):
     return '\n'.join(lines)[:_FACTS_BLOCK_CAP]
 
 
-def annotate_emails(emails, today=None):
-    """Stamp next-Tuesday facts onto calendar notices the writer will read.
+def annotate_emails(emails, today=None, children=None):
+    """Stamp next-Tuesday facts onto KID calendar notices the writer will read.
 
-    Does not mint rows. Does not assign a child. Canceled notices stay in.
+    Does not mint rows. Does not assign a child. Canceled kid notices
+    stay in. Adult invites are passed through untouched. With
+    CALENDAR_ALERTS_AS_SOURCE off nothing is stamped at all.
     """
+    if not calendar_alerts_as_source_enabled():
+        return list(emails or [])
     out = []
     for em in emails or []:
         if not isinstance(em, dict):
@@ -633,7 +781,7 @@ def annotate_emails(emails, today=None):
         if em.get('_calendar_facts'):
             out.append(em)
             continue
-        block = facts_block(em, today)
+        block = facts_block(em, today, children)
         if not block:
             out.append(em)
             continue
