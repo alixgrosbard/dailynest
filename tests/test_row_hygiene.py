@@ -311,3 +311,120 @@ class TestDanglingPronoun:
             'Send a book to Epic inbox to celebrate his reading progress'
 
 
+# ---------------------------------------------------------------------------
+# FIX 5 — school name twice, AM/PM case
+# ---------------------------------------------------------------------------
+
+class TestSchoolNameTwice:
+
+    def test_exact_delivered_string(self):
+        from row_hygiene import clean_title
+        assert clean_title(ECFS_DOUBLE) == ECFS_CLEAN
+
+    def test_same_org_twice_collapses(self):
+        from row_hygiene import clean_title
+        assert clean_title('Camp Wildwood: Camp Wildwood: order duffel bag') == \
+            'Camp Wildwood: order duffel bag'
+
+    def test_two_different_prefixes_untouched(self):
+        from row_hygiene import clean_title
+        assert clean_title('Camp Wildwood: Week 2: swim day') == \
+            'Camp Wildwood: Week 2: swim day'
+
+    def test_meridiem_only_after_a_digit(self):
+        from row_hygiene import fix_meridiem_case
+        assert fix_meridiem_case('Pickup 3 Pm') == 'Pickup 3 PM'
+        assert fix_meridiem_case('I am bringing snacks') == 'I am bringing snacks'
+
+    def test_renderer_title_site_collapses(self, flag_on):
+        s = _sender()
+        assert s._v2_row_hygiene_title(ECFS_DOUBLE) == ECFS_CLEAN
+
+    def test_sanitize_keeps_am_pm_upper_after_deshout(self, flag_on):
+        out = DigestSender._v2_sanitize_title(
+            'Kindergarten Transition Day (8:30 AM–11:30 AM, NO LUNCH)')
+        assert '8:30 AM–11:30 AM' in out
+        assert 'Am' not in out
+
+    def test_bucket_pass_expands_initialism_so_prefixer_cannot_double(self, flag_on):
+        s = _sender()
+        parsed = {'action_items': [], 'events': [
+            {'title': 'ECFS: Kindergarten Transition Day (8:30 AM–11:30 AM, No Lunch)',
+             'date': '2026-09-03', 'child': 'Jasper', 'event_id': 'e-ecfs',
+             'source_sender': 'Ethical Culture Fieldston School <communications@ecfs.org>'}]}
+        _, events = _bucket_titles(s, parsed)
+        assert events == [ECFS_CLEAN]
+        assert s.db.marks == []
+
+    def test_event_row_renders_school_once(self, flag_on):
+        s = _sender()
+        html = s._v2_render_event_row({
+            'title': ECFS_DOUBLE, 'date': '2026-09-03', 'child': 'Jasper',
+            'event_id': 'e-ecfs',
+            'source_sender': 'Ethical Culture Fieldston School <communications@ecfs.org>'})
+        text = re.sub(r'<[^>]+>', ' ', html)
+        assert text.count('Ethical Culture Fieldston School') == 1
+        assert 'ECFS:' not in text
+        assert '8:30 AM' in text and '11:30 AM' in text
+
+    def test_off_reproduces_am_mangling(self, flag_off):
+        out = DigestSender._v2_sanitize_title(
+            'Kindergarten Transition Day (8:30 AM–11:30 AM, NO LUNCH)')
+        assert '8:30 Am–11:30 Am' in out
+        s = _sender()
+        assert s._v2_row_hygiene_title(ECFS_DOUBLE) == ECFS_DOUBLE
+
+
+# ---------------------------------------------------------------------------
+# Scope, kill switch, log line, registry
+# ---------------------------------------------------------------------------
+
+class TestScopeAndSwitch:
+
+    def test_off_is_byte_identical_and_writes_nothing(self, flag_off):
+        s = _sender()
+        actions, events = _bucket_titles(s, _tonight_rows())
+        s_ref = _sender()
+        s_ref._v2_apply_row_hygiene = lambda parsed: None
+        assert (actions, events) == _bucket_titles(s_ref, _tonight_rows())
+        assert "Upload Emmie's eye examination form" in actions
+        assert DANA_A in actions and DANA_B in actions
+        assert 'Setup steps' in actions and 'birthday party' in events
+        assert s.db.marks == []
+
+    def test_one_point_zero_render_is_untouched(self, flag_on):
+        s = _sender(oneshot=False)
+        actions, events = _bucket_titles(s, _tonight_rows())
+        assert "Upload Emmie's eye examination form" in actions
+        assert DANA_A in actions and 'birthday party' in events
+        assert s.db.marks == []
+
+    def test_shadow_render_removes_but_never_writes(self, flag_on):
+        s = _sender()
+        s._oneshot_read_only = True
+        actions, events = _bucket_titles(s, _tonight_rows())
+        assert 'Setup steps' not in actions
+        assert s.db.marks == []
+        assert any(x.get('task') == 'Setup steps' for x in s._qc_hidden)
+
+    def test_runs_once_per_parsed_dict(self, flag_on):
+        s = _sender()
+        parsed = _tonight_rows()
+        s._v2_bucket_items(parsed)
+        n = len(s.db.marks)
+        s._v2_bucket_items(parsed)
+        assert len(s.db.marks) == n
+
+    def test_log_line_format(self, flag_on, capsys):
+        s = _sender()
+        s._v2_bucket_items(_tonight_rows())
+        out = capsys.readouterr().out
+        m = re.search(r'^\[row-hygiene\] hidden=(\d+) folded=(\d+) fixed=(\d+)$',
+                      out, re.M)
+        assert m, out
+        assert (m.group(1), m.group(2), m.group(3)) == ('4', '1', '0')
+
+    def test_flag_is_registered_as_a_kill_switch(self):
+        src = open(os.path.join(ROOT, 'web_server.py'), errors='ignore').read()
+        m = re.search(r'_KNOWN_FLAGS = \((.*?)\n\)\n', src, re.S)
+        assert m and "('ROW_HYGIENE_ENABLED', 'killsw', None)" in m.group(1)

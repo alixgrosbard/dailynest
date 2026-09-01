@@ -7899,6 +7899,9 @@ class DigestSender:
             # prefix before this change, so a dark flag is a true no-op.
             t = self._v2_prefix_program(t, text, item or {}, kid=kid,
                                         off_passthrough=True)
+            # FIX 5 (ROW_HYGIENE_ENABLED): same collapse as the body rows so
+            # the subject never reads "School: SCHOOL: ...".
+            t = self._v2_row_hygiene_title(t)
             return (t or '').strip()
 
         def _is_real_kid(kid: str) -> bool:
@@ -14980,6 +14983,8 @@ class DigestSender:
         # a true no-op here (the legacy helpers never ran on action tasks).
         task = self._v2_prefix_program(
             task, raw_task, action_dict, kid=kid, off_passthrough=True)
+        # FIX 5 (ROW_HYGIENE_ENABLED): collapse a doubled org prefix.
+        task = self._v2_row_hygiene_title(task)
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = (action_dict.get('gmail_id')
                     or action_dict.get('source_email_id') or '')
@@ -15658,6 +15663,17 @@ class DigestSender:
             ]
             t = ' '.join(tokens)
 
+        # FIX 5b (ROW_HYGIENE_ENABLED, unset = ON): the de-SHOUT above
+        # capitalises "AM"/"PM" inside a shouting run ("8:30 AM–11:30 AM,
+        # NO LUNCH" -> "8:30 Am–11:30 Am, No Lunch", delivered 2026-09-01).
+        # A meridiem after a digit goes back to upper case.
+        if _row_hygiene_enabled():
+            try:
+                from row_hygiene import fix_meridiem_case as _rh_meridiem
+                t = _rh_meridiem(t)
+            except Exception:
+                pass
+
         # DOLLAR SANITY GUARD at the universal title/task chokepoint. Strips a
         # dollar figure that is implausibly large for a school/camp/activity
         # context (the garbled-concatenation archetype: "$35,771.09" where the
@@ -15808,6 +15824,18 @@ class DigestSender:
                 continue
         return ''
 
+    def _v2_row_hygiene_title(self, title: str) -> str:
+        """FIX 5 at the post-prefix title sites: collapse `Org: ORG:` /
+        `Org: Org:` and restore AM/PM case. Kill switch OFF = unchanged."""
+        if not title or not _row_hygiene_enabled():
+            return title
+        try:
+            from row_hygiene import clean_title as _rh_clean
+            fixed = _rh_clean(title)
+            return fixed if (fixed or '').strip() else title
+        except Exception:
+            return title
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         # child OR child_name (parity with the action row + pill resolver): a
         # known kid stored only in child_name must not read as 'Family'.
@@ -15861,6 +15889,10 @@ class DigestSender:
         # (off_passthrough=False), so the rollback is byte-identical here.
         title = self._v2_prefix_program(
             title, raw_title, event_dict, kid=kid, off_passthrough=False)
+        # FIX 5 (ROW_HYGIENE_ENABLED): "Ethical Culture Fieldston School:
+        # ECFS: ..." — the org prefix landed on a title already carrying the
+        # school's initialism. Collapse to one, after prefixing.
+        title = self._v2_row_hygiene_title(title)
         # CLASS 4 (GENERIC_TITLE_ORG, default OFF): a GENERIC status title
         # ('Lesson cancelled') gets the sender/subject org forced in EVEN with a
         # kid pill, since _v2_prefix_program skips kid-specific rows. Runs after

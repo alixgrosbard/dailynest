@@ -536,6 +536,78 @@ def possessive_strip_dangles(title: str, name: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# FIX 5 — school name twice + AM/PM case
+# ---------------------------------------------------------------------------
+
+def _norm(s: str) -> str:
+    return re.sub(r'[^a-z0-9]+', ' ', (s or '').lower()).strip()
+
+
+_DOUBLE_PREFIX_RE = re.compile(
+    r'^\s*(?P<a>[^:\n]{2,80}?)\s*:\s*(?P<b>[^:\n]{2,80}?)\s*:\s*(?P<rest>\S.*)$',
+    re.S)
+
+
+def collapse_double_org_prefix(title: str) -> str:
+    """``Org: Org: rest`` -> ``Org: rest``; ``Org: ORG-initialism: rest``
+    (or the reverse) -> ``Org: rest``. Anything else is returned as is.
+    The longer of the two names survives."""
+    t = title or ''
+    m = _DOUBLE_PREFIX_RE.match(t)
+    if not m:
+        return t
+    a, b, rest = m.group('a').strip(), m.group('b').strip(), m.group('rest')
+    if not a or not b:
+        return t
+    na, nb = _norm(a), _norm(b)
+    same = (na == nb)
+    b_is_acr = nb.replace(' ', '') in initialisms(a)
+    a_is_acr = na.replace(' ', '') in initialisms(b)
+    if not (same or b_is_acr or a_is_acr):
+        return t
+    keep = a if len(a) >= len(b) else b
+    return f"{keep}: {rest.strip()}"
+
+
+def expand_leading_initialism(title: str, org_names: Iterable[str]) -> str:
+    """``ECFS: rest`` -> ``Ethical Culture Fieldston School: rest`` when
+    ECFS is the initialism of one of ``org_names``. Lets the org prefixer's
+    own no-double-prefix guard see the full name and decline. Only when
+    exactly one org matches."""
+    t = title or ''
+    m = re.match(r'^\s*(?P<acr>[A-Za-z]{2,8})\s*:\s*(?P<rest>\S.*)$', t, re.S)
+    if not m:
+        return t
+    acr = m.group('acr').lower()
+    hits = []
+    for org in org_names or ():
+        org = (org or '').strip()
+        if org and acr in initialisms(org) and _norm(org) != acr:
+            if org not in hits:
+                hits.append(org)
+    if len(hits) != 1:
+        return t
+    return f"{hits[0]}: {m.group('rest').strip()}"
+
+
+_MERIDIEM_RE = re.compile(r'(?<=\d)(\s?)([AaPp])[Mm]\b')
+
+
+def fix_meridiem_case(text: str) -> str:
+    """``8:30 Am–11:30 Am`` -> ``8:30 AM–11:30 AM``. Only after a digit, so
+    the word "am" in prose ("I am") is untouched."""
+    if not text:
+        return text
+    return _MERIDIEM_RE.sub(lambda m: f"{m.group(1)}{m.group(2).upper()}M",
+                            text)
+
+
+def clean_title(title: str) -> str:
+    """FIX 5 in one call: collapse a doubled org prefix, restore AM/PM."""
+    return fix_meridiem_case(collapse_double_org_prefix(title or ''))
+
+
+# ---------------------------------------------------------------------------
 # The pass
 # ---------------------------------------------------------------------------
 
@@ -564,9 +636,10 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
           kid_names: Iterable[str] = (), school_names: Iterable[str] = (),
           org_names: Iterable[str] = (),
           sender_org_of=None) -> HygieneResult:
-    """Run the hygiene fixes over two row lists. Pure: returns new lists
-    and never mutates the input lists. ``sender_org_of(row) -> str`` names
-    the row's sender org; optional."""
+    """Run fixes 1, 2, 3 and 5 over two row lists. Pure: returns new lists
+    and never mutates the input lists (rows are copied before a title
+    repair). ``sender_org_of(row) -> str`` names the row's sender org for
+    the initialism expansion and token dropping; optional."""
     res = HygieneResult()
     kid_names = [k for k in (kid_names or ()) if k]
     school_names = [s for s in (school_names or ()) if s]
@@ -583,6 +656,18 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
                 orgs.append(o)
         return orgs
 
+    def _fix_title(row, kind):
+        key = 'task' if kind == 'action' and 'task' in row else 'title'
+        old = str(row.get(key) or '')
+        if not old:
+            return row
+        new = expand_leading_initialism(clean_title(old), _row_orgs(row))
+        if new != old and new.strip():
+            row = dict(row)
+            row[key] = new
+            res.fixed += 1
+        return row
+
     def _screen(rows, kind):
         kept = []
         for row in rows or []:
@@ -597,7 +682,7 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
                     title, kid_names, school_names):
                 res.hidden.append((kind, row, REASON_FRAGMENT))
                 continue
-            kept.append(row)
+            kept.append(_fix_title(row, kind))
         # Duplicate fold runs last so a twin that was also stale/fragment
         # is already out and the fold is judged on the rows that render.
         all_orgs = list(org_names)
