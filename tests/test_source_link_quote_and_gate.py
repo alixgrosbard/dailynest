@@ -4,6 +4,11 @@
    but `_normalize_parsed` rebuilt every row from a fixed key list that
    did not include it, so the quote arm always saw None and the strongest
    proof never ran once in production.
+2. When the content gate stripped a link, it kept the subject and sender
+   that were stamped from that SAME wrong email, so the button became a
+   Gmail search for the wrong subject and `_v2_prefix_program` still
+   renamed the row after the wrong org ("Wildwood Afterschool Enrichment:
+   Maddie's Birthday Party").
 """
 import os
 import sys
@@ -91,3 +96,87 @@ def test_a_normalized_row_resolves_by_quote_when_the_subject_is_missing():
     parsed = od._normalize_parsed(data, [])
     od.attach_source_from_emails(parsed, [ENRICHMENT, INVITATION])
     assert parsed['action_items'][0]['gmail_id'] == PARTY
+
+
+# ------------------------------------- 2. a failed check clears the stamp
+
+def test_an_unsupported_row_loses_subject_and_sender_with_the_link(capsys):
+    row = {'title': "Maddie's Squishy Dumpling Birthday Party",
+           'gmail_id': WILDWOOD, 'source_email_id': WILDWOOD,
+           'source_subject': ENRICHMENT['subject'],
+           'source_sender': ENRICHMENT['sender']}
+    out = slr.enforce_link_support({'events': [row], 'action_items': []},
+                                   [ENRICHMENT], act=True)
+    assert out['dropped'] == 1
+    assert row['gmail_id'] == ''
+    assert row['source_email_id'] == ''
+    assert row['source_subject'] == ''
+    assert row['source_sender'] == ''
+    assert ('[source-link] cleared subject+sender for '
+            "Maddie's Squishy Dumpling Birthday Party"
+            in capsys.readouterr().out)
+
+
+def test_an_insufficient_row_keeps_everything():
+    """No opinion is no action: the row is byte-identical."""
+    row = {'title': 'Return library books on library day',
+           'gmail_id': WILDWOOD,
+           'source_subject': ENRICHMENT['subject'],
+           'source_sender': ENRICHMENT['sender']}
+    before = dict(row)
+    out = slr.enforce_link_support({'events': [], 'action_items': [row]},
+                                   [ENRICHMENT], act=True)
+    assert out['insufficient'] == 1
+    assert row == before
+
+
+def test_a_supported_row_keeps_everything():
+    row = {'title': 'Wildwood ASE: Junior Mystery Adventures first class',
+           'gmail_id': WILDWOOD,
+           'source_subject': ENRICHMENT['subject'],
+           'source_sender': ENRICHMENT['sender']}
+    before = dict(row)
+    slr.enforce_link_support({'events': [row], 'action_items': []},
+                             [ENRICHMENT], act=True)
+    assert row == before
+
+
+def test_shadow_mode_clears_nothing():
+    row = {'title': "Maddie's Squishy Dumpling Birthday Party",
+           'gmail_id': WILDWOOD,
+           'source_subject': ENRICHMENT['subject'],
+           'source_sender': ENRICHMENT['sender']}
+    before = dict(row)
+    slr.enforce_link_support({'events': [row], 'action_items': []},
+                             [ENRICHMENT], act=False)
+    assert row == before
+
+
+def test_a_cleared_row_renders_no_button_and_no_org_prefix():
+    """The renderer side of the same fix: with the wrong sender gone the
+    row is not renamed after the wrong org, and with the wrong subject
+    gone the button does not search Gmail for the wrong email."""
+    import shutil
+    import tempfile
+    from unittest.mock import MagicMock
+    from database import Database
+    from digest_sender import DigestSender
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=d + '/gate_render.db')
+        uid = db.create_user('gate@example.com', 'g-gate', 'Gate User')
+        s = DigestSender(gmail_client=MagicMock(),
+                         base_url='http://localhost:5000',
+                         database=db, user_id=uid)
+        row = {'title': "Maddie's Squishy Dumpling Birthday Party",
+               'gmail_id': WILDWOOD,
+               'source_subject': ENRICHMENT['subject'],
+               'source_sender': ENRICHMENT['sender']}
+        slr.enforce_link_support({'events': [row], 'action_items': []},
+                                 [ENRICHMENT], act=True)
+        assert s._v2_source_url(row['gmail_id'], row['source_subject']) == ''
+        out = s._v2_prefix_program(row['title'], row['title'], row,
+                                   kid='Family')
+        assert 'Wildwood' not in out
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

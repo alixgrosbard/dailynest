@@ -495,16 +495,17 @@ def test_generic_school_words_alone_are_not_evidence():
     assert verdict == 'insufficient'
 
 
-def test_the_gate_drops_the_party_link_and_keeps_the_subject():
-    """Her complaint, end to end: the row loses the wrong link and the
-    button degrades to a search on its own subject."""
+def test_the_gate_drops_the_party_link_and_its_wrong_subject():
+    """Her complaint, end to end: the row loses the wrong link, and the
+    subject stamped from that same wrong email goes with it (night of
+    2026-09-01: a kept subject became a search for the WRONG email)."""
     row = {'title': "Maddie's Squishy Dumpling Birthday Party",
-           'gmail_id': WILDWOOD, 'source_subject': REAL_SUBJECTS[PARTY]}
+           'gmail_id': WILDWOOD, 'source_subject': ENRICHMENT['subject']}
     parsed = {'events': [row], 'action_items': []}
     out = slr.enforce_link_support(parsed, [ENRICHMENT], act=True)
     assert out['dropped'] == 1
     assert row['gmail_id'] == ''
-    assert row['source_subject'] == REAL_SUBJECTS[PARTY]
+    assert row['source_subject'] == ''
 
 
 def test_the_gate_leaves_a_supported_link_alone():
