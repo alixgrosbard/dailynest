@@ -73,7 +73,67 @@ as a divergence, but excluding them upfront avoids permanent, expected-
 forever log noise for methods that were never candidates in the first
 place). This list should be re-derived and reviewed before Checkpoint 3,
 not treated as permanently final — it reflects `database.py` as of
-2026-07-30, and both files keep moving.
+2026-07-30, and both files keep moving. **`scripts/dual_write_audit.py` is
+that re-derivation, made runnable** (added 2026-09-01) instead of a manual
+read every time.
+
+RE-AUDITED 2026-09-01, against `database.py` and `database_pg.py` as they
+stand today (Alembic head 0041). Two changes below are the direct result:
+
+- **`mark_reauth_required` REMOVED.** It doesn't create a new
+  primary-keyed row (it's an `UPDATE ... WHERE reauth_required_at IS
+  NULL`), so it dodged the id-generation pattern this file's original scan
+  looked for — but it DOES mint its own `episode = str(uuid.uuid4())`
+  independently inside the method body, used as `reconnect_episode_id`. A
+  naive dual-write would call it once per backend and get two DIFFERENT
+  random episode ids for the same reauth episode, which is the exact same
+  failure shape as a primary-key mismatch (SQLite and Postgres silently and
+  permanently disagree on a value), just on a narrower blast radius (this
+  one id, not every downstream FK). Same fix path as the documented 28:
+  needs an optional `episode=` override threaded through both backends
+  before it's safe to dual-write, not a guess.
+- **26 methods ADDED**, each verified today to (a) exist on both `Database`
+  and `PostgresDatabase`, (b) contain a real write, (c) carry no
+  id-generation pattern: `auto_bind_sender_from_signals`,
+  `clear_oneshot_blocked`, `clear_oneshot_live`,
+  `clear_school_calendar_announcements`, `complete_aggregator_run`,
+  `insert_render_manifest`, `insert_school_calendar_changes`,
+  `log_engagement_event`, `log_filtered_item`, `log_scan_dispositions_batch`,
+  `mark_oneshot_grade_promoted`, `mark_school_calendar_changes_reported`,
+  `plan_grade_advance_for_child`, `record_coverage_ack`,
+  `record_oneshot_grade`, `rekey_school_calendar`,
+  `repair_orphaned_household`, `replace_school_calendar_events`,
+  `revoke_pattern`, `set_oneshot_blocked`, `set_oneshot_live`,
+  `touch_school_calendar`, `unhide_judge_replay_actions`,
+  `update_pattern_counters`, `update_pattern_evidence`,
+  `upsert_school_calendar`. These are methods that shipped in the five
+  weeks since the original 2026-07-30 scan and were simply never re-added —
+  routine drift, not a design gap.
+- **NOT resolved this session, tracked as its own follow-up (Roadmap):** 33
+  more write-capable methods exist in `database.py` today with NO
+  `database_pg.py` counterpart at all yet — real translation work, not a
+  mechanical add. Full list from `scripts/dual_write_audit.py`'s
+  `not_in_database_pg_yet` output as of this writing: `assign_trial_card_arm`,
+  `attach_google_identity`, `backfill_household_schedules`,
+  `claim_code_test_send_ttl`, `claim_quiet_start_email`,
+  `claim_signup_confirmation_email`, `cleanup_orphaned_user_refs`,
+  `clear_payment_dunning`, `consume_connect_token`, `ensure_reconnect_episode`,
+  `finish_weekly_number_snapshot`, `insert_lifecycle_send`,
+  `log_census_bodies_batch`, `log_onboarding_step`, `mark_connect_stall_alerted`,
+  `mark_grade_ask_sent`, `mark_grade_prompt_dismissed`,
+  `mark_partner_reward_granted`, `mark_trial_ending_email_sent`,
+  `mark_trial_experiment_event`, `mint_connect_token`, `normalize_school_names`,
+  `release_code_test_send_if_owner`, `repair_availability_actionable`,
+  `revoke_connect_tokens_for_user`, `revoke_ledger_entry`,
+  `save_weekly_number_snapshot`, `set_payment_dunning`, `set_trial_card_arm`,
+  `stamp_onboarding_completed`, `sync_trial_force_quota`,
+  `update_held_digest_content`, `update_lifecycle_send_status`. Every one of
+  these is currently invisible to dual-write entirely (not excluded on
+  purpose — just not translated to Postgres yet), which is a real gap in
+  what Phase 3 shadow coverage would actually prove: whatever these methods
+  touch (trial-card experiment state, connect tokens, lifecycle send
+  tracking, school calendars, weekly-number snapshots, payment dunning) sees
+  zero divergence detection until `database_pg.py` grows these methods.
 """
 
 import os
@@ -98,14 +158,18 @@ WRITE_METHODS = frozenset({
     'add_obs_link', 'add_observation', 'add_pending_event',
     'add_radar_compare_result', 'add_radar_item', 'add_radar_run_snapshot',
     'add_sms_optout', 'add_sms_pending_confirm', 'advance_child_grade',
+    'auto_bind_sender_from_signals',
     'backfill_child_programs_from_camp', 'block_domain', 'block_sender',
     'bulk_delete_waitlist', 'bump_pdf_retry', 'camp_unhide_sweep',
     'claim_camp_backfill_batch', 'claim_code_test_send',
     'release_code_test_send',
     'claim_first_digest', 'claim_sms_moment',
     'cleanup_expired_pending_forms', 'cleanup_old_records',
-    'cleanup_scan_jobs', 'clear_marketing_sender', 'clear_preview_mode',
-    'clear_reauth', 'clear_user_sms_optin', 'complete_digest_job',
+    'cleanup_scan_jobs', 'clear_marketing_sender',
+    'clear_oneshot_blocked', 'clear_oneshot_live', 'clear_preview_mode',
+    'clear_reauth', 'clear_school_calendar_announcements',
+    'clear_user_sms_optin', 'complete_aggregator_run',
+    'complete_digest_job',
     'confirm_event', 'consume_pending_form', 'deactivate_recipient',
     'dedupe_child_history', 'delete_child', 'delete_learned_sender',
     'delete_recipient', 'delete_reparse_targets', 'delete_user',
@@ -118,9 +182,11 @@ WRITE_METHODS = frozenset({
     'enqueue_pdf_retry', 'execute_grade_advance_for_child',
     'expire_old_discovered_kids', 'expire_stale_digest_jobs',
     'forget_processed_email_ids', 'hygiene_child_history',
+    'insert_render_manifest', 'insert_school_calendar_changes',
     'link_item_to_entity', 'log_attribution_correction', 'log_capture',
     'log_captures_batch', 'log_classification_outcome', 'log_digest',
-    'log_dismiss_signal', 'log_editor_action', 'log_quality_event',
+    'log_dismiss_signal', 'log_editor_action', 'log_engagement_event',
+    'log_filtered_item', 'log_quality_event', 'log_scan_dispositions_batch',
     'log_sms', 'mark_abandoned_billing_email_sent',
     'mark_action_critic_reviewed', 'mark_action_done',
     'mark_action_hidden', 'mark_action_judge_reviewed',
@@ -133,32 +199,44 @@ WRITE_METHODS = frozenset({
     'mark_hold_reminder_sent', 'mark_hold_rerun_attempted',
     'mark_hold_resolved_followup_sent', 'mark_household_invite_accepted',
     'mark_incomplete_onboarding_email_sent',
+    'mark_oneshot_grade_promoted',
     'mark_pending_confirm_consumed', 'mark_reauth_email_sent',
-    'mark_reauth_required', 'mark_referral_converted',
-    'mark_roster_confirmed', 'mark_stripe_event_processed',
+    'mark_referral_converted',
+    'mark_roster_confirmed', 'mark_school_calendar_changes_reported',
+    'mark_stripe_event_processed',
     'mark_summer_camp_email_sent', 'mark_survey_answered',
     'mark_survey_dismissed', 'mark_user_unsubscribed',
     'mass_unhide_topic_rematch',
+    'plan_grade_advance_for_child',
     'purge_old_discovery_telemetry', 'record_affordance_click',
-    'record_claude_call', 'record_email_event', 'record_finding_sighting',
+    'record_claude_call', 'record_coverage_ack', 'record_email_event',
+    'record_finding_sighting', 'record_oneshot_grade',
     'record_qa_findings', 'record_texting_beta_request',
-    'release_first_digest', 'remove_sms_optout', 'reset_camp_backfill',
-    'restore_action_date', 'restore_event_date', 'schedule_user_drips',
+    'rekey_school_calendar',
+    'release_first_digest', 'remove_sms_optout',
+    'repair_orphaned_household', 'replace_school_calendar_events',
+    'reset_camp_backfill',
+    'restore_action_date', 'restore_event_date', 'revoke_pattern',
+    'schedule_user_drips',
     'set_content_categories', 'set_digests_stopped',
-    'set_entity_block_key', 'set_item_assignment', 'set_pause_until',
+    'set_entity_block_key', 'set_item_assignment',
+    'set_oneshot_blocked', 'set_oneshot_live', 'set_pause_until',
     'set_preview_mode', 'set_user_priorities', 'set_user_sms_optin',
     'stamp_sms_moment', 'stash_pending_form',
-    'sync_household_schedule_from_primary', 'unblock_domain',
+    'sync_household_schedule_from_primary', 'touch_school_calendar',
+    'unblock_domain',
     'unblock_sender', 'undismiss_action_item', 'undismiss_event',
-    'unhide_action', 'unhide_event', 'unmark_roster_confirmed',
+    'unhide_action', 'unhide_event', 'unhide_judge_replay_actions',
+    'unmark_roster_confirmed',
     'update_child', 'update_discovered_kid_mention_count',
     'update_entity_date', 'update_held_digest_reasons',
     'update_held_digest_status', 'update_item_attribution_and_date',
+    'update_pattern_counters', 'update_pattern_evidence',
     'update_pattern_state', 'update_radar_item_fields',
     'update_radar_item_status', 'update_recipient', 'update_scan_job',
     'update_user', 'update_user_billing', 'upsert_detected_camp',
     'upsert_learned_marketing_sender', 'upsert_learned_sender',
-    'upsert_user_tokens',
+    'upsert_school_calendar', 'upsert_user_tokens',
 })
 
 
