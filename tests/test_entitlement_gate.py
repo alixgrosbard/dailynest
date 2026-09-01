@@ -419,11 +419,31 @@ def _capture_run(monkeypatch):
     calls = []
     import main
     monkeypatch.setattr(main, 'run_digest_for_household',
-                        lambda hh_id, job_id=None: calls.append(hh_id))
+                        lambda hh_id, job_id=None, **_kwargs: calls.append(hh_id))
     return calls
 
 
 class TestScheduledSendPath:
+    def test_scheduler_threads_its_known_trigger_into_the_pipeline(
+            self, db, monkeypatch, _billing_active):
+        _uid, hh = _richard(db)
+        seen = {}
+        import main
+
+        def capture(household_id, job_id=None, **kwargs):
+            seen.update({
+                'household_id': household_id,
+                'job_id': job_id,
+                'trigger': kwargs.get('_job_trigger_source'),
+            })
+
+        monkeypatch.setattr(main, 'run_digest_for_household', capture)
+        _scheduler(db)._run_household_digest(hh)
+
+        assert seen['household_id'] == hh
+        assert seen['job_id']
+        assert seen['trigger'] == 'scheduled'
+
     def test_richard_still_receives_with_flag_off(self, db, _billing_active,
                                                   _capture_run):
         """ACCEPTANCE: flag OFF = today's behavior, byte-identical."""
@@ -501,7 +521,7 @@ class TestCatchUpPath:
     def _run_catchup(self, db, hh, monkeypatch):
         import main
         monkeypatch.setattr(main, 'run_digest_for_household',
-                            lambda hh_id, job_id=None: None)
+                            lambda hh_id, job_id=None, **_kwargs: None)
         row = dict(self._household_row(db, hh))
         # Force "the scheduled time has passed" so catch-up is eligible.
         row['digest_time'] = '00:01'

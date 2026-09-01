@@ -415,7 +415,12 @@ def test_failed_ops_response_does_not_consume_mail_or_save_state(
     assert 'g2' not in before['seen_gmail_ids']
 
 
-def test_structurally_garbled_ops_do_not_consume_mail_or_save_state(db):
+@pytest.mark.parametrize('bad_ops', [
+    ['garbage'],
+    [{'op': 'invent', 'email': 'g2'}],
+])
+def test_structurally_garbled_ops_do_not_consume_mail_or_save_state(
+        db, bad_ops):
     store, uid = db
     first_mail = _mail('MEA is October 15.', 'g1')
     live.build_letter(
@@ -434,12 +439,41 @@ def test_structurally_garbled_ops_do_not_consume_mail_or_save_state(db):
         store, uid, FOUNDER, day='2026-09-02',
         emails=[first_mail, _mail('Field Day is September 18.', 'g2')],
         request_ops_fn=lambda *_a, **_k: (
-            ['garbage', {'op': 'invent', 'email': 'g2'}],
+            bad_ops,
             {'model': 'test'}))
 
     assert 'structurally invalid' in failed.get('error', '')
     assert engine.load_state(FOUNDER, path=path) == before
     assert 'g2' not in before['seen_gmail_ids']
+
+
+def test_structurally_valid_but_unproved_op_consumes_the_checked_mail(db):
+    store, uid = db
+    first_mail = _mail('MEA is October 15.', 'g1')
+    live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[first_mail],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'MEA', 'date': '2026-10-15', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        })
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02',
+        emails=[first_mail, _mail('Field Day is September 18.', 'g2')],
+        request_ops_fn=lambda *_a, **_k: ([{
+            'op': 'add', 'kind': 'event', 'title': 'Field Day',
+            'date': '2026-09-18', 'email': 1,
+            'quote': 'words that are not in the cited mail',
+        }], {'model': 'test'}))
+
+    assert not parsed.get('error'), parsed
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert state['seen_gmail_ids'] == ['g1', 'g2']
+    assert [row['title'] for row in state['rows'].values()] == ['MEA']
+    assert parsed['_letter_ledger_op_log'][0]['verdict'] == 'skipped'
 
 
 def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
