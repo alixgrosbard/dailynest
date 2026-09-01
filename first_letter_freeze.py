@@ -8,9 +8,17 @@ reviewed must be byte-for-byte what sends. Today the letter is rendered
 AT send time, so nothing a person saw beforehand is the thing that ships.
 
 SCOPE (founder 2026-08-31): a family's first FIRST_LETTER_FREEZE_COUNT
-letters only (default 2). Not every customer. Widening this to the
-fleet is a separate yes — do not grow eligible() / _candidates() past
-the first-letters window.
+letters only (default 2). Not every customer.
+
+WIDENED (founder 2026-09-01, after Meg Roth's 8pm letter died four
+times in one evening): FREEZE_COHORT_HOURS names LOCAL send hours whose
+families also pre-build — "7" is every family whose slot is 7am where
+they live. That is the separate yes the paragraph above asked for, and
+it is per-wave rather than fleet-wide, so unsetting it is the one-flip
+rollback. Empty (default) keeps the first-letters-only behaviour
+byte-identical. The widening is SCOPE ONLY: every customer-protecting
+guard in eligible() still runs, and each still fails toward building
+normally at the slot.
 
 WHAT IT DOES:
 
@@ -129,6 +137,63 @@ def freeze_accounts() -> list:
     rollout). Unset = every family in their first-letters window."""
     raw = (os.environ.get('FIRST_LETTER_FREEZE_ACCOUNTS') or '').strip()
     return [e.strip().lower() for e in raw.split(',') if e.strip()]
+
+
+def cohort_hours() -> set:
+    """FREEZE_COHORT_HOURS — pre-build past the first-letters window.
+
+    A comma list of LOCAL send hours (e.g. "7" = every family whose slot
+    is 7am in their own timezone). Those families get the same
+    build-early-park-release treatment a first letter gets, so a crash
+    during the send wave costs a mail-out instead of a whole letter.
+
+    Empty (the default) = today's behaviour, byte-identical: only the
+    first-letters window freezes. This is the widening the module header
+    says needs its own yes; the env var IS that yes, per-wave, and
+    unsetting it is the one-flip rollback.
+
+    Widening the SCOPE only. Every customer-protecting guard in
+    eligible() still runs and still fails toward building normally.
+    """
+    raw = (os.environ.get('FREEZE_COHORT_HOURS') or '').strip()
+    out = set()
+    for part in raw.replace(' ', '').split(','):
+        if not part:
+            continue
+        try:
+            hour = int(part)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hour <= 23:
+            out.add(hour)
+    return out
+
+
+def in_cohort(user, now=None) -> bool:
+    """True when this family's LOCAL send hour is in FREEZE_COHORT_HOURS.
+
+    Reads their own slot through their own timezone, so "the 7am wave"
+    means 7am where each family lives, not one UTC hour. Fails closed to
+    False — an unreadable slot means they simply build normally.
+    """
+    hours = cohort_hours()
+    if not hours:
+        return False
+    # An explicit stored slot is required. scheduled_send_local()
+    # defaults a missing digest_time to 07:00, so trusting it here would
+    # sweep every row with a NULL/blank digest_time into the 7am wave by
+    # accident — asserting a slot we cannot prove (north star Q2). No
+    # stated time means this family simply builds normally.
+    if not ((user or {}).get('digest_time') or '').strip():
+        return False
+    try:
+        import digest_recovery
+        now = now or datetime.now(timezone.utc)
+        return digest_recovery.scheduled_send_local(user, now).hour in hours
+    except Exception as e:  # noqa: BLE001 — fail toward normal build
+        print(f"[freeze] cohort check failed for "
+              f"{(user or {}).get('email')}: {e}")
+        return False
 
 
 # ------------------------------------------------------------- hold shape
@@ -285,7 +350,8 @@ def eligible(db, user, now=None):
     accounts = freeze_accounts()
     if accounts and email not in accounts:
         return False, 'not in FIRST_LETTER_FREEZE_ACCOUNTS'
-    if not within_first_letters(db, user.get('id')):
+    if (not within_first_letters(db, user.get('id'))
+            and not in_cohort(user, now)):
         return False, 'past the first-letters window'
     quiet = digest_recovery._intentionally_quiet(db, user)
     if quiet:
@@ -313,7 +379,16 @@ def eligible(db, user, now=None):
 def _candidates(db):
     """Users who could be in their first-letters window. One indexed
     query; per-user guards run in eligible(). 30-day recency keeps this
-    from scanning dormant accounts forever."""
+    from scanning dormant accounts forever.
+
+    When FREEZE_COHORT_HOURS is set, active families are added too — the
+    hour test needs each user's own timezone, so it cannot be done in
+    SQL; in_cohort() does it per user inside eligible(). Order is
+    preserved with first-letters families FIRST, because
+    MAX_DISPATCH_PER_TICK is small and a brand-new customer's first
+    letter must never queue behind the wave."""
+    ids = []
+    seen = set()
     try:
         with db._connection() as conn:
             rows = conn.execute(
@@ -323,10 +398,23 @@ def _candidates(db):
                 "AND (SELECT COUNT(*) FROM digest_history h "
                 "     WHERE h.user_id = u.id) < ?",
                 (freeze_count(),)).fetchall()
-        return [r[0] for r in rows]
+            for r in rows:
+                if r[0] not in seen:
+                    seen.add(r[0])
+                    ids.append(r[0])
+            if cohort_hours():
+                extra = conn.execute(
+                    "SELECT u.id FROM users u "
+                    "WHERE u.is_active = 1 AND u.onboarding_complete = 1"
+                ).fetchall()
+                for r in extra:
+                    if r[0] not in seen:
+                        seen.add(r[0])
+                        ids.append(r[0])
+        return ids
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] candidate query failed: {e}")
-        return []
+        return ids
 
 
 def _dispatch(db, user_id):
@@ -389,7 +477,10 @@ def freeze_tick(db, now=None):
                 if user_id in _in_flight:
                     continue
                 _in_flight.add(user_id)
-            maybe_release_wasted_lookback(db, user, now)
+            # First-letters-only rescue: an established cohort family
+            # has a full store and must never spend a deep-lookback.
+            if within_first_letters(db, user_id):
+                maybe_release_wasted_lookback(db, user, now)
             job_id = _dispatch(db, user_id)
             out['dispatched'] += 1
             print(f"[freeze] build dispatched for {user.get('email')} "

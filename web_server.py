@@ -40271,6 +40271,57 @@ def admin_freeze_edit():
             'note': 'saved — this exact version sends at the slot'}
 
 
+@app.route('/admin/freeze/discard', methods=['POST'])
+def admin_freeze_discard():
+    """Reject a parked letter WITHOUT restarting the site.
+
+    docs/DIGEST_NORTHSTAR.md §10: "There must be a way to reject a parked
+    letter and rebuild it without restarting the site. Today that requires
+    an environment change, i.e. a restart — at exactly the hour when a
+    restart kills other families' letters mid-write. A parked letter you
+    cannot discard is a parked letter you will ship against your
+    judgement."
+
+    FREEZE_DISCARD_HOLDS is still the env-var path and still works; this
+    is the same operation without the restart. The row is marked
+    superseded, so it never sends and the next freeze tick rebuilds the
+    letter from scratch (or the slot builds it normally if the lead
+    window has closed by then) — the family is never left with nothing.
+
+    Refuses anything that is not a still-held freeze row, so it can never
+    supersede another kind of hold or a letter that already went out.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    hold_id = (request.form.get('id') or request.args.get('id') or '').strip()
+    if not hold_id:
+        return {'error': 'id is required'}, 400
+    db = Database()
+    try:
+        import first_letter_freeze as _flf
+        row = None
+        for candidate in (db.list_held_digests(status='held', limit=200) or []):
+            if str(candidate.get('id')) == hold_id:
+                row = candidate
+                break
+        if not row:
+            return {'error': 'no still-held row with that id'}, 404
+        if not _flf.is_freeze_hold(row.get('reasons')):
+            return {'error': 'not a frozen letter — refusing'}, 409
+        if not db.update_held_digest_status(hold_id, 'superseded'):
+            return {'error': 'not held any more (already released?)'}, 409
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] discard failed for hold_id={hold_id}: {e}")
+        return {'error': f'discard failed: {e}'}, 500
+    print(f"[freeze] hold_id={hold_id} DISCARDED via /admin/freeze/discard "
+          f"(user={row.get('user_email')}) — will rebuild, no restart")
+    return {'ok': True, 'id': hold_id, 'user': row.get('user_email'),
+            'note': 'discarded — the next tick rebuilds this letter'}
+
+
 @app.route('/admin/freeze/build')
 def admin_freeze_build():
     """Build ONE family's letter now and PARK it, so the bytes a person
