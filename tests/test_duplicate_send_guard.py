@@ -281,3 +281,54 @@ def test_missing_job_row_fails_open(monkeypatch):
 
     db = NoJobDB(trigger='scheduled', last=_iso(1))
     assert main._already_sent_recently(db, 'u1', 'j10') is False
+
+
+def test_magicmock_job_fails_open_even_when_history_exists(monkeypatch):
+    """91dbee96: a MagicMock job looked already-closed, so first-letter
+    tests (and any mocked caller) skipped the send. A mock is not a
+    stored trigger — fail open."""
+    from unittest.mock import MagicMock
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='scheduled', last=_iso(1))
+    db.get_digest_job = lambda job_id: MagicMock()
+    assert main._already_sent_recently(db, 'u1', 'j-mock') is False
+    assert db.completed == []
+
+
+def test_unknown_trigger_fails_open_even_with_todays_letter(monkeypatch):
+    """Allow-list, not deny-list: a typo or a new job kind must send."""
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='mystery', last=_iso(1))
+    assert main._already_sent_recently(db, 'u1', 'j-mystery') is False
+    assert db.completed == []
+
+
+def test_non_string_status_is_treated_as_still_running(monkeypatch):
+    """A MagicMock status used to look already-closed, so the running
+    thread never marked the job skipped and tests thought the letter
+    was withheld. Only a real stored string may count as closed."""
+    from unittest.mock import MagicMock
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='scheduled', last=_iso(13))
+    orig = db.get_digest_job
+
+    def get_job(job_id):
+        row = orig(job_id)
+        row['status'] = MagicMock()
+        return row
+
+    db.get_digest_job = get_job
+    assert main._already_sent_recently(db, 'u1', 'j-mock-status') is True
+    assert db.completed == [('j-mock-status', 'skipped_duplicate',
+                             f'duplicate send guard: last letter sent {db.last}')]
+
+
+def test_empty_status_is_treated_as_still_running(monkeypatch):
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='scheduled', last=_iso(13), status='')
+    assert main._already_sent_recently(db, 'u1', 'j-blank-status') is True
+    assert db.completed[0][1] == 'skipped_duplicate'
