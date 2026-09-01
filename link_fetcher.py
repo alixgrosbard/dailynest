@@ -766,13 +766,56 @@ def _norm_camp_text(s: str) -> str:
     return re.sub(r'[^a-z0-9]+', '', (s or '').casefold())
 
 
+def _enrolled_orgs_include_schools() -> bool:
+    """ENROLLED_LINK_SCHOOLS kill switch, unset = ON.
+
+    Founder, 2026-09-01: "this should be camps and schools."
+
+    The enrolled-newsletter follow shipped camp-only and stayed that way.
+    A family's OWN school -- the one they typed at signup -- was refused
+    at this gate and again at the camp-language gate below, so a school
+    newsletter that is nothing but a "read it here" link has never had
+    that link read for anybody. Set to 0 to restore camp-only.
+    """
+    raw = (os.environ.get('ENROLLED_LINK_SCHOOLS') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _org_matches_sender(org: str, sender_l: str, n_sender: str) -> bool:
+    """Does this org name (a camp or a school) name the sender?
+
+    Substring both ways on the normalized strings, then a distinctive
+    token. Generic words ('camp', 'school', 'academy', 'day') cannot
+    carry a match on their own -- 'Riverside School' has to match on
+    'riverside'.
+    """
+    org = str(org or '').strip()
+    if not org:
+        return False
+    n_org = _norm_camp_text(org)
+    if n_org and (n_org in n_sender or n_sender in n_org):
+        return True
+    for tok in re.split(r'[^a-z0-9]+', org.lower()):
+        if len(tok) >= 4 and tok not in _CAMP_GENERIC_NAME_TOKENS \
+                and tok in sender_l:
+            return True
+    return False
+
+
 def _sender_is_enrolled(sender: str, children=None,
                         detected_camp_domains=None) -> bool:
-    """Policy gate (a): the sending camp is ENROLLED for this family. True when
-    the sender's registrable domain matches an active detected_camps domain, OR
-    when a child's `children.camp` text matches the sender (substring both ways
-    on a normalized casefold, and a distinctive camp-name token appearing in the
-    sender string). Never fires for a camp the family only toured."""
+    """Policy gate (a): this family actually BELONGS to the sending org.
+
+    True when the sender's registrable domain matches an active
+    detected_camps domain, or when a child's `children.camp` OR
+    `children.school` names the sender. Never fires for a camp the family
+    only toured, or a school they merely heard from.
+
+    The school half was added 2026-09-01 and is the whole point of the
+    gate: we know each family's school because they typed it at signup,
+    so "is this mail from an org this child belongs to" is a FACT we
+    hold, not a guess from wording.
+    """
     sender_l = (sender or '').lower()
     root = _registrable_domain(sender_l)
     # Detected-camp domain (inbox-derived: this IS the family's camp).
@@ -780,24 +823,14 @@ def _sender_is_enrolled(sender: str, children=None,
         det = {_registrable_domain(d) or (d or '').lower() for d in detected_camp_domains}
         if root in det:
             return True
-    # Registered children.camp text vs the sender.
     n_sender = _norm_camp_text(sender_l)
+    include_schools = _enrolled_orgs_include_schools()
     for ch in (children or []):
-        camp = str((ch or {}).get('camp') or '').strip()
-        if not camp:
-            continue
-        n_camp = _norm_camp_text(camp)
-        if not n_camp:
-            continue
-        # Substring both ways on the normalized strings (handles 'Camp Ramapo'
-        # vs sender 'ramapocamp.com' / display 'Ramapo Country Day Camp').
-        if n_camp and (n_camp in n_sender or n_sender in n_camp):
+        if _org_matches_sender((ch or {}).get('camp'), sender_l, n_sender):
             return True
-        # Distinctive token from the camp name present in the raw sender.
-        for tok in re.split(r'[^a-z0-9]+', camp.lower()):
-            if len(tok) >= 4 and tok not in _CAMP_GENERIC_NAME_TOKENS \
-                    and tok in sender_l:
-                return True
+        if include_schools and _org_matches_sender(
+                (ch or {}).get('school'), sender_l, n_sender):
+            return True
     return False
 
 
@@ -862,9 +895,15 @@ def follow_enrolled_newsletter_link(html, sender='', subject='', relay_get=None,
     # (a) enrolled — hard gate; a toured/non-enrolled camp never fetches.
     if not _sender_is_enrolled(sender, children, detected_camp_domains):
         return ('', [{'url': '', 'reason': 'not_enrolled', 'chars': 0}])
-    # camp-language gate stays (belt-and-suspenders with enrolled).
-    if not _looks_like_camp(sender, subject, body_text):
-        return ('', [{'url': '', 'reason': 'not_camp', 'chars': 0}])
+    # Language gate stays as belt-and-suspenders with enrolled. A school
+    # the family belongs to passes on school wording in the SENDER or
+    # SUBJECT -- never on body text, which is how retail blasts got in
+    # (2026-09-01).
+    if not (_looks_like_camp(sender, subject, body_text)
+            or (_enrolled_orgs_include_schools()
+                and (_SCHOOL_RE.search(sender or '')
+                     or _SCHOOL_RE.search(subject or '')))):
+        return ('', [{'url': '', 'reason': 'not_camp_or_school', 'chars': 0}])
     # (b) shell — rich emails already extract; don't fetch.
     if not _email_is_shell(body_text, html or ''):
         return ('', [{'url': '', 'reason': 'not_shell', 'chars': 0}])
