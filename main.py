@@ -836,14 +836,17 @@ def _finalize_digest_job(db, job_id, cleanup=False):
                   f"(non-fatal): {type(e).__name__}: {e}")
 
 
-# Triggers that send a DIFFERENT letter than the daily briefing, so
-# today's briefing existing is not a reason to skip them. An empty
-# trigger fails open (we cannot tell what this job is). Everything
-# else — scheduled, catch_up, admin, recovery, manual, direct,
-# freeze_release — is the daily briefing and must not mail twice.
-# repeat=1 on /admin/send-digest is the human "yes I mean a second
-# copy" and bypasses the guard without living on this list.
-_DUP_GUARD_EXEMPT_TRIGGERS = ('week_ahead', 'admin_week_ahead', 'code_test')
+# Trigger sources whose sends the duplicate guard may skip. A watchdog
+# retry inherits its parent's trigger, so a retry of a scheduled job is
+# 'scheduled' here. week_ahead / code_test send a different letter and
+# stay out. An unknown or empty trigger fails open (we cannot tell what
+# this job is). repeat=1 on /admin/send-digest is the human "yes I mean
+# a second copy" and bypasses the guard without living on this list.
+_DUP_GUARD_TRIGGERS = (
+    'scheduled', 'catch_up', 'admin', 'recovery', 'manual', 'direct',
+    'freeze_release', 'freeze_build', 'billing_success', 'onboarding',
+    'connect_attach', 'onboarding_no_card',
+)
 
 
 def duplicate_send_guard_enabled():
@@ -892,9 +895,15 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
     try:
         job = db.get_digest_job(job_id) if job_id else None
         trigger = ((job or {}).get('trigger_source') or '').strip()
-        if not trigger or trigger in _DUP_GUARD_EXEMPT_TRIGGERS:
+        if trigger not in _DUP_GUARD_TRIGGERS:
             return False
-        status = ((job or {}).get('status') or 'running').strip().lower()
+        # Only a real stored status can stop a running thread. A MagicMock
+        # or missing value must fail open — otherwise every mocked job
+        # looks "already closed" and the letter never sends.
+        status_raw = (job or {}).get('status')
+        status = status_raw.strip().lower() if isinstance(status_raw, str) else 'running'
+        if not status:
+            status = 'running'
         if job and status not in ('running',):
             print(f"[dup-send-guard] SKIP {trigger} send for "
                   f"{user_email or user_id} — job {job_id} already "
