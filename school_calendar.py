@@ -108,6 +108,21 @@ _STRUCTURE_DEDUP_NEEDLES = (
     "founder's day", 'founders day', 'martin luther',
 )
 
+# A synagogue/church service on the same date as a stored closure must
+# not count as that closure. "yom kippur" is a structure needle, so
+# "Yom Kippur morning service" would otherwise steal the stamp and then
+# survive apply_congregation_adult. School-closed wording still matches.
+_ADULT_SERVICE_SHAPE_RE = re.compile(
+    r'\b(?:services?|sanctuary|yizkor|kol\s+nidre|sermon|tickets?|'
+    r'memorial\s+book|yahrzeit)\b',
+    re.IGNORECASE,
+)
+_SCHOOL_DAY_SHAPE_RE = re.compile(
+    r'\b(?:school\s+closed|schools\s+closed|no\s+school|no\s+classes|'
+    r'early\s+dismissal|half\s+day|building\s+closed)\b',
+    re.IGNORECASE,
+)
+
 # Known public ICS URLs (not date presets). Probe these first so the
 # automatic path can succeed against a real school, not just ECFS.
 # Concierge Google 2026-08-15: page_148.ics is the live public feed;
@@ -1164,19 +1179,41 @@ def _structure_titles_match(existing_title, new_title):
     return False
 
 
+def _is_adult_service_not_school_day(title):
+    """Synagogue service / tickets / yizkor — not a published school day."""
+    t = title or ''
+    if _SCHOOL_DAY_SHAPE_RE.search(t):
+        return False
+    return bool(_ADULT_SERVICE_SHAPE_RE.search(t))
+
+
 def _existing_covers_published_day(events, date_iso, title):
-    """Return the matching brief row, or None."""
+    """Return the matching brief row, or None.
+
+    An adult congregation service on the same date is not a match even
+    when it shares a holiday name with the stored closure.
+    """
     want = (date_iso or '')[:10]
     if not want:
         return None
+    candidates = []
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
         if (ev.get('date') or '')[:10] != want:
             continue
-        if _structure_titles_match(ev.get('title'), title):
+        ev_title = ev.get('title')
+        if _is_adult_service_not_school_day(ev_title):
+            continue
+        if _structure_titles_match(ev_title, title):
+            candidates.append(ev)
+    if not candidates:
+        return None
+    want_title = (title or '').strip().lower()
+    for ev in candidates:
+        if (ev.get('title') or '').strip().lower() == want_title:
             return ev
-    return None
+    return candidates[0]
 
 
 def _stamp_published_school_day(ev, kind):

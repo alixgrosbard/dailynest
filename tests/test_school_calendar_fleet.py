@@ -670,6 +670,39 @@ def test_the_stamp_is_gated_and_never_marks_a_row_it_did_not_publish():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_stamp_does_not_mark_an_adult_service_on_the_same_holiday():
+    """Bugbot on PR 288: a fuzzy date+title match could stamp
+    "Yom Kippur morning service" as the stored school closure. The
+    congregation filter then skipped it, so the adult service stayed
+    and the real closed day could vanish.
+    """
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FAMILY, dbname='adult-stamp.db')
+        _fleet_on()
+        events = [
+            {'title': 'Yom Kippur morning service, main sanctuary',
+             'date': '2026-09-21'},
+            {'title': 'Yom Kippur', 'date': '2026-09-21'},
+            {'title': 'High Holy Days: Yizkor', 'date': '2026-09-21'},
+        ]
+        out = oneshot_digest.stamp_stored_school_days(
+            db, uid, FAMILY, {'events': [dict(e) for e in events]}, TODAY)
+        by_title = {e['title']: e for e in out['events']}
+        assert by_title['Yom Kippur'].get('_school_calendar') is True
+        assert by_title['Yom Kippur morning service, main sanctuary'].get(
+            '_school_calendar') is None
+        assert by_title['High Holy Days: Yizkor'].get('_school_calendar') is None
+
+        kept = oneshot_digest.apply_congregation_adult(out)
+        titles = [e['title'] for e in kept['events']]
+        assert 'Yom Kippur' in titles
+        assert 'Yom Kippur morning service, main sanctuary' not in titles
+        assert 'High Holy Days: Yizkor' not in titles
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_a_stamped_half_day_is_not_reported_as_school_closed():
     """The stamp lets a published closure lead the inbox. It must not let a
     half day or a first day claim the school is shut -- those are school
