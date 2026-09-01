@@ -47,6 +47,8 @@ runs on the one web worker that writes every morning's letters (the
 one user at a time, and never a thread fan-out.
 """
 
+import re
+
 # Bounds. Deliberately small: this is an on-demand repair drawer, not a
 # job that should ever be racing the send wave.
 MAX_IDS_DEFAULT = 60
@@ -376,3 +378,148 @@ def resolve_render_conflicts(parsed, emails=None):
               f'links_dropped_to_subject_search={dropped} '
               f'kept_without_a_subject={kept_blind}')
     return parsed
+
+
+# --------------------------------------------------------------------
+# The 1.0 guarantee, restored as a check.
+#
+# 1.0 built a letter one email at a time and stamped gmail_id straight
+# off the loop variable (claude_parser.py:7150, :7379). The link was a
+# fact, not a decision, and a row could not be attached to the wrong
+# email. 2.0 reads the window in one pass and asks the model which
+# EMAIL number a row came from, so the link became an opinion -- and
+# when the model names the wrong one, source_subject is stamped from
+# that same wrong email, leaving the stored pair internally consistent
+# and entirely wrong. That is why the 2026-09-01 audit of lcfreeman's
+# account read 352 keep / 0 disagreements while her delivered letter
+# still had a birthday party opening an after-school newsletter.
+#
+# Nothing about the stored pair can catch that. The row's own WORDS can:
+# "Squishy Dumpling" is in the invitation and in no enrichment mail.
+# So before a link ships, require the email to actually contain what the
+# row says. Free -- the bodies are already in memory.
+#
+# REPORT ONLY. This measures; it changes no letter. The numbers decide
+# whether it is allowed to act, because the last two things shipped on
+# this bug were built on an assumption that turned out to be false.
+
+_STOPWORDS = frozenset("""
+a an and are as at be by for from has have if in into is it its of on or
+that the this to was were will with your you our we all any can may not
+""".split())
+
+# Words true of half a kid digest, so they prove nothing about WHICH
+# email a row came from.
+_GENERIC = frozenset("""
+school class classes program programs meeting event events day days week
+weeks first last begins begin start starts end ends register registration
+sign signup form forms complete submit return send email please parent
+parents family families child children kid kids student students fall
+spring summer winter morning afternoon evening night today tomorrow
+monday tuesday wednesday thursday friday saturday sunday info information
+new open closed time times date dates due deadline before after
+""".split())
+
+
+def distinctive_tokens(text):
+    """Words specific enough to identify WHICH email a row came from.
+
+    Long words and anything with a digit; stopwords and kid-digest
+    boilerplate removed. "Maddie Squishy Dumpling Birthday" survives;
+    "Register for the first day of school" leaves nothing, and a row
+    with nothing distinctive is one this check must decline to judge.
+    """
+    words = re.findall(r"[a-z0-9']+", (text or '').lower())
+    out = []
+    for w in words:
+        w = w.strip("'")
+        if not w or w in _STOPWORDS or w in _GENERIC:
+            continue
+        if len(w) >= 4 or any(c.isdigit() for c in w):
+            out.append(w)
+    return out
+
+
+# A row must carry at least this many distinctive words before the check
+# has any opinion, and this share of them must appear in the email.
+MIN_DISTINCTIVE = 3
+SUPPORT_THRESHOLD = 0.5
+
+
+def link_support(row, email):
+    """Does `email` actually contain what `row` says?
+
+    Returns (verdict, detail). Verdicts:
+      supported     enough of the row's distinctive words are in the mail
+      unsupported   they are not -- this link is very likely wrong
+      insufficient  the row says nothing distinctive; no opinion
+    """
+    title = (row.get('title') or row.get('task') or '')
+    tokens = distinctive_tokens(title)
+    # De-duplicate but keep it cheap; order does not matter here.
+    tokens = list(dict.fromkeys(tokens))
+    if len(tokens) < MIN_DISTINCTIVE:
+        return ('insufficient', {'distinctive': tokens, 'found': []})
+
+    haystack = ' '.join(re.findall(
+        r"[a-z0-9']+",
+        ('%s %s' % ((email or {}).get('subject') or '',
+                    (email or {}).get('body') or '')).lower()))
+    haystack = ' %s ' % haystack
+    found = [t for t in tokens if (' %s ' % t) in haystack]
+    share = len(found) / float(len(tokens))
+    verdict = 'supported' if share >= SUPPORT_THRESHOLD else 'unsupported'
+    return (verdict, {'distinctive': tokens, 'found': found,
+                      'share': round(share, 2)})
+
+
+def audit_link_support(parsed, emails=None, sample=12):
+    """Report-only. What WOULD the content check do to this letter?
+
+    Changes nothing. Rows whose linked email is not in this window are
+    counted separately and never judged -- there is no text to check
+    them against, and that population is the honest limit on how much
+    of the problem this can reach.
+    """
+    parsed = parsed or {}
+    rows = [r for r in ((parsed.get('events') or [])
+                        + (parsed.get('action_items') or []))
+            if isinstance(r, dict)]
+    by_id = {}
+    for em in (emails or []):
+        if isinstance(em, dict):
+            gid = (em.get('gmail_id') or em.get('id') or '').strip()
+            if gid:
+                by_id[gid] = em
+
+    out = {'rows': len(rows), 'linked': 0, 'supported': 0, 'unsupported': 0,
+           'insufficient': 0, 'email_not_in_window': 0, 'examples': []}
+    for row in rows:
+        gid = (row.get('gmail_id') or '').strip()
+        if not gid:
+            continue
+        out['linked'] += 1
+        em = by_id.get(gid)
+        if em is None:
+            out['email_not_in_window'] += 1
+            continue
+        verdict, detail = link_support(row, em)
+        out[verdict] += 1
+        if verdict == 'unsupported' and len(out['examples']) < sample:
+            out['examples'].append({
+                'row': (row.get('title') or row.get('task') or '')[:80],
+                'links_to_subject': (em.get('subject') or '')[:80],
+                'words_the_email_does_not_have': [
+                    t for t in detail['distinctive']
+                    if t not in detail['found']][:8],
+            })
+    print('[link-support] SHADOW rows=%s linked=%s supported=%s '
+          'unsupported=%s insufficient=%s email_not_in_window=%s'
+          % (out['rows'], out['linked'], out['supported'],
+             out['unsupported'], out['insufficient'],
+             out['email_not_in_window']))
+    for ex in out['examples'][:5]:
+        print('[link-support] WOULD DROP %r -> %r (missing: %s)'
+              % (ex['row'], ex['links_to_subject'],
+                 ', '.join(ex['words_the_email_does_not_have'])))
+    return out

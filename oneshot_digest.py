@@ -7528,6 +7528,24 @@ def _resolve_source_link_conflicts(parsed, emails=None):
         return parsed
 
 
+def _audit_source_link_support(parsed, emails=None):
+    """REPORT ONLY. Logs what a content check WOULD do to this letter.
+
+    Changes nothing and returns nothing. It exists because the two
+    fixes shipped on 2026-09-01 were both built on the assumption that
+    a wrong link contradicts its own stored subject, and the audit of
+    lcfreeman's real account that evening proved it does not: 352 rows
+    agreed with their stored subject while her delivered letter still
+    had a birthday party opening an enrichment newsletter. This measures
+    the replacement idea on real letters before it is allowed to act.
+    """
+    try:
+        from source_link_repair import audit_link_support
+        audit_link_support(parsed, emails)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[link-support] shadow skipped: {e}')
+
+
 def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                               clear_email_num=False):
     """Stamp source_sender + gmail_id from the gathered window so the
@@ -8822,6 +8840,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # search on their own subject. Free — no Gmail call, no model
         # call, decided from rows already in hand.
         parsed = _resolve_source_link_conflicts(parsed, emails)
+        _audit_source_link_support(parsed, emails)
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(

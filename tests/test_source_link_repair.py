@@ -536,3 +536,111 @@ def test_the_guard_is_wired_into_both_send_paths_and_fails_open():
     # must leave today's behaviour rather than cost a family a letter.
     assert 'fail-open' in wrapper
     assert 'return parsed' in wrapper
+
+
+# ------------------------------------------------- the content check (shadow)
+#
+# 1.0 stamped gmail_id off the loop variable, so a link was a fact. 2.0
+# asks the model which EMAIL a row came from, so it became an opinion —
+# and when the model is wrong, source_subject is stamped from that same
+# wrong email, leaving the stored pair self-consistent. lcfreeman's
+# 2026-09-01 audit: 352 rows agreed with their stored subject while her
+# delivered letter still had a party opening an enrichment newsletter.
+# Only the row's own WORDS can catch that.
+
+ENRICHMENT = {
+    'gmail_id': WILDWOOD,
+    'subject': 'Wildwood ASE: Junior Mystery Adventures',
+    'body': ('Wildwood After School Enrichment is pleased to offer Junior '
+             'Mystery Adventures on Thursdays 3:00-4:00 PM through '
+             'November 19 (no class November 5). Register through '
+             'CommunityPass.'),
+}
+
+NEWSLETTER = {
+    'gmail_id': 'msg_news',
+    'subject': 'School & Community News: Week of August 13, 2026',
+    'body': ('Register for Morning Mandarin at Beach Elementary. Piedmont '
+             'Makers: Destination Imagination fall team-based creative '
+             'challenge. 2026 Fall Ball baseball and softball registration '
+             'now open. Novas Hoops Girls Basketball Fall League grades '
+             '3-8. Thrifting Fun at the DBFL Bag Sale. 2026 Chalk Art '
+             'Festival.'),
+}
+
+
+def test_the_birthday_party_is_caught():
+    """Her complaint, in one assertion."""
+    verdict, detail = slr.link_support(
+        {'title': "Maddie's Squishy Dumpling Birthday Party"}, ENRICHMENT)
+    assert verdict == 'unsupported'
+    missing = [t for t in detail['distinctive'] if t not in detail['found']]
+    assert 'squishy' in missing and 'dumpling' in missing
+
+
+def test_the_row_that_really_is_that_email_is_supported():
+    verdict, _ = slr.link_support(
+        {'title': 'Wildwood ASE: Junior Mystery Adventures first class'},
+        ENRICHMENT)
+    assert verdict == 'supported'
+
+
+@pytest.mark.parametrize('title', [
+    'Register for Morning Mandarin at Beach Elementary',
+    'Register for Piedmont Makers: Destination Imagination',
+    'Register for 2026 Fall Ball (baseball/softball)',
+    'Register for Novas Hoops Girls Basketball Fall League (grades 3-8)',
+    'Thrifting Fun at the DBFL Bag Sale',
+    '2026 Chalk Art Festival',
+])
+def test_one_newsletter_fanning_into_many_rows_is_never_dropped(title):
+    """The 17-row case from her real account. A false drop here costs a
+    working link, which is the one thing this must not do."""
+    verdict, _ = slr.link_support({'title': title}, NEWSLETTER)
+    assert verdict == 'supported'
+
+
+def test_a_row_with_nothing_distinctive_gets_no_opinion():
+    """"Return library books on library day" leaves two words after the
+    boilerplate filter. Below the floor the check declines to judge —
+    a safe miss, never a wrong drop."""
+    verdict, _ = slr.link_support(
+        {'title': 'Return library books on library day'}, ENRICHMENT)
+    assert verdict == 'insufficient'
+
+
+def test_generic_school_words_alone_are_not_evidence():
+    verdict, _ = slr.link_support(
+        {'title': 'First day of school registration form due'}, ENRICHMENT)
+    assert verdict == 'insufficient'
+
+
+def test_the_audit_changes_nothing():
+    """Report-only is the whole point: the last two fixes on this bug
+    acted on an assumption that turned out to be false."""
+    rows = [{'title': "Maddie's Squishy Dumpling Birthday Party",
+             'gmail_id': WILDWOOD}]
+    parsed = {'events': rows, 'action_items': []}
+    before = [dict(r) for r in rows]
+    out = slr.audit_link_support(parsed, [ENRICHMENT])
+    assert out['unsupported'] == 1
+    assert rows == before          # not one field touched
+
+
+def test_a_row_whose_email_is_not_in_the_window_is_never_judged():
+    """The honest limit: no text to check against, so no opinion."""
+    parsed = {'events': [{'title': 'Something specific and distinctive',
+                          'gmail_id': 'msg_from_last_month'}],
+              'action_items': []}
+    out = slr.audit_link_support(parsed, [ENRICHMENT])
+    assert out['email_not_in_window'] == 1
+    assert out['unsupported'] == 0
+
+
+def test_the_shadow_is_wired_in_and_cannot_break_a_letter():
+    import pathlib
+    src = pathlib.Path('oneshot_digest.py').read_text()
+    assert '_audit_source_link_support(parsed, emails)' in src
+    wrapper = src.split('def _audit_source_link_support', 1)[1][:1400]
+    assert 'REPORT ONLY' in wrapper
+    assert 'shadow skipped' in wrapper
