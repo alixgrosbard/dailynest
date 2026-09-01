@@ -36,6 +36,7 @@ import os
 import re
 import threading
 import time
+import llm_client
 
 # A kid is only attributed when the model's confidence clears this floor. This is
 # the calibrated-abstention dial: below it, the entity goes BLANK rather than
@@ -910,7 +911,7 @@ def _run_haiku_shadow(client, model: str, user_message: str,
                         user_id=user_id)
         except Exception:  # noqa: BLE001
             pass
-        haiku_text = resp.content[0].text
+        haiku_text = llm_client.response_text(resp)
         sv = parse_judge_response(sonnet_text, kids)
         hv = parse_judge_response(haiku_text, kids)
         agree = sv.get("relevance") == hv.get("relevance")
@@ -981,7 +982,7 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
         _log_claude(resp, caller=caller, model=model, user_id=user_id)
     except Exception:
         pass
-    text = resp.content[0].text
+    text = llm_client.response_text(resp)
     if cache_key is not None:
         try:
             from database import Database

@@ -47,6 +47,7 @@ import re
 from email.utils import parsedate_to_datetime
 
 import date_reader
+import llm_client
 
 CRITIC_MODEL = 'claude-sonnet-4-6'
 CONFIDENCE_FLOOR = 0.8          # only ACT on DROP/DEMOTE at/above this
@@ -607,8 +608,10 @@ def build_subject_review_llm_call(model=CRITIC_MODEL, timeout=30.0):
     build_critic_llm_call; returns None when the client can't be built so the
     caller fails open to shipping the original."""
     try:
-        import anthropic
-        client = anthropic.Anthropic(timeout=timeout)
+        # VENDOR FAILOVER (2026-08-30) — follows the same switch as
+        # the writer; OFF = stock Anthropic, byte-identical.
+        import llm_client
+        client = llm_client.make_client(timeout=timeout)
     except Exception as e:                  # noqa: BLE001 — ship-original fallback
         print(f"[subject-review] llm client unavailable: {e}")
         return None
@@ -623,7 +626,7 @@ def build_subject_review_llm_call(model=CRITIC_MODEL, timeout=30.0):
             _ulog(resp, caller='radar_critic_subject', model=model)
         except Exception:                   # noqa: BLE001 — best effort
             pass
-        return resp.content[0].text
+        return llm_client.response_text(resp)
 
     return _call
 
@@ -638,8 +641,9 @@ def build_critic_llm_call(model=CRITIC_MODEL, timeout=60.0):
     client can't be built so the caller can fall back to the deterministic
     floor only."""
     try:
-        import anthropic
-        client = anthropic.Anthropic(timeout=timeout)
+        # VENDOR FAILOVER (2026-08-30) — see above.
+        import llm_client
+        client = llm_client.make_client(timeout=timeout)
     except Exception as e:                  # noqa: BLE001 — floor-only fallback
         print(f"[radar-critic] llm client unavailable "
               f"(deterministic floor only): {e}")
@@ -655,6 +659,6 @@ def build_critic_llm_call(model=CRITIC_MODEL, timeout=60.0):
             _ulog(resp, caller='radar_critic', model=model)
         except Exception:                   # noqa: BLE001 — best effort
             pass
-        return resp.content[0].text
+        return llm_client.response_text(resp)
 
     return _call

@@ -183,6 +183,167 @@ def test_it_is_recognised_as_a_roundup():
     assert rs.is_roundup(ROUNDUP_EMAIL, SELF) is True
 
 
+def test_fambot_digest_is_recognised_as_a_machine_roundup():
+    """Catches a Fambot daily digest becoming evidence for family facts."""
+    email = {
+        'gmail_id': 'fambot-summary',
+        'sender': 'Fambot <fambot@fambot.com>',
+        'subject': 'jason, your daily digest has arrived',
+        'body': (
+            'Here is your Fambot daily digest.\n'
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'jmorrow@gmail.com') is True
+
+
+# Every vendor domain we know. A school newsletter naming ANY of them in
+# prose is ordinary mail: "sign up at X", "we use X". Parametrised on
+# purpose -- the first cut of this guard only proved the case for the one
+# vendor being added that day, and passed while the other nine were live
+# false positives.
+@pytest.mark.parametrize('vendor', [
+    'fambot.com', 'usemotion.com', 'reclaim.ai', 'shortwave.com',
+    'sunsama.com', 'superhuman.com', 'mem.ai', 'spoke.ai', 'friday.app',
+])
+def test_school_newsletter_naming_a_vendor_domain_stays_primary(vendor):
+    """A vendor mention in school prose cannot delete the whole source.
+
+    The body carries the FULL domain and six section headings, which on
+    its own clears MIN_FANOUT_ITEMS. Fan-out is reachable by real school
+    mail (see its note), so the machine half has to come from the From
+    header, not from prose."""
+    email = {
+        'gmail_id': f'school-mentions-{vendor}',
+        'sender': 'PTA <news@ps198.org>',
+        'subject': 'Family technology night',
+        'body': (
+            f'Sign up for family tools at https://{vendor}/signup before '
+            'Friday.\n'
+            '**Monday:** Family assembly.\n'
+            '**Tuesday:** Picture day.\n'
+            '**Wednesday:** Soccer practice.\n'
+            '**Thursday:** Ballet rehearsal.\n'
+            '**Friday:** Return the permission form.\n'
+            '**Saturday:** Bring school supplies.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is False
+
+
+def test_relayed_vendor_digest_with_https_footer_is_still_condemned():
+    """A URL in a relayed assistant footer is the weak vendor signal.
+
+    The classifier must read the host inside ``https://fambot.com`` without
+    promoting a bare vendor mention to strong authorship.  The two existing
+    shape signals still have to agree before the source is excluded.
+    """
+    email = {
+        'gmail_id': 'relayed-fambot-summary',
+        'sender': 'Parent relay <parent@example.com>',
+        'subject': 'Your daily digest has arrived',
+        'body': (
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+            'Open your sources at https://fambot.com/account.\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-1)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-2)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-3)\n'
+        ),
+    }
+
+    assert rs.is_roundup(email, 'parent@example.com') is True
+
+
+@pytest.mark.parametrize('vendor', [
+    'fambot.com', 'usemotion.com', 'reclaim.ai', 'shortwave.com',
+    'sunsama.com', 'superhuman.com', 'mem.ai', 'spoke.ai', 'friday.app',
+])
+def test_a_digest_actually_sent_by_a_vendor_is_still_condemned(vendor):
+    """The other half: from the vendor's own domain, it is a round-up."""
+    email = {
+        'gmail_id': f'digest-from-{vendor}',
+        'sender': f'Assistant <digest@{vendor}>',
+        'subject': 'your daily digest has arrived',
+        'body': (
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'jmorrow@gmail.com') is True
+
+
+_SCHOOL_SHAPE = '\n'.join(
+    f'**{d}:** Something happens.' for d in
+    ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'))
+_MAILBOX_BACKLINKS = '\n'.join(
+    f'https://mail.google.com/mail/u/0/#inbox/abc{i}' for i in range(5))
+
+
+def test_a_relayed_vendor_digest_is_still_condemned():
+    """A vendor domain in the BODY is ambiguous authorship, so it is
+    scored like `self_alias`: it counts only when BOTH shape signals
+    fire. A digest relayed from another address still links back into
+    the parent's own mailbox, so it is caught."""
+    email = {
+        'gmail_id': 'relayed',
+        'sender': 'Digest <no-reply@mailer.example>',
+        'subject': 'Your daily digest',
+        'body': (f'Your daily digest.\n{_SCHOOL_SHAPE}\n'
+                 f'{_MAILBOX_BACKLINKS}\nManage at fambot.com'),
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is True
+
+
+def test_a_school_newsletter_naming_a_vendor_needs_backlinks_too():
+    """The same weak signal must NOT condemn on fan-out alone: six
+    section headings is ordinary school mail (see MIN_FANOUT_ITEMS)."""
+    email = {
+        'gmail_id': 'school-only',
+        'sender': 'PTA <news@ps198.org>',
+        'subject': 'Family technology night',
+        'body': f'Sign up at fambot.com.\n{_SCHOOL_SHAPE}',
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is False
+    assert rs.roundup_signals(email, 'parent@example.com')['fanout'] is True
+
+
+def test_an_assistant_footer_fingerprint_still_counts_from_body():
+    """The anchor round-up (Google Labs CC) was sent from a plus-alias of
+    the parent's OWN address and only identified itself in a footer, so
+    fingerprints must stay readable in body text."""
+    email = {
+        'gmail_id': 'labs-cc',
+        'sender': 'alix+cc@gmail.com',
+        'subject': 'Your Day Ahead 08/25/2026',
+        'body': (
+            '**Playdate:** Saturday.\n'
+            '**Medical:** Dr Klein.\n'
+            '**Amazon:** Order arrives.\n'
+            '**ECFS:** Submit photos.\n'
+            '**Zara:** Return window.\n'
+            '**Jack:** Baseball practice.\n'
+            'CC is an experimental AI productivity agent and can make '
+            'mistakes, so double-check it. For support/feedback, contact '
+            'labs-cc-support@google.com'
+        ),
+    }
+    assert rs.is_roundup(email, 'alix@gmail.com') is True
+
+
 def test_every_signal_family_fires_on_it():
     s = rs.roundup_signals(ROUNDUP_EMAIL, SELF)
     assert s['brief_subject'], 'recurring title plus a rolling date'
@@ -387,6 +548,88 @@ def test_the_named_but_unconfirmed_class_keeps_its_date(guard_on):
     parsed = {'events': [_named_row()]}
     assert _findings(parsed) == []
     assert parsed['events'][0]['date'] == '2026-09-04'
+
+
+# Thursday 2026-08-27: CC named Theme Day today. That is the remainder
+# class, not the unnamed Ramapo-last-day class. Flipping the guard does
+# not undate it. Gmail snippet alone is enough to name it — the
+# pipeline's source index is sender+subject+body+snippet, not HTML.
+_THU_CC_SNIPPET = (
+    "Prepare and pack a themed outfit for Lucie's Ramapo Camp Theme Day "
+    "today, Thursday, August 27th"
+)
+# Shape from the real 08/27 HTML (html2text + backlinks). The Gmail
+# plain-text part of this message is the literal '...'; snippet +
+# converted HTML are what the pipeline actually indexes.
+_THU_CC_BODY = (
+    "\U0001f44b Happy Thursday, Alix! Here's your daily brief.\n\n"
+    f"  * 5 min {_THU_CC_SNIPPET} "
+    f"[\U0001f517 View instructions]({_BACKLINK})\n"
+    "  * Today \u2022 9:00 AM \u2022 **Future Stars Basketball Camp** "
+    f"(6h) for Jack [\U0001f517 View event]({_BACKLINK})\n"
+    "  * **Zoe (Andrea Mana):** 3rd Grade Parent Orientation "
+    f"[\U0001f517 View digest]({_BACKLINK})\n"
+    "  * **Oscar:** Open House at Gray Middle School "
+    f"[\U0001f517 View digest]({_BACKLINK})\n"
+    "  * **Keza:** FSCA Student Committee Kick-off "
+    f"[\U0001f517 View email]({_BACKLINK})\n"
+    "\nCC Calendar Updates\n\n"
+    "  * **New:** Last Day of Ramapo Country Day Camp \u2014 "
+    f"September 4, 2026 \u00b7 [\U0001f517 Source email]({_BACKLINK})\n"
+    "\nCC - Google Labs\n"
+)
+_THU_CC_EMAIL = {
+    'gmail_id': '1a042e121870833b',
+    'sender': 'alixgrosbard+cc@gmail.com',
+    'subject': '\U0001f48c Your Day Ahead 08/27/2026',
+    'date': '2026-08-27',
+    'body': _THU_CC_BODY,
+    'snippet': _THU_CC_SNIPPET,
+}
+
+
+def _theme_day_row():
+    return {
+        'title': 'Ramapo Country Day Camp: Theme Day',
+        'date': '2026-08-27',
+        'child': 'Lucie',
+        'gmail_id': '1a042e121870833b',
+    }
+
+
+def test_thursday_cc_is_a_roundup():
+    assert rs.is_roundup(_THU_CC_EMAIL, SELF) is True
+
+
+def test_theme_day_is_named_from_the_gmail_snippet_alone():
+    """Even if the plain-text part is the literal '...', the snippet
+    names Ramapo + Theme, so this is remainder, not fabrication.
+    source_text_index is sender+subject+body+snippet (not HTML)."""
+    assert rs.distinctive_tokens('Ramapo Country Day Camp: Theme Day') == {
+        'ramapo', 'country', 'theme'}
+    assert rs.source_names_row(_THU_CC_SNIPPET,
+                               'Ramapo Country Day Camp: Theme Day') is True
+    from camp_milestone_evidence import source_text_index
+    stub = dict(_THU_CC_EMAIL, body='...',
+                gmail_id='snippet-only')
+    idx = source_text_index([stub])
+    assert rs.source_names_row(
+        idx['snippet-only'],
+        'Ramapo Country Day Camp: Theme Day') is True
+
+
+def test_flipping_the_guard_does_not_undate_named_theme_day(guard_on, capsys):
+    """Alix's Thursday letter. Claude's rec was flip-and-Theme-Day-loses-
+    its-today-date. The row's own source names it, so named_kept, undate
+    stays 0. The follow-up is exclude round-ups from gather, not this
+    flag."""
+    parsed = {'events': [_theme_day_row()]}
+    out = _findings(parsed, emails=(_THU_CC_EMAIL,))
+    log = capsys.readouterr().out
+    assert out == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert 'named_kept=1' in log
+    assert 'undate=0' in log
 
 
 def test_only_the_unnamed_class_can_lose_a_date(guard_on):
@@ -701,6 +944,9 @@ def test_flag_is_registered_for_admin_flags():
             os.path.abspath(__file__))), 'web_server.py'),
         encoding='utf-8').read()
     assert "('ROUNDUP_NOT_A_SOURCE', 'bool', None)" in src
+    assert ("('ROUNDUP_NEVER_EVIDENCE', 'bool', "
+            "'ROUNDUP_NOT_A_SOURCE')") in src
+    assert "('MISSING_DATES_W0', 'bool', None)" in src
 
 
 # ------------------------------------- the payoff, in rendered HTML bytes

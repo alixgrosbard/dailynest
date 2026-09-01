@@ -10,8 +10,9 @@ Locally: those env vars are unset, so we call send_publish_reminders() directly.
 import json
 import os
 import sys
-import traceback
 from datetime import datetime
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
@@ -24,7 +25,7 @@ def _run_via_http(url: str, admin_key: str) -> int:
         except Exception:
             print(f"[cron_publish_reminder] OK (status 200, non-JSON body)")
         return 0
-    print(f"[cron_publish_reminder] FAILED (status {r.status_code}): {r.text[:1000]}")
+    print(f"[cron_publish_reminder] FAILED (status {r.status_code}): {redact_secrets(r.text[:1000])}")
     return 1
 
 
@@ -45,8 +46,8 @@ def main() -> int:
     try:
         code = _run_via_http(url, admin_key) if url and admin_key else _run_locally()
     except Exception as e:
-        print(f"[cron_publish_reminder] FAILED: {e}")
-        traceback.print_exc()
+        print(f"[cron_publish_reminder] FAILED: {redact_secrets(e)}")
+        print_exc_redacted()
         return 1
 
     elapsed = (datetime.utcnow() - started).total_seconds()

@@ -21,6 +21,10 @@ placement and size, not new policy:
   slim         — the rulebook rewritten at roughly half size, her two
                  rules first, same JSON schema byte-for-byte so
                  _normalize_parsed and everything downstream is unmoved.
+  kid_week     — current full rulebook + the two rules on top + one job
+                 sentence: this letter is for taking care of THESE kids
+                 this week. Not a skip-list (no flights / synagogue /
+                 hospital). When unsure, leave it out.
 
 Bench: scripts/oneshot_prompt_bench.py. Benched 2026-08-24 on the
 founder's real 2-day window (52 emails: 44 must-stay-out incl. a planted
@@ -32,7 +36,7 @@ the only wobble (a friend's forwarded camp email) flipped run-to-run on
 every variant equally — model variance, not a variant property.
 
 LIVE WIRING — `ONESHOT_PROMPT_VARIANT` (default unset = current prompt,
-byte-identical): set to `slim` or `rules_first` to switch the 2.0
+byte-identical): set to `slim`, `rules_first`, or `kid_week` to switch the 2.0
 writer's prompt for accounts in PROMPT_VARIANT_ALLOWLIST (founder only).
 `ONESHOT_PROMPT_VARIANT_ACCOUNTS` may only NARROW that allowlist. Read
 at call time via build_oneshot_prompt's tail (all three call sites: the
@@ -49,7 +53,7 @@ import os
 
 PROMPT_VARIANT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
-_VALID_VARIANTS = ('rules_first', 'slim')
+_VALID_VARIANTS = ('rules_first', 'slim', 'kid_week')
 
 
 def prompt_variant_for(email):
@@ -93,6 +97,8 @@ def apply_variant(base_prompt, user_profile, children, emails, today_iso,
         return build_slim_prompt(
             user_profile, children, emails, today_iso,
             remember_block=remember_block, extra_rules=extra_rules)
+    if variant == 'kid_week':
+        return _insert_kid_week(base_prompt)
     return _insert_two_rules(base_prompt)
 
 
@@ -101,8 +107,11 @@ A. Never force a kid's name. Put a kid's name on a row ONLY when (a) that
    email names the kid, or (b) exactly one registered kid matches a grade,
    age, or school stated in that email — matching a stated grade or age
    band to the roster is good deduction. If several kids could match, or
-   none clearly does: use 'Family' for whole-household items, otherwise
-   'Unknown'. 'Unknown' is a good answer; a guessed name is a wrong answer.
+   none clearly does: 'Unknown'. Never use 'Family' as a stand-in for
+   "I don't know." Family only when the email is explicitly for every
+   registered kid. A school or organization already in the title is
+   enough; leave child Unknown. 'Unknown' is a good answer; a guessed
+   name is a wrong answer.
 B. If an item is aimed at an age, grade, or stage that fits NONE of the
    registered kids (a baby or toddler class when the youngest registered
    kid is in pre-k; a high-school program when the oldest is in 2nd
@@ -114,13 +123,43 @@ B. If an item is aimed at an age, grade, or stage that fits NONE of the
 _INSERT_MARKER = 'Read every email below and produce'
 
 
-def _insert_two_rules(base):
-    """Idempotent top-insert of the two rules into the current prompt.
+def _insert_before_read(base, block):
+    """Idempotent insert of `block` just before the read-the-emails line.
     Falls back to the unmodified prompt if the marker ever disappears —
     a silently-current 'variant' is better than a crash."""
-    if TWO_RULES_BLOCK in base or _INSERT_MARKER not in base:
+    if block in base or _INSERT_MARKER not in base:
         return base
-    return base.replace(_INSERT_MARKER, TWO_RULES_BLOCK + _INSERT_MARKER, 1)
+    return base.replace(_INSERT_MARKER, block + _INSERT_MARKER, 1)
+
+
+def _insert_two_rules(base):
+    """Idempotent top-insert of the two rules into the current prompt."""
+    return _insert_before_read(base, TWO_RULES_BLOCK)
+
+
+JOB_BLOCK = """YOUR JOB:
+This letter is only for taking care of THESE registered kids this week.
+Include what a parent needs to show up, pack, sign, pay, RSVP, or arrange
+care for their school, camp, class, team, or a program they attend.
+Leave out the parent's own life admin even when a child's name is on the
+email. If you are not sure it belongs, leave it out.
+
+"""
+
+
+def _insert_kid_week(base):
+    """Full current rulebook + job sentence + the two rules, loud at top."""
+    return _insert_before_read(base, JOB_BLOCK + TWO_RULES_BLOCK)
+
+
+def build_kid_week_prompt(user_profile, children, emails, today_iso,
+                          remember_block='', extra_rules=None):
+    """Current prompt + job sentence + two rules. Used by the offline bench."""
+    import oneshot_digest
+    base = oneshot_digest.build_oneshot_prompt(
+        user_profile, children, emails, today_iso,
+        remember_block=remember_block, extra_rules=extra_rules)
+    return _insert_kid_week(base)
 
 
 def build_rules_first_prompt(user_profile, children, emails, today_iso,
@@ -148,6 +187,13 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
     child_values = ', '.join(f"'{n}'" for n in kid_names) or '(none registered)'
+
+    emails = list(emails or [])
+    try:
+        import calendar_alert as _cal_ann
+        emails = _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
 
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
@@ -180,6 +226,7 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
         pass
 
     today_line, calendar_block = od._calendar_context(today_iso)
+    cal_rule = od._calendar_writer_rule()
 
     return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -207,8 +254,10 @@ Return STRICT JSON, nothing else, exactly this shape:
 }}
 
 {TWO_RULES_BLOCK}The rest of the rules:
-1. "child" must be one of the registered names ({child_values}), 'Family',
-   or 'Unknown' — chosen by the two rules above.
+1. "child" must be one of the registered names ({child_values}),
+   'Family' (whole household only), or 'Unknown' — chosen by the two
+   rules above. Unsure = Unknown, never Family. A school or
+   organization in the title is enough; leave the kid blank.
 2. What belongs: dated events for these kids (today, tomorrow, the next
    few weeks), an enrolled program's first and last day, medical, dental
    and therapy appointments for a registered kid (never a diagnosis,
@@ -227,7 +276,7 @@ Return STRICT JSON, nothing else, exactly this shape:
    Skip "if interested", optional, donate, and photo-gallery items.
 4. Never invent a date. No date in the email = null — do not guess. Read
    every weekday off the CALENDAR strip, never compute one. Do not stamp
-   one deadline onto every bullet from the same email.
+   one deadline onto every bullet from the same email. {cal_rule}
 5. One entry per real-world event or task, even if several emails mention
    it — prefer the most recent, most complete version. An RSVP is a
    to-do, not a second calendar row. Never nest a to-do inside an event.
@@ -253,4 +302,5 @@ VARIANTS = {
     'current': None,  # bench calls build_oneshot_prompt directly
     'rules_first': build_rules_first_prompt,
     'slim': build_slim_prompt,
+    'kid_week': build_kid_week_prompt,
 }

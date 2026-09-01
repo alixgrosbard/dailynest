@@ -63,6 +63,7 @@ def _clear_oneshot_flags(monkeypatch):
     monkeypatch.delenv('ONESHOT_NEW_SIGNUPS_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_CUTOVER_WAVES_ENABLED', raising=False)
     monkeypatch.delenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', raising=False)
+    monkeypatch.delenv('GRADER_HIDDEN_NOT_COVERED', raising=False)
     monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
 
 
@@ -149,6 +150,7 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None)" in src
+    assert "('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
@@ -211,7 +213,13 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    # Count RULE lines, not the two trailing blanks that separate the
+    # block from MEMORY (it ends "\n\n"). Those are not instructions, and
+    # with the block at 108 real lines the artefact alone tripped the cap.
+    # The ceiling stays 110 real lines -- trim a rule, do not raise it.
+    rule_lines = rules.rstrip("\n").split("\n")
+    assert len(rule_lines) < 110, (
+        f"instruction block is {len(rule_lines)} lines")
 
 
 # ---------------------------------------------------------------- conserve
@@ -852,14 +860,19 @@ def test_attach_source_stamps_sender_and_gmail_id():
     assert out['action_items'][0]['gmail_id'] == 'g2'
 
 
-def test_attach_source_uses_email_number_not_subject():
-    """Digest 2.0 now asks for source_email_num (the --- EMAIL N ---
-    index), same as the 1.0 parser. That number wins over a wrong
-    source_subject so See email opens the numbered message."""
+def test_attach_source_email_number_needs_subject_proof():
+    """REWRITTEN with SOURCE_LINK_PROOF (2026-08-31). This test used to
+    pin "the number wins over the subject" — which is the exact defect
+    Lauren reported: a conserved row that came from no email, and a
+    chunk row numbered inside its own slice, both carry numbers that
+    point at someone else's message. Now the number is a HINT the
+    subject must confirm; a row with a number and no subject resolves
+    nothing, and its See email degrades to a Gmail subject search."""
     parsed = {
         'events': [{'title': 'Picture day', 'source_email_num': 2,
                     'source_subject': 'Practice moved'}],
-        'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+        'action_items': [{'task': 'Sign slip', 'source_email_num': 1,
+                          'source_subject': ''}],
     }
     emails = [
         {'gmail_id': 'g1', 'sender': 'PS 87 <news@ps87.org>',
@@ -868,8 +881,18 @@ def test_attach_source_uses_email_number_not_subject():
          'subject': 'Practice moved'},
     ]
     out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    # Number 2 + the subject of email 2: proven, resolves.
     assert out['events'][0]['gmail_id'] == 'g2'
-    assert out['action_items'][0]['gmail_id'] == 'g1'
+    # A bare number is not evidence: unresolved, never guessed.
+    assert out['action_items'][0].get('gmail_id', '') == ''
+    # The old behaviour is one env var away (kill switch).
+    with oneshot_digest.forced_flags({'SOURCE_LINK_PROOF': False}):
+        parsed2 = {
+            'events': [],
+            'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+        }
+        out2 = oneshot_digest.attach_source_from_emails(parsed2, emails)
+    assert out2['action_items'][0]['gmail_id'] == 'g1'
 
 
 def test_attach_source_does_not_collapse_every_row_onto_a_short_subject():

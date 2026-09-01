@@ -334,7 +334,7 @@ def test_publish_post_overlay_then_notion(monkeypatch, tmp_path):
     assert ("Column", "Live") in wrote
     assert ("Live URL", "https://dailynest.io/blog/milo-shut-down") in wrote
     assert blog_live.overlay_has_slug("milo-shut-down")
-    assert mailed
+    assert mailed == []
     assert get_post_by_slug("milo-shut-down")["title"] == "Milo shut down"
 
 

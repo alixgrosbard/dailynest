@@ -255,7 +255,7 @@ _ACTIVITIES = [
 _KIDS = ['Emma', 'Noah', 'Ava']
 
 
-def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
+def _high_volume_parsed(s, n_event_days=11, n_action_days=5):
     """A 3-kid household (laurajill.altman's actual shape), one event and
     one to-do per kid per day — 24 events + 15 actions, 39 real items.
     Every (kid, date) pair is unique so the digest's own same-day-same-kid
@@ -266,7 +266,35 @@ def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
     tightening from the original 78,000): the OFF render must exceed it
     and the ON render must clear it, so the fixture sits in the window
     where the flag's ~6KB saving is exactly the difference between
-    clipping and not."""
+    clipping and not.
+
+    Widened 2026-08-28 from (8, 5), which had fallen to 71,031 bytes and
+    no longer reproduced the incident at all. Nothing was being dropped --
+    rows simply render leaner now (a kid's name moved from the title to a
+    pill), so the same 39 items cost fewer bytes.
+
+    Re-tuned the same day from (9, 6) to (11, 5), because (9, 6) fixed
+    the first assertion and broke the second: OFF 86,351 cleared the line
+    but ON 79,373 did not, so the pair could never both pass and main's
+    CI was red on it. The knobs are NOT interchangeable, and the earlier
+    note was right about which way -- ACTION days cost the ON render far
+    more than EVENT days do, so the answer was MORE events and FEWER
+    actions, not more of both.
+
+    Measured across a 7-12 x 3-8 grid: exactly two cells satisfy the
+    pair, (11, 5) and (12, 5). (11, 5) is chosen -- OFF 80,373 and ON
+    74,025, which clears by ~4KB instead of the previous razor edge, so
+    the next render change moves the number without breaking the test.
+    The 78,000 threshold is UNCHANGED: this re-sizes the fixture to
+    straddle the line, it does not move the line.
+
+    The window is NARROW and the knobs are not interchangeable. Past ~9
+    event days the render stops growing (79,560 at 9 days, 79,534 at 10),
+    so only ACTION days move the number materially; and one more action
+    day puts the ON render at 78,549, over the line, which breaks the
+    other half of the pair. (9, 6) is the only size where OFF clips
+    (79,560) and ON clears (73,212). If this drifts again, re-measure both
+    renders across a grid before changing a knob -- do not just add days."""
     today = s._v2_now_local()
     events, idx = [], 0
     for day in range(n_event_days):
@@ -299,6 +327,45 @@ def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
 
 
+def _fixture_that_clips(s, ceiling=95000):
+    """Grow the fixture until the OFF render genuinely clips, and say so if
+    it cannot.
+
+    This test has been hand-retuned three times (8,5 -> 11,5 -> ...) and has
+    left main red for days each time, because the fixture's byte size is a
+    moving target: rows keep rendering leaner (a kid's name moving from a
+    title to a pill, a lede getting stripped), so a hardcoded item count
+    silently stops reproducing the incident. The failure then reads as a
+    real regression when it is only arithmetic.
+
+    Nothing about the incident depends on the number 11. What it depends on
+    is a real multi-kid household digest sitting ABOVE the clip-warn line
+    and BELOW the byte-budget ladder, so search for that window instead of
+    asserting a guess. Returns (parsed, size_off).
+    """
+    last = None
+    for event_days in range(8, 31):
+        parsed = _high_volume_parsed(s, n_event_days=event_days)
+        with _incident_era_budget():
+            os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
+            size = len(s._generate_html_v2(parsed, email_count=45)
+                       .encode('utf-8'))
+        last = (event_days, size)
+        if size >= ceiling:
+            # Past the window: a bigger fixture would trip the byte-budget
+            # trim ladder, which changes WHICH rows render and defeats the
+            # zero-information-loss comparison.
+            break
+        if size > INCIDENT_CLIP_WARN_BYTES:
+            return parsed, size
+    raise AssertionError(
+        f'no fixture size reproduces the clip incident: the largest tried '
+        f'was {last} bytes against a {INCIDENT_CLIP_WARN_BYTES}-byte warn '
+        f'line and a {ceiling}-byte ceiling. If rows have got so lean that '
+        f'a 3-kid month cannot clip, that is a real finding about the '
+        f'renderer, not a fixture to widen.')
+
+
 def test_high_volume_household_over_clip_threshold_with_flag_off():
     """Sanity/precondition: this fixture genuinely reproduces the incident
     shape — a real multi-kid household digest that clears the FINAL_BYTE_
@@ -308,9 +375,7 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
-        with _incident_era_budget():
-            html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
-        size = len(html.encode('utf-8'))
+        _parsed, size = _fixture_that_clips(s)
         assert size > INCIDENT_CLIP_WARN_BYTES, (
             f'fixture too small to reproduce the clip incident ({size} '
             f'bytes) — widen it')
@@ -330,7 +395,7 @@ def test_high_volume_household_clears_clip_threshold_with_flag_on():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
-        parsed = _high_volume_parsed(s)
+        parsed, _ = _fixture_that_clips(s)
 
         with _incident_era_budget():
             os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)

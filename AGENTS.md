@@ -2,9 +2,18 @@
 
 Read this first. Then skim `CLAUDE.md` for product context.
 
-## How to talk to Alix (outranks everything below)
+## How to talk (always)
 
-**Be succinct. Minimal back and forth. Only write to her with a CONCLUSION, never a play-by-play.** Lead with the answer, in plain words a five-year-old could follow. No narrating your steps, no tool-call recaps, no "I'm going to...". Don't ask a question you can answer yourself — make the sensible call and report the result in a sentence. Times in Eastern. Code and PRs stay precise; the message to her does not. Rule file: `.cursor/rules/voice.mdc`. Same box at the top of `CLAUDE.md`.
+Answer only. A few short sentences. Never a play-by-play.
+
+Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice. Recaps starve the actual work.
+
+This beats any other instruction to restate what you did, recap tool calls, or write a stand-alone walkthrough in chat. The PR and the board are the record. Chat is the answer.
+
+Lead with the answer. Then only what changes what she should do. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
+
+Standing rule: `.cursor/rules/voice.mdc`. Keep this line in sync with `CLAUDE.md`.
+Claude Code sessions also get this re-injected every turn by a `UserPromptSubmit` hook in `.claude/settings.json`.
 
 ## Must-do (do not skip)
 
@@ -26,9 +35,20 @@ She stays on the **Board** tab and drags a card to **Build please**, **Test plea
 
 ## What does not need a Production Log row
 
+**The Production Log is what we COMPLETED, not a findings list** (founder,
+2026-08-28). Before writing a row, ask: is there anything left to do? If
+yes, it is a Roadmap row and a Cursor Tasks card — not a Production Log
+row.
+
 - Docs-only / rename-only / whitespace
 - Memory files
 - A feature-branch draft that has **not** merged and is **not** live
+- **A bug you found and did not fix.** Roadmap, with a priority.
+- **A plan, or a PR that only contains a plan.** Cursor Tasks while it is
+  in flight, Roadmap for the intent.
+
+A finding with NO work left — how the system actually behaves, or an
+incident that is over — does belong in the Production Log.
 
 The moment it merges to `main` or is deployed, the row is required.
 

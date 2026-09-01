@@ -26,6 +26,7 @@ from typing import List, Dict, Optional, Tuple, Callable
 
 from attribution_rules import is_all_school_title, is_marketing_domain_strict
 from todo_promotion import strip_action_deadline
+import llm_client
 
 # activity_type values that are unambiguously about a child → hard-keep, never
 # sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
@@ -1345,18 +1346,18 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str,
     keep_all = {i: True for i in range(len(residue))}
     if not residue:
         return {}
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
+    # VENDOR FAILOVER (2026-08-30) — see llm_client.active_vendor_key_present.
+    import llm_client
+    if not llm_client.active_vendor_key_present():
         return keep_all
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=api_key)
+        client = llm_client.make_client()
         prompt = build_residue_prompt(residue, item_kind, subject_rule=subject_rule)
         resp = client.messages.create(
             model=_MODEL, max_tokens=600, temperature=0,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        text = llm_client.response_text(resp)
         verdicts = dict(keep_all)
         seen = 0
         for m in re.finditer(r'(\d+)\s*:\s*(keep|drop)', text, re.IGNORECASE):

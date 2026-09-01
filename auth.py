@@ -758,7 +758,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         # This login is the moment an adopted account first HAS an inbox —
         # the same moment _handle_connect_callback reports as
         # is_connect_attach. The caller uses it to fire the first-digest
-        # pipeline (30-day backfill + new-signup alert), which this path
+        # pipeline (May-1 signup backfill + new-signup alert), which this path
         # never did.
         'is_adopted': bool(adopted_id),
         'onboarding_complete': user.get('onboarding_complete', False)

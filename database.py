@@ -948,7 +948,46 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
 # still-running job failed and spawn a second brief (jenna.p.wood
 # 2026-08-24). The watchdog sweep passes this same value. Slow first-send
 # triggers stay at 90 inside expire_stale_digest_jobs.
-STALE_DIGEST_JOB_MINUTES = 25
+#
+# 25 -> 40 on 2026-08-31. 25 was ON TOP OF how long a letter really takes,
+# so the cutoff was firing on live jobs. Measured from that morning's logs
+# (job start -> "Email sent to", one wave): 5.7, 6.7, 10.3, 10.9, 11.2,
+# 11.5, 23.0, 24.0, 24.1 minutes. The tail sits ON the old cutoff, and
+# lcfreeman's third copy that day came from a job declared orphaned at
+# minute 25 that had already mailed her at minute 23. 40 clears the
+# measured max by ~60% and still recovers a genuinely dead job inside the
+# hour. Re-measure before moving it again — this number only means
+# something next to the real distribution.
+STALE_DIGEST_JOB_MINUTES = 40
+
+
+def stale_job_minutes() -> int:
+    """How long a running digest job may take before the watchdog calls
+    it orphaned. STALE_DIGEST_JOB_MINUTES is the default; the env var
+    overrides it at call time.
+
+    This has to be a knob, not a constant. It was raised 25 -> 40 on
+    2026-08-31 from a measured maximum of 24 minutes. On 2026-09-01 the
+    first day of school roughly DOUBLED the mail per family (one account
+    measured: 38 emails scanned on Aug 30, 82 on Sep 1), builds went
+    from ~7 minutes to 40+, and the watchdog began killing live jobs and
+    restarting them into the same wall — blairfrosenberg looped three
+    times before 09:00 ET and meg.r.roth lost a whole evening to it.
+
+    The right value tracks the slowest real build, which moves with the
+    school calendar. A constant means a code change and a restart during
+    a send window every time term starts. Clamped 10-240: below 10 the
+    watchdog would kill nearly everything, above 240 a genuinely dead
+    job waits half a day.
+    """
+    import os as _os
+    raw = (_os.environ.get('STALE_DIGEST_JOB_MINUTES') or '').strip()
+    if not raw:
+        return STALE_DIGEST_JOB_MINUTES
+    try:
+        return max(10, min(int(raw), 240))
+    except (TypeError, ValueError):
+        return STALE_DIGEST_JOB_MINUTES
 
 
 class Database:
@@ -13958,18 +13997,19 @@ class Database:
                 print(f"[log_engagement_event] failed: {e}")
                 return None
 
-    # Ordered onboarding screens, signup to paid. The live chain is three
-    # screens as of 2026-08-03 (children -> schedule -> plan; priorities/
+    # Ordered onboarding screens, ad click to paid. landing / kids / gmail
+    # fire before Google creates a user (anon:<cookie> as user_id). After
+    # that the live chain is children -> schedule -> plan; priorities/
     # recipients are legacy routes no longer linked from onboarding, see
-    # tests/test_onboard_step_indicators.py). 'signed_up' and 'stripe
+    # tests/test_onboard_step_indicators.py. 'signed_up' and 'stripe
     # started' already exist as users.created_at / users.stripe_customer_id.
-    ONBOARDING_STEPS = ('children', 'schedule', 'plan')
+    ONBOARDING_STEPS = ('landing', 'kids', 'gmail', 'children', 'schedule', 'plan')
 
     def log_onboarding_step(self, user_id: str, step: str) -> None:
-        """Record that this user reached an onboarding screen. One row per
-        visit (not deduped) so a step someone bounced off and returned to is
-        visible in the data, not hidden. Best-effort: never blocks the
-        onboarding page it's called from."""
+        """Record that this visitor reached an onboarding screen. One row per
+        visit (not deduped) so a bounce-and-return is visible. Pre-account
+        steps (landing / kids / gmail) use `anon:<cookie>` as user_id.
+        Best-effort: never blocks the page it's called from."""
         if step not in self.ONBOARDING_STEPS:
             print(f"[log_onboarding_step] unknown step={step!r}")
             return
@@ -14569,16 +14609,31 @@ class Database:
         three-step recovery sequence:
 
         1. SUCCESS-CHECK GUARD: if a digest_history row exists for this
-           user with sent_at >= job.created_at AND <= job.created_at+15min,
-           the job actually completed (the row update just didn't land
-           — common with mid-deploy worker death). Mark 'success', no
-           retry, no alert.
+           user with sent_at >= job.created_at, a letter has reached this
+           family since this job started, so the job must not be retried.
+           Mark 'success', no retry, no alert.
+
+           There is deliberately NO upper bound. It used to be
+           created_at+15min, which is SHORTER than a letter takes to write
+           (measured 2026-08-31: a tail of 23-25 minutes), so a job that
+           had already mailed the family at minute 23 looked like it had
+           never sent, and the "retry" mailed them a second copy. The
+           question this step asks is "has this family had a letter since
+           this job began" — that question has no upper bound, and any
+           fixed window is a number that silently drifts out of step with
+           how long the pipeline actually takes.
 
         2. AUTO-RETRY ONCE: if no success row exists AND retry_count == 0,
            mark this job 'failed' with a deploy-orphan error message
            (no admin alert), and return it in the retry list. The
-           caller (web_server._sweep_stale_digests) is responsible for
+           caller (web_server.run_watchdog_sweep) is responsible for
            spawning the retry job + thread.
+
+           Skip the retry (still mark this row failed) when a NEWER
+           digest_jobs row for the same user is still 'running', or this
+           sweep already queued a retry for her. A dead pre-restart row
+           going stale while the live gather continues is how Becky
+           2026-08-31 got two CampLinkReaders on one worker.
 
         3. GIVE UP + ALERT: if retry_count >= 1, this is the second-time
            orphan. Mark 'failed' with a "retried-once-and-stuck" error,
@@ -14600,14 +14655,36 @@ class Database:
         email). Other triggers use max_age_minutes (default
         STALE_DIGEST_JOB_MINUTES, currently 25).
 
+        Every state transition below is an ATOMIC CLAIM: the UPDATE
+        carries `AND status = 'running'` and the job is only acted on when
+        it actually changed a row. Two sweeps run against this table (the
+        in-process APScheduler every 5 min and the dailynest-watchdog cron
+        every 10), so they coincide, and the unconditional UPDATE let every
+        concurrent sweep "win" the same job — on 2026-08-31 three jobs were
+        each claimed FOUR times inside the same 100ms, which is four retry
+        letters for one stuck job. The claim makes the first sweep the only
+        one that spawns a retry; the rest see 0 rows and move on.
+
         Returns: list of dicts representing jobs that need a retry spawn.
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
         Empty list when no retries needed.
         """
+        # freeze_build joined this list 2026-08-31. It runs the IDENTICAL
+        # first-send pipeline as the five above -- including the one-per-life
+        # May 1 deep look-back -- so it needs the same headroom, and it was
+        # simply never added when the freeze shipped the day before.
+        # Measured on Patricia Ryfa's first letter: her freeze build started
+        # 07:04:02 UTC and was marked "Killed during deploy after 25 minutes"
+        # at 07:34 with no deploy anywhere near it. The retry then had the
+        # same 25 minutes, so the freeze could never finish a first letter --
+        # it would burn both attempts and the slot would render fresh at send
+        # time, which is the exact thing the freeze exists to prevent.
+        # A longer threshold is also the safer direction here for the reason
+        # the connect_attach note below gives: a spurious retry of a job that
+        # is still genuinely running is how you get two letters.
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
-                        'connect_attach', 'onboarding_no_card')
+                        'connect_attach', 'onboarding_no_card', 'freeze_build')
         slow_age_minutes = 90
-        success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 
         retries_to_spawn = []
 
@@ -14655,23 +14732,24 @@ class Database:
                     """SELECT id, sent_at FROM digest_history
                        WHERE user_id = ?
                          AND sent_at >= ?
-                         AND sent_at <= datetime(?, '+{} minutes')
-                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
-                    (user_id, created_at, created_at),
+                       ORDER BY sent_at ASC LIMIT 1""",
+                    (user_id, created_at),
                 )
                 history_row = cursor.fetchone()
                 if history_row:
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'success', error = ?, completed_at = ? WHERE id = ?",
+                        "UPDATE digest_jobs SET status = 'success', error = ?, "
+                        "completed_at = ? WHERE id = ? AND status = 'running'",
                         (
                             f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
                             datetime.now(),
                             job_id,
                         ),
                     )
-                    print(
-                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
-                    )
+                    if cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                        )
                     continue
 
                 # Step 2: Respawn. retry_count == 0 is the original
@@ -14689,14 +14767,61 @@ class Database:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # A NEWER gather for this family is still running (the
+                    # live thread on this box, after a restart left the
+                    # previous instance's row 'running'). Retrying the dead
+                    # row piles a second CampLinkReader onto the one gunicorn
+                    # worker and both die. Becky 2026-08-31. Same if this
+                    # sweep already queued a retry for her — two stale rows
+                    # must not become two new gathers.
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                        "SELECT id FROM digest_jobs WHERE user_id = ? "
+                        "AND status = 'running' AND id != ? "
+                        "AND created_at > ? LIMIT 1",
+                        (user_id, job_id, created_at),
+                    )
+                    _newer = cursor.fetchone()
+                    _already = any(r['user_id'] == user_id
+                                   for r in retries_to_spawn)
+                    if _newer or _already:
+                        _live = (_newer[0] if _newer
+                                 else 'retry already queued this sweep')
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                            "completed_at = ? WHERE id = ? AND status = 'running'",
+                            (
+                                f'A newer letter is already being written '
+                                f'({_live}); no retry spawned',
+                                datetime.now(),
+                                job_id,
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(
+                                f"[Watchdog] Job {job_id} skipped retry — "
+                                f"newer job still running ({_live}) "
+                                f"(user={email or user_id})"
+                            )
+                        continue
+                    # ATOMIC CLAIM. Only the sweep that actually flips this
+                    # row out of 'running' may spawn the retry; a concurrent
+                    # sweep sees 0 rows and does nothing. Without this, every
+                    # overlapping sweep queued its own retry for the same job.
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                        "completed_at = ? WHERE id = ? AND status = 'running'",
                         (
                             f'Killed during deploy after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),
                     )
+                    if not cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} already claimed by another "
+                            f"sweep — no retry spawned (user={email or user_id})"
+                        )
+                        continue
                     retries_to_spawn.append({
                         'user_id': user_id,
                         'trigger_source': trigger_source,
@@ -14716,19 +14841,24 @@ class Database:
                 # jenna.p.wood 2026-08-24); the family-level "got no
                 # briefing today" mail that is NOT muted lives in
                 # digest_recovery._alert_exhausted.
-                print(
-                    f"[Watchdog] Job {job_id} giving up after "
-                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
-                    f"(user={email or user_id}, trigger={trigger_source}) — "
-                    f"this family has no letter unless recovery sends one"
-                )
+                # Same atomic claim as step 2 — otherwise every concurrent
+                # sweep sends the founder its own copy of this alert.
                 cursor.execute(
-                    "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                    "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                    "completed_at = ? WHERE id = ? AND status = 'running'",
                     (
                         f'Timed out after retry (exceeded {threshold} minutes twice)',
                         datetime.now(),
                         job_id,
                     ),
+                )
+                if not cursor.rowcount:
+                    continue
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
                 )
                 if _send_admin_alert is not None:
                     try:
@@ -14755,6 +14885,26 @@ class Database:
 
         return retries_to_spawn
 
+    def has_running_digest_job(self, user_id: str) -> bool:
+        """True if this user has any digest_jobs row still 'running'.
+
+        Does NOT expire stale jobs — expire is a write, and callers that
+        need it already ran it. Fail-closed (True) on error so a retry
+        spawn never piles onto a gather we cannot see.
+        """
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                    "AND status = 'running' LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-closed
+            print(f"[DB] has_running_digest_job failed for {user_id} "
+                  f"(treating as running): {e}")
+            return True
+
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
         self.expire_stale_digest_jobs()
@@ -14769,20 +14919,36 @@ class Database:
             return dict(row) if row else None
 
     def has_digest_job_since(self, user_id: str, since_utc_iso: str,
-                             statuses=('success', 'duplicate_blocked')):
+                             statuses=('success', 'duplicate_blocked'),
+                             exclude_triggers=()):
         """True iff a digest_jobs row for user_id with status in `statuses`
         was created at/after since_utc_iso ('YYYY-MM-DD HH:MM:SS', UTC — the
         format CURRENT_TIMESTAMP writes). Used by the missed-digest watchdog
         (missed_digest_watchdog.py). Fail-soft: returns None (not False) on
         any error so the caller can abstain instead of reading an error as
-        'no send happened' and false-alarming."""
+        'no send happened' and false-alarming.
+
+        exclude_triggers narrows the question from "did any attempt run" to
+        "did an attempt that can actually MAIL her run". Empty by default, so
+        every existing caller is unchanged; digest_recovery.has_letter_today
+        passes NON_SENDING_TRIGGERS. The two questions are genuinely
+        different and must not be merged: the watchdog asks "should I raise
+        an alarm", and for a brand-new account a successful signup scan is
+        good reason NOT to alarm, while the freeze and recovery ask "should I
+        build her a letter", where that same scan is no reason to skip.
+        """
         try:
             qmarks = ','.join('?' for _ in statuses)
+            sql = (f"SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                   f"AND status IN ({qmarks}) AND created_at >= ?")
+            params = [user_id, *statuses, since_utc_iso]
+            skip = tuple(exclude_triggers or ())
+            if skip:
+                sql += (" AND (trigger_source IS NULL OR trigger_source "
+                        f"NOT IN ({','.join('?' for _ in skip)}))")
+                params.extend(skip)
             with self._connection() as conn:
-                row = conn.execute(
-                    f"SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                    f"AND status IN ({qmarks}) AND created_at >= ? LIMIT 1",
-                    (user_id, *statuses, since_utc_iso)).fetchone()
+                row = conn.execute(sql + " LIMIT 1", params).fetchone()
             return row is not None
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[DB] has_digest_job_since failed: {e}")
@@ -19280,6 +19446,28 @@ class Database:
                 "VALUES (?, ?)", (send_key, email))
             return cur.rowcount == 1
 
+    def claim_code_test_send_ttl(self, send_key: str, email: str,
+                                 ttl_seconds: int = 600) -> bool:
+        """Atomically claim a short-lived operational lock.
+
+        Unlike the durable exactly-once helper above, this removes a stale
+        claim before inserting. It is used for overlapping admin sends: the
+        live worker releases the claim when it finishes, while a crashed
+        worker becomes retryable after the TTL instead of blocking forever.
+        """
+        ttl = max(1, int(ttl_seconds))
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends "
+                "WHERE send_key = ? "
+                "AND done_at <= datetime('now', ?)",
+                (send_key, f'-{ttl} seconds'))
+            cur.execute(
+                "INSERT OR IGNORE INTO code_test_sends (send_key, email) "
+                "VALUES (?, ?)", (send_key, email))
+            return cur.rowcount == 1
+
     def has_code_test_send(self, send_key: str) -> bool:
         """Peek whether send_key was already claimed. Does not insert."""
         if not send_key:
@@ -19300,6 +19488,19 @@ class Database:
             cur.execute(
                 "DELETE FROM code_test_sends WHERE send_key = ?",
                 (send_key,))
+            return cur.rowcount > 0
+
+    def release_code_test_send_if_owner(self, send_key: str,
+                                        owner: str) -> bool:
+        """Release an expiring claim only when this worker still owns it."""
+        if not send_key or not owner:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends "
+                "WHERE send_key = ? AND email = ?",
+                (send_key, owner))
             return cur.rowcount > 0
 
     # ---- radar_run_snapshots ----
@@ -19480,6 +19681,33 @@ class Database:
                 cur = conn.execute(
                     "UPDATE held_digests SET status = ? WHERE id = ?",
                     (status, hold_id))
+            return cur.rowcount > 0
+
+    def update_held_digest_content(self, hold_id, html: str = None,
+                                   subject: str = None,
+                                   text_body: str = None) -> bool:
+        """Replace a still-held row's content (first-letter freeze hand
+        edit, 2026-08-30). Only fields passed non-None change, and only
+        while status='held' — a released or superseded row is immutable
+        history. The stored bytes ARE what the releaser sends, so this
+        is the entire edit surface: no re-render happens after it."""
+        sets, params = [], []
+        if html is not None:
+            sets.append('html = ?')
+            params.append(html)
+        if subject is not None:
+            sets.append('subject = ?')
+            params.append(subject)
+        if text_body is not None:
+            sets.append('text_body = ?')
+            params.append(text_body)
+        if not sets:
+            return False
+        params.append(hold_id)
+        with self._connection() as conn:
+            cur = conn.execute(
+                f"UPDATE held_digests SET {', '.join(sets)} "
+                "WHERE id = ? AND status = 'held'", params)
             return cur.rowcount > 0
 
     def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
@@ -19809,6 +20037,25 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
+        """Rename school_key. False if new_key already belongs to another row."""
+        new_key = (new_key or '').strip()
+        if not new_key or not calendar_id:
+            return False
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id FROM school_calendars WHERE school_key = ?",
+                (new_key,))
+            row = cur.fetchone()
+            if row and int(row['id']) != int(calendar_id):
+                return False
+            cur.execute(
+                "UPDATE school_calendars SET school_key = ? WHERE id = ?",
+                (new_key, calendar_id))
+            return cur.rowcount > 0
+
     def touch_school_calendar(self, calendar_id: int, status: str = None,
                               last_error: str = None, fetched: bool = False):
         sets = []
@@ -19879,14 +20126,8 @@ class Database:
             return [dict(r) for r in conn.execute(q, args).fetchall()]
 
     def list_school_calendars_for_user(self, user_id: str):
-        keys = self._school_keys_for_user(user_id)
-        if not keys:
-            return []
-        q = ("SELECT * FROM school_calendars WHERE school_key IN (%s)"
-             % ','.join('?' * len(keys)))
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            return [dict(r) for r in conn.execute(q, keys).fetchall()]
+        import school_calendar as _sc
+        return _sc.calendars_for_user(self, user_id)
 
     def _school_keys_for_user(self, user_id: str):
         children = self.get_user_children(user_id) or []
@@ -19896,14 +20137,27 @@ class Database:
             import school_calendar as _sc
         except Exception:
             _sc = None
+        stored = None
+        if _sc:
+            try:
+                stored = self.list_school_calendars() or []
+            except Exception:
+                stored = []
         for c in children:
             raw = (c.get('school') or '').strip()
             if not raw:
                 continue
-            key = _sc.school_key(raw) if _sc else raw.lower()
-            if key and key not in seen:
-                seen.add(key)
-                keys.append(key)
+            if _sc:
+                for key in _sc.roster_calendar_keys(
+                        raw, stored_calendars=stored):
+                    if key and key not in seen:
+                        seen.add(key)
+                        keys.append(key)
+            else:
+                key = raw.lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    keys.append(key)
         return keys
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
@@ -19935,45 +20189,18 @@ class Database:
                  GROUP BY TRIM(c.school)
                  ORDER BY family_count DESC, school
             """).fetchall()
+        grouped = [{'school': r['school'],
+                    'family_count': int(r['family_count'] or 0)} for r in rows]
         try:
             import school_calendar as _sc
+            return _sc.decorate_coverage_rows(self, grouped)
         except Exception:
-            _sc = None
-        out = []
-        for r in rows:
-            school = r['school']
-            key = _sc.school_key(school) if _sc else (school or '').lower()
-            cal = self.get_school_calendar_by_key(key) if key else None
-            event_count = 0
-            if cal:
-                start = datetime.now().strftime('%Y-%m-%d')
-                end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
-                kinds = None
-                if _sc is not None:
-                    kinds = sorted(getattr(_sc, 'STRUCTURE_KINDS', []) or [])
-                    if not kinds:
-                        kinds = None
-                event_count = len(self.get_school_calendar_events(
-                    cal['id'], start=start, end=end, kinds=kinds))
-            out.append({
-                'school': school,
-                'school_key': key,
-                'family_count': int(r['family_count'] or 0),
-                'calendar_id': cal['id'] if cal else None,
-                'status': (cal or {}).get('status'),
-                'source': (cal or {}).get('source'),
-                'last_fetched_at': (cal or {}).get('last_fetched_at'),
-                'last_error': (cal or {}).get('last_error'),
-                'event_count_60d': event_count,
-                'covered': bool(cal and (cal.get('status') == 'active')
-                                and event_count > 0),
-            })
-        return out
+            return grouped
 
     def list_user_ids_for_school(self, school_key_val: str):
         """Active users whose children.school normalizes to this key."""
-        key = (school_key_val or '').strip()
-        if not key:
+        raw_want = (school_key_val or '').strip()
+        if not raw_want:
             return []
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -19988,10 +20215,13 @@ class Database:
             import school_calendar as _sc
         except Exception:
             return []
+        want = _sc.school_key(raw_want)
+        if not want:
+            return []
         out = []
         seen = set()
         for r in rows:
-            if _sc.school_key(r['school']) != key:
+            if _sc.school_key(r['school']) != want:
                 continue
             uid = r['user_id']
             if uid not in seen:

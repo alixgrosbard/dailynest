@@ -468,6 +468,15 @@ class TestCatchUpDeliveredCheck:
             conn.execute(
                 "UPDATE households SET digest_time = '00:00', timezone = ? "
                 "WHERE id = ?", (tz, hh_id))
+            # These tests model an ESTABLISHED account whose slot passed
+            # today (the 6:55pm-signup shapes set the slot to 00:00 so it is
+            # always in the past). Since the account-age guard (2026-08-30),
+            # a slot that predates users.created_at is not "missed" — the
+            # Maisie/Felicia fix — so the fixture account must predate its
+            # slot for the delivered-job logic under test to be reached.
+            conn.execute(
+                "UPDATE users SET created_at = datetime('now', '-2 days') "
+                "WHERE id = ?", (uid,))
         return uid, temp_db.fetch_household(hh_id)
 
     def _run(self, temp_db, monkeypatch, household):
@@ -645,13 +654,23 @@ class TestWatchdogFirstDigestPending:
                 ((datetime.now() + timedelta(days=30)).isoformat(), uid))
             conn.execute(
                 "UPDATE households SET digest_time = '07:00', "
-                "timezone = 'America/New_York', digest_frequency = 'daily', "
+                f"timezone = '{_safe_tz()}', digest_frequency = 'daily', "
                 "digest_days = 'everyday', "
                 "created_at = '2020-01-01 00:00:00' WHERE id = ?", (hh_id,))
         return uid, hh_id
 
     def _noon(self):
-        z = pytz.timezone('America/New_York')
+        # _safe_tz(), not a hardcoded New York. _add_job stamps created_at
+        # from the REAL clock ("-N minutes") while the check below runs at a
+        # SIMULATED local noon, so in a timezone whose local midnight has
+        # only just passed -- New York any time between 04:00 and ~05:30 UTC
+        # -- a job "90 minutes ago" lands BEFORE today's window and the
+        # first_digest_pending / sent_today skips silently stop firing.
+        # These tests then fail for everyone who runs the suite overnight,
+        # which is exactly when deploys happen. _safe_tz already exists in
+        # this file for this precise class of bug; this class was not using
+        # it.
+        z = pytz.timezone(_safe_tz())
         today = datetime.now(z).date()
         return z.localize(
             datetime.combine(today, dtime(12, 0))).astimezone(pytz.utc)

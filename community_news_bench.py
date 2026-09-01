@@ -191,9 +191,10 @@ def _parse_once(flag_on: bool) -> dict:
 
 
 def run():
-    if not os.environ.get('ANTHROPIC_API_KEY'):
-        print('ANTHROPIC_API_KEY not set -- cannot run against the real '
-              'model. Not run.')
+    import llm_client
+    if not llm_client.active_vendor_key_present():
+        print('no API key for the active model vendor -- cannot run '
+              'against the real model. Not run.')
         return None
 
     results = {}

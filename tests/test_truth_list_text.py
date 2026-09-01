@@ -54,18 +54,20 @@ KEPT_ACTION = {'task': 'Sign the permission slip', 'deadline': '2026-08-19',
 
 
 class FlagHelper(unittest.TestCase):
-    def test_default_off(self):
+    def test_default_on(self):
+        """Kill switch, not opt-in (2026-08-31). The opt-in default is what
+        let the U-Haul incident recur on Allison, Heather and Felicia."""
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('TRUTH_LIST_TEXT_ENABLED', None)
-            self.assertFalse(ds._truth_list_text_enabled())
+            self.assertTrue(ds._truth_list_text_enabled())
 
     def test_truthy_values(self):
-        for v in ('1', 'true', 'yes', 'on'):
+        for v in ('1', 'true', 'yes', 'on', '', 'anything'):
             with mock.patch.dict(os.environ, {'TRUTH_LIST_TEXT_ENABLED': v}):
                 self.assertTrue(ds._truth_list_text_enabled())
 
     def test_off_values(self):
-        for v in ('0', 'false', 'no', 'off', ''):
+        for v in ('0', 'false', 'no', 'off', ' OFF '):
             with mock.patch.dict(os.environ, {'TRUTH_LIST_TEXT_ENABLED': v}):
                 self.assertFalse(ds._truth_list_text_enabled())
 
@@ -113,8 +115,7 @@ class TextFlagOffByteIdentical(unittest.TestCase):
         parsed = _parsed(events=[RAW_EVENT, KEPT_EVENT],
                          actions=[KEPT_ACTION],
                          summary="Today's digest includes: 2 upcoming event(s).")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('TRUTH_LIST_TEXT_ENABLED', None)
+        with mock.patch.dict(os.environ, {'TRUTH_LIST_TEXT_ENABLED': '0'}):
             baseline = _sender()._generate_text(dict(parsed), 3)
             s = _sender()
             # A populated post-render state that would change the output
@@ -275,8 +276,7 @@ class SubjectEmptyTruthGuard(unittest.TestCase):
         s = self._sender_with_buckets()
         s._v2_rendered_op_items = []
         s._v2_truth_items = []
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('TRUTH_LIST_TEXT_ENABLED', None)
+        with mock.patch.dict(os.environ, {'TRUTH_LIST_TEXT_ENABLED': '0'}):
             cands = s._v2_subject_voice_candidates(_parsed())
         texts = [c.get('text') for c in cands]
         self.assertIn('Your U-Haul Quote', texts)
@@ -359,10 +359,19 @@ class EndToEndTruthSnapshot(unittest.TestCase):
                            for _k, it in truth]
             for t in truth_texts:
                 self.assertIn(t, text)
+            # A raw item the HTML dropped may not be LISTED. Scoped to the
+            # indented item lines on purpose: since BODY_TRUTH_SURFACES the
+            # intro is a copy of the HTML's own narrative, and that narrative
+            # legitimately names a far-future item ("Next up: Jack's Sign the
+            # permission slip on March 19. Nothing needs you before then.").
+            # The intro echoing the HTML is the fix, not a leak; the list
+            # dumping rows the reader cannot see is the defect.
+            item_lines = '\n'.join(
+                ln for ln in text.splitlines() if ln.startswith('  '))
             for raw in ('Field Day', 'Swim meet at Central',
                         'Sign the permission slip'):
                 if raw not in truth_texts:
-                    self.assertNotIn(raw, text)
+                    self.assertNotIn(raw, item_lines)
             self.assertIn(
                 f"DailyNest found {len(truth)} thing"
                 f"{'s' if len(truth) != 1 else ''}", text)

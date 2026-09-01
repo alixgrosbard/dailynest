@@ -942,6 +942,73 @@ def waiting_on_you_lines(path=None):
     return ['WAITING ON YOU'] + [f"  - {it}" for it in items]
 
 
+FOUNDER_EMAILS = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _parse_created_at(raw):
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return dt
+    s = str(raw).strip()
+    if not s:
+        return None
+    s = s.replace('T', ' ')
+    if s.endswith('Z'):
+        s = s[:-1]
+    s = s.split('+')[0].strip()
+    s = s.split('.')[0]
+    s = s[:19]
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(s if fmt != '%Y-%m-%d' else s[:10], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def new_families_lines(db, now=None, hours=24):
+    """Who signed up in the last day. Rides Morning QA so they do not
+    each get their own ping. Empty = omit the section."""
+    now = now or datetime.utcnow()
+    if getattr(now, 'tzinfo', None) is not None:
+        now = now.replace(tzinfo=None)
+    cutoff = now - timedelta(hours=hours)
+    try:
+        users = db.get_active_users() or []
+    except Exception as e:                            # noqa: BLE001
+        print(f"[morning-report] new families read failed (fail-open): {e}")
+        return []
+    rows = []
+    for u in users:
+        email = (u.get('email') or '').strip().lower()
+        if not email or email in FOUNDER_EMAILS:
+            continue
+        created = _parse_created_at(u.get('created_at'))
+        if created is None or created < cutoff:
+            continue
+        name = (u.get('display_name') or u.get('name') or '').strip()
+        who = f"{name} <{email}>" if name else email
+        kid_bit = ''
+        if hasattr(db, 'get_user_children'):
+            try:
+                kids = db.get_user_children(u.get('id') or u.get('user_id')) or []
+                names = [((k.get('name') or '').strip()) for k in kids]
+                names = [n for n in names if n]
+                if names:
+                    kid_bit = ' — ' + ', '.join(names)
+            except Exception:
+                kid_bit = ''
+        rows.append((created, f"  - {who}{kid_bit}"))
+    if not rows:
+        return []
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return ['NEW FAMILIES (last 24h)'] + [line for _when, line in rows]
+
+
 # ---------------------------------------------------------------------------
 # ASSEMBLY
 # ---------------------------------------------------------------------------
@@ -1098,6 +1165,13 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- WAITING ON YOU ---
     waiting_lines = waiting_on_you_lines(needs_founder_path)
 
+    # --- NEW FAMILIES (folded off their own ping, 2026-08-28) ---
+    try:
+        family_lines = new_families_lines(db)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[morning-report] new families section failed (fail-open): {e}")
+        family_lines = []
+
     # --- Subject ---
     n_found = len(fresh)
     n_repeat = len(repeats)
@@ -1151,6 +1225,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += handled_lines + [""]
     if reported_lines:
         blocks += reported_lines + [""]
+    if family_lines:
+        blocks += family_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "
                   "/admin/regression-checks.")

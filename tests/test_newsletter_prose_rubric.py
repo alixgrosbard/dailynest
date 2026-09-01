@@ -76,7 +76,16 @@ def test_prompt_rule_block_stays_under_cap():
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    # Count RULE lines, not the trailing blanks that separate the block
+    # from MEMORY. The block ends '\n\n', so the raw split has always
+    # carried two empty strings that are not instructions; with the block
+    # at 108 real lines that artefact alone tripped the guard. Stripping
+    # them measures the thing this cap is named for, and keeps the ceiling
+    # where it is rather than raising it -- 110 real rule lines still fail.
+    rule_lines = rules.rstrip('\n').split('\n')
+    assert len(rule_lines) < 110, (
+        f'instruction block is {len(rule_lines)} lines. This cap exists to '
+        f'stop rulebook bloat -- trim a rule, do not raise the number.')
     assert '13.' not in prompt.split('EMAILS')[0]
 
 

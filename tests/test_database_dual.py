@@ -1239,6 +1239,63 @@ def test_expire_stale_digest_jobs_auto_retry_once(db):
     assert 'auto-retry spawned' in job['error']
 
 
+def test_expire_stale_digest_jobs_skips_retry_when_newer_job_running(db):
+    """Becky 2026-08-31: a dead pre-restart row went stale while a live
+    gather on the new box was still running. Retrying the dead one piled
+    a second CampLinkReader onto the live one. Mark the dead row failed
+    and do not spawn."""
+    user_id = _make_user(db)
+    dead = db.create_digest_job(user_id, trigger_source="admin")
+    live = db.create_digest_job(user_id, trigger_source="admin")
+    _set_digest_job_created_at(
+        db, dead, datetime.now(timezone.utc) - timedelta(minutes=20))
+    _set_digest_job_created_at(
+        db, live, datetime.now(timezone.utc) - timedelta(minutes=2))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    dead_row = db.get_digest_job(dead)
+    live_row = db.get_digest_job(live)
+    assert dead_row['status'] == 'failed'
+    assert 'newer letter is already being written' in dead_row['error']
+    assert live_row['status'] == 'running'
+    assert db.has_running_digest_job(user_id) is True
+
+
+def test_expire_stale_digest_jobs_two_stale_spawn_one_retry(db):
+    """Two dead running rows for one family must not become two gathers."""
+    user_id = _make_user(db)
+    older = db.create_digest_job(user_id, trigger_source="catch_up")
+    newer = db.create_digest_job(user_id, trigger_source="catch_up")
+    _set_digest_job_created_at(
+        db, older, datetime.now(timezone.utc) - timedelta(minutes=25))
+    _set_digest_job_created_at(
+        db, newer, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] in (older, newer)
+    older_row = db.get_digest_job(older)
+    newer_row = db.get_digest_job(newer)
+    assert older_row['status'] == 'failed'
+    assert newer_row['status'] == 'failed'
+
+
+def test_has_running_digest_job_false_when_idle(db):
+    user_id = _make_user(db)
+    assert db.has_running_digest_job(user_id) is False
+    jid = db.create_digest_job(user_id, trigger_source="scheduled")
+    assert db.has_running_digest_job(user_id) is True
+    with db._connection() as conn:
+        ph = '?' if isinstance(db, Database) else '%s'
+        conn.execute(
+            f"UPDATE digest_jobs SET status = 'failed' WHERE id = {ph}",
+            (jid,))
+    assert db.has_running_digest_job(user_id) is False
+
+
 def test_expire_stale_digest_jobs_give_up_and_alert(db):
     """Step 3: retry_count already >= 1 and still stuck -> mark failed
     with the give-up message, no further retry spawned for this job."""
@@ -1338,7 +1395,7 @@ def test_get_latest_digest_job_does_not_expire_at_12_min(db):
     latest = db.get_latest_digest_job(user_id)
     assert latest['id'] == job_id
     assert latest['status'] == 'running'
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
 
 
 def test_get_latest_digest_job_expires_past_default_cutoff(db):
@@ -1348,7 +1405,7 @@ def test_get_latest_digest_job_expires_past_default_cutoff(db):
     user_id = _make_user(db)
     job_id = db.create_digest_job(user_id, trigger_source="scheduled")
     _set_digest_job_created_at(
-        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=30))
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=50))
 
     latest = db.get_latest_digest_job(user_id)
     assert latest['id'] == job_id
@@ -1357,14 +1414,14 @@ def test_get_latest_digest_job_expires_past_default_cutoff(db):
 
 def test_expire_stale_digest_jobs_default_is_shared_constant(db):
     """SQLite and Postgres must share STALE_DIGEST_JOB_MINUTES as the
-    default. A 10-vs-25 split is the collision the 25-minute wait exists
-    to stop."""
+    default. A split between the two backends is the collision this wait
+    exists to stop."""
     import inspect
     from database import STALE_DIGEST_JOB_MINUTES
     default = inspect.signature(
         type(db).expire_stale_digest_jobs
     ).parameters['max_age_minutes'].default
-    assert default == STALE_DIGEST_JOB_MINUTES == 25
+    assert default == STALE_DIGEST_JOB_MINUTES == 40
 
 
 def test_count_paused_digest_jobs_today(db):

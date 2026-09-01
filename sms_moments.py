@@ -600,20 +600,75 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Pilot morning report — one email per local day (08:00-08:59 window) with
-# tonight's verdict: the exact text that will send, or why we'll be silent.
-# Founder-only, same flags, same idempotency table (purpose keeps the
-# claims apart). Email, never SMS — safe while carrier review is pending.
+# Founder SMS recap — ONE email per Eastern day, every timezone in it.
+# Used to fire once per local 08:00-08:59 window (ET, then CT, then PT).
+# Founder 2026-08-28: send one recap a day, all in one.
+# In the 08:00-11:59 ET morning window (so a missed 8am tick still
+# sends, but a restart at 10pm never mails a preview of a night that is
+# already over), claim once, then evaluate every opted-in parent.
+# Email, never SMS.
 # ---------------------------------------------------------------------------
 
-MORNING_WINDOW_START_MIN = 8 * 60        # 08:00 inclusive
-MORNING_WINDOW_END_MIN = 8 * 60 + 59     # 08:59 inclusive
+RECAP_AFTER_HOUR_ET = 8
+# ...and never past noon ET. The letter's entire content is "here is
+# tonight's text, flag it before tonight", which stops being true once
+# the 8pm windows have passed. With no upper bound, the FIRST tick of a
+# restarted process sends it at whatever hour that happens to be: on
+# 2026-08-27 the recap landed at 22:37 ET, after four of the five texts
+# it previewed had already gone out. Checked BEFORE the claim, so a
+# missed morning spends nothing and the next 8am recap sends normally.
+RECAP_BEFORE_HOUR_ET = 12
+DAILY_RECAP_PURPOSE = 'daily_recap'
+FOUNDER_RECAP_EMAIL = 'alixgrosbard@gmail.com'
+FOUNDER_RECAP_USER = '__founder_sms_recap__'
+# Kept so older tests / comments still resolve. The recap no longer
+# claims per user at 8am local — evening texts use PURPOSE ('right_moment').
 MORNING_PURPOSE = 'morning_preview'
 
 
+def _founder_et(now: datetime = None):
+    """Eastern now, or None if we cannot say (naive clock, missing pytz)."""
+    if not pytz:
+        return None
+    et = pytz.timezone('America/New_York')
+    if now is None:
+        return datetime.now(et)
+    if now.tzinfo is None:
+        return None
+    return now.astimezone(et)
+
+
+def _daily_recap_lock_id(db) -> str:
+    """A real user id when the founder row exists (Postgres FK-safe).
+    Tests without that row fall back to a sentinel; live SQLite does
+    not enforce the users(id) reference."""
+    try:
+        getter = getattr(db, 'get_user_by_email', None)
+        if getter:
+            row = getter(FOUNDER_RECAP_EMAIL) or {}
+            uid = (row.get('id') or '').strip()
+            if uid:
+                return uid
+    except Exception:
+        pass
+    return FOUNDER_RECAP_USER
+
+
+def _report_shows_text(ev: dict) -> bool:
+    """True when the recap prints this user's text instead of a silent
+    night. `would_send` alone is not that question: a user whose text has
+    ALREADY gone (their evening window sits behind ET's morning, or the
+    recap itself is running late) reports already_claimed_today, and the
+    body still shows what was sent. The subject count and the body must
+    answer this the same way -- they disagreed on 2026-08-27, where the
+    subject said 1 queued over a body carrying 5 texts."""
+    return bool(ev.get('would_send') or
+                (ev.get('items') and
+                 ev.get('skip_reason') == 'already_claimed_today'))
+
+
 def _morning_report_html(ev: dict) -> str:
-    if ev['would_send'] or (ev['items'] and
-                            ev['skip_reason'] == 'already_claimed_today'):
+    if _report_shows_text(ev):
         items_rows = ''.join(
             f"<li>{i['kind'].replace('_', ' ')}: {i['text']}"
             f"{' (' + i['kid'] + ')' if i['kid'] else ''}</li>"
@@ -635,62 +690,77 @@ def _morning_report_html(ev: dict) -> str:
 
 
 def run_morning_report_tick(db, now: datetime = None) -> dict:
-    """Email the founder tonight's moment-text verdicts, consolidated:
-    every beta user entering their 08:00-08:59 window this tick lands in
-    ONE summary email instead of one email each (open-beta change,
-    2026-07-18 — same-timezone cohorts batch naturally). Per-user claims
-    in sms_moments (morning_preview purpose) keep each user reported at
-    most once per local day. Never raises."""
+    """One founder email per Eastern day: tonight's text (or silence)
+    for every opted-in parent, every timezone. Sends only in the
+    08:00-11:59 ET window, so a missed 8am tick still catches up but a
+    late restart cannot mail a preview of a night already spent. Claim
+    first (race), then send. Never raises."""
     result = {'ran': False, 'emailed': [], 'skipped': []}
     try:
         if not sms_service.sms_enabled() or not sms_moments_enabled():
             result['skipped'].append(('*', 'flags_off'))
             return result
         result['ran'] = True
+
+        users = db.get_sms_optin_users() or []
+        if not users:
+            result['skipped'].append(('*', 'no_optin_users'))
+            return result
+
+        et = _founder_et(now)
+        if et is None:
+            result['skipped'].append(('*', 'bad_clock'))
+            return result
+        if et.hour < RECAP_AFTER_HOUR_ET:
+            result['skipped'].append(('*', 'before_recap_hour'))
+            return result
+        if et.hour >= RECAP_BEFORE_HOUR_ET:
+            result['skipped'].append(('*', 'after_recap_window'))
+            return result
+
+        et_date = et.strftime('%Y-%m-%d')
+        lock_id = _daily_recap_lock_id(db)
+        if not db.claim_sms_moment(lock_id, et_date, DAILY_RECAP_PURPOSE, ''):
+            result['skipped'].append(('*', 'already_sent_today'))
+            return result
+
         cohort = []
-        for user in db.get_sms_optin_users():
+        for user in users:
             email = user.get('email') or ''
             local = _local_now(user.get('timezone'), now)
             if local is None:
                 result['skipped'].append((email, 'bad_timezone'))
                 continue
-            minutes = local.hour * 60 + local.minute
-            if not (MORNING_WINDOW_START_MIN <= minutes
-                    <= MORNING_WINDOW_END_MIN):
-                result['skipped'].append((email, 'outside_morning_window'))
-                continue
-            local_today = local.strftime('%Y-%m-%d')
-            if not db.claim_sms_moment(user['id'], local_today,
-                                       MORNING_PURPOSE, ''):
-                result['skipped'].append((email, 'already_reported_today'))
-                continue
-            ev = evaluate_user(db, user, now)
-            cohort.append((user, local_today, ev))
+            cohort.append((user, evaluate_user(db, user, now)))
         if not cohort:
+            db.stamp_sms_moment(lock_id, et_date, 'skipped',
+                                DAILY_RECAP_PURPOSE)
+            result['skipped'].append(('*', 'no_reportable_users'))
             return result
-        queued = sum(1 for _, _, ev in cohort if ev['would_send'])
+
+        queued = sum(1 for _, ev in cohort if _report_shows_text(ev))
+        silent = len(cohort) - queued
         sections = ''.join(
             f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
             + _morning_report_html(ev)
-            for u, _, ev in cohort)
+            for u, ev in cohort)
+        subject = (f"DailyNest SMS tonight: {queued} text"
+                   f"{'' if queued == 1 else 's'} queued, "
+                   f"{silent} silent")
         try:
             import email_service
-            notify = os.environ.get('NOTIFY_EMAIL',
-                                    'alixgrosbard@gmail.com')
-            subject = (f"DailyNest SMS tonight: {queued} text"
-                       f"{'' if queued == 1 else 's'} queued, "
-                       f"{len(cohort) - queued} silent")
+            notify = os.environ.get('NOTIFY_EMAIL', FOUNDER_RECAP_EMAIL)
             email_service.send_email(notify, subject, sections)
-            for u, local_today, _ in cohort:
-                db.stamp_sms_moment(u['id'], local_today, 'sent',
-                                    MORNING_PURPOSE)
-                result['emailed'].append(u.get('email'))
+            db.stamp_sms_moment(lock_id, et_date, 'sent',
+                                DAILY_RECAP_PURPOSE)
+            result['emailed'] = [u.get('email') for u, _ in cohort]
+            print(f"[sms-moment] daily recap emailed queued={queued} "
+                  f"silent={silent}")
         except Exception as e:                        # noqa: BLE001
-            for u, local_today, _ in cohort:
-                db.stamp_sms_moment(u['id'], local_today, 'failed',
-                                    MORNING_PURPOSE)
-                result['skipped'].append((u.get('email'), 'email_failed'))
-            print(f"[sms-moment] morning report failed: {type(e).__name__}")
+            db.stamp_sms_moment(lock_id, et_date, 'failed',
+                                DAILY_RECAP_PURPOSE)
+            result['skipped'].append(('*', 'email_failed'))
+            print(f"[sms-moment] daily recap failed: {type(e).__name__}")
         return result
     except Exception as e:                            # noqa: BLE001
         print(f"[sms-moment] morning tick raised: {type(e).__name__}: {e}")

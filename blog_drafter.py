@@ -22,6 +22,7 @@ import anthropic
 import pytz
 
 from notion_api import NotionClient
+import llm_client
 
 
 # Notion IDs (constants, not secrets — fine to have in code).
@@ -120,7 +121,7 @@ def draft_blog_post(post: Dict, notion: Optional[NotionClient] = None) -> Dict:
 
     prompt = _build_prompt(title, blog_guidance, voice_rules, strategy)
 
-    client = anthropic.Anthropic(timeout=300.0)
+    client = llm_client.make_client(timeout=llm_client.client_timeout(300.0))
     response = client.messages.create(
         model=BLOG_DRAFTING_MODEL,
         max_tokens=4000,
@@ -131,7 +132,7 @@ def draft_blog_post(post: Dict, notion: Optional[NotionClient] = None) -> Dict:
         _log_claude(response, caller='blog_drafter', model=BLOG_DRAFTING_MODEL)
     except Exception:
         pass
-    body = response.content[0].text.strip()
+    body = llm_client.response_text(response).strip()
 
     today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     draft_section = f"\n---\n## Current Draft ({today})\n\n{body}\n"

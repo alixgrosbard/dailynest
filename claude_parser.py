@@ -12,7 +12,9 @@ from time_utils import today_iso, local_now
 from typing import List, Dict, Any, Optional
 
 import anthropic
+import llm_client
 
+import attachment_text
 import date_reader
 # THE PROMOTION GATE lives in attribution_rules (already the shared home for
 # attribution predicates) so the retroactive re-attribution path in web_server
@@ -2588,20 +2590,23 @@ def _camp_guide_content(body):
 
 # Markers gmail_client appends for attachment-extracted text (camp guides are
 # routinely delivered as a .docx/.pdf, not a link).
-_DOCX_MARKER = '--- DOCX ATTACHMENT ---'
-_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
-_XLSX_MARKER = '--- XLSX ATTACHMENT ---'
+_DOCX_MARKER = attachment_text.DOCX_MARKER
+_PDF_MARKER = attachment_text.PDF_MARKER
+_XLSX_MARKER = attachment_text.XLSX_MARKER
 
 
 def _has_attachment_text(body: str) -> bool:
-    """True if `body` carries gmail_client's PDF / DOCX / XLSX attachment-text
-    marker. A multi-page attached school calendar or schedule must get the SAME
+    """True if `body` carries one of gmail_client's attachment-text markers. A
+    multi-page attached school calendar or schedule must get the SAME
     no-middle-cut high-cap treatment as a linked camp guide (finding #12) —
     otherwise a 6-page master-calendar PDF loses its middle to the 12k body cap
-    and every mid-document date silently vanishes."""
-    if not body:
-        return False
-    return (_PDF_MARKER in body or _DOCX_MARKER in body or _XLSX_MARKER in body)
+    and every mid-document date silently vanishes.
+
+    Delegates to `attachment_text` so the marker list cannot drift from the
+    gmail_client code that writes it. That import also closes two markers this
+    predicate used to miss: an .ics calendar invite and an OCR'd image, both of
+    which are date-dense and were getting the low cap."""
+    return attachment_text.has_attachment_text(body)
 
 
 def _camp_guide_content_any(body, sender='', subject=''):
@@ -4792,12 +4797,13 @@ class ClaudeParser:
                 "= SKIP.")
         return (
             "The distinction: an email FROM a dance studio about a recital "
-            "= INCLUDE. An email FROM another mom saying \"want to do a "
-            "playdate Saturday?\" = SKIP. An Evite with a party "
+            "= INCLUDE. A Google Calendar alert like \"Jack class picnic @ "
+            "Mon Sep 1\" = INCLUDE. An email FROM another mom saying \"want "
+            "to do a playdate Saturday?\" = SKIP. An Evite with a party "
             "date/time/location = INCLUDE. A text-like email saying \"can "
             "you send Mia's class list?\" = SKIP. A Scholastic \"25% off "
             "summer reading\" promo = SKIP. A Zillow open house listing = "
-            "SKIP.")
+            "SKIP. A work calendar ping with no kid name = SKIP.")
 
     def _rule_3_conversations(self) -> str:
         """Prompt rule 3, which flips on provenance.
@@ -4850,7 +4856,23 @@ class ClaudeParser:
         sender domains get bound to schools and re-used on subsequent
         digests instead of being re-derived from text every time.
         """
-        self.client = anthropic.Anthropic(timeout=120.0)  # Uses ANTHROPIC_API_KEY env var
+        # VENDOR FAILOVER (2026-08-30). Was `anthropic.Anthropic()`. Unlike
+        # the scanner this fails CLOSED: with the Anthropic org disabled
+        # every batch raised and was logged `[parser] DROPPED_BATCH n/45`,
+        # so 100% of a new customer's inbox was lost — Felicia's 2026-08-30
+        # scan dropped 45 of 45 batches. Scanner-open plus parser-closed is
+        # what turned a total model outage into a confident, well-branded
+        # "nothing needs you yet".
+        #
+        # OFF (ONESHOT_XAI_ENABLED unset) = stock
+        # anthropic.Anthropic(timeout=120.0), byte-identical. ON = the same
+        # Grok the 2.0 writer already uses, model names remapped by
+        # llm_client.resolve_model.
+        # Timeout follows the ACTIVE vendor, not the one this number was
+        # tuned against (2026-08-30: Grok inherited Anthropic's 120s on the
+        # ~9,500-line inbox prompt and started timing out).
+        self.client = llm_client.make_client(
+            timeout=llm_client.client_timeout(120.0))
         self.model = model
         self.user_name = user_name
         self.priorities = priorities or []
@@ -5140,7 +5162,11 @@ class ClaudeParser:
                 # read) instead of just a stdout print + continue.
                 ids = [em.get('id', '') for em in batch]
                 self._dropped_email_ids.extend(ids)
-                print(f"  [parser] DROPPED_BATCH {batch_num}/{total_batches} "
+                # 'ERROR' in the text, because Render classifies a plain
+                # print as level=info: 8 dropped batches sat in the log all
+                # of 2026-08-30 and no error-level filter showed them.
+                print(f"  [parser] ERROR DROPPED_BATCH "
+                      f"{batch_num}/{total_batches} "
                       f"({len(batch)} emails) gmail_ids={ids} "
                       f"exc={type(e).__name__}: {e}")
                 # AI-outage observability (unconditional, 2026-08-14 incident):
@@ -5893,6 +5919,10 @@ class ClaudeParser:
         #    B-32: keep in-progress multi-day ranges (end_date still future).
         #    Replay-aware: _pipeline_today honors as_of_date (sim/audit).
         today = self._pipeline_today()
+        _before_past_filter = sum(
+            len(all_results.get(k) or [])
+            for k in ('events', 'schedule_changes', 'action_items',
+                      'items_to_bring'))
         all_results['events'] = self._keep_current_or_future(
             all_results['events'], today
         )
@@ -5905,6 +5935,19 @@ class ClaudeParser:
         all_results['items_to_bring'] = self._filter_past_deadlines(
             all_results['items_to_bring'], 'date_needed'
         )
+        # How many items this filter removed, recorded on the INSTANCE rather
+        # than in all_results so the returned payload's shape never changes
+        # (every downstream consumer iterates these four keys). Read by the
+        # SMS path: "we found your date, it has already passed" and "we found
+        # no date at all" are different facts, and reporting the second when
+        # the first is true is how a texted flyer whose date had passed came
+        # back "I couldn't find a date or to-do in that one" (2026-08-30).
+        self._last_past_dropped = max(
+            0,
+            _before_past_filter - sum(
+                len(all_results.get(k) or [])
+                for k in ('events', 'schedule_changes', 'action_items',
+                          'items_to_bring')))
 
         # 6. Recompute urgency from deadline distance (overrides email-tone urgency)
         try:
@@ -7075,7 +7118,7 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = response.content[0].text.strip()
+            text = llm_client.response_text(response).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end_idx = -1
@@ -7311,7 +7354,7 @@ Return ONLY the JSON object. No commentary."""
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = response.content[0].text.strip()
+            text = llm_client.response_text(response).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end_idx = -1
@@ -7398,6 +7441,29 @@ Return ONLY the JSON object. No commentary."""
             mid = len(emails) // 2
             first, second = emails[:mid], emails[mid:]
             print(f"    [parser] BATCH_OVERFLOW max_tokens ({len(emails)} emails) "
+                  f"— splitting {len(first)}+{len(second)} and retrying")
+            left = self._parse_batch(first)
+            right = self._parse_batch(second)
+            return self._merge_split_results(left, right, len(first))
+        except Exception as _e:
+            # A TIMEOUT is not a dead end, it is an oversized ask (2026-08-30:
+            # 8 batches / 53 emails dropped in one day on a slower vendor).
+            # Halve it and retry, exactly as an over-length response already
+            # does -- a smaller prompt is a faster call. Re-raised if it is
+            # anything else, so the caller's DROPPED_BATCH path is unchanged
+            # for real errors.
+            if not llm_client.is_timeout_error(_e):
+                raise
+            if len(emails) <= 1:
+                print(f"    [parser] BATCH_TIMEOUT on a single email "
+                      f"— one retry before giving up")
+                try:
+                    return self._parse_batch_single(emails)
+                except Exception:
+                    raise
+            mid = len(emails) // 2
+            first, second = emails[:mid], emails[mid:]
+            print(f"    [parser] BATCH_TIMEOUT ({len(emails)} emails) "
                   f"— splitting {len(first)}+{len(second)} and retrying")
             left = self._parse_batch(first)
             right = self._parse_batch(second)
@@ -7541,7 +7607,7 @@ Return ONLY this JSON shape, no other text:
                        model=self.model, user_id=getattr(self, 'user_id', None))
         except Exception:
             pass
-        response_text = response.content[0].text.strip()
+        response_text = llm_client.response_text(response).strip()
         # Diagnostic-only side channel (bench 2026-08-03): a zero-item
         # result is otherwise indistinguishable between "the model said
         # nothing applies" and "JSON parse failed" -- both silently return
@@ -8778,7 +8844,7 @@ Return ONLY the JSON object, no other text."""
         except Exception:
             pass
 
-        response_text = response.content[0].text.strip()
+        response_text = llm_client.response_text(response).strip()
 
         stop = getattr(response, 'stop_reason', None)
         # V2 (finding #8): a max_tokens truncation means the JSON is cut off.
@@ -9606,7 +9672,15 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         # Cut quoted reply history FIRST so events that live only in a quoted
         # newsletter (a reply/forward thread) are never extracted or mis-
         # attributed to the replier. See _strip_quoted_reply.
-        s = cls._strip_quoted_reply(body)
+        #
+        # But an extracted attachment is appended BELOW the quoted tail, so a
+        # school replying on a thread ("Re: 26-27 calendar") had its attached
+        # calendar cut away here, before the 30k attachment cap below could
+        # ever protect it — and a reply marker sitting inside the extracted PDF
+        # text cut the dates that followed it. Strip the prose, keep the
+        # attachment. Nobody's quoted-newsletter phantom risk lives in a PDF
+        # the school attached.
+        s = attachment_text.protecting_attachment(body, cls._strip_quoted_reply)
         # Drop very long URL strings — html2text inlines them with markdown
         # like "[click here](https://list-manage.com/click?u=...&id=...)".
         # We keep the link text but drop the URL itself when it's >80 chars.
@@ -9826,7 +9900,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            raw = response.content[0].text.strip()
+            raw = llm_client.response_text(response).strip()
             narrative = self._extract_narrative_text(raw)
             if narrative:
                 return {'summary': narrative}
@@ -11717,7 +11791,7 @@ Answer:"""
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            raw = resp.content[0].text.strip() if resp.content else ''
+            raw = llm_client.response_text(resp).strip()
             answer = raw.upper().split()[0] if raw else ''
             if capture_span:
                 self._extract_and_store_date_span(raw, body, item)
@@ -11889,7 +11963,7 @@ Answer:"""
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = (resp.content[0].text or '').strip() if resp.content else ''
+            text = llm_client.response_text(resp).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end = next((i for i, ln in enumerate(lines[1:], 1)

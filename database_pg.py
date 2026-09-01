@@ -3078,19 +3078,16 @@ class PostgresDatabase:
            needed (that was only required for SQLite's one-`?`-per-value
            style).
 
-        2. A NEW relative-date shape not in the original §2.4 catalog:
-           `datetime(?, '+N minutes')` where the base is a bound PARAMETER
-           (a job's own `created_at`) rather than the literal 'now'. No
-           UTC-anchoring is needed here — NOW() AT TIME ZONE 'UTC' anchors
-           literal "current time" queries, but this is arithmetic on an
-           already-stored timestamp value, so it translates directly to
-           `%s::timestamp + INTERVAL 'N minutes'`, reusing the same
-           parameter. Verified in tests/test_database_dual.py against the
-           watchdog's step-1 success-check window.
+        2. The step-1 success-check used to need a NEW relative-date shape
+           (`%s::timestamp + INTERVAL 'N minutes'` over a bound parameter,
+           a job's own `created_at`). That upper bound was REMOVED from
+           both backends on 2026-08-31 — a fixed window shorter than a
+           letter takes made an already-sent job look unsent and mailed the
+           family a second copy — so the check is now a plain
+           `sent_at >= created_at` and the shape is gone from both.
         """
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
         slow_age_minutes = 90
-        success_check_window_min = 15
 
         retries_to_spawn = []
 
@@ -3134,23 +3131,24 @@ class PostgresDatabase:
                     """SELECT id, sent_at FROM digest_history
                        WHERE user_id = %s
                          AND sent_at >= %s
-                         AND sent_at <= %s::timestamp + INTERVAL '{} minutes'
-                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
-                    (user_id, created_at, created_at),
+                       ORDER BY sent_at ASC LIMIT 1""",
+                    (user_id, created_at),
                 )
                 history_row = cursor.fetchone()
                 if history_row:
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'success', error = %s, completed_at = %s WHERE id = %s",
+                        "UPDATE digest_jobs SET status = 'success', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
                             datetime.now(),
                             job_id,
                         ),
                     )
-                    print(
-                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
-                    )
+                    if cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                        )
                     continue
 
                 # Step 2: respawn. Same predicate the SQLite backend
@@ -3165,14 +3163,56 @@ class PostgresDatabase:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # A NEWER gather is still running — see SQLite twin.
+                    # Becky 2026-08-31: retrying a dead pre-restart row
+                    # piled a second gather onto the live one.
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                        "SELECT id FROM digest_jobs WHERE user_id = %s "
+                        "AND status = 'running' AND id != %s "
+                        "AND created_at > %s LIMIT 1",
+                        (user_id, job_id, created_at),
+                    )
+                    _newer = cursor.fetchone()
+                    _already = any(r['user_id'] == user_id
+                                   for r in retries_to_spawn)
+                    if _newer or _already:
+                        _live = (_newer[0] if _newer
+                                 else 'retry already queued this sweep')
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                            "completed_at = %s WHERE id = %s AND status = 'running'",
+                            (
+                                f'A newer letter is already being written '
+                                f'({_live}); no retry spawned',
+                                datetime.now(),
+                                job_id,
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(
+                                f"[Watchdog] Job {job_id} skipped retry — "
+                                f"newer job still running ({_live}) "
+                                f"(user={email or user_id})"
+                            )
+                        continue
+                    # ATOMIC CLAIM — see the SQLite twin's docstring. Only
+                    # the sweep that flips this row out of 'running' spawns
+                    # the retry; concurrent sweeps see 0 rows and stop.
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Killed during deploy after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),
                     )
+                    if not cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} already claimed by another "
+                            f"sweep — no retry spawned (user={email or user_id})"
+                        )
+                        continue
                     retries_to_spawn.append({
                         'user_id': user_id,
                         'trigger_source': trigger_source,
@@ -3189,19 +3229,24 @@ class PostgresDatabase:
                 # muted by ONESHOT_FAILCLOSED_ALERTS; the family-level
                 # "got no briefing today" mail lives in
                 # digest_recovery._alert_exhausted and is not muted.
-                print(
-                    f"[Watchdog] Job {job_id} giving up after "
-                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
-                    f"(user={email or user_id}, trigger={trigger_source}) — "
-                    f"this family has no letter unless recovery sends one"
-                )
+                # Same atomic claim as step 2 — otherwise every concurrent
+                # sweep sends the founder its own copy of this alert.
                 cursor.execute(
-                    "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                    "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                    "completed_at = %s WHERE id = %s AND status = 'running'",
                     (
                         f'Timed out after retry (exceeded {threshold} minutes twice)',
                         datetime.now(),
                         job_id,
                     ),
+                )
+                if not cursor.rowcount:
+                    continue
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
                 )
                 if _send_admin_alert is not None:
                     try:
@@ -3227,6 +3272,28 @@ class PostgresDatabase:
                             print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
+
+    def has_running_digest_job(self, user_id: str) -> bool:
+        """True if this user has any digest_jobs row still 'running'.
+
+        Does NOT expire stale jobs. Fail-closed (True) on error so a
+        retry spawn never piles onto a gather we cannot see. Imported
+        shape matches database.Database.has_running_digest_job.
+        """
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                    "AND status = 'running' LIMIT 1",
+                    (user_id,),
+                )
+                row = cursor.fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-closed
+            print(f"[DB] has_running_digest_job failed for {user_id} "
+                  f"(treating as running): {e}")
+            return True
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
@@ -6626,6 +6693,24 @@ class PostgresDatabase:
                 "SELECT * FROM school_calendars ORDER BY school_name")
             return [dict(r) for r in cursor.fetchall()]
 
+    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
+        """Rename school_key. False if new_key already belongs to another row."""
+        new_key = (new_key or '').strip()
+        if not new_key or not calendar_id:
+            return False
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id FROM school_calendars WHERE school_key = %s",
+                (new_key,))
+            row = cursor.fetchone()
+            if row and int(row['id']) != int(calendar_id):
+                return False
+            cursor.execute(
+                "UPDATE school_calendars SET school_key = %s WHERE id = %s",
+                (new_key, calendar_id))
+            return cursor.rowcount > 0
+
     def touch_school_calendar(self, calendar_id: int, status: str = None,
                               last_error: str = None, fetched: bool = False):
         sets = []
@@ -6695,15 +6780,8 @@ class PostgresDatabase:
             return [dict(r) for r in cursor.fetchall()]
 
     def list_school_calendars_for_user(self, user_id: str):
-        keys = self._school_keys_for_user(user_id)
-        if not keys:
-            return []
-        q = ("SELECT * FROM school_calendars WHERE school_key IN (%s)"
-             % ','.join(['%s'] * len(keys)))
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(q, keys)
-            return [dict(r) for r in cursor.fetchall()]
+        import school_calendar as _sc
+        return _sc.calendars_for_user(self, user_id)
 
     def _school_keys_for_user(self, user_id: str):
         children = self.get_user_children(user_id) or []
@@ -6713,14 +6791,27 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             _sc = None
+        stored = None
+        if _sc:
+            try:
+                stored = self.list_school_calendars() or []
+            except Exception:
+                stored = []
         for c in children:
             raw = (c.get('school') or '').strip()
             if not raw:
                 continue
-            key = _sc.school_key(raw) if _sc else raw.lower()
-            if key and key not in seen:
-                seen.add(key)
-                keys.append(key)
+            if _sc:
+                for key in _sc.roster_calendar_keys(
+                        raw, stored_calendars=stored):
+                    if key and key not in seen:
+                        seen.add(key)
+                        keys.append(key)
+            else:
+                key = raw.lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    keys.append(key)
         return keys
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
@@ -6752,44 +6843,17 @@ class PostgresDatabase:
                  ORDER BY family_count DESC, school
             """)
             rows = cursor.fetchall()
+        grouped = [{'school': r['school'],
+                    'family_count': int(r['family_count'] or 0)} for r in rows]
         try:
             import school_calendar as _sc
+            return _sc.decorate_coverage_rows(self, grouped)
         except Exception:
-            _sc = None
-        out = []
-        for r in rows:
-            school = r['school']
-            key = _sc.school_key(school) if _sc else (school or '').lower()
-            cal = self.get_school_calendar_by_key(key) if key else None
-            event_count = 0
-            if cal:
-                start = datetime.now().strftime('%Y-%m-%d')
-                end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
-                kinds = None
-                if _sc is not None:
-                    kinds = sorted(getattr(_sc, 'STRUCTURE_KINDS', []) or [])
-                    if not kinds:
-                        kinds = None
-                event_count = len(self.get_school_calendar_events(
-                    cal['id'], start=start, end=end, kinds=kinds))
-            out.append({
-                'school': school,
-                'school_key': key,
-                'family_count': int(r['family_count'] or 0),
-                'calendar_id': cal['id'] if cal else None,
-                'status': (cal or {}).get('status'),
-                'source': (cal or {}).get('source'),
-                'last_fetched_at': (cal or {}).get('last_fetched_at'),
-                'last_error': (cal or {}).get('last_error'),
-                'event_count_60d': event_count,
-                'covered': bool(cal and (cal.get('status') == 'active')
-                                and event_count > 0),
-            })
-        return out
+            return grouped
 
     def list_user_ids_for_school(self, school_key_val: str):
-        key = (school_key_val or '').strip()
-        if not key:
+        raw_want = (school_key_val or '').strip()
+        if not raw_want:
             return []
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
@@ -6805,9 +6869,12 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             return []
+        want = _sc.school_key(raw_want)
+        if not want:
+            return []
         out, seen = [], set()
         for r in rows:
-            if _sc.school_key(r['school']) != key:
+            if _sc.school_key(r['school']) != want:
                 continue
             uid = r['user_id']
             if uid not in seen:

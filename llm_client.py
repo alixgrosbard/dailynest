@@ -111,6 +111,49 @@ class _RemapClient:
         return getattr(self._inner, name)
 
 
+# A vendor swap changes how long a call takes, and every timeout in this
+# codebase was tuned against Anthropic. On 2026-08-30 the parser moved onto
+# Grok keeping its 120s ceiling and started timing out on the big inbox
+# prompt: 8 batches and 53 emails dropped in one day, logged at level INFO
+# so nothing surfaced it. A slower vendor needs a longer rope.
+DEFAULT_XAI_TIMEOUT = 300.0
+
+
+def client_timeout(default=120.0):
+    """The timeout to use for the vendor that is actually active.
+
+    Anthropic (switch off) keeps whatever the caller tuned. Grok gets
+    XAI_TIMEOUT_SECONDS, default 300s. Read at call time; a junk value
+    falls back to the default rather than raising into a model call.
+    """
+    if not oneshot_xai_enabled():
+        return default
+    raw = (os.environ.get('XAI_TIMEOUT_SECONDS') or '').strip()
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return max(float(default or 0), DEFAULT_XAI_TIMEOUT)
+
+
+def is_timeout_error(exc) -> bool:
+    """Is this the SDK's request-timeout, whichever vendor raised it?
+
+    Matched by class NAME plus the message, not by importing
+    anthropic.APITimeoutError, so the OpenAI checker path and any future
+    vendor answer the same question through one predicate.
+    """
+    if exc is None:
+        return False
+    name = type(exc).__name__.lower()
+    if 'timeout' in name:
+        return True
+    return 'timed out' in str(exc).lower()
+
+
 def make_client(timeout=120.0, api_key=None, **kwargs):
     """Return an Anthropic-shaped client. OFF = stock Anthropic().
 
@@ -134,6 +177,50 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
         kw['api_key'] = api_key
     kw.update(kwargs)
     return anthropic.Anthropic(**kw)
+
+
+def response_text(resp) -> str:
+    """Every text block of a model reply, thinking blocks skipped.
+
+    THE VENDOR OUTAGE OF 2026-08-30 ENDED TWICE. The first fix moved the
+    live path off the disabled Anthropic org onto Grok; the parser then
+    kept dropping every batch, now on
+    `AttributeError: 'ThinkingBlock' object has no attribute 'text'`,
+    because `content[0].text` assumes the first block is prose. Grok (and
+    Sonnet 5) lead with a thinking block, so a vendor swap silently turns
+    that idiom into a hard failure — the same hole that killed the first
+    Jordan 2.0 shadow and was then fixed twice by copy-paste
+    (`oneshot_digest._response_text`, an inline loop in `sms_media`)
+    instead of once, which is why the parser never got it.
+
+    One helper, imported by name, so a third vendor cannot reopen this per
+    call site. Returns '' rather than raising: a caller that gets no text
+    takes its own empty-response branch, which is a recoverable skip,
+    where an AttributeError is a dropped batch nobody re-reads."""
+    parts = []
+    for block in (getattr(resp, 'content', None) or []):
+        btype = getattr(block, 'type', None) or ''
+        if btype in ('thinking', 'redacted_thinking'):
+            continue
+        text = getattr(block, 'text', None)
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return ''.join(parts)
+
+
+def active_vendor_key_present() -> bool:
+    """True when the vendor that make_client would actually use has a key.
+
+    Callers used to gate on `os.environ['ANTHROPIC_API_KEY']` and then
+    pass that key in explicitly. Under the xAI switch that is wrong in
+    both directions: it hands an Anthropic key to api.x.ai, and it
+    reports "no AI available" when only XAI_API_KEY is set. Every
+    live-path caller asks this instead, then calls make_client() with no
+    api_key and lets the switch decide. Same fail-open contract: no key
+    -> the caller skips its model call and its default answer stands."""
+    if oneshot_xai_enabled():
+        return bool((os.environ.get('XAI_API_KEY') or '').strip())
+    return bool((os.environ.get('ANTHROPIC_API_KEY') or '').strip())
 
 
 def writer_vendor():

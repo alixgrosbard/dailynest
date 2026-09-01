@@ -26,12 +26,17 @@ def has_pending_kids(session_like) -> bool:
 
 
 def kids_step_done(session_like) -> bool:
-    """True when she tapped That's everyone / skip, even with zero kids."""
+    """True when she tapped That's everyone after saving at least one kid."""
     return bool((session_like or {}).get(PENDING_KIDS_DONE_KEY))
 
 
 def kids_ready_for_gmail(session_like) -> bool:
-    return kids_step_done(session_like) or has_pending_kids(session_like)
+    """Connect Gmail only after at least one kid is on the shelf.
+
+    Skip used to set pending_kids_done with zero kids. That is no longer
+    enough. Name, school, and grade have to be saved first.
+    """
+    return has_pending_kids(session_like)
 
 
 def mark_kids_done(session_like) -> None:
@@ -80,6 +85,29 @@ def newest_school(session_like):
     school = (last.get('school') or '').strip() or None
     name = (last.get('name') or '').strip() or None
     return school, name
+
+
+def is_leftover_school_prefill(kid, session_like) -> bool:
+    """That's everyone after kid 1 posts the prefilled school, blank name.
+
+    The second-kid form copies the last school into the input. Tapping
+    That's everyone then looks like a half-typed kid (school, no name),
+    and missing-field checks used to block Connect Gmail. A new school,
+    a grade, a nickname, or a program means she started kid 2.
+    """
+    if not isinstance(kid, dict):
+        return False
+    if (kid.get('name') or '').strip():
+        return False
+    if kid.get('grade') is not None:
+        return False
+    if kid.get('nicknames'):
+        return False
+    if kid.get('programs'):
+        return False
+    school = (kid.get('school') or '').strip()
+    saved, _ = newest_school(session_like)
+    return bool(school) and bool(saved) and school == saved
 
 
 def stash_payload(session_like) -> dict:

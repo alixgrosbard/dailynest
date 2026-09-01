@@ -424,7 +424,7 @@ def first_digest_on_schedule_enabled() -> bool:
     """FIRST_DIGEST_ON_SCHEDULE_ENABLED — the first-touch redesign (founder
     directive 2026-08-04, after a new customer's first-ever email was a thin
     "Your day's clear" digest sent by a watchdog retry race). When ON:
-    - _fire_first_digest_async (web_server.py) runs ONLY the 30-day backfill
+    - _fire_first_digest_async (web_server.py) runs ONLY the signup backfill (May 1, 120-day floor)
       (one initial_scan job, its own identity) — no instant digest send, no
       per-source digest_jobs row that a watchdog retry could orphan.
     - The first REAL digest is the next regularly scheduled one, gated in
@@ -508,11 +508,14 @@ def _build_first_digest_review_client():
     first digest, never in-line retries; the timeout bounds how long a hung
     API can delay one first send (and only a first send — regular sends
     never reach this). Tests monkeypatch this builder to inject a fake."""
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
+    # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic on
+    # ANTHROPIC_API_KEY, which went dead with the disabled org and took
+    # the first-digest review with it. Gate on the ACTIVE vendor's key
+    # and let llm_client pick the client; OFF = byte-identical.
+    import llm_client
+    if not llm_client.active_vendor_key_present():
         return None
-    import anthropic
-    return anthropic.Anthropic(api_key=api_key, timeout=60.0, max_retries=0)
+    return llm_client.make_client(timeout=60.0, max_retries=0)
 
 
 # In-process hand-off between the PRE-RENDER review+autofix pass (main.py,
@@ -1522,6 +1525,10 @@ def digests_paused() -> bool:
 _COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
 _STYLE_RE = re.compile(r'<style\b.*?</style>', re.S | re.I)
 _SCRIPT_RE = re.compile(r'<script\b.*?</script>', re.S | re.I)
+_DISPLAY_NONE_CONTAINER_RE = re.compile(
+    r'<(?P<tag>[a-z][\w:-]*)\b(?=[^>]*\bstyle\s*=\s*["\'][^"\']*'
+    r'display\s*:\s*none\b)[^>]*>.*?</(?P=tag)\s*>',
+    re.S | re.I)
 _TAG_RE = re.compile(r'<[^>]+>')
 
 # An entity-looking token in DECODED text = the reader literally sees it.
@@ -1807,6 +1814,117 @@ def _structured_items(parsed_data):
             if str(text).strip():
                 items.append(str(text))
     return items
+
+
+# A row always leaves one of these behind, on both the 1.0 and the 2.0
+# renderers. Cheap and renderer-agnostic on purpose: this check must not
+# depend on parsed_data, because the case it exists for is parsed_data
+# being EMPTY.
+_ROW_MARKERS = ('<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row',
+                'dn-row-title', 'dn-row-date', 'dn-section-heading')
+
+# The fixed chrome every letter carries whether or not it has content:
+# brand, date eyebrow, hero, footer links. Anything BEYOND this is the
+# letter actually saying something.
+_LETTER_CHROME_RE = re.compile(
+    r'(?i)(dailynest|your daily briefing|open dashboard|digest settings|'
+    r'unsubscribe|cancel anytime|manage or stop these emails|'
+    r'see something wrong|just reply|reply and tell us|'
+    r"hide anything that isn't yours|dailynest\.io|"
+    r'(?:mon|tues|wednes|thurs|fri|satur|sun)day|'
+    r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
+    r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
+    r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|'
+    r'\d+|[^a-z0-9])')
+
+# NEVER_CLAIM_DAY_CLEAR deliberately removes any claim that the day is
+# empty. On a real quiet day this honest receipt can therefore be the whole
+# explanation. It is proof of work, not fixed chrome and not a clear-day
+# claim, so the blank-letter guard must recognize it explicitly instead of
+# relying on an arbitrary prose-length threshold.
+_QUIET_EMAIL_RECEIPT_RE = re.compile(
+    r'\bwe read\s+[1-9]\d*\s+(?:school\s+)?emails?'
+    r'(?:\s+since yesterday)?\b',
+    re.IGNORECASE)
+
+# Below this many characters of non-chrome prose, a letter with no rows
+# is not explaining itself.
+EMPTY_LETTER_MIN_PROSE = 40
+
+
+def check_empty_letter(html, parsed_data=None):
+    """(f) CATASTROPHIC: the letter has no rows AND says nothing.
+
+    felicia.me3's 2.0 shadow on 2026-08-30 shipped a logo, a date, the
+    words "Your daily briefing." and a footer. No rows, no to-dos, no
+    sentence. That family's 1.0 digest the same morning carried three
+    things, and the writer's own preheader said the pass "did not
+    include Edgemont, CTE, or appointment notices" -- so it knew.
+
+    Nothing caught it. `check_render_swallowed` is the closest check and
+    it cannot fire here: it needs `parsed_data` to hold >= 3 items
+    before it looks at anything, and the whole defect is that
+    parsed_data was EMPTY. A letter that loses its rows in the renderer
+    was guarded; a letter that never had any was not.
+
+    Scoped to a letter with NO structured rows either: rows that exist
+    but failed to render are `check_render_swallowed`'s defect, not this
+    one. A letter the engine PROVED empty by re-searching back to May
+    (`_empty_proven`) still has to render its explanation. Parsed metadata
+    alone cannot excuse a blank customer surface.
+
+    A genuinely quiet day is NOT this and must still send. Those letters
+    explain themselves -- "Your digest is light because no kids are set
+    up yet", "We read 76 school emails since yesterday", "All quiet
+    today" -- so prose beyond the fixed chrome is the discriminator, not
+    the row count alone. Fails open on anything unexpected: a letter is
+    only called broken when it demonstrably has neither."""
+    if not html:
+        return []
+    try:
+        # Rows EXIST but did not render is a different defect with its own
+        # check (`check_render_swallowed`). This one is only about a letter
+        # that never had anything to show -- felicia's parsed_data was
+        # empty. Staying out of the other check's lane also keeps this from
+        # second-guessing a renderer it does not model.
+        # Three or more swallowed items belong to check_render_swallowed.
+        # Keep one or two in this check because the older detector deliberately
+        # starts at SWALLOWED_MIN_ITEMS and would otherwise leave a blank hole.
+        if len(_structured_items(parsed_data)) >= SWALLOWED_MIN_ITEMS:
+            return []
+        # The existing 2.0 renderer intentionally prints no receipt when the
+        # gather found exactly zero emails. A present integer count of zero is
+        # direct input proof, not forged empty-render metadata. Keep that
+        # legitimate flag-off quiet morning out of this fleet-wide guard;
+        # Felicia's broken letter had mail in its window and still falls
+        # through to the visible-surface check below.
+        email_count = ((parsed_data or {}).get('_email_count')
+                       if isinstance(parsed_data, dict) else None)
+        if type(email_count) is int and email_count == 0:
+            return []
+        if any(marker in html for marker in _ROW_MARKERS):
+            return []
+        # The 1.0 renderer marks a row title by inline style, not a class.
+        # Reuse the gate's own detector rather than a second copy of it.
+        if _ROW_TITLE_RE.search(html) or _SCHEDULE_CHANGE_RE.search(html):
+            return []
+        # Inbox-preview copy is intentionally hidden in the rendered letter.
+        # It may describe real rows even when a renderer bug swallows them, so
+        # it cannot count as the reader-visible explanation required here.
+        reader_html = _DISPLAY_NONE_CONTAINER_RE.sub(' ', html)
+        visible = _visible_text(reader_html).lower()
+        if _QUIET_EMAIL_RECEIPT_RE.search(visible):
+            return []
+        prose = _LETTER_CHROME_RE.sub(' ', visible)
+        if len(''.join(prose.split())) >= EMPTY_LETTER_MIN_PROSE:
+            return []
+    except Exception:
+        return []
+    return [Finding(
+        check_id='empty_letter', layer='pre_send', severity='catastrophic',
+        message=('The letter has no rows and no explanation — the reader '
+                 'gets a logo, a date and a footer.'),
+        can_pre_send=True)]
 
 
 def check_render_swallowed(html, parsed_data=None):
@@ -2131,6 +2249,7 @@ _ALL_CHECKS = (
     check_visible_entities,
     check_title_repeats,
     check_hero_truncation,
+    check_empty_letter,
     check_render_swallowed,
     check_em_dash,
     check_unfolded_source,
@@ -2304,7 +2423,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
                      render_horizon_date=None, trigger_source=None,
-                     presend_ai_leftovers=None, final_trim_dates=None):
+                     presend_ai_leftovers=None, final_trim_dates=None,
+                     never_hold=False):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -2319,6 +2439,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
     every other existing caller passes) never runs those checks. The
     parameter keeps its historical name so no caller signature moves; it
     no longer carries raw digest_jobs trigger-source values.
+
+    never_hold: run the deterministic checks and record their findings, but
+    never create a held_digests row or pause delivery. Used by the one-brain
+    architecture, where safety remains visible but nobody reviews a queue.
 
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
@@ -2466,9 +2590,11 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # Quality OS: Digest 2.0 never parks. Hide/fold/strip already
         # ran. Leftover peel already ran. A Today/Tomorrow whale sends
         # oversized. 1.0 still holds a truly broken letter.
-        if oneshot_never_holds(user_email):
+        if never_hold or oneshot_never_holds(user_email):
             if hold_findings or catastrophic or major or alerts:
-                print(f'[safety-gate] 2.0 fix-and-send — sending despite '
+                reason = ('one-brain send-only' if never_hold
+                          else '2.0 fix-and-send')
+                print(f'[safety-gate] {reason} — sending despite '
                       f'{[f.check_id for f in (hold_findings or findings)]} '
                       f'for {user_email or user_id}')
                 try:

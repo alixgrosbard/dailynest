@@ -29,9 +29,11 @@ import json
 import os
 import threading
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import attachment_text
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
@@ -40,7 +42,22 @@ import stored_clock
 # normal week is never truncated.
 MAX_EMAILS = 120
 MAX_BODY_CHARS = 2500
+# 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
+# cut). 2.0 was taking the first 2500 chars — the login prose — so a
+# Year at a Glance calendar PDF never reached the writer (Danielle /
+# Packer, 2026-08-30). Same cap, same markers.
+ATTACHMENT_BODY_CHARS = 30000
 MAX_OUTPUT_TOKENS = 8000
+# Markers come from the module gmail_client writes them with, so the writer
+# and every reader move together. Naming them here again is what let the
+# OCR'd-image marker go missing from this list while gmail_client was already
+# emitting it — an attached photo of a schedule got the 2500-char cut.
+_PDF_MARKER = attachment_text.PDF_MARKER
+_DOCX_MARKER = attachment_text.DOCX_MARKER
+_XLSX_MARKER = attachment_text.XLSX_MARKER
+_ICS_MARKER = attachment_text.ICS_MARKER
+_IMAGE_MARKER = attachment_text.IMAGE_MARKER
+_ATTACHMENT_MARKERS = attachment_text.MARKERS
 
 VALID_URGENCIES = ('low', 'medium', 'high')
 
@@ -58,6 +75,11 @@ CONSERVE_ACTION_HORIZON_DAYS = 14
 ONESHOT_ACTION_CAP = 5
 ONESHOT_TITLE_CHARS = 90
 ONESHOT_BULLET_CHARS = 90
+# To-do titles are the thing to do. The 90-char shorten amputated Allison
+# Grant's only Sunday row (2026-08-30 Resend HTML 937e9143) to
+# "...your child is" with no dots; the store had "scheduled to attend".
+# Same runaway as DigestSender._NEW_TITLE_SOFT_CAP — wrap, don't cut.
+ONESHOT_ACTION_TITLE_RUNAWAY = 280
 # Remember may show farther stored events so a May enrollment still
 # surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
 # day of school Sept 10 = 27d). Past this, the model only sees it if
@@ -102,8 +124,15 @@ DEEP_SCAN_RECENT_DAYS = 30
 DEEP_SCAN_RECENT_CAP = 200
 DEEP_SCAN_OLDER_CAP = 280
 DEEP_SCAN_CHUNK = 40
+# A busy daily inbox needs the same bounded-writer treatment as a deep scan.
+# One component still owns every editorial decision; the deterministic union
+# only preserves rows and folds exact duplicate facts.
+ONE_BRAIN_DAILY_CHUNK = 40
 DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
 DEEP_SCAN_CLAIM_VERSION = 'v1'
+# A legacy one-shot may already have spent v1 before this architecture was
+# enabled. One-brain needs its own first-letter rebuild exactly once.
+ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION = 'v2-one-brain'
 FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
 # v2 (2026-08-27): the key gained a per-letter ordinal so the deep review
 # runs on EACH of a new family's first letters, not once per account.
@@ -131,6 +160,153 @@ _ENROLLMENT_MAIL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------------------
+# PER-FAMILY LOOKBACK TERMS (LOOKBACK_FAMILY_TERMS, kill switch, unset = ON).
+#
+# Founder 2026-08-30: "the keyword list is VERY SHORT... what about things
+# like 'calendar' 'school' enrollment enrolled — anything with the
+# registered kids' names, schools or camps."
+#
+# She is right, and the omission is structural: the older tier (day 31 back
+# to May 1) was a STATIC global query, so the highest-signal words we own —
+# this family's own kid names, their school, their camps — were never asked
+# for. A May email titled "Riverside Elementary: fall placement for Paisley"
+# matches none of the generic terms and was invisible to the deep look.
+#
+# Two additions, both scoped to the older tier of the SIGNUP deep look:
+#   * _LOOKBACK_GENERIC_EXTRA — the plain words she named (calendar, school,
+#     schedule, tuition, forms, roster, tryout, season, camp, classroom,
+#     teacher, dismissal, PTA/PTO).
+#   * per-family terms read from children.name / children.school /
+#     children.camp and detected_camps.name.
+#
+# The Gmail query and the client-side matcher are built from the SAME term
+# list on purpose. Widening only the query would fetch mail the matcher then
+# silently dropped; widening only the matcher would never fetch it.
+#
+# SAFETY. A kid first name can be an ordinary word ("Grace", "May",
+# "Summer"), which in a keyword query means "fetch the whole inbox". Names
+# are therefore filtered: 3+ characters, not in _GENERIC_NAME_STOPLIST, and
+# the whole set is capped at _LOOKBACK_MAX_FAMILY_TERMS so the Gmail query
+# stays well inside its length limit. Recall still bounded by
+# DEEP_SCAN_OLDER_CAP.
+#
+# SUNSET: retire the flag (make it unconditional) once a new signup's first
+# letter has shown per-family spring rows for two clean weeks. Set
+# LOOKBACK_FAMILY_TERMS=0 to fall back to the static query.
+# ---------------------------------------------------------------------------
+
+_LOOKBACK_GENERIC_EXTRA = (
+    'calendar', 'school', 'schedule', 'tuition', 'forms', 'roster',
+    'tryout', 'tryouts', 'season', 'camp', 'classroom', 'teacher',
+    'dismissal', 'pta', 'pto',
+)
+
+# First names that are also ordinary words or months. Matching these would
+# turn the older-tier query into "everything".
+_GENERIC_NAME_STOPLIST = frozenset({
+    'may', 'june', 'july', 'august', 'april', 'summer', 'autumn',
+    'grace', 'hope', 'faith', 'joy', 'rose', 'lily', 'sky', 'river',
+    'sunny', 'angel', 'baby', 'boy', 'girl', 'kid', 'son', 'daughter',
+    'art', 'gym', 'reading', 'math', 'science', 'music', 'dance',
+})
+
+_LOOKBACK_MAX_FAMILY_TERMS = 14
+_LOOKBACK_MIN_TERM_LEN = 3
+
+
+def lookback_family_terms_enabled() -> bool:
+    """Kill switch, unset = ON. See the block comment above."""
+    raw = (os.environ.get('LOOKBACK_FAMILY_TERMS') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _clean_lookback_term(raw, is_name=False):
+    """Normalize one candidate term, or None when it must not be used."""
+    term = re.sub(r'\s+', ' ', str(raw or '')).strip().strip('.,;:"\'')
+    if len(term) < _LOOKBACK_MIN_TERM_LEN:
+        return None
+    low = term.lower()
+    if is_name:
+        # Only the first token of a name — "Paisley Ann" should match on
+        # "Paisley", and a surname is rarely in school mail subjects.
+        low = low.split(' ')[0]
+        if len(low) < _LOOKBACK_MIN_TERM_LEN or low in _GENERIC_NAME_STOPLIST:
+            return None
+        return low
+    return low
+
+
+def family_lookback_terms(db, user_id):
+    """Distinct lower-case terms for THIS family: kid first names, schools,
+    typed camps, detected camps. Fail-soft to [] — the static query still
+    stands, so a read error costs recall, never a crash."""
+    terms = []
+    seen = set()
+
+    def _add(value, is_name=False):
+        cleaned = _clean_lookback_term(value, is_name=is_name)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            terms.append(cleaned)
+
+    try:
+        for child in (db.get_user_children(user_id) or []):
+            _add(child.get('name'), is_name=True)
+            _add(child.get('school'))
+            _add(child.get('camp'))
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] family terms: children read failed: {e}')
+    try:
+        for camp in (db.get_detected_camps(user_id) or []):
+            _add(camp.get('name') or camp.get('display_name'))
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] family terms: camps read failed: {e}')
+    return terms[:_LOOKBACK_MAX_FAMILY_TERMS]
+
+
+def _quote_gmail_term(term):
+    return f'"{term}"' if ' ' in term else term
+
+
+def build_lookback_query(base_query, extra_terms):
+    """base_query OR (generic extras OR family terms), as one Gmail group.
+
+    Returns base_query unchanged when there is nothing to add, so the
+    switch-off path is byte-identical."""
+    parts = [_quote_gmail_term(t) for t in extra_terms if t]
+    if not parts:
+        return base_query
+    return '(%s OR %s)' % (base_query, ' OR '.join(parts))
+
+
+def make_lookback_matcher(base_matcher, extra_terms):
+    """Client-side twin of build_lookback_query: keep anything the base
+    matcher keeps, PLUS anything containing one of the added terms. Same
+    term list as the query, so nothing is fetched and then dropped."""
+    words = [t for t in extra_terms if t]
+    if not words:
+        return base_matcher
+    pattern = re.compile(
+        r'\b(?:%s)' % '|'.join(re.escape(w) for w in words), re.IGNORECASE)
+
+    def _match(email):
+        # Each half is guarded on its own. A base matcher that raises must
+        # not take the family-term half down with it (and must not be
+        # re-invoked in the handler — that just raises again), and a
+        # malformed email must not raise into the gather at all.
+        try:
+            if base_matcher and base_matcher(email):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return bool(pattern.search(_mail_blob(email)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    return _match
+
 # School-item retry (founder 2026-08-23): if they listed a school and
 # the first letter still has no school row, look again with this query
 # — first back to Sept 1, then May 1 if that still found nothing.
@@ -139,7 +315,8 @@ SCHOOL_GMAIL_QUERY = (
     '"schools closed" OR "picture day" OR "meet the teacher" OR '
     '"curriculum night" OR "back-to-school" OR "back to school" OR '
     '"early dismissal" OR "half day" OR "conference" OR '
-    '"professional development" OR "supply list" OR orientation)'
+    '"professional development" OR "supply list" OR orientation OR '
+    '"opening day" OR "year at a glance" OR "school calendar")'
 )
 
 # --------------------------------------------------------------------------
@@ -359,18 +536,13 @@ def _messages_create(client, **kw):
 
 
 def _response_text(resp):
-    """Sonnet 5 returns a thinking block, then text. 4.6 is text only.
-    Never read content[0].text — that AttributeError is what killed the
-    first Sonnet 5 Jordan shadow."""
-    parts = []
-    for block in (getattr(resp, 'content', None) or []):
-        btype = getattr(block, 'type', None) or ''
-        if btype in ('thinking', 'redacted_thinking'):
-            continue
-        text = getattr(block, 'text', None)
-        if isinstance(text, str) and text:
-            parts.append(text)
-    return ''.join(parts)
+    """Thinking-block-safe text. One implementation, in llm_client, so a
+    vendor swap cannot reopen this hole per call site (2026-08-30).
+
+    Imported inside the function to match how every other llm_client use in
+    this module is reached."""
+    from llm_client import response_text
+    return response_text(resp)
 
 
 def _narrow_allowlist(allowed, env_name):
@@ -384,6 +556,33 @@ def _narrow_allowlist(allowed, env_name):
 
 def _norm_email(email):
     return (email or '').strip().lower()
+
+
+# ONE BRAIN, TWO LAYERS (2026-08-29). Default OFF and founder-only while
+# the new editorial contract is proved. The environment list may narrow the
+# hardcoded boundary, never widen it.
+ONE_BRAIN_TWO_LAYER_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+def one_brain_two_layer_enabled_for(email):
+    """True only for the default-off founder rollout boundary."""
+    if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
+        return False
+    allowed = _narrow_allowlist(
+        ONE_BRAIN_TWO_LAYER_ALLOWLIST,
+        'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS')
+    return _norm_email(email) in allowed
+
+
+def _one_brain_enabled_for_run(email, caller_prefix, strict_shadow=False):
+    """Keep the customer architecture out of the separate policy lab."""
+    caller = str(caller_prefix or '')
+    if strict_shadow and (caller == 'digest_policy_gate'
+                          or caller.startswith('digest_policy_gate.')):
+        return False
+    return one_brain_two_layer_enabled_for(email)
 
 
 def lookback_days_to_may1(as_of=None):
@@ -426,8 +625,10 @@ def lookback_days_to_sept1(as_of=None):
     return max((today - sept1).days, 1)
 
 
-def deep_scan_claim_key(user_id):
-    return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{DEEP_SCAN_CLAIM_VERSION}'
+def deep_scan_claim_key(user_id, one_brain=False):
+    version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
+               else DEEP_SCAN_CLAIM_VERSION)
+    return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{version}'
 
 
 def first_check_claim_key(user_id, ordinal=1):
@@ -585,10 +786,25 @@ def _strip_quoted_tail(body: str) -> str:
         return body
 
 
-def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
-    """Trim one email body for the one-shot prompt: strip the quoted-reply
-    tail, drop base64/tracking-URL noise, collapse whitespace, cap length."""
-    text = _strip_quoted_tail(body or '')
+def _has_attachment_text(body: str) -> bool:
+    """gmail_client already extracted this PDF/DOCX/XLSX/ICS/image. One
+    definition, in the module the writer uses, so a marker cannot go missing
+    from the list while gmail_client is already emitting it."""
+    return attachment_text.has_attachment_text(body)
+
+
+def _trim_keeping_attachment(text, prose_cap, attach_cap=ATTACHMENT_BODY_CHARS):
+    """Keep the extracted attachment block. Cut the email prose, not the
+    calendar dates that live after the marker."""
+    prose, attachment = attachment_text.split_attachment(text)
+    if not attachment:
+        return _cap(text, prose_cap)
+    return (_cap(prose.strip(), prose_cap) + '\n\n'
+            + _cap(attachment.strip(), attach_cap)).strip()
+
+
+def _scrub_noise(text: str) -> str:
+    """Drop base64 blobs and tracking URLs, collapse whitespace. Fail-open."""
     try:
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
         text = re.sub(r'\S{200,}', ' ', text)
@@ -597,12 +813,35 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
         # Collapse whitespace runs but keep paragraph structure readable.
         text = re.sub(r'[ \t]+', ' ', text)
         text = re.sub(r'\n{3,}', '\n\n', text)
-        text = text.strip()
+        return text.strip()
     except Exception:
-        text = (text or '').strip()
-    if len(text) > max_chars:
-        text = text[:max_chars] + ' [truncated]'
+        return (text or '').strip()
+
+
+def _cap(text: str, limit: int) -> str:
+    if len(text) > limit:
+        return text[:limit] + ' [truncated]'
     return text
+
+
+def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
+              attach_chars: int = ATTACHMENT_BODY_CHARS) -> str:
+    """Trim one email body for the one-shot prompt: strip the quoted-reply
+    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
+
+    An attached calendar that gmail_client already read is held out of BOTH
+    the quoted-reply strip and the prose cap, and gets its own 30k budget.
+    Everything that made Danielle's Packer letter ship empty lived in that
+    one sentence: 2500 characters of portal boilerplate survived and the
+    Year at a Glance below it did not."""
+    prose, attachment = attachment_text.split_attachment(body or '')
+    if not attachment:
+        return _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    kept = _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    block = _cap(_scrub_noise(attachment), attach_chars)
+    if not kept.strip():
+        return block
+    return (kept.rstrip() + '\n\n' + block).strip()
 
 
 # --------------------------------------------------------------------------
@@ -670,9 +909,34 @@ def _child_line(child: dict) -> str:
     return '- ' + ' — '.join(parts)
 
 
+def _calendar_writer_rule():
+    """Kid Google Calendar facts ride on rule 2, not a new numbered line."""
+    try:
+        import calendar_alert as _cal
+        return _cal.WRITER_RULE
+    except Exception as e:
+        print(f'[oneshot] calendar-alert prompt skipped (non-fatal): {e}')
+        return ''
+
+
+def _stamp_calendar_facts(emails, today_iso):
+    """Stamp next-Tuesday facts onto the list the writer AND checker read.
+
+    build_oneshot_prompt used to stamp a local copy. run_check still
+    got the original bodies, so next Tuesday was not in source_excerpt
+    and a second reader could hide or undate a real calendar row.
+    annotate_emails is idempotent via `_calendar_facts`.
+    """
+    try:
+        import calendar_alert as _cal_ann
+        return _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+        return list(emails or [])
+
+
 def _extra_prompt_rules(email):
-    """Founder-only prompt addenda. Empty when both flags are off so the
-    rest of the prompt stays byte-identical."""
+    """Founder-flagged prompt addenda. Kid-calendar facts are on rule 2."""
     bits = []
     try:
         import conflict_heads_up as _ch
@@ -742,9 +1006,19 @@ def _calendar_context(today_iso):
     return today_line, strip
 
 
+def _required_one_brain_prompt_replace(prompt, old, new, label):
+    """Apply one architecture patch or fail loudly on prompt drift."""
+    count = prompt.count(old)
+    if count != 1:
+        raise RuntimeError(
+            f'one-brain prompt contract drift: {label} matched {count} times')
+    return prompt.replace(old, new, 1)
+
+
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
-                         variant_override=None) -> str:
+                         variant_override=None,
+                         one_brain_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -759,6 +1033,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_lines = [_child_line(c) for c in (children or []) if c.get('name')]
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
+
+    emails = _stamp_calendar_facts(list(emails or []), today_iso)
 
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
@@ -790,6 +1066,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         pass
 
     today_line, calendar_block = _calendar_context(today_iso)
+    cal_rule = _calendar_writer_rule()
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -847,16 +1124,16 @@ Rules:
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
-   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday). {cal_rule}
 3. "child" must be one of the registered names ({child_values}),
-   'Family' (whole household), or 'Unknown'. Name a kid only when the
-   email names them, or a stated grade or age fits exactly one
-   registered kid. Otherwise Unknown — blank beats the wrong name. A
-   school- or synagogue-wide event, and a household task the KIDS cause
-   (handbook, a school volunteer shift, a chaperone background check),
-   is Family. Never guess from the sender, a camp, or
-   "this family usually." Adult services, High Holidays, congregation
-   tickets, and grown-up volunteering unrelated to these kids stay out.
+   'Family' (whole household only), or 'Unknown'. Name a kid only when
+   the email names them, or a stated grade or age fits exactly one
+   registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
+   A title that already names the school, camp, or organization is enough.
+   Family ONLY for both/all kids, family night, both children, or the whole family.
+   A school-wide or synagogue-wide event is Unknown, not Family. Never guess
+   from the sender, a camp, or "this family usually." Adult services, High
+   Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -910,17 +1187,88 @@ from. "source_subject" is that email's subject line.
 
 {emails_block}"""
 
+    one_brain = (one_brain_two_layer_enabled_for(email)
+                 if one_brain_override is None
+                 else bool(one_brain_override))
+    if one_brain:
+        # The writer is the editorial authority. The layer is presentation,
+        # not a second relevance decision. Keep the old prompt byte-identical
+        # for every account outside this narrow mode.
+        out = _required_one_brain_prompt_replace(
+            out,
+            '"child": str, "location": str,\n      "description":',
+            '"child": str, "location": str,\n      '
+            '"layer": "must_know|worth_knowing",\n      "description":',
+            'events layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
+            '"urgency": "low|medium|high", "source_subject": str,',
+            '"urgency": "low|medium|high", '
+            '"layer": "must_know|worth_knowing", "source_subject": str,',
+            'actions layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'A weekday briefing is\n   usually under 15 rows; cut newsletter '
+            'events, never a real to-do.',
+            'Do not use a row cap. Every important kid-related item must '
+            'appear exactly once in one of two layers. MUST KNOW is the '
+            'short essential briefing: urgent, changed, due, or soon. WORTH '
+            'KNOWING is the complete long tail. Brevity changes the layer, '
+            'never whether important information survives. Important kid '
+            'information includes school; childcare; after-school; sports '
+            'and leagues; ballet, music, tutoring, and clubs; camps; medical '
+            'and other appointments; parties and social events; deadlines, '
+            'forms, and payments; schedule, location, or cancellation '
+            'changes; and required gear and supplies. A kid-related calendar '
+            'invitation, update, cancellation, or reminder is a direct fact '
+            'source, not machine-summary noise. Include the event or schedule '
+            'change from what the notice states. Preserve its date, time, '
+            'location, and recurrence. Use a registered child only when the '
+            'notice proves the name; never infer a child.',
+            'complete two-layer scope')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'a short UNDATED to-do list (usually 4–5: open a\n   form, pay, '
+            'schedule, watch-for).',
+            'an UNDATED to-do list (open a form, pay, schedule, watch-for).',
+            'undated row cap')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'fundraisers, alumni events, nanny hiring / caregiver trials, and',
+            'fundraisers and alumni events unrelated to the kids, and',
+            'childcare exclusion')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'Important kid information includes school; childcare;',
+            'Important kid information includes school; childcare, including '
+            'caregiver schedules and trials;',
+            'childcare scope')
+        out = _required_one_brain_prompt_replace(
+            out,
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
+            'it is still true,\n    still for THESE kids, and still a real '
+            'upcoming date. A May-enrolled September class stays.',
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS that are still true, still for THESE '
+            'kids, and still a real\n    upcoming date are important and MUST '
+            'appear too. Put them in Worth knowing\n    unless urgency or '
+            'timing makes them Must know. A May-enrolled September class '
+            'stays.',
+            'cross-day continuity')
+
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
     # admin-bench-only (preview surfaces, no persist). Fail-open to `out`.
-    try:
-        import oneshot_prompt_variants as _opv
-        out = _opv.apply_variant(
-            out, user_profile, children, emails, today_iso,
-            remember_block=remember_block, extra_rules=extra_rules,
-            variant_override=variant_override)
-    except Exception as _variant_err:
-        print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if not one_brain:
+        try:
+            import oneshot_prompt_variants as _opv
+            out = _opv.apply_variant(
+                out, user_profile, children, emails, today_iso,
+                remember_block=remember_block, extra_rules=extra_rules,
+                variant_override=variant_override)
+        except Exception as _variant_err:
+            print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
     return out
 
 
@@ -1449,6 +1797,27 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     return _clean_oneshot_title(picked)
 
 
+def _todo_title_for_letter(text):
+    """Keep the words that tell the parent what to do.
+
+    Cleaning (markup, dangling and/to, unclosed parens) still runs.
+    The 90-char shorten does not. A true runaway (past
+    ONESHOT_ACTION_TITLE_RUNAWAY) still cuts and MUST end '...' so it
+    cannot look like a finished sentence.
+
+    Live 2026-08-30: Allison's conserved 1.0 title was complete at 101
+    chars; `_shorten_oneshot_line` cut it at 90 and `_clean_oneshot_title`
+    shipped "...your child is" with no dots.
+    """
+    t = _clean_oneshot_title(text)
+    if len(t) <= int(ONESHOT_ACTION_TITLE_RUNAWAY):
+        return t
+    picked = _shorten_oneshot_line(t, ONESHOT_ACTION_TITLE_RUNAWAY)
+    if picked != t and not picked.endswith(('...', '…')):
+        picked = picked.rstrip(' .,;:') + '...'
+    return picked
+
+
 def _is_weak_todo(task):
     """Optional / catalog lines are not the 7am To do list."""
     t = (task or '').strip().lower()
@@ -1877,6 +2246,35 @@ def recover_published_school_days(parsed, children, today_iso):
         return parsed or {}
 
 
+def recover_calendar_alerts(parsed, emails, children, today_iso=None):
+    """No-op. Calendar notices feed the writer as evidence.
+
+    They are not re-injected after the letter is written (one-brain:
+    the writer owns kid relevance and wording).
+    """
+    return parsed or {}
+
+
+def stamp_stored_school_days(db, user_id, user_email, parsed, today_iso):
+    """Mark the letter's rows that are a day this school published.
+
+    Stored calendars inform the writer through Remember and never inject
+    a row, so a closure the writer echoed reached the rest of the
+    pipeline anonymous. Downstream then had to read the wording, and a
+    year that says only "Yom Kippur" was deleted as an adult service.
+    Gated on the same `enabled_for` every other stored-calendar consumer
+    reads, so OFF is byte-identical.
+    """
+    try:
+        import school_calendar as _sc
+        if not _sc.enabled_for(user_email):
+            return parsed or {}
+        return _sc.stamp_stored_school_days(db, user_id, parsed, today_iso)
+    except Exception as e:
+        print('[oneshot] stored school day stamp skipped (non-fatal): %s' % e)
+        return parsed or {}
+
+
 def apply_shared_school_family_floor(parsed, children):
     """A whole-school date at a school two or more of these kids attend must
     not carry one kid's name.
@@ -1930,7 +2328,7 @@ def recover_unfinished_signups(parsed, emails, children):
             else:
                 child = 'Unknown'
             actions.append({
-                'task': _shorten_oneshot_line(sentence),
+                'task': _todo_title_for_letter(sentence),
                 'deadline': None,
                 'child': child,
                 'urgency': 'medium',
@@ -2002,7 +2400,7 @@ def recover_rsvp_asks(parsed, emails, children):
                 continue
             child = 'Unknown'
         actions.append({
-            'task': _shorten_oneshot_line(sentence),
+            'task': _todo_title_for_letter(sentence),
             'deadline': None,
             'child': child,
             'urgency': 'medium',
@@ -2066,7 +2464,39 @@ def _real_gmail_id(gid):
     return '' if _placeholder_gmail_id(s) else s
 
 
-def _normalize_parsed(data, children):
+def _editorial_layer(value):
+    """Normalize presentation only; never drop a row for a bad layer."""
+    layer = str(value or '').strip().lower()
+    if layer not in ('must_know', 'worth_knowing'):
+        return 'worth_knowing'
+    return layer
+
+
+def _normalize_child_one_brain(value, children):
+    """Validate against the roster without inferring a different child."""
+    raw = str(value or '').strip()
+    low = raw.lower()
+    if low in ('family', 'both', 'all', 'everyone', 'household'):
+        return 'Family'
+    if low in ('', 'unknown', 'n/a', 'none'):
+        return 'Unknown'
+    matches = set()
+    for child in (children or []):
+        name = str(child.get('name') or '').strip()
+        if name and low == name.lower():
+            matches.add(name)
+        nicknames = child.get('nicknames') or []
+        if isinstance(nicknames, str):
+            nicknames = [nicknames]
+        if name and any(low == str(n or '').strip().lower()
+                        for n in nicknames):
+            matches.add(name)
+    if len(matches) == 1:
+        return next(iter(matches))
+    return 'Unknown'
+
+
+def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
@@ -2077,19 +2507,27 @@ def _normalize_parsed(data, children):
         title = (str(e.get('title') or '')).strip()
         if not title:
             continue
-        events.append({
-            'title': _shorten_oneshot_line(title),
+        row = {
+            'title': (title if one_brain
+                      else _shorten_oneshot_line(title)),
             'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
-            'child': _normalize_child(e.get('child'), children),
+            'child': (_normalize_child_one_brain(e.get('child'), children)
+                      if one_brain else
+                      _normalize_child(e.get('child'), children)),
             'location': (str(e.get('location') or '')).strip(),
-            'description': _shorten_oneshot_line(
-                e.get('description'), ONESHOT_BULLET_CHARS),
+            'description': (
+                str(e.get('description') or '').strip() if one_brain
+                else _shorten_oneshot_line(
+                    e.get('description'), ONESHOT_BULLET_CHARS)),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
             'source_email_num': e.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 e.get('gmail_id') or e.get('source_email_id')),
-        })
+        }
+        if one_brain:
+            row['_editorial_layer'] = _editorial_layer(e.get('layer'))
+        events.append(row)
 
     action_items = []
     for a in (data.get('action_items') or []):
@@ -2101,22 +2539,29 @@ def _normalize_parsed(data, children):
         urgency = (str(a.get('urgency') or '')).strip().lower()
         if urgency not in VALID_URGENCIES:
             urgency = 'medium'
-        action_items.append({
-            'task': _shorten_oneshot_line(task),
+        row = {
+            'task': _todo_title_for_letter(task),
             'deadline': _normalize_date(a.get('deadline')),
-            'child': _normalize_child(a.get('child'), children),
+            'child': (_normalize_child_one_brain(a.get('child'), children)
+                      if one_brain else
+                      _normalize_child(a.get('child'), children)),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
             'source_email_num': a.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 a.get('gmail_id') or a.get('source_email_id')),
-            'description': _shorten_oneshot_line(
-                a.get('description'), ONESHOT_BULLET_CHARS),
+            'description': (
+                str(a.get('description') or '').strip() if one_brain
+                else _shorten_oneshot_line(
+                    a.get('description'), ONESHOT_BULLET_CHARS)),
             # Undated to-dos only render when parent_actionable==1
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
             'parent_actionable': 1,
-        })
+        }
+        if one_brain:
+            row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+        action_items.append(row)
 
     parsed = {
         'summary': (str(data.get('summary') or '')).strip(),
@@ -2126,6 +2571,9 @@ def _normalize_parsed(data, children):
         'items_to_bring': [],
         'coming_up': [],
     }
+    if one_brain:
+        parsed['_one_brain_two_layer'] = True
+        return parsed
     _relabel_unique_grade_child(parsed, children)
     _stamp_implied_action_deadlines(parsed)
     return _promote_blob_titles(parsed, include_store_floor=False)
@@ -2202,14 +2650,26 @@ def lean_fallback_enabled():
 def _lean_emails(emails):
     """Newest LEAN_EMAIL_CAP emails, bodies cut to LEAN_BODY_CHARS.
 
-    Copies, never mutates: the full window may still be used by later
-    recoverers (unfinished signups, standing classes)."""
+    Same budget as before (the retry has to stay small). If a PDF was
+    already extracted, spend that budget on the calendar dates, not the
+    login prose above them. Copies, never mutates: the full window may
+    still be used by later recoverers (unfinished signups, standing
+    classes)."""
     lean = []
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
+        # Lean may drop the stamped facts block and keep only the
+        # invite file. Clear the flag so the prompt re-stamps from
+        # ics_prose (or the leftover body).
+        em.pop('_calendar_facts', None)
         body = em.get('body') or ''
         if len(body) > LEAN_BODY_CHARS:
-            em['body'] = body[:LEAN_BODY_CHARS]
+            # Same budget as before (the retry has to be smaller or it
+            # times out again), but spend it on the extracted calendar
+            # instead of the "log in to see it" prose sitting above it.
+            _prose, _attachment = attachment_text.split_attachment(body)
+            em['body'] = (_attachment[:LEAN_BODY_CHARS] if _attachment
+                          else body[:LEAN_BODY_CHARS])
         lean.append(em)
     return lean
 
@@ -2226,7 +2686,7 @@ def _provider_unwell(exc):
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
-                 remember, caller):
+                 remember, caller, one_brain=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
     a lean window. Returns (parsed, resp, data, used_lean).
 
@@ -2234,9 +2694,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     what the model is asked to read. Raises like the inner call when
     the lean retry also fails, so fail-closed is unchanged past this
     one extra attempt."""
-    source = emails or []
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    source = _writer_source_emails(
+        emails or [], (user or {}).get('email') or '', one_brain)
+    source = _stamp_calendar_facts(source, today_iso)
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember)
+        user, children, source, today_iso, remember_block=remember,
+        one_brain_override=one_brain)
     used_lean = False
     try:
         resp = _messages_create(
@@ -2255,7 +2721,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         used_lean = True
         prompt = build_oneshot_prompt(
             user, children, _lean_emails(source), today_iso,
-            remember_block=remember)
+            remember_block=remember, one_brain_override=one_brain)
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
         _log_oneshot_call(resp, f'{caller}.lean', model, user_id)
@@ -2263,17 +2729,41 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
-    parsed = recover_unfinished_signups(parsed, source, children)
-    parsed = recover_rsvp_asks(parsed, source, children)
-    parsed = recover_standing_class_events(parsed, source, children)
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if not one_brain:
+        parsed = recover_unfinished_signups(parsed, source, children)
+        parsed = recover_rsvp_asks(parsed, source, children)
+        parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
     return parsed, resp, data, used_lean
 
 
+def _window_email_from_details(mid, details):
+    """Rebuild one gathered email. Live Gmail always sets `ics_prose`
+    (empty = no invite file). Copy that key so calendar facts do not
+    scan HTML notes for the attachment marker. Do not invent the key
+    on a mock that only has body + marker."""
+    if not details:
+        return None
+    sender = (details.get('sender') or '').lower()
+    if 'dailynest' in sender:
+        return None
+    row = {
+        'gmail_id': mid,
+        'sender': details.get('sender', ''),
+        'subject': details.get('subject', ''),
+        'date': details.get('date', ''),
+        'body': details.get('body', ''),
+        'raw_html': details.get('raw_html', ''),
+    }
+    if 'ics_prose' in details or 'has_ics' in details:
+        row['ics_prose'] = details.get('ics_prose') or ''
+    return row
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
-                         before_days=None):
+                         before_days=None, exclude_email=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -2309,6 +2799,39 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if extra_query:
         query += ' ' + extra_query.strip()
 
+    def _email_from_id(mid):
+        return _window_email_from_details(mid, gmail._get_email_details(mid))
+
+    # The one-brain path must fill its cap with primary evidence, not let a
+    # run of machine summaries consume all 120 slots before they are removed.
+    # The flag-off path below is intentionally unchanged.
+    if exclude_email is not None:
+        emails = []
+        excluded = 0
+        page_token = None
+        while len(emails) < cap:
+            resp = gmail.service.users().messages().list(
+                userId='me', q=query, maxResults=200,
+                pageToken=page_token,
+            ).execute()
+            for message in (resp.get('messages') or []):
+                email = _email_from_id(message['id'])
+                if not email:
+                    continue
+                if exclude_email(email):
+                    excluded += 1
+                    continue
+                emails.append(email)
+                if len(emails) >= cap:
+                    break
+            page_token = resp.get('nextPageToken')
+            if not page_token:
+                break
+        if excluded:
+            print(f'[one-brain] excluded {excluded} machine roundup '
+                  f'email(s) while filling the writer window')
+        return emails
+
     ids = []
     page_token = None
     while len(ids) < cap:
@@ -2322,23 +2845,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             break
     ids = ids[:cap]  # newest-first; keep the most recent slice
 
-    emails = []
-    for mid in ids:
-        details = gmail._get_email_details(mid)
-        if not details:
-            continue
-        sender = (details.get('sender') or '').lower()
-        if 'dailynest' in sender:
-            continue
-        emails.append({
-            'gmail_id': mid,
-            'sender': details.get('sender', ''),
-            'subject': details.get('subject', ''),
-            'date': details.get('date', ''),
-            'body': details.get('body', ''),
-            'raw_html': details.get('raw_html', ''),
-        })
-    return emails
+    return [email for email in (_email_from_id(mid) for mid in ids) if email]
 
 
 # --------------------------------------------------------------------------
@@ -2361,12 +2868,24 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': f'user {user_id} not found'}
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
+        one_brain = one_brain_two_layer_enabled_for(user.get('email'))
 
         if emails is None:
-            emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+            if one_brain:
+                emails = _fetch_window_emails(
+                    user_id, days,
+                    exclude_email=lambda email: _is_roundup_email(
+                        email, user.get('email') or ''))
+            else:
+                emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=one_brain)
+        emails = _writer_source_emails(
+            emails, user.get('email') or '', one_brain)
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        today_iso = datetime.now().strftime('%Y-%m-%d')
+        emails = _stamp_calendar_facts(emails, today_iso)
 
         if not emails:
             parsed = {
@@ -2375,10 +2894,12 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 '_email_count': 0, '_model': model or _config_model(),
             }
             parsed = recover_published_school_days(
-                parsed, children, datetime.now().strftime('%Y-%m-%d'))
+                parsed, children, today_iso)
+            if one_brain:
+                return finalize_one_brain_letter(
+                    parsed, children, today_iso=today_iso)
             return parsed
 
-        today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso,
                                       variant_override=variant_override)
         model = _oneshot_model(model)
@@ -2394,13 +2915,27 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         if not isinstance(data, dict):
             return {'error': 'model returned JSON that is not an object'}
 
-        parsed = _normalize_parsed(data, children)
-        parsed = recover_unfinished_signups(parsed, emails, children)
-        parsed = recover_rsvp_asks(parsed, emails, children)
-        parsed = recover_standing_class_events(parsed, emails, children)
-        parsed = recover_published_school_days(parsed, children, today_iso)
-        parsed = apply_shared_school_family_floor(parsed, children)
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        if not one_brain:
+            parsed = recover_unfinished_signups(parsed, emails, children)
+            parsed = recover_rsvp_asks(parsed, emails, children)
+            parsed = recover_standing_class_events(parsed, emails, children)
+            parsed = apply_shared_school_family_floor(parsed, children)
+            parsed = apply_unsure_family_blank(parsed, children)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
+        if one_brain:
+            parsed = finalize_one_brain_letter(
+                parsed, children, today_iso=today_iso)
+        else:
+            try:
+                from missing_dates import recover_missing_dates as _recover_dates
+                parsed = _recover_dates(
+                    parsed, emails, today_iso=today_iso,
+                    is_store_floor=_is_store_floor)
+            except Exception as _md_e:
+                print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
         if variant_override:
@@ -2436,21 +2971,33 @@ def _titles_match(a, b, threshold=0.6):
 
 
 def _is_store_floor(row):
-    """Copied from the family's saved 1.0 list. The check may not hide it."""
-    return bool(isinstance(row, dict) and (
-        row.get('_from_store') or row.get('_conserved')))
+    """Copied from the family's saved 1.0 list. The check may not hide it.
+
+    A human-verified (curated) row is the same floor: a person picked,
+    wrote, and checked it. Checker / judge / stale-today may not drop it.
+    """
+    if not isinstance(row, dict):
+        return False
+    if row.get('_from_store') or row.get('_conserved'):
+        return True
+    try:
+        from curated_events import is_curated_row
+        return is_curated_row(row)
+    except Exception:
+        return False
 
 
 def _visible_floor_has_store(items, kind, stored, flags=None,
                              stored_child=None, children=None):
     """True when a still-shown copied-in row is this saved line.
 
-    Conserved undated to-dos and enrolled events display a shortened
-    title. A later conserve pass that only compared the full store
-    wording would miss that shortening and paste a twin. When the row
-    has `_store_title`, that stamp is identity — two long lines can
-    share a shorten prefix and both still have to ride. Same stamp
-    plus two roster kids is two forms, not a twin.
+    Conserved enrolled events may still display a shortened title.
+    Conserved to-dos keep the saved wording. A later conserve pass
+    that only compared the full store wording used to miss a shortened
+    twin and paste a duplicate. When the row has `_store_title`, that
+    stamp is identity — two long lines can share a shorten prefix and
+    both still have to ride. Same stamp plus two roster kids is two
+    forms, not a twin.
     """
     want = (stored or '').strip().lower()
     if not want:
@@ -2516,7 +3063,8 @@ def _roster_kids_on_row(title, child, children):
 
 
 def _store_already_covers(stored, existing_titles, children=None,
-                         stored_child=None, existing_children=None):
+                         stored_child=None, existing_children=None,
+                         exact=False):
     """Skip a saved row only when 2.0 already has that homework.
 
     Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
@@ -2527,6 +3075,11 @@ def _store_already_covers(stored, existing_titles, children=None,
     Hamilton 2026-08-23: Carter's Awana attendee form ate Quinn's
     because the titles shared 7 of 8 tokens. Same headline + two
     kid pills is the same miss.
+
+    exact=True (hand-checked rows): only an identical headline counts.
+    80% token overlap is how Nora's MEA lost to Labor Day and picture
+    retake lost to picture day — same "no school / Kid Zone / picture"
+    words, different days.
     """
     stored_tok = _tokens(stored)
     if not stored_tok:
@@ -2542,6 +3095,8 @@ def _store_already_covers(stored, existing_titles, children=None,
             continue
         if (t or '').strip().lower() == stored_low:
             return True
+        if exact:
+            continue
         exist = _tokens(t)
         if not exist:
             continue
@@ -2702,6 +3257,61 @@ def _yesterday_sent_html(db, user_id, today_iso):
     return ''
 
 
+REMEMBER_DETAIL_CHARS = 140
+
+
+def remember_detail_enabled():
+    """REMEMBER_STORED_DETAIL — kill switch, unset = ON.
+
+    The sibling of `stored_clock`, and the same defect one step over.
+    2.0 reads a SHORT window of mail, so an event a few weeks out is
+    described by an email already older than that window: on every later
+    morning the writer never sees it, only the MEMORY line rebuilt from
+    the stored row. That line carried title, date, clock and kid — but
+    never the DESCRIPTION the first extraction saved. Asked to restate a
+    row it can only see as a bare title, and told (rightly) not to
+    invent, the model restates the title: "Pace JV Volleyball practice"
+    came back as "Scheduled JV volleyball practice."
+
+    So the detail is not lost in the database and not lost in the
+    renderer. It is lost in the one place the writer looks.
+
+    Set to `0` to go back to title-and-date-only memory lines.
+    SUNSET: retire once this has run two clean weeks with no stale
+    detail resurfacing, then make the detail unconditional and delete
+    the switch."""
+    from user_config import env_flag
+    return env_flag('REMEMBER_STORED_DETAIL', default_on=True)
+
+
+def remember_detail_suffix(stored_row, title):
+    """The short fact the MEMORY line adds after the date: the stored
+    description, or '' when it would add nothing.
+
+    Dropped when it merely restates the title (`description_hygiene.
+    restates_title` — the same comparator the renderer uses), because a
+    restatement is exactly the empty calorie this exists to remove, and
+    feeding one back would teach the writer to produce another. Clipped
+    at a word boundary so 40 memory lines cannot bloat the prompt.
+    Fail-open to '': a bad row costs the detail, never the line."""
+    try:
+        if not remember_detail_enabled():
+            return ''
+        desc = ' '.join((stored_row.get('description') or '').split())
+        if not desc:
+            return ''
+        from description_hygiene import restates_title
+        if restates_title(desc, title or ''):
+            return ''
+        if len(desc) > REMEMBER_DETAIL_CHARS:
+            cut = desc[:REMEMBER_DETAIL_CHARS].rsplit(' ', 1)[0]
+            desc = (cut or desc[:REMEMBER_DETAIL_CHARS]).rstrip(' ,;:-') + '…'
+        return desc
+    except Exception as e:
+        print(f'[remember-detail] skipped (non-fatal): {e}')
+        return ''
+
+
 def build_remember_block(db, user_id, user_email, today_iso,
                          as_of=None, children=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
@@ -2798,7 +3408,13 @@ def build_remember_block(db, user_id, user_email, today_iso,
             clock = (stored_clock.remember_clock_suffix(ev)
                      if stored_clock.enabled() else '')
             extra = ' '.join(x for x in (date, clock, kid) if x)
-            lines.append(f'- {title}' + (f' ({extra})' if extra else ''))
+            # The detail this row already holds. Same argument as the
+            # clock above: it was read out of this family's own email,
+            # so handing it back is not inventing — and without it the
+            # writer can only restate the title.
+            detail = remember_detail_suffix(ev, title)
+            lines.append(f'- {title}' + (f' ({extra})' if extra else '')
+                         + (f' — {detail}' if detail else ''))
             shown += 1
             if shown >= REMEMBER_OPEN_CAP:
                 break
@@ -2825,10 +3441,40 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
-def _augment_gathered_emails(emails, children=None):
+def _link_augment_budget_seconds():
+    """Total wall-clock a single gather may spend following links.
+
+    A letter stalled in shadow because this loop follows links for every
+    email in the window and `link_fetcher` allows a 90s READ per URL
+    (link_fetcher.py, `timeout=(10, 90)`), so the cost is unbounded in
+    the number of newsletters a family gets. Switching the follow OFF
+    bounds it, but one-brain would then read LESS school mail than 1.0
+    does, and these letters are graded on completeness -- that trades a
+    slow letter for a thin one.
+
+    A budget bounds it without losing the content: the fast majority of
+    fetches still run, and the first genuinely slow morning stops the
+    walk instead of the whole window paying for it. Checked BEFORE each
+    call, so the worst case is the budget plus one hung fetch, not one
+    hung fetch per email.
+
+    ONESHOT_LINK_AUGMENT_BUDGET_S=0 spends nothing and follows no links,
+    which is the switched-off behaviour, kept as a one-value rollback if
+    a slow morning ever needs it."""
+    try:
+        v = float(os.environ.get('ONESHOT_LINK_AUGMENT_BUDGET_S', '') or 20)
+    except Exception:
+        return 20.0
+    return v if v > 0 else 0.0
+
+
+def _augment_gathered_emails(emails, children=None, one_brain=False):
     """link_fetcher in Gather. Camp bytes often already ride in from
     gmail_client._get_email_details; newsletter follow is the scanner-side
-    gap this path would otherwise miss. Fail-soft."""
+    gap this path would otherwise miss. Fail-soft.
+
+    One-brain keeps the follow but spends at most
+    `_link_augment_budget_seconds()` on it across the whole window."""
     if not emails:
         return emails
     try:
@@ -2836,21 +3482,35 @@ def _augment_gathered_emails(emails, children=None):
     except Exception as e:
         print(f'[oneshot] link_fetcher import skipped: {e}')
         return emails
+    budget = _link_augment_budget_seconds() if one_brain else None
+    started = time.monotonic()
+    spent_out = False
+    followed = 0
     out = []
     for em in emails:
         body = em.get('body') or ''
         sender = em.get('sender') or ''
         subject = em.get('subject') or ''
-        try:
-            body = link_fetcher.augment_body_with_newsletter_link(
-                body, sender=sender, subject=subject, children=children)
-        except Exception as e:
-            print(f'[oneshot] newsletter-link augment skipped: {e}')
-        try:
-            body = link_fetcher.augment_body_with_camp_links(
-                body, sender=sender, subject=subject)
-        except Exception as e:
-            print(f'[oneshot] camp-link augment skipped: {e}')
+        may_follow = True
+        if budget is not None and time.monotonic() - started >= budget:
+            may_follow = False
+            if not spent_out:
+                spent_out = True
+                print(f'[oneshot] link augment budget {budget:.0f}s spent '
+                      f'after {followed} email(s); serving direct email '
+                      f'text for the rest')
+        if may_follow:
+            followed += 1
+            try:
+                body = link_fetcher.augment_body_with_newsletter_link(
+                    body, sender=sender, subject=subject, children=children)
+            except Exception as e:
+                print(f'[oneshot] newsletter-link augment skipped: {e}')
+            try:
+                body = link_fetcher.augment_body_with_camp_links(
+                    body, sender=sender, subject=subject)
+            except Exception as e:
+                print(f'[oneshot] camp-link augment skipped: {e}')
         try:
             import invite_card
             body = invite_card.augment_body_with_invite_card(
@@ -2948,6 +3608,57 @@ def check_row_evidence_enabled():
     (make the evidence unconditional, delete the flag) once ON two clean
     weeks with no rise in wrong hides on /admin/oneshot-qa."""
     return _flag_on('CHECK_ROW_EVIDENCE')
+
+
+def source_link_proof_enabled():
+    """SOURCE_LINK_PROOF (unset = ON, kill switch). Every "See email"
+    link must be PROVEN, never guessed.
+
+    THE DEFECT (Lauren, 2026-08-31; the founder saw it in her own letter
+    the same morning). `attach_source_from_emails` resolved a row to an
+    email by the model's `source_email_num` ALONE, and only fell back to
+    the subject when that number was missing. An index is not evidence:
+
+      - A conserved / REMEMBER row did not come from any email in the
+        window at all, but the schema still asks for a number, so the
+        model writes one. Rule 11 of the writer prompt REQUIRES those
+        rows, so every letter carries them.
+      - A chunked letter (the May-1 first letter, the school lookback,
+        the one-brain daily chunks) numbers emails 1..n WITHIN ITS OWN
+        SLICE. Nothing renumbers on merge, so a later pass over the
+        merged window resolves chunk 2's "EMAIL 3" to chunk 1's third
+        message.
+
+    `_source_email_for` already refused index-only resolution for the
+    checker's evidence (Cursor review, 2026-08-27) and for the founder's
+    one-brain letters. This flag applies the same proof to the fleet's
+    See email links, and to the sender used for the row's org prefix.
+    When nothing proves out, the link degrades to a Gmail subject search
+    instead of opening the wrong message.
+
+    ON for every family from the day it ships (founder, 2026-08-31:
+    "can we fix the links for everyone first please"), so a proven link
+    is the default and a wrong one is not something a parent has to wait
+    for a flag flip to stop seeing. Every run logs what it resolved:
+
+        [source-link] rows=33 resolved=22 unresolved=11
+
+    `unresolved` is rows whose button became a Gmail subject search
+    because nothing proved which message they came from. That number is
+    the cost of the fix and the thing to watch — a rise in it means the
+    resolver got too strict, not that links got worse.
+
+    Set `SOURCE_LINK_PROOF=0` to restore the old index-first guessing
+    (byte-identical to the pre-fix path, with a `[source-link] shadow`
+    line naming what the guess would change). Read at call time.
+    SUNSET: permanent kill switch — a link that opens the wrong parent's
+    mail is a correctness floor, not a rollout. Delete the OFF branch
+    once it has run two clean weeks and nobody wants it back."""
+    raw = (os.environ.get('SOURCE_LINK_PROOF') or '')
+    forced = _override_for('SOURCE_LINK_PROOF')
+    if forced is not None and 'SOURCE_LINK_PROOF' in forced:
+        return bool(forced['SOURCE_LINK_PROOF'])
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def check_quote_verify_enabled():
@@ -3064,9 +3775,17 @@ def failclosed_alerts_enabled():
     company's library). The morning scoreboard still lists who missed.
     Set to 1 to restore the alarm. SUNSET: keep as a never-send kill
     switch, or delete once the scoreboard is the only alarm.
+
+    NEVER_CLAIM_DAY_CLEAR also unmutes this. A broken write must be
+    visible the same day — silence is how the Aug 26 outage stayed
+    invisible. Reads the env here (not digest_sender) so this module
+    cannot import-cycle.
     """
     raw = (os.environ.get('ONESHOT_FAILCLOSED_ALERTS') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    raw2 = (os.environ.get('NEVER_CLAIM_DAY_CLEAR') or '').strip().lower()
+    return raw2 in ('1', 'true', 'yes', 'on')
 
 
 def scrub_failclosed_error(err):
@@ -3100,13 +3819,63 @@ def first_letter_may1_enabled():
     its inbox — the lookback is IN the letter, not a background job for
     tomorrow. Daily letters stay 2-day once the exactly-once claim has
     fired (Remember already holds the spring rows). If they listed a
-    school and that first letter still has no school item, look back
-    again (Sept 1, then May 1 if still nothing). Does not flip the fleet
-    or turn daily auto-move back on. SUNSET: retire once ON two clean
-    weeks (May-1-first-letter becomes the only first-send path).
+    school and that first letter still has no school START (first day /
+    orientation — chess and calendar-login do not count), look back
+    again (Sept 1, then May 1 if still nothing). In back-to-school
+    season the same hunt can run on a later morning when we already
+    know the school from mail (packer.edu) and the letter still has
+    no opening-day row. Does not flip the fleet or turn daily
+    auto-move back on. SUNSET: retire once ON two clean weeks
+    (May-1-first-letter becomes the only first-send path).
     """
     raw = (os.environ.get('ONESHOT_FIRST_LETTER_MAY1') or '').strip().lower()
     return raw in ('1', 'true', 'yes', 'on')
+
+
+# First day / school orientation / meet-the-teacher — not chess, not
+# "log in to the calendar," not last day, not camp, not a bare
+# "orientation" (volunteer / employee / camp). letter_has_school_item
+# treats any mention of the school name as "we already have school"
+# (is_schoolish + tokens), so a leftover chess@packer.edu row skipped
+# the lookback that would have hunted opening day (Danielle, 2026-08-30).
+_SCHOOL_START_RE = re.compile(
+    r'\bfirst day of (?:school|class(?:es)?|pre-?k|kindergarten)\b'
+    r'|\bfirst day\b.{0,40}\b(?:school|kindergarten|pre-?k)\b'
+    r'|\bfirst day (?:for|of) (?:kindergarten|pre-?k|'
+    r'\d{1,2}(?:st|nd|rd|th) grade)\b'
+    r'|\b(?:new[- ](?:student|family|parent) )orientation\b'
+    r'|\b(?:lower|upper|middle|elementary|high)\s+school\s+orientation\b'
+    r'|\bschool orientation\b'
+    r'|\b(?:pre-?k|kindergarten)\s+orientation\b'
+    r'|\bmeet[\s-]?the[\s-]?teacher\b'
+    r'|\bphase[\s-]*ins?\b'
+    r'|\bstaggered start\b'
+    r'|\bback[\s-]to[\s-]school night\b'
+    r'|\bschool year (?:starts?|begins?)\b'
+    r'|\bopening (?:day|assembly)\b'
+    r'|\bschool starts\b',
+    re.I,
+)
+
+_SCHOOL_DOMAIN_RE = re.compile(
+    r'@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:edu|org))\b', re.I)
+
+_GENERIC_MAIL_DOMAINS = frozenset({
+    'gmail.com', 'google.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
+    'icloud.com', 'me.com', 'aol.com', 'mailchimp.com',
+    'constantcontact.com', 'eventbrite.com', 'paperlesspost.com',
+    'facebookmail.com', 'iclasspro.com', 'campbrain.com',
+})
+
+# Mail from a school we already know (chess@packer.edu) that is still
+# about the year — calendar PDF, welcome newsletter — even when the
+# snippet never says "first day."
+_SCHOOL_DOMAIN_HINT_RE = re.compile(
+    r'\b(?:calendar|newsletter|first day|orientation|welcome back|'
+    r'year at a glance|back[\s-]to[\s-]school|opening day|'
+    r'school begins|year[- ]at[- ]a[- ]glance)\b',
+    re.I,
+)
 
 
 def check_report_only_enabled():
@@ -3139,6 +3908,44 @@ def check_safe_act_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
+def kid_week_editor_scope():
+    """ONESHOT_KID_WEEK_EDITOR for /admin/flags: off / on / auto.
+
+    Three states on purpose. Unset is auto (on while Grok writes, off
+    while Claude writes — Claude already has a full acting check). 0
+    kills it. 1 forces it on. A bool readout would hide auto.
+    """
+    raw = (os.environ.get('ONESHOT_KID_WEEK_EDITOR') or '').strip().lower()
+    if raw in ('0', 'false', 'no', 'off'):
+        return 'off'
+    if raw in ('1', 'true', 'yes', 'on'):
+        return 'on'
+    return 'auto'
+
+
+def kid_week_editor_enabled():
+    """ONESHOT_KID_WEEK_EDITOR — a second pass that EDITS the letter
+    before it sends. Founder 2026-08-24: she does not tap items; a smart
+    AI should. Unset + Grok writing = ON (tomorrow's letters cannot wait
+    on a flag flip). Set to 0/false/off to kill. Set to 1 to force on
+    even if Claude is writing.
+
+    What it may do: blank a wrong kid pill, drop a made-up date, fold a
+    true duplicate, and hide parent-life junk that does NOT name a
+    registered kid and does NOT look like school/camp/class/team/form/
+    childcare. What it may never do: hide a row that names a registered
+    kid (that's how Grok-grades-Grok deleted real items). SUNSET: retire
+    when a non-Grok checker is the acting path, or keep as the kill
+    switch for "AI, not Alix, edits the letter."
+    """
+    scope = kid_week_editor_scope()
+    if scope == 'off':
+        return False
+    if scope == 'on':
+        return True
+    return not model_check_enabled()
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -3152,6 +3959,7 @@ CHECK_ACTIONS = {
                                    # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
+    'parent_admin': 'hide',        # parent-life admin, not kid-week
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
@@ -3192,6 +4000,240 @@ def grok_safe_flags(flags):
     return out
 
 
+EDITOR_HIDE_CLASSES = frozenset({
+    'marketing', 'newsletter_prose', 'adult', 'civic', 'parent_admin',
+    'stale',
+})
+
+_KID_WEEK_KEEP_RE = re.compile(
+    r'\b(school|camp|class|lesson|practice|game|team|form|'
+    r'permission|rsvp|pickup|drop[- ]?off|field[- ]?trip|homework|'
+    r'teacher|pta|pto|after[- ]?school|childcare|nanny|babysitter|'
+    r'sports|league|roster|uniform|swim|soccer|preschool|prek|'
+    r'pre-k|kindergarten|grade|picnic|dentist)\b',
+    re.I)
+
+
+_KID_WEEK_EDITOR_ADDENDUM = (
+    "\nThis letter is only for taking care of THESE registered kids this "
+    "week (school, camp, class, team, a form for them, coverage). Flag "
+    "parent-life admin as `parent_admin`. Do NOT flag school / camp / "
+    "class / team / forms / childcare for a registered kid.\n"
+)
+
+
+def _row_blob(row):
+    if not isinstance(row, dict):
+        return ''
+    return ' '.join(str(row.get(k) or '') for k in (
+        'title', 'task', 'child', 'description', 'location', 'notes'))
+
+
+def row_names_registered_kid(row, children):
+    """True when the row's own text names a registered kid as a person.
+
+    Uses the shared name matcher so ordinary English that is also a
+    first name (Will, May, Grace in "grace period") does not count.
+    The kid pill counts too — Picture day tagged Jack is still Jack's.
+    """
+    if not isinstance(row, dict):
+        return False
+    title = _item_title(row, 'event' if row.get('title') else 'action')
+    child = row.get('child') or row.get('child_name') or ''
+    if _roster_kids_on_row(title, child, children):
+        return True
+    extra = ' '.join(str(row.get(k) or '') for k in (
+        'description', 'location', 'notes'))
+    return _title_names_roster_kid(extra, children)
+
+
+def looks_like_kid_week(row):
+    """School / camp / class / team / form / childcare language."""
+    return bool(_KID_WEEK_KEEP_RE.search(_row_blob(row)))
+
+
+def _flag_row(parsed, flag):
+    events = list((parsed or {}).get('events') or [])
+    actions = list((parsed or {}).get('action_items') or [])
+    idx, kind = flag.get('idx'), (flag.get('kind') or '')
+    seq = events if kind == 'event' else actions if kind == 'action' else None
+    if seq is not None and isinstance(idx, int) and 0 <= idx < len(seq):
+        return seq[idx]
+    want = (flag.get('title') or '').strip()
+    if not want:
+        return None
+    for seq2, k in ((events, 'event'), (actions, 'action')):
+        for row in seq2:
+            if _titles_match(_item_title(row, k), want):
+                return row
+    return None
+
+
+def editor_act_flags(flags, parsed, children):
+    """SAFE_ACT fixes plus hides that cannot eat a kid-week row.
+
+    Hide is refused when the row names a registered kid OR looks like
+    school/camp/class/team/form/childcare. Parent-life junk (card alerts,
+    flights, adult portals) may hide — Hidden footer, recoverable.
+    """
+    out = grok_safe_flags(flags)
+    for f in flags or []:
+        if not isinstance(f, dict):
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        action = f.get('action') or CHECK_ACTIONS.get(cls, 'report')
+        if action != 'hide' and cls not in EDITOR_HIDE_CLASSES:
+            continue
+        row = _flag_row(parsed, f)
+        if row is None or _is_store_floor(row):
+            continue
+        if row_names_registered_kid(row, children) or looks_like_kid_week(row):
+            print('[kid-week-editor] hide refused — kid-week row: %r' % (
+                f.get('title'),))
+            continue
+        g = dict(f)
+        g['action'] = 'hide'
+        out.append(g)
+    return out
+
+
+# Hide classes that mean "this row is not relevant" — the half of the
+# founder's 2026-08-29 rule ("school rows never vanish unless they're not
+# relevant or wrong") that keeps its hides. "Wrong" was already a FIX, not
+# a removal: wrong_kid relabels, date_suspect undates, duplicate folds to
+# a surviving copy. adult_only is the deterministic twin of the rubric's
+# adult (the row's own text says grown-ups only). What is NOT here is the
+# junk vocabulary (marketing, newsletter_prose, parent_admin,
+# adult_errand, junk_needles_floor, billing_activity_mash, and legacy
+# classless hides) — a checker calling a school row junk is the class
+# that ate Frances's two first-day-of-school rows on 2026-08-28.
+SCHOOL_HIDE_OK_CLASSES = frozenset({
+    'stale', 'dismissed_returning', 'adult', 'civic', 'adult_only',
+})
+
+
+def school_events_never_hidden_enabled():
+    """SCHOOL_EVENTS_NEVER_HIDDEN (default OFF, read at call time).
+
+    Founder 2026-08-29: school rows never vanish unless they're not
+    relevant or wrong. ON, a hide finding aimed at a row that reads as
+    school (school-shaped words, or the name of a registered kid's own
+    school) survives only when its class is in SCHOOL_HIDE_OK_CLASSES;
+    junk-class and classless hides downgrade to report-only — flagged,
+    logged, still in the letter. A registered kid's own first/last day
+    of school dated today-or-later never hides at all: it is relevant by
+    definition until the day has passed. Fold / relabel / undate /
+    demote pass through untouched — they keep a copy by construction.
+    OFF = byte-identical. SUNSET: retire (make unconditional, delete the
+    flag) once ON two clean weeks with no school-junk complaint traced
+    to a downgraded hide."""
+    raw = (os.environ.get('SCHOOL_EVENTS_NEVER_HIDDEN') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def _registered_school_tokens(children):
+    """Distinctive tokens of every registered kid's school name.
+    Imported by name from school_items_gap (measurement-parity rule) so
+    the guard and the school-items gap finder cannot drift on what
+    counts as the school's name."""
+    try:
+        from school_items_gap import school_tokens
+    except Exception:
+        return frozenset()
+    toks = set()
+    for c in children or []:
+        try:
+            toks |= set(school_tokens((c or {}).get('school')))
+        except Exception:
+            continue
+    return frozenset(toks)
+
+
+def _school_guard_blob(row, flag):
+    """Text the school test reads: the row's own words plus the sender's
+    verbatim subject (a cleaned title can drop the school name the
+    subject still carries); the flag's own title when the row cannot be
+    resolved (a title-matched legacy hide still hides at render, so it
+    must still be guardable)."""
+    if isinstance(row, dict):
+        return ' '.join((_row_blob(row),
+                         str(row.get('source_subject') or '')))
+    return str((flag or {}).get('title') or '')
+
+
+def _is_school_row(row, flag, school_toks):
+    try:
+        from school_items_gap import is_schoolish
+    except Exception:
+        return False
+    return bool(is_schoolish(_school_guard_blob(row, flag), school_toks))
+
+
+def school_guard_flags(flags, parsed, children, as_of=None,
+                       label='school-guard'):
+    """SCHOOL_EVENTS_NEVER_HIDDEN: downgrade junk-class hides on school
+    rows to report-only. Returns the input list unchanged when the flag
+    is OFF. The effective-hide test matches _hides_only exactly (action
+    None = a legacy classless flag the renderer hides by title)."""
+    if not flags or not school_events_never_hidden_enabled():
+        return flags
+    toks = _registered_school_tokens(children)
+    as_of = (as_of or datetime.now().strftime('%Y-%m-%d'))[:10]
+    out = []
+    downgraded = 0
+    for f in flags:
+        if not isinstance(f, dict) or f.get('action') not in (None, 'hide'):
+            out.append(f)
+            continue
+        row = _flag_row(parsed, f)
+        if not _is_school_row(row, f, toks):
+            out.append(f)
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        title = ''
+        if isinstance(row, dict):
+            title = _item_title(
+                row, 'event' if row.get('title') else 'action')
+        title = title or (f.get('title') or '')
+        first_day = (_is_first_last_day_of_school(title)
+                     or _is_first_last_day_at_named_school(title, children))
+        date = ''
+        if isinstance(row, dict):
+            date = str(row.get('date') or row.get('deadline') or '')[:10]
+        # An undated or future first/last day is relevant by definition;
+        # only a passed one may be stale.
+        future_first_day = first_day and (not date or date >= as_of)
+        if cls in SCHOOL_HIDE_OK_CLASSES and not future_first_day:
+            out.append(f)
+            continue
+        g = dict(f)
+        g['action'] = 'report'
+        g['school_guard'] = True
+        out.append(g)
+        downgraded += 1
+        print(f'[{label}] hide -> report on school row '
+              f'cls={cls or "none"!r} title={str(title)[:80]!r}')
+    if downgraded:
+        print(f'[{label}] kept {downgraded} school row(s) a hide would '
+              f'have removed')
+    return out
+def select_live_check_actions(findings, parsed, children, user_email):
+    """The production policy deciding which checker findings may act.
+
+    The policy lab calls this too, so its `as_shipped` row cannot drift from
+    the send path while both continue to use the same frozen findings.
+    """
+    if claude_check_for(user_email) or model_check_enabled():
+        return list(findings or [])
+    if check_report_only_enabled():
+        return []
+    if kid_week_editor_enabled():
+        return editor_act_flags(findings, parsed, children)
+    if check_safe_act_enabled():
+        return grok_safe_flags(findings)
+    return []
+
+
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
@@ -3214,6 +4256,11 @@ _CHECK_RUBRIC = (
     "                 school/camp/synagogue name it does not belong to.\n"
     "                 An outage AT these kids' own school, naming that\n"
     "                 school, IS a kid hook — keep it.\n"
+    "  parent_admin — the parent's own life admin, not taking care of\n"
+    "                 THESE kids this week: travel bookings, credit-card\n"
+    "                 alerts, adult medical portals, adult memberships.\n"
+    "                 Childcare / nanny coverage for these kids is NOT\n"
+    "                 parent_admin — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
@@ -3399,6 +4446,12 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
         for idx, row in enumerate((parsed or {}).get(key) or []):
             if not isinstance(row, dict):
                 continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
             # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
             # narrows that to "untouchable by a GUESS": a needle matching
             # this row's own words is not a guess, and without this the
@@ -3642,6 +4695,66 @@ _NANNY_HIRING_RE = re.compile(
     re.I | re.S,
 )
 
+# RETIREMENT-AGE CONTENT. A grandparent's inbox is a different distribution
+# from the 30-45yo parent this product was shaped around, and the floor above
+# had no vocabulary for it. Patricia Ryfa signed up 2026-08-31 as "Mimi" on her
+# grandkids' household; her city parks-and-rec newsletter carries kid classes
+# and senior classes in ONE email, so her stored week came back with "Welcome
+# to Medicare", "Social Security 101 - Retirement and Medicare" and "Computer
+# Basics (ages 50+)" -- and two of the adult rows were even tagged Family.
+#
+# Same bar as every needle above: it has to be a thing NO CHILD DOES. So this
+# block deliberately does NOT try to solve the rec-catalog problem. Adult
+# pickleball, beginner improv, a tennis open and an adaptive art class all stay
+# in the letter, because a kid can plausibly do each one and a wrong hide of a
+# real kid item is the more expensive mistake.
+_SENIOR_NEEDLES = (
+    'medicare',
+    'medigap',
+    'medicare advantage',
+    'retirement planning',
+    'estate planning',
+    'reverse mortgage',
+    'docent',          # museum/zoo adult volunteer corps; stewardship family
+)
+
+# "Social Security" is only adult content when it is the BENEFIT. A school
+# asking for a social security number on a registration form is not, and that
+# is the one place this phrase legitimately reaches a kid digest.
+_SOCIAL_SECURITY_RE = re.compile(
+    r'\bsocial\s+security\b(?!\s*(?:number|no\.?|#|card))'
+    r'(?=.{0,80}\b(?:101|retirement|benefit|seminar|workshop|'
+    r'medicare|claim|spousal)\b)',
+    re.I | re.S,
+)
+
+# An explicit older-adult age band. Floors start at 50 on purpose: an "18+"
+# or "21+" band can still be a high-school senior's own event, and "ages 8+"
+# is the ordinary way a kid class states its minimum.
+_SENIOR_AGE_BAND_RE = re.compile(
+    r'(?:\bages?\s*(?:5[0-9]|6[0-9]|7[0-9])\s*\+'
+    r'|\(\s*(?:ages?\s*)?(?:5[0-9]|6[0-9]|7[0-9])\s*\+\s*\)'
+    r'|\b(?:5[0-9]|6[0-9]|7[0-9])\s*(?:\+|and\s+(?:over|older|up))\b'
+    r'\s*(?:years?|adults?)?'
+    r'|\bolder\s+adults?\b|\bseniors?\s+(?:center|centre|program)\b)',
+    re.I,
+)
+
+
+def _senior_only_hit(blob):
+    """Retirement-age content. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in _SENIOR_NEEDLES:
+        if n in low:
+            return n
+    if _SOCIAL_SECURITY_RE.search(text):
+        return 'social security benefits'
+    m = _SENIOR_AGE_BAND_RE.search(text)
+    if m:
+        return 'older-adult age band: %s' % ' '.join(m.group(0).split())
+    return None
+
 
 def _adult_only_hit(blob):
     """Needle or nanny-hiring regex. Returns the hit label or None."""
@@ -3652,7 +4765,7 @@ def _adult_only_hit(blob):
             return n
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
-    return None
+    return _senior_only_hit(text)
 
 
 def adult_only_floor_enabled():
@@ -3729,6 +4842,12 @@ def adult_only_findings(parsed, children=None):
         for idx, row in enumerate((parsed or {}).get(key) or []):
             if not isinstance(row, dict):
                 continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
             # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
             # narrows that to "untouchable by a GUESS": a needle matching
             # this row's own words is not a guess, and without this the
@@ -4565,13 +5684,34 @@ except Exception:
     _roundup_predicate = None
 
 
-def _is_roundup_email(email):
+def _is_roundup_email(email, self_email=''):
     try:
         if _roundup_predicate is None:
             return False
-        return bool(_roundup_predicate(email))
+        return bool(_roundup_predicate(email, self_email))
     except Exception:
         return False
+
+
+def _writer_source_emails(emails, self_email, one_brain):
+    """Return the evidence the one editorial brain may read.
+
+    A third-party AI summary is not family evidence.  It may omit the real
+    message, blend several messages, or invent a relationship between them.
+    The existing shared roundup predicate proves only that source type; it
+    does not judge kid relevance.  Flag-off callers receive the original
+    object unchanged.
+    """
+    if not one_brain:
+        return emails
+    source = list(emails or [])
+    kept = [email for email in source
+            if not _is_roundup_email(email, self_email)]
+    removed = len(source) - len(kept)
+    if removed:
+        print(f'[one-brain] excluded {removed} machine roundup '
+              f'email(s) before the writer')
+    return kept
 
 
 def _evidence_excerpt(body, title):
@@ -4667,7 +5807,7 @@ def _quote_verified(quote, hay_parts):
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
               caller='oneshot_digest.check', force_rubric=False,
-              emails=None):
+              emails=None, raise_on_error=False):
     """Cheap second call over the whole briefing. Fail-open (empty flag
     list) if the call fails — the brief already exists.
 
@@ -4792,6 +5932,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "You are checking one family's daily kid briefing before it "
                 "sends. Report every row that is wrong, by CLASS:\n"
                 + _CHECK_RUBRIC +
+                (_KID_WEEK_EDITOR_ADDENDUM
+                 if kid_week_editor_enabled() else "") +
                 "\nRules: judge the WHOLE briefing at once — duplicates are "
                 "only visible that way. Do NOT report a row merely because "
                 "it is unfamiliar; report it because it is wrong. A row you "
@@ -4964,6 +6106,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         print(f'[oneshot] check call failed (fail-open) model={model}: '
               f'{reason} :: {str(e)[:200]}')
         record_check_outage(reason)
+        if raise_on_error:
+            raise RuntimeError(f'checker outage: {reason}') from e
         return []
 
 
@@ -5023,6 +6167,67 @@ def check_verdict(flags):
     return worst
 
 
+# BULK-UNDATE BRAKE (2026-08-28). `date_suspect` -> `undate` exists for the
+# narrow COMMUNITY_NEWS_DEADLINE_GUARD class: a real row whose date the
+# source does not support. A second reader that wants to strip the day off
+# most of the briefing is malfunctioning, not right. Anchor: the 2026-08-27
+# shadow of alixgrosbard applied 17 undates to a 27-row letter, which left
+# "Mattheo's 8th Birthday Party - 12 pm" sitting under Ongoing with a clock
+# and no day. Deleting a real date deletes the usable half of a row, which
+# is the cardinal-sin direction (north-star-never-filter-plausible-kid-
+# content), so the bulk case refuses EVERY undate in that run and reports
+# them instead. A handful still applies -- the narrow class it was built for
+# is a handful. Unconditional on purpose: this floor can only prevent output
+# that is already wrong, and a flag here would mean a broken letter ships
+# until someone remembers to flip it.
+UNDATE_BULK_MIN = 3
+UNDATE_BULK_SHARE = 0.25
+
+# The brake is for MODEL JUDGEMENT only. These three producers are code
+# floors that read the row's own words (a weekday that contradicts its own
+# date, a titled date already past, a camp week dragged forward), so they
+# are not guesses and a wild model batch must not cancel them.
+UNDATE_DETERMINISTIC_CLASSES = frozenset({
+    'weekday_mismatch', 'titled_date_stale', 'camp_week_stale',
+})
+
+
+def undate_bulk_limit(parsed):
+    """How many undates one briefing may apply. Always at least
+    UNDATE_BULK_MIN; above that, a quarter of the rows carrying a date."""
+    dated = 0
+    rows = list((parsed or {}).get('events') or [])
+    rows += list((parsed or {}).get('action_items') or [])
+    for row in rows:
+        if isinstance(row, dict) and (row.get('date') or row.get('deadline')):
+            dated += 1
+    return max(UNDATE_BULK_MIN, int(dated * UNDATE_BULK_SHARE))
+
+
+def refuse_bulk_undates(parsed, flags):
+    """Neutralise every model-judged undate to report-only when one
+    briefing carries more than `undate_bulk_limit`. Returns the number
+    refused (0 = the findings stand). Mutates the flags so the quality
+    ledger books them `report_only` rather than `applied` -- a refused
+    undate must never read as a date we removed."""
+    undates = [f for f in (flags or [])
+               if isinstance(f, dict) and f.get('action') == 'undate'
+               and f.get('cls') not in UNDATE_DETERMINISTIC_CLASSES]
+    limit = undate_bulk_limit(parsed)
+    if len(undates) <= limit:
+        return 0
+    for f in undates:
+        f['action'] = 'report'
+        f['severity'] = 'report'
+        f['_undate_refused'] = True
+        f['reason'] = (
+            '%s (refused: %d undates in one briefing, limit %d)'
+            % (f.get('reason') or 'date not supported', len(undates), limit))
+    print('[check-rubric] bulk undate REFUSED: %d > limit %d - every date '
+          'kept, findings reported only' % (len(undates), limit))
+    return len(undates)
+
+
 def apply_check_actions(parsed, flags):
     """Apply non-hide rubric actions in place. Never removes a row —
     removal is the `hide` path, which the existing hidden-flag filter
@@ -5033,6 +6238,7 @@ def apply_check_actions(parsed, flags):
         return applied
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
+    refuse_bulk_undates(parsed, flags)
 
     def _row(flag):
         idx, kind = flag.get('idx'), (flag.get('kind') or '')
@@ -5088,6 +6294,14 @@ def apply_check_actions(parsed, flags):
             row['_check_uncertain'] = flag.get('reason') or 'uncertain'
             flag['_resolved'] = True
         elif action == 'relabel':
+            # A person already named the kid. Do not blank a curated pill.
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    print('[check-rubric] relabel skipped — curated')
+                    continue
+            except Exception:
+                pass
             # Blank, never guess a replacement. A wrong pill becomes no
             # pill; the row itself always survives.
             row['child'] = ''
@@ -5099,7 +6313,17 @@ def apply_check_actions(parsed, flags):
             for key in ('date', 'deadline'):
                 if row.get(key):
                     row[key] = None
+            # A clock with no day is worse than either answer. Dropping
+            # the date used to leave "Mattheo's 8th Birthday Party - 12 pm"
+            # under Ongoing: a time a parent cannot act on, and a row that
+            # reads as a bug. The day and its clock leave together.
+            if row.get('time'):
+                row['time'] = ''
             row['_check_undated'] = flag.get('reason') or 'date not supported'
+            if flag.get('blank_child'):
+                row['child'] = ''
+                row['_check_relabelled'] = (
+                    flag.get('reason') or 'round-up is not evidence')
         elif action == 'fold':
             # Extra stored copies of the same appointment may fold.
             # Hide still skips store-floor so a unique saved to-do
@@ -5108,6 +6332,13 @@ def apply_check_actions(parsed, flags):
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    print('[check-rubric] fold skipped — curated twin stays')
+                    continue
+            except Exception:
+                pass
             if not _survivor_exists(flag, row):
                 print('[check-rubric] fold skipped — would remove the last '
                       f'copy of {_item_title(row, "event") or "row"!r}')
@@ -5115,7 +6346,19 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
-            if _is_store_floor(row) and not flag.get('store_ok'):
+            curated_ok_hide = False
+            try:
+                from curated_events import is_curated_row, curated_hide_allowed
+                if is_curated_row(row):
+                    if not curated_hide_allowed(flag, row):
+                        print('[check-rubric] hide skipped — curated')
+                        flag['_resolved'] = True
+                        continue
+                    curated_ok_hide = True
+            except Exception:
+                pass
+            if (not curated_ok_hide
+                    and _is_store_floor(row) and not flag.get('store_ok')):
                 print('[check-rubric] hide skipped — store floor')
                 flag['_resolved'] = True
                 continue
@@ -5598,11 +6841,18 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
     coming = list(parsed.get('coming_up') or [])
     for row in open_events or []:
         title = (row.get('title') or '').strip()
-        if not title or _conserve_is_catalog_noise(
-                title, children=children, as_of=as_of):
+        try:
+            from curated_events import is_curated_row, stamp_curated
+            curated = is_curated_row(row)
+        except Exception:
+            curated = False
+            stamp_curated = None
+        if not title or (
+                not curated and _conserve_is_catalog_noise(
+                    title, children=children, as_of=as_of)):
             continue
         # Half (a), event side. Same reason as the action gate above.
-        _jf = junk_floor_blocks_conserve(
+        _jf = None if curated else junk_floor_blocks_conserve(
             '%s %s' % (title, row.get('source_subject') or ''))
         if _jf:
             print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
@@ -5611,13 +6861,13 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
             'family', 'unknown', 'both', 'all', '', 'none'))
-        if generic:
+        if generic and not curated:
             # Family pill still seeds when the headline names a roster
             # kid as a person (Neha: "Enroll Lyla … Camp Walden"). A
             # token overlap is too loose: "grace period" is not Grace.
             if not _title_names_roster_kid(title, children):
                 continue
-        elif firsts and not any(
+        elif not curated and firsts and not any(
                 n == kid or n in kid.split(',') or n in kid.split()
                 for n in firsts):
             continue
@@ -5627,7 +6877,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             continue
         if _store_already_covers(
                 title, existing, children=children,
-                stored_child=kid, existing_children=existing_kids):
+                stored_child=kid, existing_children=existing_kids,
+                exact=curated):
             continue
         # This row is copied straight out of the store, so its clock is
         # right here -- slicing the day off it (as this builder always
@@ -5645,9 +6896,12 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             'location': (row.get('location') or '').strip(),
             'description': (row.get('description') or '').strip(),
             'source_subject': (row.get('source_subject') or '').strip(),
+            'source_sender': (row.get('source_sender') or '').strip(),
             'source_email_id': (row.get('source_email_id') or '').strip(),
             '_from_store': True,
         })
+        if curated and stamp_curated:
+            stamp_curated(coming[-1])
         existing.append(title)
         existing_kids.append(kid)
     parsed['coming_up'] = coming
@@ -5672,6 +6926,18 @@ _CONGREGATION_KID_HOOK_RE = re.compile(
     re.IGNORECASE)
 _CONGREGATION_TICKET_RE = re.compile(
     r'\b(?:tickets?|access|share)\b', re.IGNORECASE)
+# A day the school is shut is a childcare fact, not an adult service.
+# Every published school year in the product carries its closures worded
+# this way ("Yom Kippur - school closed", "Rosh Hashanah - no classes"),
+# and _CONGREGATION_ADULT_RE was deleting them outright — no Hidden
+# footer, no way back. Found 2026-08-31 while proving the school-calendar
+# reader could reach a second family: the founder's own stored ECFS year
+# has Yom Kippur on it and her letter never showed it.
+_SCHOOL_CLOSURE_HOOK_RE = re.compile(
+    r'\b(?:school\s+closed|schools\s+closed|no\s+school|no\s+classes|'
+    r'closed\s*[-–—:]\s*no\s+school|early\s+dismissal|half\s+day|'
+    r'building\s+closed)\b',
+    re.IGNORECASE)
 _ENROLLED_KID_PROGRAM_RE = re.compile(
     r'\b(?:after[\s-]?school|afterschool|multi-sport|'
     r'\bbaby\b|\btoddler\b|\binfant\b|music together|'
@@ -5713,10 +6979,16 @@ _PHASE_IN_SCHEDULE_RE = re.compile(
 # morning is a repeated row a parent already expects to see; the cost of
 # under-conserving it is losing the single highest-stakes date the product
 # exists to never miss.
+# "first day of first grade" (Nora / Mecca, 2026-08-31) is the same
+# class as "first day of 1st grade". The digit-ordinal arm does not
+# see spelled grades, and the lock then treats a real first day as
+# stale junk.
 _FIRST_LAST_DAY_SCHOOL_RE = re.compile(
     r'\b(?:first|last)\s+day\s+of\s+(?:school|class(?:es)?)\b|'
     r'\b(?:first|last)\s+day\s+(?:for|of)\s+(?:kindergarten|pre-?k|'
-    r'\d{1,2}(?:st|nd|rd|th)\s+grade)\b',
+    r'\d{1,2}(?:st|nd|rd|th)\s+grade|'
+    r'(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|'
+    r'tenth|eleventh|twelfth)\s+grade)\b',
     re.IGNORECASE)
 
 
@@ -5725,6 +6997,26 @@ def _is_first_last_day_of_school(title):
     See _FIRST_LAST_DAY_SCHOOL_RE above for why this exists and why it
     is scoped this narrowly."""
     return bool(_FIRST_LAST_DAY_SCHOOL_RE.search(title or ''))
+
+
+def _is_first_last_day_at_named_school(title, children):
+    """"First Day at Sacred Heart (SH91)" -- the generic pattern wants
+    "of school"; a title that names the kid's own registered school
+    instead of the word is the same highest-stakes date (Frances,
+    2026-08-28: both her first-day rows vanished and this title shape
+    was one of them). Camp stays out by construction: the name must
+    match a registered children.school, so "First day at Camp Birchwood"
+    only qualifies if Birchwood is literally the school on file. Only
+    consulted when SCHOOL_EVENTS_NEVER_HIDDEN is on, so OFF stays
+    byte-identical."""
+    t = title or ''
+    if not re.search(r'\b(?:first|last)\s+day\b', t, re.IGNORECASE):
+        return False
+    toks = _registered_school_tokens(children)
+    if not toks:
+        return False
+    low = t.lower()
+    return any(re.search(r'\b%s\b' % re.escape(tok), low) for tok in toks)
 
 
 def first_day_conserve_enabled():
@@ -5754,7 +7046,18 @@ def _is_congregation_adult(title):
     t = title or ''
     if not _CONGREGATION_ADULT_RE.search(t):
         return False
+    if _SCHOOL_CLOSURE_HOOK_RE.search(t):
+        return False
     return not _CONGREGATION_KID_HOOK_RE.search(t)
+
+
+def _is_published_school_day(item):
+    """A row that came off a school's own published calendar."""
+    if not isinstance(item, dict):
+        return False
+    return bool(item.get('_school_calendar')
+                or item.get('_school_calendar_kind')
+                or (item.get('source') or '') == 'school_calendar')
 
 
 def _is_enrolled_kid_program(title, child, registered_names):
@@ -5776,14 +7079,28 @@ def apply_congregation_adult(parsed):
     events = []
     for e in (parsed.get('events') or []):
         title = _item_title(e, 'event')
-        if _is_congregation_adult(title):
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(e):
+                events.append(e)
+                continue
+        except Exception:
+            pass
+        if _is_congregation_adult(title) and not _is_published_school_day(e):
             dropped.append(title)
             continue
         events.append(e)
     actions = []
     for a in (parsed.get('action_items') or []):
         title = _item_title(a, 'action')
-        if _is_congregation_adult(title):
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(a):
+                actions.append(a)
+                continue
+        except Exception:
+            pass
+        if _is_congregation_adult(title) and not _is_published_school_day(a):
             if _CONGREGATION_TICKET_RE.search(title):
                 a = dict(a)
                 a['child'] = 'Family'
@@ -5814,6 +7131,13 @@ def apply_other_family_ceremonies(parsed, children):
     kept_events = []
     for e in parsed.get('events') or []:
         title = _item_title(e, 'event')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(e):
+                kept_events.append(e)
+                continue
+        except Exception:
+            pass
         if (_OTHER_FAMILY_CEREMONY_RE.search(title)
                 and not _roster_names_in_text(title, children)):
             dropped.append(title)
@@ -5822,6 +7146,13 @@ def apply_other_family_ceremonies(parsed, children):
     kept_actions = []
     for a in parsed.get('action_items') or []:
         title = _item_title(a, 'action')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(a):
+                kept_actions.append(a)
+                continue
+        except Exception:
+            pass
         if (_OTHER_FAMILY_CEREMONY_RE.search(title)
                 and not _roster_names_in_text(title, children)):
             dropped.append(title)
@@ -6054,6 +7385,12 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         # shift re-entered the letter every morning.
         _jf = junk_floor_blocks_conserve(
             '%s %s' % (task, row.get('source_subject') or ''))
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(row):
+                _jf = None
+        except Exception:
+            pass
         if _jf:
             print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
                   f'{str(task)[:80]!r}')
@@ -6061,10 +7398,10 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
             pa = 1
-        # Dated homework keeps the saved wording so the cutover check
-        # can still see it. Undated to-dos stay short for the 7am list.
-        shown = _clean_oneshot_title(
-            task if deadline else _shorten_oneshot_line(task))
+        # Keep the saved wording. A to-do that says what to do is not
+        # shortened to 90 characters (Allison 2026-08-30: "...your child
+        # is" with no dots; the store had "scheduled to attend").
+        shown = _todo_title_for_letter(task)
         actions.append({
             'task': shown,
             'deadline': deadline,
@@ -6095,9 +7432,17 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         first_last_day = (
             first_day_conserve_enabled()
             and kid.strip().lower() in registered
-            and _is_first_last_day_of_school(title))
+            and (_is_first_last_day_of_school(title)
+                 or (school_events_never_hidden_enabled()
+                     and _is_first_last_day_at_named_school(
+                         title, children))))
+        try:
+            from curated_events import is_curated_row
+            curated = is_curated_row(row)
+        except Exception:
+            curated = False
         horizon = (REMEMBER_EVENT_HORIZON_DAYS
-                   if (enrolled or phase_in or first_last_day)
+                   if (enrolled or phase_in or first_last_day or curated)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue
@@ -6114,15 +7459,16 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         elif _store_already_covers(
                 title, existing_event_titles, children=children,
                 stored_child=kid,
-                existing_children=existing_event_children):
+                existing_children=existing_event_children,
+                exact=curated):
             continue
         if _visible_floor_has_store(
                 events, 'event', title, flags,
                 stored_child=kid, children=children):
             continue
-        if _is_congregation_adult(title):
+        if _is_congregation_adult(title) and not curated:
             continue
-        events.append({
+        _ev = {
             'title': _shorten_oneshot_line(title),
             'date': date,
             'time': _parse_clock_to_hhmm(row.get('time')) or (
@@ -6138,7 +7484,16 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                          or '').strip(),
             '_conserved': True,
             '_store_title': title,
-        })
+        }
+        if curated:
+            try:
+                from curated_events import stamp_curated
+                stamp_curated(_ev)
+                if not kid:
+                    _ev['child'] = ''
+            except Exception:
+                pass
+        events.append(_ev)
         existing_event_titles.append(title)
         existing_event_children.append(kid)
         conserved.append({'kind': 'event', 'title': title})
@@ -6157,35 +7512,63 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
-def attach_source_from_emails(parsed, emails):
+def attach_source_from_emails(parsed, emails, require_subject_proof=False,
+                              clear_email_num=False):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
     See email. Does not persist.
 
-    Order: the EMAIL number the model returned (same as the 1.0 parser),
-    then exact subject, then a UNIQUE long substring. First-substring-
-    wins used to pin every row to the newest short subject that happened
-    to sit inside the others (kid name, "Reminder") — Lauren's See email
-    buttons all opened that one message."""
+    Two resolution orders, selected by SOURCE_LINK_PROOF (or by
+    `require_subject_proof`, which the one-brain path already passes):
+
+      OFF — the EMAIL number the model returned, then exact subject,
+      then a UNIQUE long substring. An index the row cannot prove is
+      still accepted, which is how a REMEMBER row that came from no
+      email at all, and a chunk-2 row numbered inside its own slice,
+      both end up opening someone else's message.
+
+      ON — index HINT plus subject PROOF (`_source_email_for`), then a
+      UNIQUE exact subject, then a UNIQUE long substring. A row that
+      proves nothing keeps NO gmail id, so `_v2_source_url` falls back
+      to a Gmail subject search rather than the wrong email.
+
+    First-substring-wins used to pin every row to the newest short
+    subject that happened to sit inside the others (kid name,
+    "Reminder") — Lauren's See email buttons all opened that one
+    message. `clear_email_num=True` drops the model's number once this
+    slice has been resolved, so a later pass over a MERGED window can
+    never reuse a slice-local index."""
     parsed = parsed or {}
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     by_subject = {}
+    subject_counts = {}
     for em in emails:
         subj = (em.get('subject') or '').strip().lower()
-        if subj and subj not in by_subject:
+        if not subj:
+            continue
+        subject_counts[subj] = subject_counts.get(subj, 0) + 1
+        if subj not in by_subject:
             by_subject[subj] = em
 
     def _gid(em):
         return (em.get('gmail_id') or em.get('id') or '').strip()
 
-    def _stamp(item, em):
+    def _stamp(item, em, authoritative=False):
+        """`authoritative` (proof mode only): this email was PROVEN to be
+        the row's source, so it corrects a stale real-looking id too —
+        yesterday's mis-stamp rides in from the store via persist +
+        conserve, and fill-only stamping preserved that corruption
+        forever while logging the row as resolved (Codex review,
+        2026-08-31). Legacy path never passes it."""
         if not isinstance(item, dict) or not em:
             return
         sender = (em.get('sender') or '').strip()
-        if sender and not (item.get('source_sender') or '').strip():
+        if sender and (authoritative
+                       or not (item.get('source_sender') or '').strip()):
             item['source_sender'] = sender
         gid = _gid(em)
-        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+        if gid and (authoritative
+                    or _placeholder_gmail_id(item.get('gmail_id'))):
             item['gmail_id'] = gid
         subj = (em.get('subject') or '').strip()
         if subj and not (item.get('source_subject') or '').strip():
@@ -6201,11 +7584,18 @@ def attach_source_from_emails(parsed, emails):
             return num
         return None
 
-    def _unique_substring(subj):
+    def _unique_substring(subj, strict=False):
+        """`strict` (proof mode): by_subject deduplicates identical
+        subjects, so two emails titled "Weekly Update from Room 5" look
+        like ONE hit and the first silently wins (Codex review,
+        2026-08-31). Under proof a duplicated subject is ambiguous —
+        resolve nothing rather than guess between twins."""
         if not subj or len(subj) < 16:
             return None
         hits = []
         for k, v in by_subject.items():
+            if strict and subject_counts.get(k, 0) > 1:
+                continue
             # A short email subject ("Isabelle", "Reminder") sitting
             # inside a longer item subject is not a match — it is how
             # every button used to collapse onto the newest kid-name
@@ -6216,9 +7606,12 @@ def attach_source_from_emails(parsed, emails):
                 hits.append(v)
         if len(hits) == 1:
             return hits[0]
-        if len(hits) > 1:
+        if len(hits) > 1 and not strict:
             # Prefer the longest subject so a leftover short hit cannot
-            # beat the real newsletter subject it sits inside.
+            # beat the real newsletter subject it sits inside. This is
+            # still a GUESS between candidate emails, so proof mode does
+            # not take it: two emails that both contain the row's cited
+            # subject is exactly the ambiguity the fix exists to refuse.
             hits.sort(key=lambda em: len((em.get('subject') or '')),
                       reverse=True)
             top = len((hits[0].get('subject') or ''))
@@ -6227,30 +7620,88 @@ def attach_source_from_emails(parsed, emails):
                 return hits[0]
         return None
 
-    for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
-        if not isinstance(item, dict):
-            continue
+    def _guessed(item):
+        """What the index-first path would pick. Wrong often enough that
+        it is the defect; kept to measure the gap while the flag is off."""
         num = _email_num(item)
         if num:
-            _stamp(item, emails[num - 1])
-            continue
+            return emails[num - 1]
         subj = (item.get('source_subject') or '').strip().lower()
         em = by_subject.get(subj) if subj else None
         if em:
-            _stamp(item, em)
-            continue
-        em = _unique_substring(subj)
+            return em
+        return _unique_substring(subj)
+
+    def _proven(item):
+        """Index HINT plus subject PROOF, else a UNIQUE exact subject,
+        else a UNIQUE long-substring subject. Never an index alone, and
+        never a subject two emails share."""
+        em = _source_email_for(item, emails)
         if em:
-            _stamp(item, em)
+            return em
+        subj = (item.get('source_subject') or '').strip().lower()
+        return _unique_substring(subj, strict=True)
+
+    proof = bool(require_subject_proof) or source_link_proof_enabled()
+    rows = [item for item in ((parsed.get('events') or [])
+                              + (parsed.get('action_items') or []))
+            if isinstance(item, dict)]
+    would_move = would_blank = 0
+    for item in rows:
+        if proof:
+            em = _proven(item)
+            if em:
+                _stamp(item, em, authoritative=True)
+            elif _placeholder_gmail_id(item.get('gmail_id')):
+                # Nothing proves this row's source. An empty id sends the
+                # renderer to a Gmail subject search, which is a worse
+                # link but never the WRONG email.
+                item['gmail_id'] = ''
+            continue
+        # Flag OFF: unchanged behaviour, plus the measurement that says
+        # whether flipping it is worth a deploy.
+        guess = _guessed(item)
+        if _placeholder_gmail_id(item.get('gmail_id')):
+            proven = _proven(item)
+            if proven is None and guess is not None:
+                would_blank += 1
+            elif (proven is not None and guess is not None
+                    and _gid(proven) != _gid(guess)):
+                would_move += 1
+        if guess:
+            _stamp(item, guess)
+    if rows and proof:
+        unresolved = sum(1 for item in rows
+                         if _placeholder_gmail_id(item.get('gmail_id')))
+        print(f'[source-link] rows={len(rows)} '
+              f'resolved={len(rows) - unresolved} unresolved={unresolved}')
+    elif rows and (would_move or would_blank):
+        print(f'[source-link] shadow rows={len(rows)} '
+              f'would_move={would_move} would_blank={would_blank}')
+    if proof and clear_email_num:
+        # A slice-local EMAIL number is meaningless once this parsed
+        # letter is merged with another chunk's. Drop it here, where the
+        # slice it belongs to is still the list we were handed.
+        for item in rows:
+            item['source_email_num'] = None
     return parsed
 
 
-def attach_source_from_store(parsed, open_events=None, open_actions=None):
+def attach_source_from_store(parsed, open_events=None, open_actions=None,
+                             require_exact=False):
     """Copy gmail_id / source_subject from stored rows the model already
     listed. Conserve skips those (they're already in the brief), so
     Remember items otherwise ship with no See email. Title+date match;
-    same-source phase-in days may share one gmail_id — that's the PDF."""
+    same-source phase-in days may share one gmail_id — that's the PDF.
+
+    Under SOURCE_LINK_PROOF (or `require_exact`) a FUZZY title match
+    must also agree on a date before it may move a source. Token overlap
+    is measured over the smaller title, so a one-word stored row scores
+    1.0 against anything sharing that word, and the date guard is
+    skipped whenever either side is undated — together that is enough to
+    hand a row a stranger's email."""
     parsed = parsed or {}
+    proof = bool(require_exact) or source_link_proof_enabled()
 
     def _stamp(item, rows, kind):
         if not isinstance(item, dict):
@@ -6265,13 +7716,27 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
             if not isinstance(row, dict):
                 continue
             rt = (row.get('title') or row.get('task') or '').strip()
-            if not rt or not _titles_match(title, rt):
+            if not rt:
+                continue
+            exact = _norm_subject(title) == _norm_subject(rt)
+            if require_exact:
+                if not exact:
+                    continue
+            elif not _titles_match(title, rt):
                 continue
             raw_d = ((row.get('deadline') if kind == 'action'
                       else (row.get('start_time') or row.get('date')))
                      or '')
             rd = _normalize_date(str(raw_d)[:10])
             if date and rd and date != rd:
+                continue
+            if proof and not exact and not (date and rd):
+                # Token overlap over the SMALLER title is 1.0 whenever
+                # the stored row is a single word ("Soccer"), and the
+                # date guard above is skipped whenever either side is
+                # undated. That pair is enough to hand a row another
+                # row's email. Under proof, a fuzzy title needs two
+                # agreeing dates before it may move a source.
                 continue
             gid = (row.get('source_email_id') or row.get('gmail_id')
                    or '').strip()
@@ -6411,6 +7876,15 @@ def _row_is_hidden(row, kind, flags):
     made a real dated kid item vanish, and froze the family on 1.0.
     """
     if _is_store_floor(row):
+        # A permitted curated hide (past / parent dismissed) still
+        # conceals. Other store-floor rows stay visible.
+        if _row_marked_hidden(row):
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    return True
+            except Exception:
+                pass
         return False
     if _row_marked_hidden(row):
         return True
@@ -6483,6 +7957,259 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                               item_kind='action')
     except Exception as e:
         print(f'[oneshot] early-childhood routing skipped (non-fatal): {e}')
+    return apply_unsure_family_blank(parsed, kids)
+
+
+def apply_unsure_family_blank(parsed, children):
+    """Last-stop kid tag for Digest 2.0: unique grade, unique clue, else
+    blank. Never Family as I-don't-know. Fail-open.
+
+    A name the row's own words already prove (title, detail, source
+    subject, or a parent-typed nickname) is left alone. Guessed sibling
+    / catch-all Family still go blank. This last stop never FILLS a new
+    name — unique grade already ran, and clue fill belongs earlier if at
+    all.
+    """
+    parsed = parsed or {}
+    try:
+        _relabel_unique_grade_child(parsed, children)
+    except Exception as e:
+        print('[oneshot] unique-grade relabel skipped (non-fatal): %s' % e)
+    try:
+        from attribution_rules import attribution_ok_for_child
+        from clue_attribution import unique_kid_from_grade_band
+        for key in ('events', 'action_items', 'schedule_changes',
+                    'items_to_bring', 'coming_up'):
+            for it in parsed.get(key) or []:
+                if not isinstance(it, dict):
+                    continue
+                field = 'child' if it.get('child') is not None else (
+                    'child_name' if it.get('child_name') is not None else 'child')
+                kid = (it.get(field) or it.get('child')
+                       or it.get('child_name') or '').strip()
+                title = (it.get('title') or it.get('task')
+                         or it.get('change') or it.get('item') or '')
+                desc = it.get('description') or ''
+                blob = '%s %s %s' % (title, desc, it.get('source_subject') or '')
+                unique = unique_kid_from_grade_band(blob, children) or (
+                    _unique_grade_kid(title, children))
+                if unique and (not kid or kid.lower() in (
+                        'unknown', 'family', 'both', 'none', '?')):
+                    it[field] = unique
+                    continue
+                if not kid or kid.lower() in (
+                        'unknown', 'family', 'both', 'none', '?'):
+                    continue
+                if attribution_ok_for_child(kid, blob, title, desc, children):
+                    continue
+                if unique and unique.lower() == kid.lower():
+                    continue
+                it[field] = 'Unknown'
+                if field == 'child' and it.get('child_name'):
+                    it['child_name'] = 'Unknown'
+                elif field == 'child_name' and it.get('child'):
+                    it['child'] = 'Unknown'
+    except Exception as e:
+        print('[oneshot] unproved-kid blank skipped (non-fatal): %s' % e)
+    try:
+        from attribution_rules import blank_unsure_family
+        n = blank_unsure_family(parsed, children)
+        if n:
+            print('[oneshot] blanked %s catch-all Family row(s)' % n)
+    except Exception as e:
+        print('[oneshot] blank-unsure-family skipped (non-fatal): %s' % e)
+    return parsed
+
+
+def _one_brain_exact_identity(row, kind):
+    """Facts that must all match before one writer row can be removed."""
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    return tuple(str(row.get(key) or '').strip() for key in (
+        title_key, date_key, 'time', 'child', 'location', 'description',
+        '_editorial_layer'))
+
+
+# A downstream validator may collapse only an exact factual identity.
+# Articles are presentation noise, so "Return the Outdoor Ed forms" and
+# "Return Outdoor Ed forms" may merge. Fuzzy similarity is forbidden here:
+# "medical form" and "permission form" remain separate even when one source
+# email, date, child, time, and location all match.
+def _norm_twin_field(value):
+    return ' '.join(str(value or '').split()).casefold()
+
+
+def _one_brain_twin_title(value):
+    """Exact title identity with articles treated as presentation noise.
+
+    This intentionally does not use fuzzy similarity.  ``medical form`` and
+    ``permission form`` are different family facts even when every other word
+    matches.  Removing only a/an/the catches harmless writer restatements
+    without authorizing a validator to interpret two rows as equivalent.
+    """
+    words = re.findall(r'[a-z0-9]+', str(value or '').casefold())
+    return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
+
+
+def _one_brain_provable_twin_identity(row, kind):
+    """Identity for rows provably repeated from one original message."""
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    _norm = _norm_twin_field
+
+    core = tuple(_norm(row.get(key)) for key in (
+        title_key, date_key, 'time', 'child', 'location'))
+    gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
+    if gmail_id and not _placeholder_gmail_id(gmail_id):
+        return ('gmail', kind, gmail_id) + core
+    return ('exact', kind) + _one_brain_exact_identity(row, kind)
+
+
+# The generic labels, same set the kid-scope dedup already uses
+# (`database._kid_scope_set`: blank / Family / Unknown / Both). Note the
+# writer's blank arrives here as 'Unknown', because
+# `_normalize_child_one_brain` runs before this pass.
+_ONE_BRAIN_GENERIC_CHILD = frozenset({'', 'family', 'unknown', 'both'})
+
+
+def _one_brain_twin_audience(value):
+    """Every generic label is one audience for twin-matching.
+
+    A row the writer left unlabelled in one chunk and tagged Family in
+    another is the same task written twice -- that inconsistency IS the
+    duplicate (the delivered allisonmgrant4 shadow carried the same
+    permission-slip to-do three times, one of them tagged Family). A
+    NAMED kid never folds into any of them: blank might be Jack, and
+    might not."""
+    child = _norm_twin_field(value)
+    return 'family' if child in _ONE_BRAIN_GENERIC_CHILD else child
+
+
+def _one_brain_same_source_group(row, kind):
+    """Key for rows minted from one original message, on one date, for
+    one audience, at one time and place.
+
+    The writer chunks a big window (ONE_BRAIN_DAILY_CHUNK) and the
+    school retry unions a second pass onto the first letter, so one
+    message can be described twice in slightly different words.
+    Identity-by-hash cannot see that; this group plus a title threshold
+    can.
+
+    The source is the row's real Gmail id when it has one. When it does
+    NOT -- which is every undated standing to-do, because those render a
+    subject-search link instead (`_v2_source_url`) -- the cited
+    `source_subject` is the link back to one message. Subject ALONE is
+    weak: a recurring newsletter title carries different rows every
+    week. It is not used alone here. It only groups rows that already
+    agree on date, audience, time and place, and the titles must match
+    exactly after removing articles. Two real to-dos out of one newsletter
+    ("Submit the permission slip" / "Get fingerprinted") share every one
+    of those and stay two rows, because their titles do not match.
+
+    None when the row cites no source at all -- then nothing is provable
+    and exact identity is the only safe answer."""
+    date_key = 'date' if kind == 'event' else 'deadline'
+    _norm = _norm_twin_field
+    gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
+    if gmail_id and not _placeholder_gmail_id(gmail_id):
+        source = ('gmail', gmail_id)
+    else:
+        subject = _norm(row.get('source_subject'))
+        if not subject:
+            return None
+        source = ('subject', subject)
+    return (kind, source, _norm(row.get(date_key))[:10],
+            _one_brain_twin_audience(row.get('child')),
+            _norm(row.get('time')), _norm(row.get('location')))
+
+
+def _merge_one_brain_provable_twins(existing, duplicate):
+    """Keep the fullest deterministic representation of one source fact."""
+    for key, value in duplicate.items():
+        if not existing.get(key) and value not in (None, ''):
+            existing[key] = value
+    old_description = str(existing.get('description') or '').strip()
+    new_description = str(duplicate.get('description') or '').strip()
+    if len(new_description) > len(old_description):
+        existing['description'] = duplicate.get('description')
+    if duplicate.get('_editorial_layer') == 'must_know':
+        existing['_editorial_layer'] = 'must_know'
+    return existing
+
+
+def finalize_one_brain_letter(parsed, children, today_iso=None):
+    """Apply provable corrections without making editorial judgments.
+
+    This is the only post-writer editorial-normalization pass in one-brain
+    mode. It may validate a roster label, undate a weekday contradiction,
+    and collapse byte-equivalent editorial facts. It never selects a child,
+    injects a stored row, applies a semantic relevance class, changes a
+    layer, or caps the letter. The separate published-school-calendar floor
+    adds only authoritative dated facts and defaults them to Worth knowing.
+    """
+    parsed = parsed or {}
+    parsed.setdefault('events', [])
+    parsed.setdefault('action_items', [])
+    parsed.setdefault('schedule_changes', [])
+    parsed.setdefault('items_to_bring', [])
+    parsed.setdefault('coming_up', [])
+
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            row['child'] = _normalize_child_one_brain(
+                row.get('child'), children)
+            row['_editorial_layer'] = _editorial_layer(
+                row.get('_editorial_layer') or row.get('layer'))
+
+    weekday_flags = weekday_mismatch_findings(parsed, today_iso)
+    for flag in weekday_flags:
+        kind = flag.get('kind')
+        rows = (parsed.get('events') if kind == 'event' else
+                parsed.get('action_items') if kind == 'action' else None)
+        idx = flag.get('idx')
+        if rows is None or not isinstance(idx, int) or not (0 <= idx < len(rows)):
+            continue
+        row = rows[idx]
+        if not isinstance(row, dict):
+            continue
+        date_key = 'date' if kind == 'event' else 'deadline'
+        row[date_key] = None
+        row['_check_undated'] = flag.get('reason') or 'weekday mismatch'
+        flag['_resolved'] = True
+
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        title_key = 'title' if kind == 'event' else 'task'
+        seen = {}
+        groups = {}
+        kept = []
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            identity = _one_brain_provable_twin_identity(row, kind)
+            if identity in seen:
+                _merge_one_brain_provable_twins(seen[identity], row)
+                continue
+            group = _one_brain_same_source_group(row, kind)
+            if group is not None:
+                twin = None
+                for prev in groups.get(group) or ():
+                    if (_one_brain_twin_title(row.get(title_key))
+                            == _one_brain_twin_title(prev.get(title_key))):
+                        twin = prev
+                        break
+                if twin is not None:
+                    _merge_one_brain_provable_twins(twin, row)
+                    continue
+                groups.setdefault(group, []).append(row)
+            seen[identity] = row
+            kept.append(row)
+        parsed[key] = kept
+
+    parsed['_one_brain_two_layer'] = True
+    parsed['_check_flags'] = []
+    parsed['_check_actions'] = weekday_flags
     return parsed
 
 
@@ -6552,12 +8279,26 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
             if _row_is_hidden(item, 'event', hide_flags):
+                # A checker hide aimed at a writer twin must not stamp
+                # the hand-checked store row (Nora: Mecca's first day).
+                curated_store = False
                 try:
-                    db.mark_event_hidden(user_id, event_id, 'oneshot_check')
-                    hidden_ids.append(('event', event_id, title))
-                except Exception as e:
-                    print(f'[oneshot] hide-event failed (non-fatal): {e}')
-                continue
+                    from curated_events import is_curated_row
+                    stored = (db.get_pending_event(event_id)
+                              if hasattr(db, 'get_pending_event') else None)
+                    curated_store = is_curated_row(stored or {})
+                except Exception:
+                    curated_store = False
+                if curated_store:
+                    print('[oneshot] hide skipped — curated store row '
+                          f'{str(title)[:80]!r}')
+                else:
+                    try:
+                        db.mark_event_hidden(user_id, event_id, 'oneshot_check')
+                        hidden_ids.append(('event', event_id, title))
+                    except Exception as e:
+                        print(f'[oneshot] hide-event failed (non-fatal): {e}')
+                    continue
             item = dict(item)
             item['event_id'] = event_id
             filtered_events.append(item)
@@ -6574,6 +8315,134 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         quality_os.record_check_flags(db, user_id, user_email, hide_flags)
     except Exception as e:
         print(f'[quality-os] persist ledger skipped (non-fatal): {e}')
+    return parsed
+
+
+def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
+                                   kind):
+    """Return exact stored match metadata, or None when identity is unsafe."""
+    if not returned_id:
+        return None
+    if returned_id == proposed_id:
+        return {}
+    try:
+        if kind == 'action':
+            stored = db.get_action_item(returned_id)
+            title_key, stored_title_key = 'task', 'task'
+            date_key, stored_date_key = 'deadline', 'deadline'
+        else:
+            stored = db.get_pending_event(returned_id)
+            title_key, stored_title_key = 'title', 'title'
+            date_key, stored_date_key = 'date', 'start_time'
+    except Exception:
+        return None
+    if not isinstance(stored, dict):
+        return None
+
+    def _words(value):
+        return ' '.join(str(value or '').split()).casefold()
+
+    matches = (
+        _words(writer_row.get(title_key)) == _words(stored.get(stored_title_key))
+        and str(writer_row.get(date_key) or '')[:10]
+        == str(stored.get(stored_date_key) or '')[:10]
+        and _words(writer_row.get('child'))
+        == _words(stored.get('child_name') or stored.get('child'))
+    )
+    return stored if matches else None
+
+
+def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
+                               kind):
+    """Bind a control only when it provably targets this writer row."""
+    return _persisted_writer_row_if_exact(
+        db, returned_id, proposed_id, writer_row, kind) is not None
+
+
+def persist_one_brain_letter(db, user_id, parsed, base_url):
+    """Persist affordance IDs without letting stored policy edit the letter.
+
+    Database dedup or a write failure may affect durable state, but neither
+    may remove a row the writer approved for this send. A parent's own Done
+    or Dismiss tap is copied only from an exact stored-row identity match and
+    is applied later by every render surface.
+    """
+    import uuid
+    base_url = (base_url or 'https://dailynest.io').rstrip('/')
+
+    actions = []
+    for original in parsed.get('action_items') or []:
+        if not isinstance(original, dict):
+            continue
+        item = dict(original)
+        task = str(item.get('task') or '').strip()
+        if task:
+            try:
+                proposed_id = str(uuid.uuid4())
+                action_id = db.add_action_item(
+                    item_id=proposed_id, task=task, user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency') or 'medium',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    item_type='action',
+                    parent_actionable=item.get('parent_actionable', 1))
+                stored = _persisted_writer_row_if_exact(
+                    db, action_id, proposed_id, item, 'action')
+                if stored is not None:
+                    item['_action_id'] = action_id
+                    item['_done_url'] = f'{base_url}/done/{action_id}'
+                    # A parent's own Did it / Hide tap is authority, not a
+                    # downstream relevance verdict. Copy only those durable
+                    # parent states from an exact identity match. Machine
+                    # hidden_at metadata deliberately stays out of the letter.
+                    for field in ('done', 'done_at', 'dismissed_at'):
+                        if field in stored:
+                            item[field] = stored.get(field)
+                elif action_id:
+                    print(f'[one-brain] action affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'task={task!r}')
+            except Exception as exc:
+                print(f'[one-brain] persist-action failed but row kept '
+                      f'uid={user_id} task={task!r}: {exc}')
+        actions.append(item)
+    parsed['action_items'] = actions
+
+    events = []
+    for original in parsed.get('events') or []:
+        if not isinstance(original, dict):
+            continue
+        item = dict(original)
+        title = str(item.get('title') or '').strip()
+        if title:
+            try:
+                proposed_id = str(uuid.uuid4())
+                event_id = db.add_pending_event(
+                    event_id=proposed_id, title=title,
+                    start_time=item.get('date') or '',
+                    description=item.get('description') or '',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    user_id=user_id)
+                stored = _persisted_writer_row_if_exact(
+                    db, event_id, proposed_id, item, 'event')
+                if stored is not None:
+                    item['event_id'] = event_id
+                    if 'dismissed_at' in stored:
+                        item['dismissed_at'] = stored.get('dismissed_at')
+                elif event_id:
+                    print(f'[one-brain] event affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'title={title!r}')
+            except Exception as exc:
+                print(f'[one-brain] persist-event failed but row kept '
+                      f'uid={user_id} title={title!r}: {exc}')
+        events.append(item)
+    parsed['events'] = events
+    parsed['_hidden_by_check'] = []
     return parsed
 
 
@@ -6601,7 +8470,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        caller_prefix='oneshot_digest', check=True, as_of=None,
                        first_double_check=False, parsed=None,
                        may1_first=False, school_retry_emails=None,
-                       school_retry_may1_emails=None):
+                       school_retry_may1_emails=None, strict_shadow=False):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -6627,6 +8496,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
+        one_brain = _one_brain_enabled_for_run(
+            user_email, caller_prefix, strict_shadow=strict_shadow)
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
 
         if parsed is not None:
@@ -6634,6 +8505,18 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return parsed
             import copy
             parsed = copy.deepcopy(parsed)
+            if one_brain:
+                parsed = finalize_one_brain_letter(
+                    parsed, children, today_iso=today_iso)
+                if persist:
+                    parsed = persist_one_brain_letter(
+                        db, user_id, parsed, base_url)
+                    if parsed.get('_may1_first'):
+                        _claim_may1_after_persist(
+                            db, user_id, user_email, one_brain=True)
+                else:
+                    parsed = _stub_render_urls(parsed)
+                return parsed
             hide_flags = parsed.get('_check_flags') or []
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
@@ -6652,7 +8535,24 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         hide_flags = list(hide_flags) + extra
                     parsed['_check_flags'] = hide_flags
                     parsed['_first_double_check'] = extra
+            # A new family's pre-graded first letter gets the same school
+            # rule as every other path (no-op when the flag is OFF).
+            if school_events_never_hidden_enabled():
+                try:
+                    hide_flags = school_guard_flags(
+                        hide_flags, parsed, children, as_of=today_iso)
+                    parsed['_check_flags'] = hide_flags
+                except Exception as _sg_e:
+                    print(f'[school-guard] skipped (non-fatal): {_sg_e}')
+            try:
+                from curated_events import curated_guard_flags
+                hide_flags = curated_guard_flags(
+                    hide_flags, parsed, as_of=today_iso)
+                parsed['_check_flags'] = hide_flags
+            except Exception as _cg_e:
+                print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
             if persist:
+                parsed = apply_unsure_family_blank(parsed, children)
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
                 if parsed.get('_may1_first'):
@@ -6665,7 +8565,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         try:
             import school_calendar as _sc
-            if _sc.enabled_for(user_email):
+            if not strict_shadow and _sc.enabled_for(user_email):
                 _sc.refresh_for_user(db, user_id)
                 _sc.seed_presets_for_user(db, user_id, children)
         except Exception as e:
@@ -6674,15 +8574,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails_injected = emails is not None
         gathered_via_may1 = False
         if emails is None:
-            if may1_first and not _lookback_already_claimed(db, user_id):
+            if may1_first and not _lookback_already_claimed(
+                    db, user_id, one_brain=one_brain):
                 if persist:
-                    if _claim_once(db, deep_scan_claim_key(user_id),
+                    if _claim_once(
+                            db, deep_scan_claim_key(
+                                user_id, one_brain=one_brain),
                                    user_email):
                         claimed_this_run = True
                         emails = gather_may1_emails(
                             user_id, as_of=today_iso)
                         gathered_via_may1 = True
-                    elif _lookback_already_claimed(db, user_id):
+                    elif _lookback_already_claimed(
+                            db, user_id, one_brain=one_brain):
                         emails = _fetch_window_emails(user_id, days)
                     else:
                         # Claim helper failed. Still gather so spring
@@ -6694,10 +8598,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     emails = gather_may1_emails(user_id, as_of=today_iso)
                     gathered_via_may1 = True
             else:
-                emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+                if one_brain:
+                    emails = _fetch_window_emails(
+                        user_id, days,
+                        exclude_email=lambda email: _is_roundup_email(
+                            email, user_email))
+                else:
+                    emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
+        emails = _writer_source_emails(emails, user_email, one_brain)
+        emails = _stamp_calendar_facts(emails, today_iso)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -6727,7 +8640,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 chunked = _brief_gathered(
                     user, children, emails, today_iso, client, model,
                     user_id, remember_block=lookback_remember,
-                    caller=f'{caller_prefix}.may1')
+                    caller=f'{caller_prefix}.may1', one_brain=one_brain)
                 if chunked is None:
                     return {'error': 'may1 first-letter brief returned nothing'}
                 parsed = chunked
@@ -6742,14 +8655,29 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if client is None:
                 client = _oneshot_client(model)
             try:
-                parsed, resp, data, _used_lean = _brief_daily(
-                    user, children, emails or [], today_iso, client, model,
-                    user_id, remember, f'{caller_prefix}.brief')
+                if (one_brain
+                        and len(emails or []) > ONE_BRAIN_DAILY_CHUNK):
+                    parsed = _brief_gathered(
+                        user, children, emails or [], today_iso, client,
+                        model, user_id, remember_block=remember,
+                        caller=f'{caller_prefix}.brief_chunks',
+                        one_brain=True,
+                        chunk_size=ONE_BRAIN_DAILY_CHUNK,
+                        require_all=True)
+                    if parsed is None:
+                        raise ValueError(
+                            'complete daily writer returned no chunks')
+                    resp, data = None, {}
+                else:
+                    parsed, resp, data, _used_lean = _brief_daily(
+                        user, children, emails or [], today_iso, client, model,
+                        user_id, remember, f'{caller_prefix}.brief',
+                        one_brain=one_brain)
             except ValueError as e:
                 return {'error': str(e)}
             try:
                 import conflict_heads_up as _ch
-                if _ch.enabled_for(user_email):
+                if resp is not None and _ch.enabled_for(user_email):
                     parsed['conflicts'] = _ch.normalize_conflicts(
                         data.get('conflicts'))
                     missed = []
@@ -6769,36 +8697,86 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[oneshot] conflict telemetry skipped (non-fatal): {e}')
             try:
                 usage = getattr(resp, 'usage', None)
-                parsed['_usage'] = {
-                    'input_tokens': int(getattr(usage, 'input_tokens', 0) or 0),
-                    'output_tokens': int(getattr(usage, 'output_tokens', 0) or 0),
-                }
+                if usage is not None:
+                    parsed['_usage'] = {
+                        'input_tokens': int(
+                            getattr(usage, 'input_tokens', 0) or 0),
+                        'output_tokens': int(
+                            getattr(usage, 'output_tokens', 0) or 0),
+                    }
             except Exception:
                 pass
 
-        parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
 
-        if gathered_via_may1:
-            parsed['_may1_first'] = True
-            parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+        if should_run_school_start_lookback(
+                gathered_via_may1, parsed, children, emails, today_iso,
+                open_events=open_events):
+            if gathered_via_may1:
+                parsed['_may1_first'] = True
+                parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             if client is None:
                 try:
                     client = _oneshot_client(model)
                 except Exception as e:
                     print(f'[oneshot] school-lookback client skipped: {e}')
             parsed, emails = maybe_school_item_lookback(
-                user_id, parsed, children, emails, today_iso, client, model,
-                user=user, injected=emails_injected,
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
                 school_retry_emails=school_retry_emails,
-                school_retry_may1_emails=school_retry_may1_emails)
-            parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                school_retry_may1_emails=school_retry_may1_emails,
+                one_brain=one_brain, open_events=open_events)
+            if not one_brain:
+                parsed = recover_published_school_days(
+                    parsed, children, today_iso)
+
+        # An empty letter re-searches the spring before it may claim the
+        # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
+        # branch above: felicia.me3's blank letter happened precisely
+        # because that path was not taken, so gating the rescue on it
+        # would reproduce the defect it exists to fix.
+        if one_brain and not letter_has_any_row(parsed):
+            if client is None:
+                try:
+                    client = _oneshot_client(model)
+                except Exception as e:
+                    print(f'[oneshot] empty-rescue client skipped: {e}')
+            parsed, emails = rescue_empty_letter(
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
+                rescue_emails=school_retry_may1_emails,
+                one_brain=one_brain)
+
+        parsed = stamp_stored_school_days(
+            db, user_id, user_email, parsed, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
+
+        if one_brain:
+            parsed = attach_source_from_emails(
+                parsed, emails, require_subject_proof=True)
+            # MEMORY can carry a writer-approved row from an older message.
+            # Exact title+date provenance restores its real See email link;
+            # this never selects, hides, or injects a customer-visible row.
+            parsed = attach_source_from_store(
+                parsed, open_events, open_actions, require_exact=True)
+            parsed = finalize_one_brain_letter(
+                parsed, children, today_iso=today_iso)
+            if persist:
+                parsed = persist_one_brain_letter(
+                    db, user_id, parsed, base_url)
+                persisted_ok = True
+                if gathered_via_may1 and not claimed_this_run:
+                    _claim_may1_after_persist(
+                        db, user_id, user_email, one_brain=True)
+            else:
+                parsed = _stub_render_urls(parsed)
+            return parsed
 
         n_model_e = len(parsed.get('events') or [])
         n_model_a = len(parsed.get('action_items') or [])
@@ -6820,6 +8798,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
         parsed = attach_source_from_store(parsed, open_events, open_actions)
+        try:
+            from missing_dates import recover_missing_dates as _recover_dates
+            parsed = _recover_dates(
+                parsed, emails, today_iso=today_iso,
+                is_store_floor=_is_store_floor)
+        except Exception as _md_e:
+            print(f'[missing-dates] skipped (non-fatal): {_md_e}')
 
         hide_flags = []
         check_client = None
@@ -6871,32 +8856,38 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check', emails=emails)
         elif check and not used_claude_check and not model_check_enabled():
+            _editor = kid_week_editor_enabled()
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
-            if (_safe or _report) and client is not None:
-                # Grok wrote this letter. Run the same check. SAFE_ACT lets
-                # it FIX (relabel / undate / fold) and never HIDE. REPORT
-                # ONLY records and changes nothing. REPORT ONLY wins if
-                # both: safe-act is merely the default (unset = ON), while
-                # report-only is an explicit human decision to look and not
-                # touch — the fast brake when the fixer misbehaves.
-                _acting = _safe and not _report
+            if (_editor or _safe or _report) and client is not None:
+                # Grok wrote this letter. Run the same check.
+                # REPORT ONLY is the explicit brake: look, record, touch
+                # nothing — even if the editor or safe-act would act.
+                # EDITOR (unset + Grok writing = ON): fix + hide
+                # parent-life junk that is not a kid-week row.
+                # SAFE_ACT: fix only, never hide.
+                # EDITOR wins over SAFE_ACT when both would act.
+                _acting_editor = _editor and not _report
+                _acting_safe = _safe and not _report and not _acting_editor
                 try:
                     findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_acting, emails=emails)
+                        force_rubric=_acting_editor or _acting_safe,
+                        emails=emails)
                     parsed['_check_report_only'] = findings
-                    if _acting:
-                        hide_flags = grok_safe_flags(findings)
+                    hide_flags = select_live_check_actions(
+                        findings, parsed, children, user_email)
                     if findings:
                         _counts = {}
                         for _f in findings:
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        _mode = 'safe-act' if _acting else 'report-only'
+                        _mode = ('kid-week-editor' if _acting_editor
+                                 else 'safe-act' if _acting_safe
+                                 else 'report-only')
                         print(f'[oneshot-check-grok] uid={user_id} '
                               f'{_mode} findings={_counts} '
                               f'acting={len(hide_flags)}')
@@ -6904,7 +8895,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind=('check_safe_act' if _acting
+                                kind=('check_kid_week_editor'
+                                      if _acting_editor
+                                      else 'check_safe_act' if _acting_safe
                                       else 'check_report_only'),
                                 detail=_json.dumps(
                                     findings, default=str)[:4000],
@@ -6930,6 +8923,21 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if extra:
                 hide_flags = list(hide_flags or []) + extra
             parsed['_first_double_check'] = extra
+        # SCHOOL_EVENTS_NEVER_HIDDEN: junk-class hides aimed at school
+        # rows become report-only BEFORE anything reads the flags —
+        # apply_check_actions, persist_parsed, and the render-time
+        # title-hide all consume this same list.
+        try:
+            hide_flags = school_guard_flags(
+                hide_flags, parsed, children, as_of=today_iso)
+        except Exception as _sg_e:
+            print(f'[school-guard] skipped (non-fatal): {_sg_e}')
+        try:
+            from curated_events import curated_guard_flags
+            hide_flags = curated_guard_flags(
+                hide_flags, parsed, as_of=today_iso)
+        except Exception as _cg_e:
+            print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
         parsed['_check_flags'] = hide_flags
         # Rubric actions that are NOT hides (relabel a wrong pill, drop an
         # unsupported date) apply to the rows themselves before persist or
@@ -6965,6 +8973,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
             _detected += cross_shape_twin_findings(parsed)
             if _detected:
+                # The deterministic floors obey the same school rule as
+                # the model checker: a junk-class hide on a school row
+                # becomes report-only (no-op when the flag is OFF).
+                _detected = school_guard_flags(
+                    _detected, parsed, children, as_of=today_iso,
+                    label='school-guard-detect')
+                try:
+                    from curated_events import curated_guard_flags
+                    _detected = curated_guard_flags(
+                        _detected, parsed, as_of=today_iso,
+                        label='curated-guard-detect')
+                except Exception as _cg_e:
+                    print(f'[curated-guard-detect] skipped (non-fatal): {_cg_e}')
                 _dcounts = {}
                 for _f in _detected:
                     _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1
@@ -7020,6 +9041,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, hide_flags, user_id=user_id,
                 label='oneshot-dup')
             parsed['_check_flags'] = hide_flags
+            parsed = apply_unsure_family_blank(parsed, children)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
             persisted_ok = True
@@ -7078,7 +9100,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         return {'error': f'{type(e).__name__}: {e}'}
     finally:
         if claimed_this_run and not persisted_ok:
-            _release_may1_lookback(db, user_id)
+            _release_may1_lookback(
+                db, user_id, one_brain=one_brain)
 
 
 def _shadow_banner_html(source_email, model=None):
@@ -7177,7 +9200,7 @@ def list_shadow_artifacts(limit=40):
 
 
 def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
-                        now=None):
+                        now=None, strict_shadow=False):
     """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
 
     Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
@@ -7201,6 +9224,7 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     # editor paths from marking stored rows hidden if today-safety
     # re-injects a DB-backed id.
     sender._oneshot_read_only = True
+    sender._strict_shadow_render = bool(strict_shadow)
     if now is not None:
         sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
@@ -7355,7 +9379,9 @@ def spawn_prompt_bench(user_id, user_email, days=2,
             children = [c for c in (db.get_user_children(user_id) or [])
                         if c.get('name')]
             emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+            emails = _augment_gathered_emails(
+                emails, children=children,
+                one_brain=one_brain_two_layer_enabled_for(user_email))
             results = {}
             for v in variants:
                 override = None if v == 'current' else v
@@ -7451,18 +9477,31 @@ def _mail_blob(email):
     )
 
 
-def _is_school_mail(email):
+def _is_school_mail(email, school_domains=None):
     """Older-mail filter for the school-item retry. Same bar as the
     school-items report so a first-day email counts and a cafeteria
-    menu does not."""
+    menu does not. Mail from a school we already know (packer.edu)
+    also counts when the subject/snippet is a calendar or welcome —
+    those often carry opening day in a PDF we still cannot read, but
+    the writer should see the message."""
     try:
         import school_items_gap as _gap
-        return bool(_gap.is_schoolish(_mail_blob(email)))
+        if _gap.is_schoolish(_mail_blob(email)):
+            return True
     except Exception:
         blob = _mail_blob(email)
-        return bool(_ENROLLMENT_MAIL_RE.search(blob) and
-                    re.search(r'\b(?:school|phase-?in|picture day)\b',
-                              blob, re.I))
+        if (_ENROLLMENT_MAIL_RE.search(blob) and
+                re.search(r'\b(?:school|phase-?in|picture day)\b',
+                          blob, re.I)):
+            return True
+    domains = {d.lower() for d in (school_domains or ()) if d}
+    if not domains:
+        return False
+    sender = ('%s %s' % (
+        email.get('from') or '', email.get('sender') or '')).lower()
+    if not any(d in sender for d in domains):
+        return False
+    return bool(_SCHOOL_DOMAIN_HINT_RE.search(_mail_blob(email)))
 
 
 def children_have_listed_school(children):
@@ -7521,6 +9560,200 @@ def letter_has_school_item(parsed, children=None):
         text, re.I))
 
 
+def _letter_start_row_texts(parsed):
+    """One blob per visible row. Never join rows — camp first day plus
+    chess@packer.edu in another row is not opening day."""
+    parsed = parsed or {}
+    blobs = []
+    for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
+        if not isinstance(e, dict):
+            continue
+        if e.get('_school_calendar') or e.get('source') == 'school_calendar':
+            blobs.append(e.get('title') or '')
+            continue
+        blobs.append(' '.join((
+            e.get('title') or '', e.get('description') or '',
+        )))
+    for a in parsed.get('action_items') or []:
+        if isinstance(a, dict):
+            blobs.append(' '.join((
+                a.get('task') or a.get('title') or '',
+                a.get('description') or '',
+            )))
+    for sc in parsed.get('schedule_changes') or []:
+        if isinstance(sc, dict):
+            blobs.append(' '.join((
+                sc.get('title') or sc.get('change') or '',
+                sc.get('description') or '',
+            )))
+    return blobs
+
+
+def _first_day_at_known_school(text, children=None, extra_tokens=None):
+    """First day at Packer — the school name must sit on this same
+    'first day at …' phrase, not a chess leftover elsewhere."""
+    m = re.search(r'\bfirst\s+day\s+at\b(.{0,40})', text or '', re.I)
+    if not m:
+        return False
+    window = m.group(1).lower()
+    toks = set(_registered_school_tokens(children) or [])
+    for tok in extra_tokens or []:
+        tok = (tok or '').strip().lower()
+        if len(tok) >= 4:
+            toks.add(tok)
+    if not toks:
+        return False
+    return any(re.search(r'\b%s\b' % re.escape(tok), window) for tok in toks)
+
+
+def _text_is_school_start(text, children=None, extra_tokens=None):
+    """Opening-day proof only. Last day / camp / curriculum night / a
+    bare orientation do not count — those used to skip the hunt."""
+    blob = text or ''
+    if _SCHOOL_START_RE.search(blob):
+        return True
+    return _first_day_at_known_school(blob, children, extra_tokens)
+
+
+def letter_has_school_start(parsed, children=None, open_events=None,
+                            extra_tokens=None):
+    """True only for first day / school orientation / meet-the-teacher.
+
+    Chess at packer.edu, CampBrain, and "log in to the calendar" are
+    school-adjacent and trip letter_has_school_item, but they are not
+    the year-start row a parent is looking for. A first-day row already
+    in Remember (open_events) also counts, so a daily hunt does not
+    re-gather old school mail every morning. Rows are judged one at a
+    time so a camp first day plus chess mail cannot fake opening day.
+    """
+    parsed = parsed or {}
+    for text in _letter_start_row_texts(parsed):
+        if _text_is_school_start(text, children, extra_tokens):
+            return True
+    for row in open_events or []:
+        if not isinstance(row, dict):
+            continue
+        stored = ' '.join((
+            row.get('title') or '', row.get('description') or '',
+        ))
+        if _text_is_school_start(stored, children, extra_tokens):
+            return True
+    return False
+
+
+def _school_seed_blobs(emails=None, parsed=None):
+    blobs = []
+    for e in emails or []:
+        if not isinstance(e, dict):
+            continue
+        blobs.append(' '.join((
+            e.get('from') or '', e.get('sender') or '',
+            e.get('subject') or '',
+        )))
+    parsed = parsed or {}
+    for row in (parsed.get('leftover_homework') or []):
+        if isinstance(row, dict):
+            blobs.append(' '.join((
+                row.get('title') or '', row.get('description') or '',
+                row.get('source_email') or '',
+                row.get('source_subject') or '',
+            )))
+    for a in parsed.get('action_items') or []:
+        if isinstance(a, dict):
+            blobs.append(' '.join((
+                a.get('task') or a.get('title') or '',
+                a.get('description') or '',
+                a.get('source_email') or '',
+                a.get('source_sender') or '',
+            )))
+    return blobs
+
+
+def inferred_school_tokens(children, emails=None, parsed=None):
+    """School name tokens from the roster plus this run's mail.
+
+    Danielle had no usable children.school (gap report n=0) but
+    leftovers named chess@packer.edu. That is enough to know Packer.
+    """
+    tokens = set()
+    try:
+        import school_items_gap as _gap
+    except Exception:
+        _gap = None
+    for c in children or []:
+        raw = (c.get('school') or '').strip()
+        if _gap is not None:
+            tokens |= set(_gap.school_tokens(raw))
+        elif raw:
+            head = raw.split()[0].lower()
+            if len(head) >= 4:
+                tokens.add(head)
+    for blob in _school_seed_blobs(emails, parsed):
+        for m in _SCHOOL_DOMAIN_RE.finditer(blob):
+            host = m.group(1).lower()
+            if host in _GENERIC_MAIL_DOMAINS:
+                continue
+            head = host.split('.')[0]
+            if host.endswith('.edu') and len(head) >= 4:
+                tokens.add(head)
+        if re.search(r'\bpacker(?:\s+collegiate)?\b', blob, re.I):
+            tokens.add('packer')
+    return tokens
+
+
+def inferred_school_domains(children, emails=None, parsed=None):
+    """@packer.edu from this run — used to widen the school-start hunt."""
+    tokens = inferred_school_tokens(children, emails, parsed)
+    domains = set()
+    for blob in _school_seed_blobs(emails, parsed):
+        for m in _SCHOOL_DOMAIN_RE.finditer(blob):
+            host = m.group(1).lower()
+            if host in _GENERIC_MAIL_DOMAINS:
+                continue
+            head = host.split('.')[0]
+            if host.endswith('.edu') and len(head) >= 4:
+                domains.add(host)
+            elif any(t in host for t in tokens if len(t) >= 4):
+                domains.add(host)
+    return domains
+
+
+def family_knows_school(children, emails=None, parsed=None):
+    """Listed school on file, or this run already named one (packer.edu)."""
+    if children_have_listed_school(children):
+        return True
+    return bool(inferred_school_tokens(children, emails, parsed))
+
+
+def in_back_to_school_season(today_iso):
+    """Aug 15 through September — when a missing first day is the miss."""
+    raw = str(today_iso or '')[:10]
+    try:
+        d = datetime.strptime(raw, '%Y-%m-%d')
+    except ValueError:
+        return False
+    return (d.month == 8 and d.day >= 15) or d.month == 9
+
+
+def should_run_school_start_lookback(gathered_via_may1, parsed, children,
+                                     emails, today_iso, open_events=None):
+    """First letter always tries (existing). Daily tries only in
+    back-to-school season, when the May-1 flag is on, we know the
+    school, and neither this letter nor Remember already has a start
+    row. Flag off = no daily hunt."""
+    if gathered_via_may1:
+        return True
+    if not first_letter_may1_enabled():
+        return False
+    if not in_back_to_school_season(today_iso):
+        return False
+    extra = inferred_school_tokens(children, emails, parsed)
+    if letter_has_school_start(
+            parsed, children, open_events=open_events, extra_tokens=extra):
+        return False
+    return family_knows_school(children, emails, parsed)
+
+
 def _email_day(email, as_of=None):
     """Best-effort calendar day from an email Date header. None if unparsed."""
     raw = (email.get('date') or '').strip()
@@ -7559,7 +9792,7 @@ def select_lookback_emails(emails, as_of=None,
     return recent + older
 
 
-def _union_parsed(chunks):
+def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
     """Greedy union by kind + fuzzy title + date. First chunk wins."""
     events, actions = [], []
     summaries = []
@@ -7574,6 +9807,35 @@ def _union_parsed(chunks):
                 return True
         seen.append((title, date))
         return False
+
+    if one_brain:
+        input_tokens = 0
+        output_tokens = 0
+        for parsed in chunks or []:
+            if not parsed or parsed.get('error'):
+                continue
+            if parsed.get('summary'):
+                summaries.append(parsed['summary'])
+            events.extend(parsed.get('events') or [])
+            actions.extend(parsed.get('action_items') or [])
+            usage = parsed.get('_usage') or {}
+            input_tokens += int(usage.get('input_tokens') or 0)
+            output_tokens += int(usage.get('output_tokens') or 0)
+        combined = {
+            'summary': ' '.join(summaries).strip(),
+            'events': events,
+            'action_items': actions,
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+            '_one_brain_two_layer': True,
+            '_usage': {
+                'input_tokens': input_tokens,
+                'output_tokens': output_tokens,
+            },
+        }
+        return finalize_one_brain_letter(
+            combined, children or [], today_iso=today_iso)
 
     for parsed in chunks or []:
         if not parsed or parsed.get('error'):
@@ -7622,7 +9884,7 @@ def _claim_once(db, key, email):
         return False
 
 
-def _lookback_already_claimed(db, user_id):
+def _lookback_already_claimed(db, user_id, one_brain=False):
     """Peek whether this family already spent the May 1 lookback.
     Missing helper / error / anything other than a real True = not
     claimed, so we retry the gather. MagicMock tests without a stub
@@ -7636,20 +9898,21 @@ def _lookback_already_claimed(db, user_id):
     if not callable(fn):
         return False
     try:
-        result = fn(deep_scan_claim_key(user_id))
+        result = fn(deep_scan_claim_key(user_id, one_brain=one_brain))
     except Exception as e:
         print(f'[oneshot] lookback peek failed uid={user_id}: {e}')
         return False
     return result is True
 
 
-def _claim_may1_after_persist(db, user_id, user_email):
+def _claim_may1_after_persist(db, user_id, user_email, one_brain=False):
     """Spend the May 1 lookback after rows landed (fail-open gather path
     and graded persist)."""
-    _claim_once(db, deep_scan_claim_key(user_id), user_email)
+    _claim_once(
+        db, deep_scan_claim_key(user_id, one_brain=one_brain), user_email)
 
 
-def _release_may1_lookback(db, user_id):
+def _release_may1_lookback(db, user_id, one_brain=False):
     """Drop the lookback lock so a failed first letter can retry. Never raises."""
     if db is None or not user_id:
         return
@@ -7657,7 +9920,7 @@ def _release_may1_lookback(db, user_id):
         fn = getattr(db, 'release_code_test_send', None)
         if not callable(fn):
             return
-        fn(deep_scan_claim_key(user_id))
+        fn(deep_scan_claim_key(user_id, one_brain=one_brain))
     except Exception as e:
         print(f'[oneshot] lookback release failed uid={user_id}: {e}')
 
@@ -7893,9 +10156,40 @@ def _merge_window_emails(recent, older):
 def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
                            extra_query=ENROLLMENT_GMAIL_QUERY,
                            matcher=None, label='may1'):
-    """Two-tier gather: last 30 days full fidelity, older mail only if
-    it matches `extra_query` / `matcher`. Inject `emails` to skip Gmail."""
+    """Two-tier gather back to May 1 (120-day floor, NOT 30 days — the
+    "30-day backfill" phrasing elsewhere in this repo is stale and has
+    misled readers, founder question 2026-08-30):
+
+      * recent tier  - last DEEP_SCAN_RECENT_DAYS (30) days, FULL
+        fidelity, cap DEEP_SCAN_RECENT_CAP.
+      * older tier   - day 31 back to `days` (May 1), KEYWORD-FILTERED
+        by `extra_query` / `matcher`, cap DEEP_SCAN_OLDER_CAP.
+
+    So the window really does reach May 1, but spring/summer mail is
+    only read when it looks like enrollment (or school, for the school
+    retry pass). A May email that matters and matches no keyword is not
+    seen — which is why the older tier is widened per family below.
+
+    Inject `emails` to skip Gmail."""
     keep_older = matcher or _is_enrollment_mail
+    # PER-FAMILY WIDENING (LOOKBACK_FAMILY_TERMS, unset = ON). The static
+    # query never asked for this family's own kid names, school or camps —
+    # the highest-signal words we have. Query and matcher are widened from
+    # the SAME list so nothing is fetched then dropped, or matched but
+    # never fetched. Fail-soft: on any error the static query stands.
+    extra_terms = []
+    if lookback_family_terms_enabled():
+        try:
+            from database import Database as _LbDatabase
+            _lb_db = _LbDatabase()
+            extra_terms = list(_LOOKBACK_GENERIC_EXTRA) + \
+                family_lookback_terms(_lb_db, user_id)
+        except Exception as e:  # noqa: BLE001
+            print(f'[oneshot] {label} family-term widening skipped: {e}')
+            extra_terms = []
+    if extra_terms:
+        extra_query = build_lookback_query(extra_query, extra_terms)
+        keep_older = make_lookback_matcher(keep_older, extra_terms)
     if emails is not None:
         return select_lookback_emails(
             emails, as_of=as_of, matcher=keep_older)
@@ -7909,13 +10203,15 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
         before_days=DEEP_SCAN_RECENT_DAYS)
     out = _merge_window_emails(recent, older)
     print(f'[oneshot] {label} gather uid={user_id} days={days} '
-          f'recent={len(recent)} older={len(older)} kept={len(out)}')
+          f'recent={len(recent)} older={len(older)} kept={len(out)} '
+          f'family_terms={len(extra_terms)}')
     return out
 
 
 def gather_may1_emails(user_id, as_of=None, emails=None):
-    """Two-tier gather: last 30 days full fidelity, older mail only if it
-    matches the enrollment query. Inject `emails` to skip Gmail (tests)."""
+    """Signup deep look, back to May 1 (120-day floor). Recent 30 days
+    full fidelity; older mail only when it matches the enrollment query.
+    See gather_lookback_emails for the tiering and its tradeoff."""
     return gather_lookback_emails(
         user_id, as_of=as_of, emails=emails,
         days=lookback_days_to_may1(as_of),
@@ -7924,7 +10220,9 @@ def gather_may1_emails(user_id, as_of=None, emails=None):
 
 
 def gather_school_lookback_emails(user_id, as_of=None, emails=None,
-                                  until='sept1', exclude_ids=None):
+                                  until='sept1', exclude_ids=None,
+                                  children=None, seed_emails=None,
+                                  parsed=None):
     """School-item retry gather. `until` is 'sept1' or 'may1'."""
     if until == 'may1':
         days = lookback_days_to_may1(as_of)
@@ -7932,9 +10230,15 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
     else:
         days = lookback_days_to_sept1(as_of)
         label = 'school-sept1'
+    domains = inferred_school_domains(children, seed_emails, parsed)
+    extra_query = SCHOOL_GMAIL_QUERY
+    if domains:
+        from_bits = ' OR '.join('from:%s' % d for d in sorted(domains)[:4])
+        extra_query = '(%s OR %s)' % (SCHOOL_GMAIL_QUERY, from_bits)
+    matcher = (lambda em, _d=domains: _is_school_mail(em, school_domains=_d))
     gathered = gather_lookback_emails(
         user_id, as_of=as_of, emails=emails, days=days,
-        extra_query=SCHOOL_GMAIL_QUERY, matcher=_is_school_mail,
+        extra_query=extra_query, matcher=matcher,
         label=label)
     skip = {i for i in (exclude_ids or ()) if i}
     if skip:
@@ -7944,62 +10248,222 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 
 
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
-                 caller='oneshot_digest.deep', remember_block=None):
+                 caller='oneshot_digest.deep', remember_block=None,
+                 one_brain=None):
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
-        else _LOOKBACK_REMEMBER)
+        else _LOOKBACK_REMEMBER,
+        one_brain_override=one_brain)
     resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data, resp = _extract_json_or_nudge(
         client, model, prompt, resp, user_id, caller)
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
-    parsed = recover_unfinished_signups(parsed, emails, children)
-    parsed = recover_rsvp_asks(parsed, emails, children)
-    parsed = recover_standing_class_events(parsed, emails, children)
-    parsed = attach_source_from_emails(parsed, emails)
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    try:
+        usage = getattr(resp, 'usage', None)
+        if usage is not None:
+            parsed['_usage'] = {
+                'input_tokens': int(
+                    getattr(usage, 'input_tokens', 0) or 0),
+                'output_tokens': int(
+                    getattr(usage, 'output_tokens', 0) or 0),
+            }
+    except Exception:
+        pass
+    if not one_brain:
+        parsed = recover_unfinished_signups(parsed, emails, children)
+        parsed = recover_rsvp_asks(parsed, emails, children)
+        parsed = recover_standing_class_events(parsed, emails, children)
+    parsed = attach_source_from_emails(
+        parsed, emails, require_subject_proof=bool(one_brain),
+        clear_email_num=True)
+    # Do not fill dates here. Union treats two same-title rows as one
+    # only when their dates match, so a filled copy next to an undated
+    # twin both survive and the first letter shows the event twice.
+    # Fill after `_union_parsed` (live path and the May-1 sweep).
     return parsed
 
 
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
-                    caller='oneshot_digest.may1'):
+                    caller='oneshot_digest.may1', one_brain=None,
+                    chunk_size=None, require_all=False):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
         return None
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    emails = _writer_source_emails(
+        emails, (user or {}).get('email') or '', one_brain)
+    emails = _stamp_calendar_facts(emails, today_iso)
+    if not emails:
+        return None
     chunks = []
-    n = max(1, int(DEEP_SCAN_CHUNK))
+    n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
         try:
             chunks.append(_brief_chunk(
                 user, children, emails[i:i + n], today_iso, client, model,
-                user_id, caller=caller, remember_block=remember_block))
+                user_id, caller=caller, remember_block=remember_block,
+                one_brain=one_brain))
         except Exception as chunk_err:
+            if require_all:
+                raise ValueError(
+                    f'{caller} chunk {i // n + 1} failed: {chunk_err}') \
+                    from chunk_err
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
-    return _union_parsed(chunks) if chunks else None
+    if not chunks:
+        return None
+    parsed = _union_parsed(
+        chunks,
+        one_brain=one_brain,
+        children=children,
+        today_iso=today_iso)
+    return parsed
 
 
-def _merge_school_lookback(parsed, extra_parsed):
+def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
+                           children=None, today_iso=None):
     """Union a school-retry chunk onto the first letter. Keep metadata."""
     if not extra_parsed:
         return parsed
-    merged = _union_parsed([parsed, extra_parsed])
+    merged = _union_parsed(
+        [parsed, extra_parsed], one_brain=one_brain,
+        children=children, today_iso=today_iso)
     for k, v in (parsed or {}).items():
         if str(k).startswith('_'):
             merged.setdefault(k, v)
     return merged
 
 
+# Founder 2026-08-31, on felicia.me3's blank 2.0 shadow: "there's just
+# no way a parent signing up for this would have NOTHING about their
+# kids since May." An empty letter is a claim about the inbox, and we
+# may not make that claim until we have actually looked.
+# Deliberately NOT a day-is-clear claim. NEVER_CLAIM_DAY_CLEAR (#248,
+# anchored on allisonmgrant4) bans "all quiet" / "nothing needs you" /
+# "your day's clear", and `_strip_clear_claim_sentences` would delete
+# such a sentence outright -- which would put us straight back to a
+# blank letter. This says what we DID and what we have not found, which
+# is a report, not a promise about her life.
+EMPTY_AFTER_LOOKBACK_SUMMARY = (
+    "We looked back through the spring and haven't found anything about "
+    "your kids yet. We're watching the inbox and will tell you the "
+    "moment something needs you.")
+
+EMPTY_LETTER_RESCUE_ERROR = (
+    'The empty-letter recovery could not verify the inbox. Retry instead '
+    'of sending an unverified blank briefing.')
+
+
+def letter_has_any_row(parsed):
+    """True when the letter has anything at all to show."""
+    pd = parsed or {}
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring', 'coming_up'):
+        for row in (pd.get(key) or []):
+            if isinstance(row, dict):
+                return True
+    return False
+
+
+def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
+                        client, model, user=None, injected=False,
+                        rescue_emails=None, one_brain=None):
+    """A letter with NOTHING in it re-searches the whole spring before it
+    is allowed to say the inbox is quiet.
+
+    The escalating lookback already existed but could not reach this
+    case, three ways over: it ran only when the May 1 first-letter path
+    was taken (`gathered_via_may1`), only when a kid had a school on
+    file, and it asked "is a SCHOOL item missing" rather than "is this
+    letter empty". felicia.me3 hit all three and shipped a letter with a
+    logo, a date and a footer while her 1.0 digest that morning carried
+    three things.
+
+    This is the full May 1 sweep (`gather_may1_emails`, 120-day floor),
+    not the school-filtered retry, because an empty letter is missing
+    every category, not just school.
+
+    Returns (parsed, emails). Stamps `_empty_rescue` with what happened
+    so a still-empty letter is PROVEN empty rather than merely blank,
+    and gives it honest copy so the reader is told what we did. Never
+    raises: a failed rescue leaves the letter exactly as it was."""
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if letter_has_any_row(parsed):
+        return parsed, emails
+    try:
+        if rescue_emails is not None:
+            extra = gather_lookback_emails(
+                user_id, as_of=today_iso, emails=rescue_emails,
+                days=lookback_days_to_may1(today_iso),
+                extra_query=ENROLLMENT_GMAIL_QUERY,
+                matcher=_is_enrollment_mail, label='empty-rescue')
+        elif injected:
+            parsed['_empty_rescue'] = 'skip_injected'
+            return parsed, emails
+        else:
+            extra = gather_may1_emails(user_id, as_of=today_iso)
+        seen = {(e.get('gmail_id') or '') for e in emails
+                if e.get('gmail_id')}
+        extra = [e for e in (extra or [])
+                 if (e.get('gmail_id') or '') not in seen]
+        if not extra:
+            parsed['_empty_rescue'] = 'nothing_found'
+        else:
+            if client is None:
+                client = _oneshot_client(model)
+            rescued = _brief_gathered(
+                user, children, extra, today_iso, client, model, user_id,
+                remember_block=_LOOKBACK_REMEMBER,
+                caller='oneshot_digest.empty_rescue', one_brain=one_brain,
+                require_all=True)
+            if rescued:
+                parsed = _merge_school_lookback(
+                    parsed, rescued, one_brain=bool(one_brain),
+                    children=children, today_iso=today_iso)
+                emails.extend(extra)
+                parsed['_email_count'] = (
+                    int(parsed.get('_email_count') or 0) + len(extra))
+            parsed['_empty_rescue'] = (
+                'recovered' if letter_has_any_row(parsed) else 'searched')
+    except Exception as e:
+        print(f'[oneshot] empty-letter rescue skipped uid={user_id}: {e}')
+        parsed['_empty_rescue'] = 'error'
+        # The live and shadow send paths already fail closed on `error`.
+        # This is an automatic retryable build failure, not a human review
+        # hold and not permission for the blank renderer to send anyway.
+        parsed['error'] = EMPTY_LETTER_RESCUE_ERROR
+        return parsed, emails
+
+    if not letter_has_any_row(parsed):
+        # Looked and found nothing. That is a real answer, and the letter
+        # says it -- a blank page is not an answer.
+        parsed['_empty_proven'] = True
+        parsed['_empty_explanation'] = EMPTY_AFTER_LOOKBACK_SUMMARY
+        if not str(parsed.get('summary') or '').strip():
+            parsed['summary'] = EMPTY_AFTER_LOOKBACK_SUMMARY
+    return parsed, emails
+
+
 def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
-        school_retry_may1_emails=None):
-    """If they listed a school and this letter has no school item, look
-    back again — Sept 1 first, then May 1 if still nothing.
+        school_retry_may1_emails=None, one_brain=None, open_events=None):
+    """If we know the school and this letter has no first day /
+    orientation, look back again — Sept 1 first, then May 1 if still
+    nothing. Chess and calendar-login do not count as already having
+    the start. A first-day row already in Remember also skips.
 
     Inject `school_retry_emails` / `school_retry_may1_emails` to stay
     offline in tests. When the first gather was injected and no retry
@@ -8007,10 +10471,13 @@ def maybe_school_item_lookback(
     """
     parsed = parsed or {}
     emails = list(emails or [])
-    if not children_have_listed_school(children):
+    start_tokens = inferred_school_tokens(children, emails, parsed)
+    if not family_knows_school(children, emails, parsed):
         parsed['_school_lookback'] = 'skip_no_school'
         return parsed, emails
-    if letter_has_school_item(parsed, children):
+    if letter_has_school_start(
+            parsed, children, open_events=open_events,
+            extra_tokens=start_tokens):
         parsed['_school_lookback'] = 'skip_has_item'
         return parsed, emails
 
@@ -8020,34 +10487,45 @@ def maybe_school_item_lookback(
         if source_emails is not None:
             return gather_school_lookback_emails(
                 user_id, as_of=today_iso, emails=source_emails,
-                until=until, exclude_ids=seen)
+                until=until, exclude_ids=seen, children=children,
+                seed_emails=emails, parsed=parsed)
         if injected:
             return []
         try:
             return gather_school_lookback_emails(
-                user_id, as_of=today_iso, until=until, exclude_ids=seen)
+                user_id, as_of=today_iso, until=until, exclude_ids=seen,
+                children=children, seed_emails=emails, parsed=parsed)
         except Exception as e:
             print(f'[oneshot] school lookback {until} skipped: {e}')
             return []
 
     def _fold(current, extra, until):
-        if not extra or client is None or user is None:
-            return current, extra
+        writer_extra = _writer_source_emails(
+            extra, (user or {}).get('email') or '', bool(one_brain))
+        writer_extra = _stamp_calendar_facts(writer_extra, today_iso)
+        if not writer_extra or client is None or user is None:
+            return current, writer_extra
         extra_parsed = _brief_gathered(
-            user, children, extra, today_iso, client, model, user_id,
+            user, children, writer_extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
-            caller='oneshot_digest.school_%s' % until)
-        current = _merge_school_lookback(current, extra_parsed)
-        current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
+            caller='oneshot_digest.school_%s' % until,
+            one_brain=one_brain)
+        current = _merge_school_lookback(
+            current, extra_parsed, one_brain=bool(one_brain),
+            children=children, today_iso=today_iso)
+        current['_email_count'] = (int(current.get('_email_count') or 0)
+                                   + len(writer_extra))
         current['_school_lookback'] = until
-        return current, extra
+        return current, writer_extra
 
     extra = _extra(school_retry_emails, 'sept1')
     if extra:
         parsed, extra = _fold(parsed, extra, 'sept1')
         emails.extend(extra)
         seen |= {(e.get('gmail_id') or '') for e in extra if e.get('gmail_id')}
-        if letter_has_school_item(parsed, children):
+        if letter_has_school_start(
+                parsed, children, open_events=open_events,
+                extra_tokens=start_tokens):
             return parsed, emails
 
     extra2 = _extra(school_retry_may1_emails, 'may1')
@@ -8084,6 +10562,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
+        gathered = _stamp_calendar_facts(gathered, today_iso)
         model = _oneshot_model(model)
 
         if not gathered:
@@ -8139,7 +10618,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model, user_id=user_id,
                 caller='oneshot_digest.deep_check',
-                force_rubric=True)
+                force_rubric=True, emails=gathered)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model,
@@ -8150,7 +10629,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         elif check and chunks and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
-                caller='oneshot_digest.deep_check')
+                caller='oneshot_digest.deep_check', emails=gathered)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, client, model,
                 user_id=user_id, user_email=user_email)
@@ -8170,7 +10649,15 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             print(f'[check-rubric] deep apply skipped (non-fatal): {_ca_e}')
 
         parsed = attach_source_from_emails(parsed, gathered)
+        try:
+            from missing_dates import recover_missing_dates as _recover_dates
+            parsed = _recover_dates(
+                parsed, gathered, today_iso=today_iso,
+                is_store_floor=_is_store_floor)
+        except Exception as _md_e:
+            print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed = apply_foreign_org_prefix_strip(parsed, children)
+        parsed = apply_unsure_family_blank(parsed, children)
         if persist:
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
@@ -8249,4 +10736,3 @@ def maybe_spawn_cutover_deep_scan(user_id, user_email):
     except Exception as e:
         print(f'[oneshot] may1 spawn skipped (non-fatal): {e}')
     return False
-

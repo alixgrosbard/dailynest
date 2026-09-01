@@ -24,9 +24,11 @@
 
     Both buttons submit THIS form (name="action"), so a parent who fills the
     fields and reaches straight for the primary button does not lose the kid
-    she just typed. The route stamps roster_confirmed_at on action=done; the
-    skip link is a plain GET that stamps nothing, so
-    roster_confirmed_at IS NULL still cleanly means "skipped or unfinished".
+    she just typed. The route stamps roster_confirmed_at on action=done.
+    Pre-auth signup has no skip: at least one kid (name, school, grade)
+    before Connect Gmail. After Gmail, the logged-in skip link is a plain
+    GET to schedule that stamps nothing, so roster_confirmed_at IS NULL
+    still cleanly means "skipped or unfinished".
 #}
 
 {% block title %}Your family - DailyNest{% endblock %}
@@ -145,10 +147,10 @@
             formnovalidate once she has a kid saved: name/school/grade are
             `required`, so with an empty form the browser blocked "That's
             everyone" outright — a mother who tapped "+ Add another kid" for
-            her LAST kid was left with two kids saved, a form demanding a
-            third, and no way forward but the skip link. With no kids saved
-            the attributes stay live, so the required fields are still the
-            only way past this screen. -#}
+            her LAST kid was left with two kids saved and a form demanding a
+            third. With no kids saved the attributes stay live, and the
+            server also refuses empty "That's everyone", so the required
+            fields are the only way past this screen. -#}
         <div class="kid-actions">
             <p class="kid-actions-hint">More than one kid? Add them one at a time.</p>
             <button type="submit" name="action" value="add" class="btn btn-add-kid">+ Add another kid</button>
@@ -158,9 +160,11 @@
     </form>
 </div>
 
+{% if not pre_auth %}
 <div class="skip-link-row">
     <a href="{{ skip_url or url_for('onboard_schedule') }}" class="skip-link">I'll add my kids later</a>
 </div>
+{% endif %}
 
 <style>
 .kid-framing {

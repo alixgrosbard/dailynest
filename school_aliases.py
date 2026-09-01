@@ -103,6 +103,14 @@ _SCHOOL_ALIASES = {
     'st anns': "Saint Ann's School",
     "st. ann's": "Saint Ann's School",
     "saint ann's school": "Saint Ann's School",
+
+    # ===== Walnut Acres Children's Center (Little Acres nickname) =====
+    # Kristen + Patricia typed Little Acres on the roster; the real
+    # provider is the children's center, not Walnut Acres Elementary.
+    # Do NOT map bare "walnut acres" here — that is the elementary.
+    'little acres': "Walnut Acres Children's Center",
+    "walnut acres children's center": "Walnut Acres Children's Center",
+    'walnut acres childrens center': "Walnut Acres Children's Center",
 }
 
 
