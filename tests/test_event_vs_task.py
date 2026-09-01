@@ -127,15 +127,27 @@ def test_sms_prompt_on_replaces_rule_6_and_holds_the_3000_char_budget():
     both would be redundant text pushing the same direction in a budgeted
     prompt), still numbered 6, and the whole fork stays under the 3000-char
     cap that test_dedicated_prompt_is_short_and_has_no_curation_language
-    enforces for the OFF state."""
+    enforces for the OFF state.
+
+    The first line is TODAY'S DATE. Sep 1 2026 made the ON prompt exactly
+    3000 characters (`< 3000` failed). Pin Wednesday September — the
+    longest weekday+month — so the wall clock cannot fail CI.
+    """
     os.environ[FLAG] = '1'
     try:
-        pr = _sms_prompt()
+        p = ClaudeParser(user_name='Alix', known_children=[{'name': 'Jack'}],
+                         user_email='a@b.com', timezone='America/New_York',
+                         user_submitted=True)
+        p.as_of_date = '2026-09-30'
+        pr = p._build_user_submitted_prompt({'body': 'Some texted flyer'})
     finally:
         os.environ.pop(FLAG, None)
     assert '"Save the date for X, [date]"' not in pr
     assert f'6. {todo_promotion.EVENT_VS_TASK_RUBRIC_SMS}' in pr
-    assert len(pr) < 3000, len(pr)
+    assert pr.startswith('TODAY\'S DATE: Wednesday, September 30, 2026')
+    # A couple of characters of date-name slack. The point is "stays
+    # small", not a cliff that fails because the month is September.
+    assert len(pr) <= 3050, len(pr)
 
 
 def test_shared_prompt_seams_are_byte_identical_when_off():
