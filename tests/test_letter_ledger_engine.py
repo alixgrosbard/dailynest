@@ -623,6 +623,96 @@ def test_calendar_fact_is_not_also_offered_to_the_ops_writer(
     assert out['mode'] == 'source'
 
 
+def test_calendar_reminder_uses_stable_identity_and_cannot_resurrect_a_hide():
+    children = [{'name': 'Ellie'}]
+    first = mail(
+        '', gmail_id='cal-first',
+        subject=('Ellie Soccer Practice @ Tue Sep 8, 2026 5:05pm - '
+                 '6:05pm'),
+        sender='calendar-notification@google.com')
+    reminder = dict(first, gmail_id='cal-reminder')
+
+    state, added = e.inject_calendar_alert_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [first], children, DAY)
+    assert added == ['r1']
+    assert e.parent_dismiss(state, 'r1', day=DAY) is True
+
+    state, changed = e.inject_calendar_alert_rows(
+        state, [reminder], children, '2026-09-02')
+
+    assert changed == ['r1']
+    assert e.open_entries(state) == []
+    assert list(state['rows']) == ['r1']
+
+
+def test_calendar_cancel_cannot_retarget_a_same_title_different_date_row():
+    state, _ = e.admit_source_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [{
+            'kind': 'event', 'title': 'Soccer Practice',
+            'date': '2026-09-08', 'source_kind': 'google_calendar',
+            'source_uid': 'calendar|soccer|2026-09-08',
+            '_provenance': 'calendar_alert',
+        }], DAY)
+
+    state, changed = e.admit_source_rows(state, [{
+        'kind': 'event', 'title': 'Soccer Practice',
+        'date': '2026-09-15', 'source_kind': 'google_calendar',
+        'source_uid': 'calendar|soccer|2026-09-15',
+        'canceled': True, '_source_change': 'cancel',
+        '_provenance': 'calendar_alert',
+    }], '2026-09-02')
+
+    assert changed == ['r2']
+    assert state['rows']['r1']['date'] == '2026-09-08'
+    assert state['rows']['r1']['title'] == 'Soccer Practice'
+    assert state['rows']['r2']['date'] == '2026-09-15'
+    assert state['rows']['r2']['title'] == 'Canceled: Soccer Practice'
+
+
+def test_calendar_cancel_updates_one_calendar_row_only_on_exact_date():
+    state, _ = e.admit_source_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [{
+            'kind': 'event', 'title': 'Soccer Practice',
+            'date': '2026-09-08', 'source_kind': 'google_calendar',
+            'source_uid': 'calendar|invite-a',
+            '_provenance': 'calendar_alert',
+        }], DAY)
+
+    state, changed = e.admit_source_rows(state, [{
+        'kind': 'event', 'title': 'Soccer Practice',
+        'date': '2026-09-08', 'source_kind': 'google_calendar',
+        'source_uid': 'calendar|cancel-b',
+        'canceled': True, '_source_change': 'cancel',
+        '_provenance': 'calendar_alert',
+    }], '2026-09-02')
+
+    assert changed == ['r1']
+    assert len(state['rows']) == 1
+    assert state['rows']['r1']['title'] == 'Canceled: Soccer Practice'
+
+
+def test_calendar_update_keeps_a_child_proved_by_the_rows_stored_evidence():
+    children = [{'name': 'Ellie'}, {'name': 'Ruby'}]
+    state, _ = e.admit_source_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [{
+            'kind': 'event', 'title': 'Ellie Soccer Practice',
+            'date': '2026-09-08', 'child': 'Ellie',
+            'source_kind': 'google_calendar', 'source_uid': 'calendar|ellie',
+            '_evidence': 'Ellie Soccer Practice is Tuesday at 5:05 PM.',
+            '_provenance': 'calendar_alert',
+        }], DAY, children=children)
+    assert state['rows']['r1']['child'] == 'Ellie'
+
+    state, _ = e.admit_source_rows(state, [{
+        'kind': 'event', 'title': 'Soccer Practice',
+        'date': '2026-09-08', 'source_kind': 'google_calendar',
+        'source_uid': 'calendar|ellie', '_source_change': 'update',
+        '_provenance': 'calendar_alert',
+    }], '2026-09-02', children=children)
+
+    assert state['rows']['r1']['child'] == 'Ellie'
+
+
 def test_published_school_facts_enter_without_choosing_a_child():
     class SchoolDb:
         def get_school_calendar_events_for_user(self, *_args, **_kwargs):
@@ -759,7 +849,7 @@ def test_the_report_carries_what_was_applied_not_only_what_was_refused(tmp_path)
 def test_the_admin_surface_exists_and_the_flag_is_registered():
     import web_server as ws
     assert sorted(str(r) for r in ws.app.url_map.iter_rules()
-                  if 'letter-ledger' in str(r)) == [
+                  if str(r).startswith('/admin/letter-ledger')) == [
         '/admin/letter-ledger', '/admin/letter-ledger/run',
         '/admin/letter-ledger/view']
     assert 'LETTER_LEDGER_SHADOW_ENABLED' in [f[0] for f in ws._KNOWN_FLAGS]
@@ -1684,3 +1774,17 @@ def test_children_read_failure_does_not_look_like_an_empty_roster():
             raise RuntimeError('db down')
 
     assert e._children(Boom(), 'u1') is None
+
+
+def test_parent_can_dismiss_and_restore_an_undated_ledger_row():
+    state = e.blank_state('parent@example.com')
+    state['rows']['r1'] = e.new_row(
+        'r1', {'kind': 'action', 'task': 'Return the medical form'}, DAY)
+
+    assert e.parent_dismiss(state, 'r1', day=DAY) is True
+    assert e.to_parsed(state)['_letter_ledger_due_ids'] == []
+    assert state['rows']['r1']['dismissed_by'] == 'parent'
+
+    assert e.parent_undismiss(state, 'r1', day='2026-09-02') is True
+    assert e.to_parsed(state)['_letter_ledger_due_ids'] == ['r1']
+    assert state['rows']['r1']['status'] == 'open'

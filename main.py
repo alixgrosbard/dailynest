@@ -980,7 +980,14 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         os.environ.get('LETTER_LEDGER_LIVE_ENABLED') or '').strip().lower()
     if _ledger_switch in ('1', 'true', 'yes', 'on'):
         import letter_ledger_live as _letter_ledger_live
-        _use_letter_ledger = _letter_ledger_live.enabled_for(user_email)
+        _use_letter_ledger = _letter_ledger_live.enabled_for(
+            user_email, user=user, db=db)
+    # A release that already delivered this morning owns the send. Check
+    # before the send-time ledger refusal so the scheduler records a truthful
+    # duplicate skip instead of a false architecture failure.
+    if _already_sent_recently(db, user_id, job_id, user_email,
+                             allow_repeat=allow_repeat):
+        return None
     if _use_letter_ledger and not _letter_ledger_live.is_advance_build_job(
             db, job_id):
         error = 'live letter ledger requires an advance snapshot build'
@@ -990,6 +997,10 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             db.complete_digest_job(job_id, status='failed', error=error)
         except Exception:
             pass
+        oneshot_digest.maybe_alert_failclosed(
+            f"DailyNest: advance snapshot missing for {user_email}",
+            "The scheduled send found no delivered or parked advance "
+            "snapshot, so nothing shipped.")
         return None
 
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
@@ -1046,26 +1057,24 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             pass
         return None
 
-    if _already_sent_recently(db, user_id, job_id, user_email,
-                             allow_repeat=allow_repeat):
-        return None
-
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
-    # A freeze_build parks final bytes for the exact-snapshot releaser. The
-    # legacy path keeps its current fail-open behavior. The live ledger uses
-    # the automatic advance marker and fails closed if it cannot arm.
+    # A freeze_build parks final bytes for the exact-snapshot releaser. Every
+    # advance build fails closed if it cannot arm that contract. The live
+    # ledger uses the separate automatic advance marker.
     _freeze_marked = False
     try:
         import first_letter_freeze as _flf_mark
-        if _use_letter_ledger:
-            _freeze_marked = _flf_mark.maybe_mark_advance_sender(
-                sender, db, user, job_id)
-        else:
-            _freeze_marked = _flf_mark.maybe_mark_sender(
-                sender, db, user, job_id)
+        _freeze_marked = _flf_mark.arm_sender_for_job(
+            sender, db, user, job_id, automatic=_use_letter_ledger)
     except Exception as _flf_err:
-        print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
+        error = str(_flf_err)
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error[:500])
+        except Exception:
+            pass
+        print(f"[freeze] advance build refused: {_flf_err}")
+        raise
     if _use_letter_ledger and not (
             _freeze_marked and getattr(sender, '_freeze_park', None)):
         error = 'live letter ledger advance build could not arm its snapshot'
@@ -4837,12 +4846,21 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         # FIRST-LETTER FREEZE (2026-08-30): same stamp as the 2.0 site —
         # a freeze_build run parks its final bytes instead of sending.
-        # Covers the dual-trial-kept-1.0 family. Fail-open = sends now.
+        # Covers the dual-trial-kept-1.0 family. A freeze_build that cannot
+        # park fails closed, because an hours-early build may never send now.
         try:
             import first_letter_freeze as _flf_mark
-            _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+            _flf_mark.arm_sender_for_job(
+                sender, db, user, job_id, automatic=False)
         except Exception as _flf_err:
-            print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
+            error = str(_flf_err)
+            try:
+                db.complete_digest_job(
+                    job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            print(f"[freeze] advance build refused: {_flf_err}")
+            raise
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
         # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
         # rescoped 2026-08-04 (first-touch redesign) — see

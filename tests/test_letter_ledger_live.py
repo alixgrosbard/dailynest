@@ -6,6 +6,7 @@ sends mail.
 """
 
 import copy
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +15,9 @@ import letter_ledger_engine as engine
 import letter_ledger_live as live
 import main
 from database import Database
+from digest_sender import (
+    signed_ledger_dismiss_url, signed_ledger_undismiss_url,
+)
 
 
 FOUNDER = 'alixgrosbard@gmail.com'
@@ -23,6 +27,8 @@ DAY = '2026-09-01'
 @pytest.fixture(autouse=True)
 def _scope(monkeypatch, tmp_path):
     monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv('LETTER_LEDGER_LIVE_ACCOUNTS', raising=False)
     monkeypatch.setattr(live, 'live_dir', lambda: str(tmp_path / 'live'))
 
@@ -51,10 +57,41 @@ def test_flag_is_default_off_and_founder_only(monkeypatch):
     assert live.enabled_for('customer@example.com') is False
 
 
+def test_live_flag_requires_the_one_brain_writer(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    assert live.enabled_for(FOUNDER) is False
+
+
+def test_live_flag_requires_the_account_to_be_on_the_live_20_path(
+        db, monkeypatch):
+    store, uid = db
+    user = store.get_user(uid)
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    assert live.enabled_for(FOUNDER, user=user, db=store) is False
+
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    with store._connection() as conn:
+        conn.execute(
+            "UPDATE users SET oneshot_blocked_at = ? WHERE id = ?",
+            ('2026-09-01 00:00:00', uid))
+    user = store.get_user(uid)
+    assert live.enabled_for(FOUNDER, user=user, db=store) is False
+
+
+def test_live_flag_excludes_multi_slot_accounts_until_snapshots_are_per_slot(
+        db):
+    store, uid = db
+    store.update_user(uid, digest_time='07:00,19:00')
+    user = store.get_user(uid)
+
+    assert live.enabled_for(FOUNDER, user=user, db=store) is False
+
+
 def test_live_flag_is_reported_by_the_admin_registry():
     from web_server import _KNOWN_FLAGS
 
-    assert ('LETTER_LEDGER_LIVE_ENABLED', 'bool', None) in _KNOWN_FLAGS
+    assert ('LETTER_LEDGER_LIVE_ENABLED', 'bool',
+            'ONESHOT_ONE_BRAIN_TWO_LAYER') in _KNOWN_FLAGS
     assert ('FREEZE_LEAD_HOURS', 'int', None) in _KNOWN_FLAGS
 
 
@@ -71,6 +108,102 @@ def test_account_env_can_narrow_and_never_widen(monkeypatch):
 def test_live_state_paths_do_not_collide_across_email_domains():
     assert live.state_path('parent@example.com') != live.state_path(
         'parent@example.org')
+
+
+def test_default_ledger_day_is_the_upcoming_send_day_in_family_timezone(db):
+    store, uid = db
+    store.update_user(
+        uid, timezone='America/Los_Angeles', digest_time='20:00')
+    # 01:00 UTC is still 18:00 on September 1 in Los Angeles. The 8pm
+    # letter is for September 1, not the server's September 2.
+    now = datetime(2026, 9, 2, 1, 0, tzinfo=timezone.utc)
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, now=now, emails=[],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error')
+    state = live._load_live_state(FOUNDER, live.state_path(FOUNDER))
+    assert state['initialized_at'] == '2026-09-01'
+    assert state['history'][-1]['day'] == '2026-09-01'
+
+
+def test_parent_action_does_not_shrink_the_unread_mail_outage_window():
+    state = engine.blank_state(FOUNDER)
+    state['initialized_at'] = '2026-08-01'
+    state['history'] = [
+        {'day': '2026-08-20', 'mode': 'ops', 'new_mail': 3},
+        {'day': '2026-09-01', 'mode': 'parent_dismiss', 'row_id': 'r1'},
+    ]
+
+    assert live._incremental_fetch_days(
+        state, '2026-09-01', minimum=7) == 14
+
+
+def test_parent_dismiss_route_changes_only_the_signed_users_ledger(
+        db, monkeypatch):
+    import web_server
+    from urllib.parse import urlsplit
+
+    store, uid = db
+    monkeypatch.setenv('SECRET_KEY', 'ledger-route-test')
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    monkeypatch.setattr(web_server, 'Database', lambda *a, **k: store)
+    state = engine.blank_state(FOUNDER)
+    state['rows']['r1'] = engine.new_row(
+        'r1', {'kind': 'action', 'task': 'Return the medical form'}, DAY)
+    engine.save_state(state, FOUNDER, path=live.state_path(FOUNDER))
+
+    dismiss = urlsplit(signed_ledger_dismiss_url(
+        'https://dailynest.io', uid, 'r1'))
+    with web_server.app.test_client() as client:
+        response = client.get(dismiss.path + '?' + dismiss.query)
+
+    assert response.status_code == 200
+    changed = live._load_live_state(FOUNDER, live.state_path(FOUNDER))
+    assert changed['rows']['r1']['status'] == 'dismissed'
+    assert changed['rows']['r1']['dismissed_by'] == 'parent'
+
+    undo = urlsplit(signed_ledger_undismiss_url(
+        'https://dailynest.io', uid, 'r1'))
+    with web_server.app.test_client() as client:
+        restored = client.get(undo.path + '?' + undo.query)
+
+    assert restored.status_code == 200
+    final = live._load_live_state(FOUNDER, live.state_path(FOUNDER))
+    assert final['rows']['r1']['status'] == 'open'
+
+
+def test_parent_dismiss_route_rejects_a_forged_token(db, monkeypatch):
+    import web_server
+
+    store, _uid = db
+    monkeypatch.setenv('SECRET_KEY', 'ledger-route-test')
+    monkeypatch.setattr(web_server, 'Database', lambda *a, **k: store)
+    with web_server.app.test_client() as client:
+        response = client.get(
+            '/letter-ledger/r1/dismiss?u=wrong-user&t=forged')
+    assert response.status_code == 404
+
+
+def test_repeated_parent_action_is_idempotent():
+    state = engine.blank_state(FOUNDER)
+    state['version'] = 4
+    state['rows']['r1'] = engine.new_row(
+        'r1', {'kind': 'action', 'task': 'Return the medical form'}, DAY)
+    engine.save_state(state, FOUNDER, path=live.state_path(FOUNDER))
+
+    first = live.dismiss_row(FOUNDER, 'r1', day=DAY)
+    second = live.dismiss_row(FOUNDER, 'r1', day=DAY)
+
+    assert first['ok'] is True and second['ok'] is True
+    saved = live._load_live_state(FOUNDER, live.state_path(FOUNDER))
+    assert saved['version'] == 5
+    assert [row['mode'] for row in saved['history']] == ['parent_dismiss']
 
 
 def test_first_build_seeds_once_then_later_build_uses_ops(db):
@@ -405,6 +538,12 @@ def test_scheduled_live_job_cannot_rebuild_at_send_time(monkeypatch):
     monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
     monkeypatch.setattr(main, '_build_gmail_client_from_creds',
                         lambda _creds: object())
+    monkeypatch.setattr(main, '_already_sent_recently',
+                        lambda *a, **k: False)
+    alerts = []
+    monkeypatch.setattr(
+        'oneshot_digest.maybe_alert_failclosed',
+        lambda *args, **kwargs: alerts.append((args, kwargs)))
     monkeypatch.setattr(
         live, 'build_letter',
         lambda *a, **k: (_ for _ in ()).throw(
@@ -417,6 +556,33 @@ def test_scheduled_live_job_cannot_rebuild_at_send_time(monkeypatch):
     assert out is None
     assert db.complete_digest_job.call_args.kwargs['status'] == 'failed'
     assert 'advance snapshot' in db.complete_digest_job.call_args.kwargs['error']
+    assert len(alerts) == 1
+
+
+def test_scheduled_job_after_snapshot_delivery_is_skipped_not_failed(
+        monkeypatch):
+    db = MagicMock()
+    db.get_digest_job.return_value = {'trigger_source': 'scheduled'}
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    duplicate_checks = []
+    monkeypatch.setattr(
+        main, '_already_sent_recently',
+        lambda *a, **k: duplicate_checks.append(True) or True)
+    monkeypatch.setattr(
+        live, 'build_letter',
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('delivered snapshot triggered another build')))
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job1', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is None
+    assert duplicate_checks == [True]
+    db.complete_digest_job.assert_not_called()
 
 
 def test_flag_off_keeps_the_existing_live_writer_path(monkeypatch):

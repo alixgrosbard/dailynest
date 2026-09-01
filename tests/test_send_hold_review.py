@@ -18,12 +18,14 @@ Pins:
 """
 import os
 import sys
+import threading
 from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from digest_sender import DigestSender
+from database import Database
 import send_hold_review as shr
 import pytest
 
@@ -136,10 +138,14 @@ def test_releaser_sends_expired_only(monkeypatch):
         if inner is not None:
             inner.resume()
     assert sent == [1, 3]
-    released = [c.args for c in dbm.update_held_digest_status.call_args_list]
-    assert (1, 'released') in released and (3, 'released') in released
+    transitions = [
+        c.args for c in dbm.transition_held_digest_status.call_args_list]
+    assert (1, 'held', 'releasing') in transitions
+    assert (1, 'releasing', 'released') in transitions
+    assert (3, 'held', 'releasing') in transitions
+    assert (3, 'releasing', 'released') in transitions
     assert all(c.args[0] != 4 for c in
-               dbm.update_held_digest_status.call_args_list)
+               dbm.transition_held_digest_status.call_args_list)
     # Review fix: every released hold writes the digest_history row a
     # normal send writes.
     hist_users = [c.kwargs.get('user_id') for c in
@@ -168,8 +174,105 @@ def test_releaser_alerts_on_empty_hold(monkeypatch):
         ws._release_expired_review_holds()
     snap.assert_not_called()
     assert alerts == [9]
-    assert (9, 'release_failed_empty') in [
-        c.args for c in dbm.update_held_digest_status.call_args_list]
+    assert (9, 'held', 'release_failed_empty') in [
+        c.args for c in dbm.transition_held_digest_status.call_args_list]
+    dbm.log_digest.assert_not_called()
+
+
+def test_two_releasers_can_only_claim_and_send_one_snapshot(
+        monkeypatch, tmp_path):
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'release-race.db'))
+    uid = db.create_user('hold@example.com', 'g-hold', 'Hold Parent')
+    hold_id = db.create_held_digest(
+        uid, 'hold@example.com', 'manual_review_hold', '<p>exact</p>',
+        subject='Exact', recipients='["hold@example.com"]')
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now','-2 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    entered = threading.Event()
+    finish = threading.Event()
+    sends = []
+
+    def slow_send(hold, recipients):
+        sends.append((hold['id'], tuple(recipients)))
+        entered.set()
+        assert finish.wait(timeout=5)
+        return list(recipients), []
+
+    monkeypatch.setattr(ws, 'Database', lambda: db)
+    monkeypatch.setattr(shr, 'notify_roster', lambda _db: 0)
+    monkeypatch.setattr(shr, 'notify_timeout_unreviewed', lambda _rows: None)
+    monkeypatch.setattr(ws, '_send_held_digest_snapshot', slow_send)
+
+    first = threading.Thread(target=ws._release_expired_review_holds)
+    second = threading.Thread(target=ws._release_expired_review_holds)
+    first.start()
+    assert entered.wait(timeout=5)
+    second.start()
+    second.join(timeout=5)
+    finish.set()
+    first.join(timeout=5)
+
+    assert sends == [(hold_id, ('hold@example.com',))]
+    assert db.get_held_digest(hold_id)['status'] == 'released'
+
+
+def test_held_snapshot_send_uses_stable_provider_idempotency(monkeypatch):
+    import email_service
+    import web_server as ws
+
+    seen = []
+
+    def provider(**kwargs):
+        seen.append(kwargs.get('idempotency_key'))
+        if len(seen) == 2:
+            raise email_service.ResendDuplicateBlockedError('already sent')
+        return {'id': 'resend-1'}
+
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    hold = {
+        'id': 42, 'subject': 'Exact', 'html': '<p>exact</p>',
+        'text_body': 'exact',
+    }
+
+    first = ws._send_held_digest_snapshot(hold, ['parent@example.com'])
+    retry = ws._send_held_digest_snapshot(hold, ['parent@example.com'])
+
+    assert first == (['parent@example.com'], [])
+    assert retry == (['parent@example.com'], [])
+    assert seen[0] == seen[1]
+    assert seen[0].startswith('held-digest/42/')
+
+
+def test_partial_recipient_failure_requeues_the_same_snapshot(monkeypatch):
+    import web_server as ws
+
+    dbm = mock.MagicMock()
+    dbm.transition_held_digest_status.return_value = True
+    hold = {
+        'id': 42, 'status': 'held', 'subject': 'Exact',
+        'html': '<p>exact</p>', 'text_body': 'exact',
+    }
+    dbm.get_held_digest.return_value = dict(hold, status='releasing')
+    monkeypatch.setattr(
+        ws, '_send_held_digest_snapshot',
+        lambda *_a, **_k: (
+            ['one@example.com'],
+            [{'to': 'two@example.com', 'error': 'temporary'}]))
+
+    result = ws._claim_and_release_held_digest(
+        dbm, hold, ['one@example.com', 'two@example.com'])
+
+    assert result['released'] is False
+    assert [call.args for call in
+            dbm.transition_held_digest_status.call_args_list] == [
+        (42, 'held', 'releasing'),
+        (42, 'releasing', 'held'),
+    ]
     dbm.log_digest.assert_not_called()
 
 

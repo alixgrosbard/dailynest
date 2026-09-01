@@ -741,6 +741,14 @@ def _release_expired_review_holds():
         import send_hold_review as _shr
         db = Database()
         try:
+            recovered = db.requeue_stale_held_digest_releases(minutes=10)
+            if recovered:
+                print(f"[send-hold] recovered {recovered} stale release "
+                      "claim(s) for idempotent retry")
+        except Exception as _recover_err:  # noqa: BLE001
+            print(f"[send-hold] stale-claim recovery failed (non-fatal): "
+                  f"{_recover_err}")
+        try:
             _shr.notify_roster(db)
         except Exception as _dbell_err:  # noqa: BLE001
             print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
@@ -772,9 +780,10 @@ def _release_expired_review_holds():
                     if _fz_user and _fz_drec.has_letter_today(
                             db, _fz_user,
                             now.replace(tzinfo=_fz_tz.utc)):
-                        db.update_held_digest_status(row['id'], 'superseded')
-                        print(f"[freeze] hold_id={row['id']} superseded — "
-                              "a letter already went out today")
+                        if db.transition_held_digest_status(
+                                row['id'], 'held', 'superseded'):
+                            print(f"[freeze] hold_id={row['id']} superseded; "
+                                  "a letter already went out today")
                         continue
                 except Exception as _fz_sup_err:  # noqa: BLE001
                     print(f"[freeze] supersede check failed open "
@@ -798,16 +807,16 @@ def _release_expired_review_holds():
             if not recipients or not (hold.get('html') or '').strip():
                 # Silent-drop edge (review fix): mark it distinctly and
                 # alert the founder instead of pretending it released.
-                db.update_held_digest_status(hold['id'],
-                                             'release_failed_empty')
-                print(f"[send-hold] hold_id={hold['id']} EMPTY "
-                      "(no recipients or no html) - alerted, not sent")
-                _alert_founder_empty_hold(hold)
+                if db.transition_held_digest_status(
+                        hold['id'], 'held', 'release_failed_empty'):
+                    print(f"[send-hold] hold_id={hold['id']} EMPTY "
+                          "(no recipients or no html) - alerted, not sent")
+                    _alert_founder_empty_hold(hold)
                 continue
-            sent, errors = _send_held_digest_snapshot(hold, recipients)
-            if sent:
-                db.update_held_digest_status(hold['id'], 'released')
-                _write_history_for_released_hold(db, hold)
+            release = _claim_and_release_held_digest(
+                db, hold, recipients)
+            sent, errors = release['sent'], release['errors']
+            if release['released']:
                 released += 1
                 if _is_freeze:
                     # A frozen first letter releasing at its slot is the
@@ -831,9 +840,9 @@ def _release_expired_review_holds():
                     print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
                           f"{timeout}m - sent to {sent}"
                           + (f" (errors: {errors})" if errors else ""))
-            else:
-                print(f"[send-hold] hold_id={hold['id']} release send "
-                      f"FAILED for every recipient: {errors}")
+            elif release['claimed']:
+                print(f"[send-hold] hold_id={hold['id']} release incomplete; "
+                      f"snapshot requeued for idempotent retry: {errors}")
         if released:
             print(f"[send-hold] releaser pass sent {released} digest(s)")
             try:
@@ -11764,7 +11773,7 @@ DISMISS_CONFIRM_TEMPLATE = """
 <body>
     <div class="container">
         <h1>Hidden. <em>You won't see this again.</em></h1>
-        <p>We'll learn from this. Similar items from the same sender will get less prominence.</p>
+        <p>{{ explanation|default("We'll learn from this. Similar items from the same sender will get less prominence.") }}</p>
         {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
         <div><a class="undo" href="{{ undo_url }}">Undo</a></div>
@@ -11773,6 +11782,84 @@ DISMISS_CONFIRM_TEMPLATE = """
 </body>
 </html>
 """
+
+
+def _letter_ledger_action_day(user):
+    """The parent's current calendar day, with the normal timezone fallback."""
+    try:
+        zone = pytz.timezone(
+            (user or {}).get('timezone') or 'America/New_York')
+    except Exception:
+        zone = pytz.timezone('America/New_York')
+    return datetime.now(pytz.utc).astimezone(zone).strftime('%Y-%m-%d')
+
+
+def _letter_ledger_parent_action(row_id, action):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not row_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import (
+        signed_ledger_undismiss_url,
+        verify_ledger_dismiss_token,
+        verify_ledger_undismiss_token,
+    )
+    verify = (verify_ledger_dismiss_token if action == 'dismiss'
+              else verify_ledger_undismiss_token)
+    if not verify(user_id, row_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    user = db.get_user(user_id)
+    email = (user or {}).get('email') or ''
+    if not email:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    try:
+        import letter_ledger_live
+        mutate = (letter_ledger_live.dismiss_row if action == 'dismiss'
+                  else letter_ledger_live.undismiss_row)
+        result = mutate(
+            email, row_id, day=_letter_ledger_action_day(user))
+    except Exception as err:
+        print(f"[letter-ledger] parent {action} failed for "
+              f"user={user_id} row={row_id}: {err}")
+        return {'error': 'ledger row could not be changed'}, 409
+    if not result.get('ok'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    title = result.get('title') or 'This item'
+    if action == 'dismiss':
+        base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+        undo_url = signed_ledger_undismiss_url(
+            base_url, user_id, row_id)
+        return render_template_string(
+            DISMISS_CONFIRM_TEMPLATE,
+            item_text=title,
+            undo_url=undo_url,
+            explanation=(
+                'This exact item is out of your standing family list. '
+                'Nothing else was changed.'),
+        )
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg='#4A7AE5', initial='+',
+        headline="Got it. <em>Back on your list.</em>",
+        subhead="This item will appear in the next letter that includes it.",
+        item_text=title,
+    )
+
+
+@app.route('/letter-ledger/<row_id>/dismiss', methods=['GET'])
+def dismiss_letter_ledger_row(row_id):
+    """Signed parent action. No reviewer or second reader is involved."""
+    return _letter_ledger_parent_action(row_id, 'dismiss')
+
+
+@app.route('/letter-ledger/<row_id>/undismiss', methods=['GET'])
+def undismiss_letter_ledger_row(row_id):
+    """Undo only a parent dismissal of this exact durable row."""
+    return _letter_ledger_parent_action(row_id, 'undismiss')
 
 
 # The "Add" button on the digest footer + /digest/hidden review page lands
@@ -40524,7 +40611,10 @@ def admin_freeze_list():
     rows = db.list_held_digests(status=None, limit=100)
     out = []
     for r in rows:
-        if not _flf.is_reviewable_freeze_hold(r.get('reasons')):
+        reviewable = _flf.is_reviewable_freeze_hold(r.get('reasons'))
+        automatic = str(r.get('reasons') or '').startswith(
+            _flf.ADVANCE_SNAPSHOT_PREFIX)
+        if not (reviewable or automatic):
             continue
         meta = _flf.freeze_meta(r.get('reasons'))
         out.append({
@@ -40535,7 +40625,11 @@ def admin_freeze_list():
             'created_at': r.get('created_at'),
             'sends_at_utc': meta.get('release_at'),
             'items_count': meta.get('items_count'),
-            'view': f"/admin/freeze/view?key=***&id={r.get('id')}",
+            'automatic_advance_snapshot': automatic,
+            'editable': reviewable,
+            'view': (f"/admin/freeze/view?key=***&id={r.get('id')}"
+                     if reviewable else None),
+            'discard': f"/admin/freeze/discard?id={r.get('id')}",
         })
     return {'count': len(out), 'frozen': out}
 
@@ -40625,8 +40719,10 @@ def admin_freeze_discard():
     letter from scratch (or the slot builds it normally if the lead
     window has closed by then) — the family is never left with nothing.
 
-    Refuses anything that is not a still-held freeze row, so it can never
-    supersede another kind of hold or a letter that already went out.
+    Refuses anything that is not a still-held timed-letter row, so it can
+    never supersede another kind of hold or a letter that already went out.
+    Automatic advance snapshots may be discarded here as an emergency kill
+    switch, but remain absent from every view and edit route.
     """
     admin_key = (request.headers.get('X-Admin-Key')
                  or request.args.get('key', ''))
@@ -40646,9 +40742,10 @@ def admin_freeze_discard():
                 break
         if not row:
             return {'error': 'no still-held row with that id'}, 404
-        if not _flf.is_reviewable_freeze_hold(row.get('reasons')):
-            return {'error': 'not a frozen letter — refusing'}, 409
-        if not db.update_held_digest_status(hold_id, 'superseded'):
+        if not _flf.is_freeze_hold(row.get('reasons')):
+            return {'error': 'not a timed letter; refusing'}, 409
+        if not db.transition_held_digest_status(
+                hold_id, 'held', 'superseded'):
             return {'error': 'not held any more (already released?)'}, 409
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] discard failed for hold_id={hold_id}: {e}")
@@ -40788,13 +40885,13 @@ def admin_digest_gate_release():
     if not recipients:
         return {'error': f'hold {hold_id} has no recipients'}, 409
 
-    sent, errors = _send_held_digest_snapshot(hold, recipients)
-    if not sent:
+    release = _claim_and_release_held_digest(db, hold, recipients)
+    sent, errors = release['sent'], release['errors']
+    if not release['claimed']:
+        return {'error': 'hold is already being released or is no longer held'}, 409
+    if not release['released']:
         return {'error': 'release send failed for every recipient',
                 'details': errors}, 502
-
-    db.update_held_digest_status(hold['id'], 'released')
-    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
           f"sent to {sent}")
     return {'status': 'released', 'hold_id': hold['id'],
@@ -40899,20 +40996,55 @@ def _send_held_digest_snapshot(hold, recipients):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
+    import hashlib
     import email_service
     sent, errors = [], []
     for recipient in recipients:
+        recipient_key = hashlib.sha256(
+            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
         try:
             email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
                 html_body=hold['html'],
                 text_body=hold.get('text_body') or None,
+                idempotency_key=idempotency_key,
             )
+            sent.append(recipient)
+        except email_service.ResendDuplicateBlockedError:
+            # The same immutable snapshot already reached this recipient.
+            # Treat provider idempotency as delivery proof so a crash-retry can
+            # finish the local lifecycle without sending a second copy.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
     return sent, errors
+
+
+def _claim_and_release_held_digest(db, hold, recipients):
+    """One atomic release owner, one immutable provider payload."""
+    result = {'claimed': False, 'released': False, 'sent': [], 'errors': []}
+    hold_id = hold.get('id')
+    if not db.transition_held_digest_status(
+            hold_id, 'held', 'releasing'):
+        return result
+    result['claimed'] = True
+    claimed = db.get_held_digest(hold_id) or dict(hold)
+    sent, errors = _send_held_digest_snapshot(claimed, recipients)
+    result['sent'], result['errors'] = sent, errors
+    if not sent or errors:
+        db.transition_held_digest_status(
+            hold_id, 'releasing', 'held')
+        return result
+    if not db.transition_held_digest_status(
+            hold_id, 'releasing', 'released'):
+        result['errors'].append({
+            'to': '', 'error': 'delivery happened but release state did not close'})
+        return result
+    _write_history_for_released_hold(db, claimed)
+    result['released'] = True
+    return result
 
 
 @app.route('/digest-gate/release/<hold_id>')
@@ -40965,16 +41097,18 @@ def digest_gate_release_signed(hold_id):
         return _page('Nothing to release.',
                      'This hold has no recipients on file.')
 
-    sent, errors = _send_held_digest_snapshot(hold, recipients)
-    if not sent:
+    release = _claim_and_release_held_digest(db, hold, recipients)
+    sent, errors = release['sent'], release['errors']
+    if not release['claimed']:
+        return _page('Already releasing.',
+                     'Another request already owns this release. Nothing '
+                     'else was sent.'), 409
+    if not release['released']:
         print(f"[safety-gate] hold_id={hold['id']} signed release send "
               f"FAILED for every recipient: {errors}")
         return _page('Send failed.',
                      'The release could not be delivered. Try again in a '
                      'minute, or release it from /admin.'), 502
-
-    db.update_held_digest_status(hold['id'], 'released')
-    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED via signed link — "
           f"sent to {sent}")
     return _page('Digest released and sent.',
@@ -44975,11 +45109,13 @@ _KNOWN_FLAGS = (
     #     hours early as an automatic advance snapshot; the scheduled slot
     #     releases those exact bytes without writing again and without a
     #     human review gate. LETTER_LEDGER_LIVE_ACCOUNTS may only narrow the
-    #     built-in founder scope. Default OFF. SUNSET: after static review,
+    #     built-in founder scope. Requires ONESHOT_ONE_BRAIN_TWO_LAYER.
+    #     Default OFF. SUNSET: after static review,
     #     founder shadow proof, and two clean live founder weeks with zero
     #     conservation failures or missing protected facts, make the ledger
     #     the sole Digest 2.0 content path and delete the switch.
-    ('LETTER_LEDGER_LIVE_ENABLED', 'bool', None),
+    ('LETTER_LEDGER_LIVE_ENABLED', 'bool',
+     'ONESHOT_ONE_BRAIN_TWO_LAYER'),
     #   DIGEST_POLICY_GATE_ENABLED — overnight, send-free comparison of
     #     four post-writer policies over the exact same writer rows and
     #     checker findings (digest_policy_gate.py, 2026-08-28). The named

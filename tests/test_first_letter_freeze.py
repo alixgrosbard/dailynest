@@ -49,6 +49,16 @@ def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
         recipients=json.dumps([email]))
 
 
+def _park_advance(db, uid, email, release_at,
+                  html='<p>advance letter</p>'):
+    reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+        'release_at': release_at, 'letter_ledger_version': 1,
+    })
+    return db.create_held_digest(
+        uid, email, reason, html, subject='Advance subject',
+        text_body='advance letter', recipients=json.dumps([email]))
+
+
 # ------------------------------------------------------------- flag off
 
 class TestFlagOff:
@@ -92,6 +102,20 @@ class TestFlagOff:
         assert flf.maybe_mark_advance_sender(
             sender, db, db.get_user(uid), jid) is True
         assert sender._freeze_park['automatic_advance_snapshot'] is True
+
+    def test_orphaned_freeze_job_fails_closed_instead_of_sending_early(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+
+        with pytest.raises(RuntimeError, match='cannot arm a parked snapshot'):
+            flf.arm_sender_for_job(
+                S(), db, db.get_user(uid), jid, automatic=False)
 
 
 # ------------------------------------------------------------ due clock
@@ -154,6 +178,8 @@ class TestEligibility:
             self, db, monkeypatch):
         monkeypatch.delenv(FLAG, raising=False)
         monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
         monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '0')
         uid = _mk_user(
             db, email='alixgrosbard@gmail.com', gid='g-founder')
@@ -163,6 +189,58 @@ class TestEligibility:
 
         assert ok, why
         assert uid in flf._candidates(db)
+
+    def test_live_ledger_cannot_dispatch_when_20_master_is_off(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, _why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok is False
+        assert uid not in flf._candidates(db)
+
+    def test_live_ledger_cannot_dispatch_a_multi_slot_account(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder',
+            digest_time='07:00,19:00')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, _why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok is False
+        assert uid not in flf._candidates(db)
+
+    def test_live_flag_cannot_dispatch_a_legacy_first_letter_family(
+            self, db, monkeypatch):
+        """Live ledger scope and legacy review scope are separate gates."""
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        founder = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        customer = _mk_user(
+            db, email='new-family@example.com', gid='g-customer')
+
+        candidates = flf._candidates(db)
+
+        assert founder in candidates
+        assert customer not in candidates
+        now = self._now_before_slot(db, customer, 120)
+        ok, why = flf.eligible(db, db.get_user(customer), now)
+        assert ok is False
+        assert why == 'legacy freeze flag off'
 
     def test_too_close_to_slot_is_not(self, db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')
@@ -303,6 +381,22 @@ class TestScheduledSkip:
         monkeypatch.setenv(FLAG, '1')
         uid = _mk_user(db)
         assert flf.skip_for_open_freeze(db, uid) is False
+
+    def test_advance_snapshot_skips_scheduled_rebuild_without_review_flag(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        _park_advance(
+            db, uid, 'alixgrosbard@gmail.com',
+            datetime.now(timezone.utc).isoformat())
+        scheduled = db.create_digest_job(uid, trigger_source='scheduled')
+        advance = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        assert flf.skip_for_open_freeze(db, uid, scheduled) is True
+        assert flf.skip_for_open_freeze(db, uid, advance) is False
 
 
 class TestAbandonRebuild:

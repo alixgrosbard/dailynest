@@ -1736,6 +1736,42 @@ def test_update_held_digest_status_stamps_released_at_only_for_release_statuses(
     assert hold['released_at'] is not None
 
 
+def test_held_digest_release_claim_is_compare_and_swap(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(
+        user_id, "p@x.com", reasons="[]", html="a")
+
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'releasing') is True
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'releasing') is False
+    claimed = db.get_held_digest(hold_id)
+    assert claimed['status'] == 'releasing'
+    assert claimed['release_claimed_at'] is not None
+
+    assert db.transition_held_digest_status(
+        hold_id, 'releasing', 'released') is True
+    released = db.get_held_digest(hold_id)
+    assert released['status'] == 'released'
+    assert released['released_at'] is not None
+
+
+def test_stale_release_claim_can_retry_with_the_same_snapshot(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(
+        user_id, "p@x.com", reasons="[]", html="a")
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'releasing') is True
+    _set_held_digest_fields(
+        db, hold_id,
+        release_claimed_at=datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    assert db.requeue_stale_held_digest_releases(minutes=10) == 1
+    retriable = db.get_held_digest(hold_id)
+    assert retriable['status'] == 'held'
+    assert retriable['release_claimed_at'] is None
+
+
 def test_mark_hold_rerun_attempted(db):
     user_id = _make_user(db)
     hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")

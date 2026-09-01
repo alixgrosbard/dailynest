@@ -16,7 +16,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import letter_ledger_engine as engine
 
@@ -44,9 +44,28 @@ def scope():
     return frozenset(address for address in FOUNDER_SCOPE if address in asked)
 
 
-def enabled_for(user_email):
-    return (_truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED'))
-            and _email(user_email) in scope())
+def _single_send_slot(user):
+    """Advance snapshots are one-per-day until transport is per-slot."""
+    if not isinstance(user, dict):
+        return True
+    raw = str(user.get('digest_time') or '07:00')
+    return len([part for part in raw.split(',') if part.strip()]) == 1
+
+
+def enabled_for(user_email, user=None, db=None):
+    if (not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED'))
+            or _email(user_email) not in scope()):
+        return False
+    try:
+        import oneshot_digest
+        if not oneshot_digest.one_brain_two_layer_enabled_for(user_email):
+            return False
+        if not oneshot_digest.user_on_live_path(
+                user_email, user=user, db=db):
+            return False
+        return _single_send_slot(user)
+    except Exception:
+        return False
 
 
 def is_advance_build_job(db, job_id):
@@ -92,6 +111,60 @@ def _load_live_state(user_email, path):
     return state
 
 
+def _parent_action(user_email, row_id, action, day=None, path=None):
+    """Apply one signed parent action under the writer's process lock."""
+    address = _email(user_email)
+    target = path or state_path(address)
+    day = str(day or datetime.now(timezone.utc).strftime('%Y-%m-%d'))[:10]
+    with _build_lock(address):
+        state = _load_live_state(address, target)
+        row = (state.get('rows') or {}).get(str(row_id or ''))
+        if not row:
+            return {'ok': False, 'reason': 'no such ledger row'}
+        title = row.get('title') or ''
+        already = (
+            action == 'dismiss'
+            and row.get('status') == 'dismissed'
+            and row.get('dismissed_by') == 'parent'
+        ) or (
+            action == 'undismiss' and row.get('status') == 'open'
+        )
+        if already:
+            return {
+                'ok': True, 'title': title,
+                'version': int(state.get('version') or 0),
+                'changed': False,
+            }
+        if action == 'dismiss':
+            ok = engine.parent_dismiss(state, row_id, day=day)
+        elif action == 'undismiss':
+            ok = engine.parent_undismiss(state, row_id, day=day)
+        else:
+            ok = False
+        if not ok:
+            return {'ok': False, 'reason': 'row cannot be changed'}
+        state['version'] = int(state.get('version') or 0) + 1
+        state['history'] = (state.get('history') or [])[-30:] + [{
+            'day': day, 'mode': f'parent_{action}',
+            'row_id': str(row_id), 'version': state['version'],
+        }]
+        engine.save_state(state, address, path=target)
+        return {
+            'ok': True, 'title': title, 'version': state['version'],
+            'changed': True,
+        }
+
+
+def dismiss_row(user_email, row_id, day=None, path=None):
+    return _parent_action(
+        user_email, row_id, 'dismiss', day=day, path=path)
+
+
+def undismiss_row(user_email, row_id, day=None, path=None):
+    return _parent_action(
+        user_email, row_id, 'undismiss', day=day, path=path)
+
+
 @contextlib.contextmanager
 def _build_lock(user_email):
     """One live writer per family across gunicorn processes."""
@@ -127,7 +200,8 @@ def _incremental_fetch_days(state, day, minimum=7):
     """Cover every day since the last saved build, plus one-day overlap."""
     prior = ''
     for item in reversed(list((state or {}).get('history') or [])):
-        if isinstance(item, dict) and item.get('day'):
+        if (isinstance(item, dict) and item.get('day')
+                and item.get('mode') in ('seed', 'ops', 'quiet', 'source')):
             prior = str(item['day'])[:10]
             break
     prior = prior or str((state or {}).get('initialized_at') or '')[:10]
@@ -138,6 +212,19 @@ def _incremental_fetch_days(state, day, minimum=7):
     except (TypeError, ValueError):
         needed = 0
     return max(1, min(120, max(int(minimum or 7), needed)))
+
+
+def _scheduled_letter_day(db, user_id, now=None):
+    """Local calendar day served by the next scheduled send slot."""
+    import digest_recovery
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    user = db.get_user(user_id) or {}
+    slot = digest_recovery.scheduled_send_local(user, now)
+    if slot <= now.astimezone(slot.tzinfo):
+        slot = slot + timedelta(days=1)
+    return slot.strftime('%Y-%m-%d')
 
 
 def _default_seed(db, user_id, emails, day, days, base_url):
@@ -157,7 +244,7 @@ def _calendar_split(emails, children):
     try:
         import calendar_alert
         for item in emails:
-            if calendar_alert.is_kid_calendar_alert(item, children):
+            if calendar_alert.is_kid_calendar_notice(item, children):
                 calendar_mail.append(item)
             else:
                 model_mail.append(item)
@@ -169,7 +256,7 @@ def _calendar_split(emails, children):
 def build_letter(db, user_id, user_email, day=None, emails=None,
                  children=None, fetch_emails=None, full_brief=None,
                  request_ops_fn=None, client=None, model=None, days=7,
-                 base_url='https://dailynest.io', path=None):
+                 base_url='https://dailynest.io', path=None, now=None):
     """Advance one family's durable facts and return the complete due set.
 
     The first successful build calls the full one-brain writer once. Every
@@ -178,8 +265,9 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
     saved state. This function never renders and never sends.
     """
     user_email = _email(user_email)
-    day = str(day or datetime.now().strftime('%Y-%m-%d'))[:10]
-    if not enabled_for(user_email):
+    day = str(day or _scheduled_letter_day(db, user_id, now=now))[:10]
+    user = db.get_user(user_id) if db and user_id else None
+    if not enabled_for(user_email, user=user, db=db):
         return {'error': 'live letter ledger flag off or account out of scope'}
 
     target = path or state_path(user_email)
@@ -270,8 +358,16 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
 
             parsed = engine.to_parsed(state, email_count=len(emails))
             parsed['_letter_ledger_live'] = True
+            parsed['_letter_ledger_day'] = day
             parsed['_letter_ledger_mode'] = mode
             parsed['_letter_ledger_version'] = state['version']
+            seen_ids = [str(value) for value in
+                        (state.get('seen_gmail_ids') or []) if value]
+            parsed['_letter_ledger_source_cursor'] = {
+                'seen_count': len(seen_ids),
+                'seen_hash': hashlib.sha256(
+                    '\n'.join(seen_ids).encode('utf-8')).hexdigest()[:20],
+            }
             parsed['_letter_ledger_op_log'] = op_log
             parsed['_letter_ledger_sources_checked'] = [
                 'primary_gmail', 'published_school_calendars']

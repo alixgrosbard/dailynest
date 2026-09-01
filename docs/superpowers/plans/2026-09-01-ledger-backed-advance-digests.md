@@ -159,3 +159,47 @@ snapshot releaser.
    evidence. Do not write a Production Log shipped entry because nothing was
    merged or deployed.
 
+## Fable review corrections
+
+The implementation must also prove these cross-boundary invariants before the
+draft PR is ready:
+
+1. The live flag cannot enroll legacy first-letter or cohort candidates.
+2. A parked automatic snapshot suppresses a send-time rebuild even when the
+   legacy review flag is off.
+3. The live flag requires the one-brain writer flag in code and in the flag
+   registry.
+4. Every live ledger row has a signed parent `Hide` and Undo action keyed to
+   its stable row id.
+5. Published source rows show their direct source and no fake Gmail link.
+6. Automatic snapshots cannot be viewed or edited as review drafts, but an
+   authenticated emergency discard can stop one before release.
+7. Ledger cancellation capture cannot alter the legacy 1.0 scanner.
+8. The default ledger day is the upcoming send slot's local calendar day.
+
+## Fable release-safety corrections
+
+The second review found boundary failures that must be fixed as architecture,
+not as content patches:
+
+1. Eligibility requires the account to be on the actual live Digest 2.0 path,
+   and every advance job that cannot arm a snapshot fails closed.
+2. Direct calendar facts use stable event identity. A new reminder message
+   cannot resurrect a hidden row, and a same-title different-date fact cannot
+   retarget a cancellation.
+3. Snapshot lifecycle is an atomic `held -> releasing -> released` claim with
+   stable provider idempotency keys, partial-failure requeue, and stale-claim
+   recovery. Discard may claim only `held` rows.
+4. The scheduled job checks recorded delivery before reporting a missing
+   snapshot. An actual missing snapshot fails closed and alerts the founder.
+5. Multi-slot accounts stay outside the live rollout until snapshot keys are
+   per slot.
+6. Child validation uses the row's stored source evidence as well as its short
+   display title.
+7. The admin list exposes automatic snapshot identity for emergency discard,
+   but legacy review and editing cannot access its bytes.
+8. Parent Hide and Undo entries never advance the evidence fetch cursor.
+9. Early rendering anchors relative dates to the scheduled delivery day in the
+   family's timezone.
+10. Every stored snapshot records its evidence cursor, ledger version, and
+    conservation manifest so its inputs and output can be audited together.

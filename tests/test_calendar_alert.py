@@ -106,9 +106,12 @@ def test_kid_cancellation_is_a_direct_calendar_fact():
     em = _em(
         'Canceled event: Ellie Soccer Practice @ Tue Sep 1, 2026 5:05pm',
         gid='cal-cancel')
-    assert ca.is_kid_calendar_alert(em, PATRICIA)
-    assert ca.scanner_should_capture(em, PATRICIA)
-    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert not ca.is_kid_calendar_alert(em, PATRICIA)
+    assert ca.is_kid_calendar_notice(em, PATRICIA)
+    assert not ca.scanner_should_capture(em, PATRICIA)
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+    rows = ca.extract_kid_events(
+        em, PATRICIA, today=TODAY, include_cancellations=True)
     assert len(rows) == 1
     assert rows[0]['title'] == 'Ellie Soccer Practice'
     assert rows[0]['canceled'] is True

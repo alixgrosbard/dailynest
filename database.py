@@ -4387,7 +4387,8 @@ class Database:
                     rerun_attempted_at TIMESTAMP,
                     rerun_attempted_commit TEXT,
                     reminder_sent_at TIMESTAMP,
-                    released_at TIMESTAMP
+                    released_at TIMESTAMP,
+                    release_claimed_at TIMESTAMP
                 )
             """)
             cursor.execute(
@@ -4484,6 +4485,23 @@ class Database:
                           "column to held_digests")
                 except Exception as e:
                     print(f"[DB Migration] Warning (resolved_followup_sent_at): {e}")
+
+            # A held snapshot is claimed atomically before its provider call.
+            # The timestamp lets a crashed worker retry with the same provider
+            # idempotency key instead of stranding the letter forever.
+            try:
+                cursor.execute(
+                    "SELECT release_claimed_at FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN release_claimed_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added release_claimed_at "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (release_claimed_at): {e}")
 
             # ============ Persistent entity store (foundation slice) ============
             # SHADOW build for the 2026-06-21 design review. One row per
@@ -19800,14 +19818,14 @@ class Database:
         return dict(row) if row else None
 
     def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
-        """Newest still-held row for a user (None when nothing is held).
-        Used to dedupe repeat holds and to auto-release on a clean pass."""
+        """Newest held or actively releasing row for a user."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT id, user_id, user_email, created_at, reasons, status, "
                 "       rerun_attempted_at, reminder_sent_at "
-                "FROM held_digests WHERE user_id = ? AND status = 'held' "
+                "FROM held_digests WHERE user_id = ? "
+                "AND status IN ('held', 'releasing') "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (user_id,)
             ).fetchone()
@@ -19819,7 +19837,7 @@ class Database:
         'alerted' throttle markers)."""
         q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
              "       subject, rerun_attempted_at, reminder_sent_at, "
-             "       released_at "
+             "       released_at, release_claimed_at "
              "FROM held_digests ")
         params: list = []
         if status:
@@ -19849,6 +19867,47 @@ class Database:
                     "UPDATE held_digests SET status = ? WHERE id = ?",
                     (status, hold_id))
             return cur.rowcount > 0
+
+    def transition_held_digest_status(self, hold_id, expected_status: str,
+                                      new_status: str) -> bool:
+        """Compare-and-swap one hold lifecycle transition."""
+        with self._connection() as conn:
+            if new_status == 'releasing':
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            elif new_status in ('released', 'released_auto', 'expired'):
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "released_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            elif new_status == 'held':
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            else:
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ? "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            return cur.rowcount > 0
+
+    def requeue_stale_held_digest_releases(self, minutes: int = 10) -> int:
+        """Recover a worker crash after claim, before lifecycle completion."""
+        minutes = max(1, min(int(minutes or 10), 120))
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET status = 'held', "
+                "release_claimed_at = NULL "
+                "WHERE status = 'releasing' AND release_claimed_at IS NOT NULL "
+                "AND release_claimed_at < datetime('now', ?)",
+                (f'-{minutes} minutes',))
+            return int(cur.rowcount or 0)
 
     def update_held_digest_content(self, hold_id, html: str = None,
                                    subject: str = None,

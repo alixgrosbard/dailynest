@@ -984,6 +984,49 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def _ledger_action_token(action: str, user_id: str, row_id: str) -> str:
+    if not action or not user_id or not row_id:
+        return ''
+    secret = os.environ.get(
+        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"letter_ledger:{action}:{user_id}:{row_id}".encode('utf-8')
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_ledger_dismiss_url(base_url: str, user_id: str,
+                              row_id: str) -> str:
+    """Tamper-proof parent dismissal for a durable ledger row."""
+    token = _ledger_action_token('dismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/dismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_dismiss_token(user_id: str, row_id: str,
+                                token: str) -> bool:
+    expected = _ledger_action_token('dismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
+
+
+def signed_ledger_undismiss_url(base_url: str, user_id: str,
+                                row_id: str) -> str:
+    """Tamper-proof undo for a parent-dismissed ledger row."""
+    token = _ledger_action_token('undismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/undismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_undismiss_token(user_id: str, row_id: str,
+                                  token: str) -> bool:
+    expected = _ledger_action_token('undismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
+
+
 def signed_picker_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
     """Build a tamper-proof URL to the On Deck picker page for an item.
 
@@ -4584,10 +4627,46 @@ class DigestSender:
         print(f"[letter-ledger-live] conservation ok rows={len(due)}")
         return manifest
 
+    def _anchor_live_ledger_render_clock(self, parsed_data):
+        """Render an advance snapshot as the letter's delivery day.
+
+        The ordinary renderer correctly uses the current local clock. An
+        advance build happens the prior evening, so its Today/Tomorrow labels
+        and date header must instead use the scheduled delivery slot recorded
+        by the ledger. Missing or malformed delivery facts fail closed.
+        """
+        if not (parsed_data or {}).get('_letter_ledger_live'):
+            return
+        day = str((parsed_data or {}).get('_letter_ledger_day') or '')[:10]
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+            user = self.db.get_user(self.user_id) if self.db and self.user_id else None
+            if not user:
+                raise ValueError('missing user')
+            timezone_name = str(
+                user.get('timezone') or 'America/New_York').strip()
+            slots = [part.strip() for part in
+                     str(user.get('digest_time') or '07:00').split(',')
+                     if part.strip()]
+            if len(slots) != 1:
+                raise ValueError('advance snapshot requires one send slot')
+            hour, minute = (int(part) for part in slots[0].split(':')[:2])
+            import pytz
+            zone = pytz.timezone(timezone_name)
+            naive = datetime.strptime(day, '%Y-%m-%d').replace(
+                hour=hour, minute=minute)
+            self._v2_local_now_cache = zone.localize(naive)
+        except Exception as err:
+            raise RuntimeError(
+                'live letter ledger has no valid delivery-day render clock'
+            ) from err
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+
+        self._anchor_live_ledger_render_clock(parsed_data)
 
         # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
         # show/hide/relabel for this digest, in a daemon thread, without touching
@@ -4931,8 +5010,9 @@ class DigestSender:
         # manual hold carries so _write_history_for_released_hold writes
         # the same history row a normal send writes. A prior open freeze
         # row for this user is superseded (a watchdog-retried build must
-        # not leave two rows that both release at the slot). Fail-open:
-        # any error falls through to the normal send — early beats never.
+        # not leave two rows that both release at the slot). Once a sender is
+        # armed for an advance build, every storage failure is fail-closed.
+        # An hours-early build may never become an hours-early send.
         #
         # The live ledger reuses only this exact-byte release transport. It
         # stores an automatic advance snapshot, never creates a review task,
@@ -4958,6 +5038,9 @@ class DigestSender:
                     'base_subject': (base_subject or '').strip() or None,
                     'letter_ledger_version': (
                         parsed_data.get('_letter_ledger_version')
+                        if _fz_is_advance else None),
+                    'letter_ledger_source_cursor': (
+                        parsed_data.get('_letter_ledger_source_cursor')
                         if _fz_is_advance else None),
                     'letter_ledger_manifest': (
                         parsed_data.get('_letter_ledger_manifest')
@@ -5011,10 +5094,10 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
-            if (parsed_data or {}).get('_letter_ledger_live'):
+            if getattr(self, '_freeze_park', None):
                 raise RuntimeError(
                     f'advance snapshot park failed: {_fz_err}') from _fz_err
-            print(f"[freeze] park failed open — sending now: {_fz_err}")
+            print(f"[freeze] park skipped: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
         # founder directive 2026-08-14, interim manual-review week): instead
@@ -24919,10 +25002,19 @@ class DigestSender:
             except Exception:
                 pass
 
+        ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
                    if kind == 'event' else
                    item.get('_action_id') or item.get('item_id'))
-        if item_id and self.user_id and self.db:
+        if ledger_id and self.user_id:
+            try:
+                hide_url = signed_ledger_dismiss_url(
+                    self.base_url, self.user_id, ledger_id)
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        elif item_id and self.user_id and self.db:
             try:
                 if kind == 'event':
                     hide_url = signed_dismiss_url(
@@ -24941,9 +25033,12 @@ class DigestSender:
         if kind == 'action' and done_url and done_url != '#':
             links.append(('Did it', done_url))
 
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''))
+        source_kind = str(item.get('source_kind') or '').strip().lower()
+        source_url = ''
+        if source_kind != 'school_calendar':
+            source_url = self._v2_source_url(
+                str(item.get('gmail_id') or item.get('source_email_id') or ''),
+                str(item.get('source_subject') or ''))
         if source_url:
             links.append(('See email', source_url))
         direct_source_url = str(item.get('source_url') or '').strip()
@@ -24966,7 +25061,6 @@ class DigestSender:
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
-        ledger_id = str(item.get('_ledger_id') or '').strip()
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
                        if ledger_id else '')
         row_html = (

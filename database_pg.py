@@ -4434,13 +4434,14 @@ class PostgresDatabase:
         return dict(row) if row else None
 
     def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
-        """Newest still-held row for a user (None when nothing is held)."""
+        """Newest held or actively releasing row for a user."""
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
                 "SELECT id, user_id, user_email, created_at, reasons, status, "
                 "       rerun_attempted_at, reminder_sent_at "
-                "FROM held_digests WHERE user_id = %s AND status = 'held' "
+                "FROM held_digests WHERE user_id = %s "
+                "AND status IN ('held', 'releasing') "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (user_id,)
             )
@@ -4453,7 +4454,7 @@ class PostgresDatabase:
         'alerted'/'pause_alert' throttle markers)."""
         q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
              "       subject, rerun_attempted_at, reminder_sent_at, "
-             "       released_at "
+             "       released_at, release_claimed_at "
              "FROM held_digests ")
         params = []
         if status:
@@ -4484,6 +4485,50 @@ class PostgresDatabase:
                     "UPDATE held_digests SET status = %s WHERE id = %s",
                     (status, hold_id))
             return cursor.rowcount > 0
+
+    def transition_held_digest_status(self, hold_id, expected_status: str,
+                                      new_status: str) -> bool:
+        """Compare-and-swap one hold lifecycle transition."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if new_status == 'releasing':
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = CURRENT_TIMESTAMP "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            elif new_status in ('released', 'released_auto', 'expired'):
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "released_at = CURRENT_TIMESTAMP "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            elif new_status == 'held':
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            else:
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            return cursor.rowcount > 0
+
+    def requeue_stale_held_digest_releases(self, minutes: int = 10) -> int:
+        """Recover a worker crash after claim, before lifecycle completion."""
+        minutes = max(1, min(int(minutes or 10), 120))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET status = 'held', "
+                "release_claimed_at = NULL "
+                "WHERE status = 'releasing' AND release_claimed_at IS NOT NULL "
+                "AND release_claimed_at < CURRENT_TIMESTAMP "
+                "- (%s * INTERVAL '1 minute')",
+                (minutes,))
+            return int(cursor.rowcount or 0)
 
     def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
         """Stamp BEFORE attempting the fresh re-render; also records the

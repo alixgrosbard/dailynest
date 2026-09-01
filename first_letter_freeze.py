@@ -117,13 +117,14 @@ def freeze_enabled() -> bool:
     return _truthy(os.environ.get('FIRST_LETTER_FREEZE'))
 
 
-def automatic_advance_enabled_for(user) -> bool:
+def automatic_advance_enabled_for(user, db=None) -> bool:
     """The live-ledger build clock, independent of the review experiment."""
     if not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED')):
         return False
     try:
         import letter_ledger_live
-        return letter_ledger_live.enabled_for((user or {}).get('email'))
+        return letter_ledger_live.enabled_for(
+            (user or {}).get('email'), user=user, db=db)
     except Exception as e:  # noqa: BLE001
         print(f"[advance-snapshot] scope check failed: {e}")
         return False
@@ -134,6 +135,11 @@ def automatic_advance_scope() -> set:
         return set()
     try:
         import letter_ledger_live
+        import oneshot_digest
+        if not oneshot_digest.oneshot_digest_enabled():
+            return set()
+        if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
+            return set()
         return set(letter_ledger_live.scope())
     except Exception:
         return set()
@@ -383,7 +389,10 @@ def eligible(db, user, now=None):
     now = now or datetime.now(timezone.utc)
     email = (user.get('email') or '').lower()
 
-    automatic = automatic_advance_enabled_for(user)
+    automatic = automatic_advance_enabled_for(user, db=db)
+    legacy = freeze_enabled()
+    if not automatic and not legacy:
+        return False, 'legacy freeze flag off'
     accounts = freeze_accounts()
     if not automatic and accounts and email not in accounts:
         return False, 'not in FIRST_LETTER_FREEZE_ACCOUNTS'
@@ -428,33 +437,37 @@ def _candidates(db):
     seen = set()
     try:
         with db._connection() as conn:
-            rows = conn.execute(
-                "SELECT u.id FROM users u "
-                "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
-                "AND u.created_at >= datetime('now', '-30 days') "
-                "AND (SELECT COUNT(*) FROM digest_history h "
-                "     WHERE h.user_id = u.id) < ?",
-                (freeze_count(),)).fetchall()
-            for r in rows:
-                if r[0] not in seen:
-                    seen.add(r[0])
-                    ids.append(r[0])
-            if cohort_hours():
-                extra = conn.execute(
+            if freeze_enabled():
+                rows = conn.execute(
                     "SELECT u.id FROM users u "
-                    "WHERE u.is_active = 1 AND u.onboarding_complete = 1"
-                ).fetchall()
-                for r in extra:
+                    "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
+                    "AND u.created_at >= datetime('now', '-30 days') "
+                    "AND (SELECT COUNT(*) FROM digest_history h "
+                    "     WHERE h.user_id = u.id) < ?",
+                    (freeze_count(),)).fetchall()
+                for r in rows:
                     if r[0] not in seen:
                         seen.add(r[0])
                         ids.append(r[0])
+                if cohort_hours():
+                    extra = conn.execute(
+                        "SELECT u.id FROM users u "
+                        "WHERE u.is_active = 1 "
+                        "AND u.onboarding_complete = 1"
+                    ).fetchall()
+                    for r in extra:
+                        if r[0] not in seen:
+                            seen.add(r[0])
+                            ids.append(r[0])
             for email in automatic_advance_scope():
                 try:
                     user = db.get_user_by_email_ci(email) or {}
                 except Exception:
                     user = {}
                 user_id = user.get('id')
-                if user_id and user_id not in seen and user.get('is_active', 1):
+                if (user_id and user_id not in seen
+                        and user.get('is_active', 1)
+                        and automatic_advance_enabled_for(user, db=db)):
                     seen.add(user_id)
                     ids.append(user_id)
         return ids
@@ -529,7 +542,7 @@ def freeze_tick(db, now=None):
                 maybe_release_wasted_lookback(db, user, now)
             job_id = _dispatch(db, user_id)
             out['dispatched'] += 1
-            automatic = automatic_advance_enabled_for(user)
+            automatic = automatic_advance_enabled_for(user, db=db)
             label = ('stores an automatic snapshot' if automatic
                      else 'parks for review')
             print(f"[freeze] build dispatched for {user.get('email')} "
@@ -617,14 +630,42 @@ def maybe_mark_advance_sender(sender, db, user, job_id):
         return False
 
 
+def is_advance_build_job(db, job_id) -> bool:
+    """True when this job was explicitly created to build before send time."""
+    if not db or not job_id or not hasattr(db, 'get_digest_job'):
+        return False
+    try:
+        job = db.get_digest_job(job_id) or {}
+    except Exception:
+        return False
+    return str(job.get('trigger_source') or '').strip() == 'freeze_build'
+
+
+def arm_sender_for_job(sender, db, user, job_id, automatic=False):
+    """Arm a pre-build snapshot or refuse the early-send path entirely.
+
+    Feature flags may change after the scheduler creates a freeze_build job.
+    That race can disable the intended marker, but it may never turn an early
+    build into an early customer send. Ordinary jobs remain untouched.
+    """
+    if not is_advance_build_job(db, job_id):
+        return False
+    marker = (maybe_mark_advance_sender if automatic else maybe_mark_sender)
+    marked = marker(sender, db, user, job_id)
+    if not (marked and getattr(sender, '_freeze_park', None)):
+        raise RuntimeError(
+            'advance build cannot arm a parked snapshot; refusing early send')
+    return True
+
+
 def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
     """True when this run should NOT rebuild because a frozen letter is
     already parked for this user — the releaser owns the send. Never
-    skips the freeze build itself, and never skips when the flag is
-    off. Fail-open to False (build as today)."""
+    skips the freeze build itself. A legacy review row is active only while
+    its legacy flag is on. An automatic advance snapshot is already the
+    sendable letter, so it suppresses a second build even if either feature
+    flag changes after parking. Fail-open to False (build as today)."""
     try:
-        if not freeze_enabled():
-            return False
         if job_id:
             try:
                 job = db.get_digest_job(job_id)
@@ -632,7 +673,13 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
                     return False
             except Exception:
                 pass
-        return open_freeze_hold(db, user_id) is not None
+        hold = open_freeze_hold(db, user_id)
+        if not hold:
+            return False
+        reason = hold.get('reasons') or ''
+        if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
+            return True
+        return freeze_enabled() and is_reviewable_freeze_hold(reason)
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] open-hold check failed open: {e}")
         return False
@@ -764,10 +811,11 @@ def discard_rejected_holds(db) -> int:
                 continue
             if str(row.get('id')) not in ids:
                 continue
-            db.update_held_digest_status(row['id'], 'superseded')
-            dropped += 1
-            print(f"[freeze] hold_id={row['id']} DISCARDED by reviewer "
-                  f"(FREEZE_DISCARD_HOLDS) — will rebuild")
+            if db.transition_held_digest_status(
+                    row['id'], 'held', 'superseded'):
+                dropped += 1
+                print(f"[freeze] hold_id={row['id']} DISCARDED by reviewer "
+                      f"(FREEZE_DISCARD_HOLDS); will rebuild")
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] discard pass failed (non-fatal): {e}")
     return dropped

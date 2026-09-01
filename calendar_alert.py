@@ -270,15 +270,9 @@ def _roster_hits(text, children):
     return found
 
 
-def is_kid_calendar_alert(email, children=None):
-    """A calendar notice that belongs in a kid briefing.
-
-    Kid-shape is the event TITLE only. Organizer notes are not a way
-    to make a work meeting look like Jack's picnic. Trusted cancellation
-    notices count too: a canceled practice changes a parent's day and may not
-    disappear merely because the old scanner called it something else.
-    """
-    if not is_calendar_notice(email):
+def _kid_shaped_calendar_notice(email, children, inclusive=False):
+    check = is_calendar_notice if inclusive else is_google_calendar_alert
+    if not check(email):
         return False
     title, _when = split_subject((email or {}).get('subject') or '')
     if _roster_hits(title, children):
@@ -286,6 +280,21 @@ def is_kid_calendar_alert(email, children=None):
     if _ADULT_CAL_RE.search(title):
         return False
     return bool(_KID_SHAPED_RE.search(title))
+
+
+def is_kid_calendar_alert(email, children=None):
+    """A non-cancellation calendar alert for the legacy scanner.
+
+    Kid-shape is the event TITLE only. Organizer notes are not a way
+    to make a work meeting look like Jack's picnic. Cancellations remain
+    excluded here so enabling the ledger cannot change the 1.0 scanner.
+    """
+    return _kid_shaped_calendar_notice(email, children, inclusive=False)
+
+
+def is_kid_calendar_notice(email, children=None):
+    """A kid calendar fact for the ledger, including cancellations."""
+    return _kid_shaped_calendar_notice(email, children, inclusive=True)
 
 
 def scanner_should_capture(email, children=None):
@@ -648,13 +657,16 @@ def annotate_emails(emails, today=None):
     return out
 
 
-def extract_kid_events(email, children=None, today=None):
+def extract_kid_events(email, children=None, today=None,
+                       include_cancellations=False):
     """Structured kid events from one calendar-alert email. [] if none.
 
     Kept for tests and 1.0 helpers. The 2.0 writer path uses
     annotate_emails instead of minting rows here.
     """
-    if not is_kid_calendar_alert(email, children):
+    predicate = (is_kid_calendar_notice if include_cancellations
+                 else is_kid_calendar_alert)
+    if not predicate(email, children):
         return []
     em = email or {}
     subject = em.get('subject') or ''

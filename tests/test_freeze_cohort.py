@@ -169,6 +169,7 @@ class TestOnWidens:
 
     def test_candidates_includes_established_when_set(self, db,
                                                       monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         uid = _mk_user(db, 'established@x.com', 'g1', letters=9)
         assert uid in flf._candidates(db)
@@ -176,6 +177,7 @@ class TestOnWidens:
     def test_new_family_is_ordered_before_the_wave(self, db, monkeypatch):
         """MAX_DISPATCH_PER_TICK is 2. A brand-new customer's first
         letter must never queue behind 26 established families."""
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         established = _mk_user(db, 'old@x.com', 'g1', letters=9)
         newbie = _mk_user(db, 'new@x.com', 'g2', letters=0)
@@ -183,6 +185,7 @@ class TestOnWidens:
         assert ids.index(newbie) < ids.index(established)
 
     def test_no_duplicate_ids(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         _mk_user(db, 'new@x.com', 'g2', letters=0)
         ids = flf._candidates(db)

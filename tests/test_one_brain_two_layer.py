@@ -1460,12 +1460,44 @@ def test_one_brain_renderer_emits_each_letter_ledger_id_once():
     assert emitted == ['r1', 'r2']
 
 
+def test_advance_render_uses_the_delivery_day_not_the_build_evening():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '07:00',
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'First day of school', 'date': '2026-09-02',
+            '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+
+    rendered = sender.generate_and_send(
+        FOUNDER, parsed, 1, dry_run=True)
+
+    assert sender._v2_now_local().strftime('%Y-%m-%d %H:%M') \
+        == '2026-09-02 07:00'
+    assert 'WEDNESDAY · SEPTEMBER 2' in rendered['html']
+    assert '>Today</div>' in rendered['html']
+    assert '>Tomorrow</div>' not in rendered['html']
+
+
 def test_one_brain_renderer_links_a_published_source_without_calling_it_email():
     sender = _one_brain_sender()
     parsed = {
         '_one_brain_two_layer': True,
         'events': [{
             'title': 'Field Day', 'date': '2026-09-18',
+            'source_kind': 'school_calendar',
+            'source_subject': 'published school calendar',
             'source_url': 'https://school.example/calendar',
             'source_label': 'Avenues published calendar',
         }],
@@ -1477,13 +1509,45 @@ def test_one_brain_renderer_links_a_published_source_without_calling_it_email():
     assert 'href="https://school.example/calendar"' in html
     assert '>Avenues published calendar</a>' in html
     assert 'See email' not in html
+    assert 'mail.google.com' not in html
+
+
+def test_live_ledger_row_has_a_signed_parent_hide_link(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-link-test')
+    sender = DigestSender(
+        gmail_client=None, base_url='https://dailynest.io',
+        database=MagicMock(), user_id='u-parent')
+    sender._use_v2_layout = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._cached_user_email = FOUNDER
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-18',
+            '_ledger_id': 'r1', 'gmail_id': 'mail-1',
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert '/letter-ledger/r1/dismiss?u=u-parent&amp;t=' in html
+    assert '>Hide</a>' in html
 
 
 def test_letter_ledger_conservation_fails_before_a_missing_row_can_send():
     sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
     parsed = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_due_ids': ['r1'],
         'events': [], 'action_items': [],
     }
@@ -1494,9 +1558,14 @@ def test_letter_ledger_conservation_fails_before_a_missing_row_can_send():
 
 def test_letter_ledger_conservation_fails_on_a_repeated_row():
     sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
     parsed = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_due_ids': ['r1'],
         'events': [
             {'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1'},
@@ -1512,9 +1581,14 @@ def test_letter_ledger_conservation_fails_on_a_repeated_row():
 
 def test_letter_ledger_conservation_accepts_exact_and_proven_empty_letters():
     sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
     exact = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_due_ids': ['r1'],
         'events': [{
             'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1',
@@ -1527,9 +1601,14 @@ def test_letter_ledger_conservation_accepts_exact_and_proven_empty_letters():
     assert exact['_letter_ledger_manifest']['conservation_ok'] is True
 
     empty_sender = _one_brain_sender()
+    empty_sender.db = MagicMock()
+    empty_sender.user_id = 'u-founder'
+    empty_sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
     empty = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_due_ids': [],
         '_empty_proven': True,
         '_empty_explanation': 'We checked every connected family source.',
@@ -1544,7 +1623,10 @@ def _live_ledger_parsed():
     return {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_version': 7,
+        '_letter_ledger_source_cursor': {
+            'seen_count': 12, 'seen_hash': 'cursor-proof'},
         '_letter_ledger_due_ids': ['r1'],
         'events': [{
             'title': 'Field Day', 'date': '2026-09-02',
@@ -1583,6 +1665,7 @@ def test_live_ledger_proven_empty_cannot_be_replaced_by_quiet_start(
     parsed = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
         '_letter_ledger_version': 7,
         '_letter_ledger_due_ids': [],
         '_empty_proven': True,
@@ -1608,6 +1691,28 @@ def test_live_ledger_park_failure_never_falls_through_to_an_early_send(
     provider.assert_not_called()
 
 
+def test_every_advance_build_park_failure_refuses_an_early_send(monkeypatch):
+    sender = _live_ledger_parking_sender()
+    sender._freeze_park = {
+        'release_at': '2026-09-02T11:01:00+00:00',
+        'automatic_advance_snapshot': False,
+    }
+    sender.db.replace_held_digest.side_effect = RuntimeError(
+        'disk unavailable')
+    provider = MagicMock()
+    monkeypatch.setattr(sender, '_send_via_provider', provider, raising=False)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Field Day', 'date': '2026-09-02'}],
+        'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='advance snapshot park failed'):
+        sender.generate_and_send([FOUNDER], parsed, 1)
+
+    provider.assert_not_called()
+
+
 def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
     sender = _live_ledger_parking_sender()
     parsed = _live_ledger_parsed()
@@ -1619,6 +1724,8 @@ def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
     meta = json.loads(raw)
     assert prefix == 'advance_snapshot'
     assert meta['letter_ledger_version'] == 7
+    assert meta['letter_ledger_source_cursor'] == {
+        'seen_count': 12, 'seen_hash': 'cursor-proof'}
     assert meta['letter_ledger_manifest']['conservation_ok'] is True
     assert meta['letter_ledger_manifest']['due_ids'] == ['r1']
 
