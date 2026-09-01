@@ -284,6 +284,108 @@ def is_stale_todo(row, today_iso: str,
 
 
 # ---------------------------------------------------------------------------
+# FIX 3 — fragment titles
+# ---------------------------------------------------------------------------
+
+_ORG_GENERIC_WORDS = frozenset({
+    'school', 'schools', 'academy', 'elementary', 'middle', 'high',
+    'preschool', 'nursery', 'daycare', 'day', 'camp', 'camps', 'center',
+    'centre', 'the', 'of', 'and', 'for', 'country', 'primary', 'lower',
+    'upper', 'program', 'programs', 'club', 'kids', 'children', 'family',
+    'community', 'public', 'private', 'city', 'town', 'district', 'summer',
+    'street', 'avenue', 'park', 'new', 'york', 'north', 'south', 'east',
+    'west', 'little', 'big', 'first', 'saint', 'st',
+})
+
+
+def _names_any(title: str, names: Iterable[str], loose: bool = False) -> bool:
+    """True when ``title`` names one of ``names``. Kid names match the full
+    name or first name; with ``loose`` (schools / orgs) any distinctive
+    word of the name (>= 4 chars, not a generic org word) or its
+    initialism counts."""
+    low = ' ' + re.sub(r"[^a-z0-9'’]+", ' ', (title or '').lower()) + ' '
+    for n in names or ():
+        n = (n or '').strip().lower()
+        if not n:
+            continue
+        cands = {n, n.split()[0]}
+        if loose:
+            cands.update(w for w in re.split(r'[^a-z0-9]+', n)
+                         if len(w) >= 4 and w not in _ORG_GENERIC_WORDS)
+        for cand in cands:
+            if len(cand) < 2:
+                continue
+            if f' {cand} ' in low or f" {cand}'s " in low \
+                    or f" {cand}’s " in low:
+                return True
+        # Initialism of a multi-word school ("ECFS" for Ethical Culture
+        # Fieldston School) names it just as surely.
+        for acr in initialisms(n):
+            if len(acr) >= 3 and f' {acr} ' in low:
+                return True
+    return False
+
+
+def is_fragment_title(title: str, kid_names: Iterable[str] = (),
+                      school_names: Iterable[str] = ()) -> bool:
+    """True when a title is the tail or stub of a sentence.
+
+    A title naming a registered kid or school is never a fragment.
+    """
+    t = (title or '').strip()
+    if not t:
+        return False
+    if _names_any(t, kid_names) or _names_any(t, school_names, loose=True):
+        return False
+    words = [w for w in t.split() if w]
+    if not words:
+        return False
+    first = words[0].strip("\"'“”‘’(),.;:!?").lower()
+    if first in LEADING_FRAGMENT_WORDS:
+        return True
+    if t.endswith(','):
+        return True
+    last = words[-1].strip("\"'“”‘’(),.;:!?").lower()
+    if len(words) >= 2 and last in TRAILING_FRAGMENT_WORDS \
+            and not t[-1] in '.!?':
+        return True
+    if len(words) <= 2:
+        core = [w.strip("\"'“”‘’(),.;:!?") for w in words]
+        core = [w for w in core if w]
+        if not core:
+            return False
+        lows = [w.lower() for w in core]
+        if any(w in ACTION_VERBS for w in lows):
+            return False
+        if any(w in ACTIVITY_NOUNS for w in lows):
+            return False
+        if any(ch.isdigit() for ch in t):
+            return False
+        if _has_proper_noun(core):
+            return False
+        return True
+    return False
+
+
+def _has_proper_noun(words: Sequence[str]) -> bool:
+    """A capitalised word after the first, an acronym anywhere, or a
+    first word that is capitalised alongside another capitalised word.
+    Sentence-initial capitalisation alone proves nothing."""
+    if not words:
+        return False
+    caps = [w[:1].isupper() for w in words]
+    if any(len(w) >= 2 and w.isupper() for w in words):
+        return True
+    if any(caps[1:]):
+        return True
+    # A capitalised possessive ("Ava's birthday") names a person even in
+    # first position.
+    if caps[0] and re.search(r"['’]s$", words[0]):
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # FIX 2 — duplicate rows
 # ---------------------------------------------------------------------------
 
@@ -465,12 +567,17 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
             if not isinstance(row, dict):
                 kept.append(row)
                 continue
+            title = row_title(row, kind)
             if kind == 'action' and is_stale_todo(row, today_iso):
                 res.hidden.append((kind, row, REASON_STALE))
                 continue
+            if title and not is_curated(row) and is_fragment_title(
+                    title, kid_names, school_names):
+                res.hidden.append((kind, row, REASON_FRAGMENT))
+                continue
             kept.append(row)
-        # Duplicate fold runs last so a twin that was also stale is
-        # already out and the fold is judged on the rows that render.
+        # Duplicate fold runs last so a twin that was also stale/fragment
+        # is already out and the fold is judged on the rows that render.
         all_orgs = list(org_names)
         if sender_org_of is not None:
             for r in kept:

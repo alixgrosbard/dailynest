@@ -235,3 +235,52 @@ class TestDuplicateFold:
         assert s.db.marks == []
 
 
+# ---------------------------------------------------------------------------
+# FIX 3 — fragment titles
+# ---------------------------------------------------------------------------
+
+class TestFragmentTitle:
+
+    @pytest.mark.parametrize('title', [
+        'their own invitation status, or modify your RSVP',
+        'Setup steps',
+        'birthday party',
+        'Pay tuition,',
+        'Bring a water bottle or',
+    ])
+    def test_fragments(self, title):
+        from row_hygiene import is_fragment_title
+        assert is_fragment_title(title, ['Jasper'], ['Ethical Culture Fieldston School'])
+
+    @pytest.mark.parametrize('title', [
+        'Soccer practice', 'Picture Day', 'Sign permission slip',
+        'In-person orientation', 'Playdate', 'Labor Day', 'No school',
+        'Week 2', "Ava's birthday",
+        'RSVP for the open house by Friday',
+    ])
+    def test_not_fragments(self, title):
+        from row_hygiene import is_fragment_title
+        assert not is_fragment_title(title, [], [])
+
+    def test_registered_kid_or_school_is_never_a_fragment(self):
+        from row_hygiene import is_fragment_title
+        assert not is_fragment_title("Jasper's birthday party", ['Jasper'], [])
+        assert not is_fragment_title('or Jasper', ['Jasper'], [])
+        assert not is_fragment_title(
+            'ECFS transition', [], ['Ethical Culture Fieldston School'])
+        assert not is_fragment_title(
+            'to Fieldston', [], ['Ethical Culture Fieldston School'])
+
+    def test_renderer_hides_fragments_recoverably(self, flag_on):
+        s = _sender()
+        actions, events = _bucket_titles(s, _tonight_rows())
+        assert 'Setup steps' not in actions
+        assert 'birthday party' not in events
+        assert 'their own invitation status, or modify your RSVP' not in events
+        assert 'Soccer practice' in events
+        assert 'Sign the field trip permission slip' in actions
+        assert ('action', 'a-setup', 'fragment_title') in s.db.marks
+        assert ('event', 'e-bday', 'fragment_title') in s.db.marks
+        assert ('event', 'e-frag', 'fragment_title') in s.db.marks
+
+
