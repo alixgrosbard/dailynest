@@ -14596,7 +14596,12 @@ class Database:
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -14907,7 +14912,12 @@ class Database:
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
