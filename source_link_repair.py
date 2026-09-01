@@ -277,3 +277,102 @@ def apply_repairs(db, user_id, actions, execute=False):
         else:
             applied['failed'] += 1
     return applied
+
+
+# --------------------------------------------------------------------
+# The render-time half.
+#
+# The repair above cleans what is already stored. This stops a wrong id
+# reaching TOMORROW'S letter while that cleanup is still pending, and it
+# keeps working afterwards. It costs nothing: no Gmail call, no model
+# call, decided entirely from rows already in hand — which matters
+# because this runs on the one web worker that writes every morning's
+# letters (the 2026-08-26 outage).
+#
+# The discriminator is free. Writer prompt rule 9: "source_subject is
+# that email's subject line", copied verbatim. So four rows genuinely
+# minted from one newsletter all carry the SAME subject string, while
+# rows wrongly collapsed onto one id carry DIFFERENT ones — lcfreeman's
+# three shared the Wildwood enrichment id while claiming the enrichment
+# class, the library day, and Maddie's birthday party. One id cannot be
+# the source of three different subjects, so at most one of those rows
+# can be right, and the letter itself proves it.
+
+def resolve_render_conflicts(parsed, emails=None):
+    """Stop one email's id serving rows that name different emails.
+
+    Within a group of rows sharing a stored `gmail_id`:
+
+      * all claiming the SAME subject -> untouched. This is the ordinary
+        newsletter fanning into several rows, and it is the common case;
+        the guard must never cost it its links.
+
+      * claiming DIFFERENT subjects -> the id can be right for at most
+        one of them and the row's own words say which. When that message
+        is in today's window we know its real subject, so the row that
+        agrees KEEPS the id and the rest drop theirs. When it is not, no
+        row can be verified and every row carrying its own subject drops.
+
+    A dropped row keeps `source_subject`, so `_v2_source_url` renders a
+    Gmail search for that subject and the button lands in the right
+    conversation instead of opening a stranger's mail.
+
+    A row in a conflicted group with NO subject of its own keeps the id
+    and is logged: there is nothing to search on, so clearing it would
+    render no button at all, which is a worse answer than a link that
+    might be right.
+
+    Mutates and returns `parsed`.
+    """
+    parsed = parsed or {}
+    rows = [r for r in ((parsed.get('events') or [])
+                        + (parsed.get('action_items') or []))
+            if isinstance(r, dict)]
+
+    real_subject = {}
+    for em in (emails or []):
+        if not isinstance(em, dict):
+            continue
+        gid = (em.get('gmail_id') or em.get('id') or '').strip()
+        subj = (em.get('subject') or '').strip()
+        if gid and subj:
+            real_subject[gid] = subj
+
+    groups = {}
+    for row in rows:
+        gid = (row.get('gmail_id') or '').strip()
+        if gid:
+            groups.setdefault(gid, []).append(row)
+
+    dropped = conflicts = kept_blind = 0
+    for gid, members in groups.items():
+        claims = {normalize_subject(r.get('source_subject'))
+                  for r in members if (r.get('source_subject') or '').strip()}
+        real = real_subject.get(gid)
+        # Two ways a group is wrong, and the second catches a row sitting
+        # ALONE on an id: several rows naming different emails (one id
+        # cannot be all of them), or any row naming an email that is not
+        # the one this id actually is. The second needs today's window to
+        # know the id's real subject; without it only the first applies.
+        contradicted = bool(real) and any(
+            not subjects_agree(r.get('source_subject'), real)
+            for r in members if (r.get('source_subject') or '').strip())
+        if len(claims) < 2 and not contradicted:
+            continue                      # one newsletter, several rows
+        conflicts += 1
+        for row in members:
+            claimed = (row.get('source_subject') or '').strip()
+            if not claimed:
+                # Nothing to fall back to; a wrong-ish link beats none.
+                kept_blind += 1
+                continue
+            if real and subjects_agree(claimed, real):
+                continue                  # the rightful owner, proven
+            row['gmail_id'] = ''
+            dropped += 1
+
+    if conflicts:
+        print(f'[source-link] render conflicts={conflicts} '
+              f'links_dropped_to_subject_search={dropped} '
+              f'kept_without_a_subject={kept_blind}')
+    return parsed

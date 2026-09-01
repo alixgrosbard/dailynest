@@ -7512,6 +7512,22 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
+def _resolve_source_link_conflicts(parsed, emails=None):
+    """One email's id may not serve rows that name different emails.
+
+    Thin wrapper so a failure here can never cost a family their letter:
+    the guard only ever REMOVES a link it cannot justify, so falling
+    open leaves exactly today's behaviour. See
+    source_link_repair.resolve_render_conflicts for the reasoning.
+    """
+    try:
+        from source_link_repair import resolve_render_conflicts
+        return resolve_render_conflicts(parsed, emails)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[source-link] conflict guard skipped (fail-open): {e}')
+        return parsed
+
+
 def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                               clear_email_num=False):
     """Stamp source_sender + gmail_id from the gathered window so the
@@ -8765,6 +8781,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # this never selects, hides, or injects a customer-visible row.
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
+            parsed = _resolve_source_link_conflicts(parsed, emails)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             if persist:
@@ -8798,6 +8815,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
         parsed = attach_source_from_store(parsed, open_events, open_actions)
+        # A stored id minted before SOURCE_LINK_PROOF rides forward every
+        # morning, so proving today's rows is not enough to keep today's
+        # LETTER honest. One email cannot be the source of rows naming
+        # three different subjects; the ones it cannot be drop to a
+        # search on their own subject. Free — no Gmail call, no model
+        # call, decided from rows already in hand.
+        parsed = _resolve_source_link_conflicts(parsed, emails)
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(
