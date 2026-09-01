@@ -20658,6 +20658,156 @@ def admin_reauth_clear():
     }), 200
 
 
+@app.route('/admin/reauth-audit')
+def admin_reauth_audit():
+    """READ-ONLY. One row per active customer whose Gmail connection looks
+    broken, found three ways (not just `reauth_required_at` — see
+    `Database.get_gmail_broken_users_audit` for why that alone undercounts):
+      1. reauth_required_at set (the classified pause path caught it)
+      2. a user_tokens row with an access_token but NO refresh_token — can
+         never self-heal regardless of whether reauth_required_at got stamped
+      3. no user_tokens row at all (never connected / lost entirely) for a
+         user who isn't mid-signup (google_id LIKE 'pending:%' is excluded —
+         that's unfinished onboarding, not a dead connection)
+      4. most recent digest_jobs failure text-matches an OAuth-shaped error
+         but none of the above caught it
+
+    Sends nothing. Changes nothing. Usage:
+      /admin/reauth-audit?key=...              (JSON)
+      /admin/reauth-audit?key=...&format=text   (plain-text table for chat)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    rows = db.get_gmail_broken_users_audit()
+
+    _oauth_error_patterns = (
+        're-authenticate', 'no oauth tokens', 'invalid_grant',
+        'expired or revoked', 'refresherror',
+        'does not contain the necessary fields', 'no valid tokens found',
+    )
+
+    def _parse_dt(s):
+        try:
+            return db._parse_naive_dt(s)
+        except Exception:
+            return None
+
+    now = datetime.utcnow()
+    out = []
+    for r in rows:
+        has_token_row = bool(r.get('has_access_token'))
+        refresh_present = bool((r.get('refresh_token_raw') or '').strip()) if r.get('refresh_token_raw') else False
+        reauth_at = r.get('reauth_required_at')
+        last_job_error = (r.get('last_job_error') or '').lower()
+        last_job_failed = (r.get('last_job_status') or '') in ('failed',)
+
+        total_sent = r.get('total_digests_sent') or 0
+
+        shape = None
+        since_when = None
+        if reauth_at:
+            shape = 'expired_or_revoked_token'
+            since_when = reauth_at
+        elif has_token_row and not refresh_present:
+            shape = 'structurally_incomplete_token'
+            since_when = r.get('token_updated_at') or r.get('last_job_at')
+        elif not has_token_row and total_sent == 0:
+            # Matches the never-connected guard in main.py exactly (has_tokens
+            # AND has_history both false) — a customer whose real tokens were
+            # deleted after sending real digests is NOT "never had a token";
+            # see the branch below.
+            shape = 'never_had_token'
+            since_when = r.get('created_at')
+        elif not has_token_row and total_sent > 0:
+            shape = 'tokens_deleted_after_use'
+            since_when = r.get('last_digest_at')
+        elif last_job_failed and any(p in last_job_error for p in _oauth_error_patterns):
+            shape = 'unclassified_oauth_failure'
+            since_when = r.get('last_job_at')
+
+        if shape is None:
+            continue  # this user's Gmail looks fine — not in the audit
+
+        deliberately_off = bool(r.get('digests_stopped_at')) or bool(
+            r.get('pause_until') and (r.get('pause_until') or '') > now.strftime('%Y-%m-%d'))
+
+        last_digest_at = r.get('last_digest_at')
+        if last_digest_at:
+            dt = _parse_dt(last_digest_at)
+            days_silent = (now - dt).days if dt else None
+            silence_basis = 'since last digest'
+        else:
+            dt = _parse_dt(r.get('created_at'))
+            days_silent = (now - dt).days if dt else None
+            silence_basis = 'since signup — never sent one'
+
+        if r.get('stripe_subscription_id'):
+            paying = 'paying — active Stripe subscription'
+        elif r.get('grandfathered'):
+            paying = 'grandfathered (free, not billed)'
+        elif r.get('trial_ends_at'):
+            tends = _parse_dt(r['trial_ends_at'])
+            if tends and tends > now:
+                paying = f"trial, not yet billed (ends {r['trial_ends_at']})"
+            else:
+                paying = f"trial lapsed {r['trial_ends_at']}, never converted"
+        else:
+            paying = 'no billing record found'
+
+        told_yet = bool(r.get('reauth_email_sent_at')) or bool(r.get('last_reconnect_lifecycle_sent_at'))
+
+        if deliberately_off:
+            recommendation = 'no action — account paused on purpose (digests_stopped or vacation pause); leave alone'
+        elif shape == 'never_had_token':
+            recommendation = 'needs a human — check whether this signup ever actually finished, not a reconnect email'
+        elif shape == 'tokens_deleted_after_use':
+            recommendation = 'needs a human — a real customer with prior digests whose tokens vanished with no reauth_required_at stamp; find out why before emailing'
+        elif told_yet:
+            recommendation = 'needs a human — already told once (reauth_email_sent_at or reconnect step set) and still dead'
+        else:
+            recommendation = 'reconnect email'
+
+        out.append({
+            'email': r.get('email'),
+            'since_when': since_when,
+            'days_silent': days_silent,
+            'silence_basis': silence_basis,
+            'paying': paying,
+            'failure_shape': shape,
+            'told_yet': told_yet,
+            'deliberately_off': deliberately_off,
+            'recommendation': recommendation,
+            'last_job_status': r.get('last_job_status'),
+            'last_job_error': (r.get('last_job_error') or '')[:200],
+            'reconnect_episode_id': r.get('reconnect_episode_id'),
+            'total_digests_sent': r.get('total_digests_sent'),
+            'user_id': r.get('id'),
+        })
+
+    out.sort(key=lambda x: (x['days_silent'] is None, -(x['days_silent'] or 0)))
+
+    if request.args.get('format') == 'text':
+        lines = [f"{len(out)} active customers with a broken/missing Gmail connection", '']
+        for row in out:
+            lines.append(
+                f"- {row['email']} | {row['failure_shape']} | since {row['since_when']} | "
+                f"{row['days_silent']}d silent ({row['silence_basis']}) | {row['paying']} | "
+                f"told_yet={row['told_yet']} | -> {row['recommendation']}")
+        return Response('\n'.join(lines), mimetype='text/plain')
+
+    return jsonify({
+        'count': len(out),
+        'generated_at': now.isoformat() + 'Z',
+        'note': 'read-only; excludes inactive/cancelled users (is_active=0) and '
+                'mid-signup users (google_id LIKE pending:%)',
+        'users': out,
+    }), 200
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.
