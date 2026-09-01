@@ -402,6 +402,108 @@ _SENDER_DISPLAY_CAMP_RE = re.compile(
     r'\b(day\s*camp|sleep-?away|camp(?!aign|us)\w*)\b', re.I)
 
 
+def _camp_signal_source(sender, subject, body_text):
+    """WHERE the camp signal came from: 'platform', 'domain', 'display',
+    'text', or None.
+
+    Split out 2026-09-01 so the link reader can tell a real camp from a
+    retailer that merely used the word. The gate below is unchanged; this
+    just reports which branch answered.
+    """
+    try:
+        from attribution_rules import _CAMP_PLATFORM_ROOTS
+        sender_l = (sender or '').lower()
+        m = re.search(r'@([a-z0-9.\-]+)', sender_l)
+        if m:
+            domain = m.group(1).rstrip('.>')
+            root = '.'.join(domain.split('.')[-2:])
+            if root in _CAMP_PLATFORM_ROOTS:
+                return 'platform'
+            if re.search(r'camp(?!aign|us)\w*\.', domain):
+                return 'domain'
+        display = sender_l.split('<', 1)[0]
+        if display and _SENDER_DISPLAY_CAMP_RE.search(display):
+            return 'display'
+    except Exception:
+        pass
+    blob = f"{subject or ''}\n{body_text or ''}"
+    return 'text' if _CAMP_RE.search(blob) else None
+
+
+def _skip_marketing_link_fetch() -> bool:
+    """CAMP_LINK_SKIP_MARKETING kill switch, unset = ON.
+
+    A retailer whose blast happens to contain the word 'camp' (DICK'S
+    sells camping gear) used to pass the camp gate on body text alone and
+    then cost up to 8 web fetches. Measured 2026-08-30 on ONE morning:
+    168KB pulled from Ulta Beauty, 153KB from a candle company, 96KB from
+    Travelzoo, and 8 failed requests against DICK'S Clearance -- all of it
+    inside the build, on the one worker that writes every letter, and none
+    of it about anybody's child.
+
+    That waste was affordable when a letter took 7 minutes. On 2026-09-01
+    the first day of school doubled the mail per family and letters
+    started crossing the watchdog's timeout, so it stopped being free.
+
+    Set to 0 to restore the old fetch-everything behaviour.
+    """
+    raw = (os.environ.get('CAMP_LINK_SKIP_MARKETING') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+# Bulk-mail subdomain prefixes retailers actually use. Deliberately a
+# LOCAL list rather than widening attribution_rules.is_marketing_sender:
+# that one also gates smart_scanner Tier 2.1, where a false positive DROPS
+# an email, and school newsletters ship on Mailchimp. Here the only
+# consequence of a false positive is that we do not follow a link, so the
+# bar can be lower. Measured senders that the shared detector misses:
+# e.dcsg.com, e.ulta.com, em.shutterfly.com, eml.walgreens.com,
+# email.travelzoo.com, beauty.sephora.com.
+_BULK_MAIL_PREFIXES = (
+    'e', 'em', 'eml', 'email', 'mail', 'mailer', 'news', 'newsletter',
+    'marketing', 'promo', 'promos', 'offers', 'deals', 'shop', 'store',
+    'reply', 'noreply', 'no-reply', 'info', 'hello', 'campaigns', 'mg',
+    'transactional', 'notifications', 'updates',
+)
+
+
+_BULK_MAIL_LOCALPARTS = (
+    'shop', 'deals', 'offers', 'promo', 'promos', 'sales', 'marketing',
+    'newsletter', 'news', 'u-mail', 'umail', 'do-not-reply', 'donotreply',
+)
+
+
+def _bulk_mail_sender(sender) -> bool:
+    """True for mail sent off bulk-marketing infrastructure.
+
+    Schools and non-profits are exempt (.edu / .org), the same carve-out
+    attribution_rules.is_marketing_sender makes, because a real school
+    newsletter on Mailchimp must still have its links read.
+    """
+    s = (sender or '').lower()
+    m = re.search(r'@([a-z0-9.\-]+)', s)
+    if not m:
+        return False
+    domain = m.group(1).rstrip('.>')
+    if domain.endswith('.edu') or domain.endswith('.org'):
+        return False
+    parts = domain.split('.')
+    if len(parts) > 2 and parts[0] in _BULK_MAIL_PREFIXES:
+        return True
+    # Brand-specific broadcast subdomains (beauty.sephora.com) defeat any
+    # prefix list, but their local part gives them away: shop@, deals@,
+    # u-mail@. Chasing subdomains is whack-a-mole; the mailbox a retailer
+    # broadcasts from is not one a parent writes back to.
+    local = s.split('@', 1)[0].split('<')[-1].strip().strip('"\' ')
+    if len(parts) > 2 and local in _BULK_MAIL_LOCALPARTS:
+        return True
+    try:
+        from attribution_rules import is_marketing_sender
+        return bool(is_marketing_sender(sender))
+    except Exception:
+        return False
+
+
 def _looks_like_camp(sender, subject, body_text):
     """Camp-gate: a known camp/activity booking-platform sender, a camp token
     in the sender's DOMAIN or DISPLAY NAME, OR camp language in the
@@ -447,8 +549,24 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
     error skips that link and never raises. `outcomes` is a list of
     {url, reason, chars} for instrumentation."""
     body_text = _html_to_text(html or '')
-    if not _looks_like_camp(sender, subject, body_text):
+    signal = _camp_signal_source(sender, subject, body_text)
+    if not signal:
         return ('', [])
+    # A retailer that merely SAID 'camp' is not a camp. Only refuse when
+    # the signal came from body text alone -- a real camp's domain,
+    # display name, or booking platform still fetches even on bulk mail,
+    # because is_marketing_sender() exempts the booking platforms and a
+    # camp's own name is the strongest signal we have.
+    if signal == 'text' and _skip_marketing_link_fetch():
+        try:
+            if _bulk_mail_sender(sender):
+                print(f"[CampLinkReader] skipped marketing sender "
+                      f"{(sender or '')[:50]!r} subj={(subject or '')[:40]!r} "
+                      f"-- 'camp' appeared in body text only")
+                return ('', [{'url': '', 'reason': 'marketing_sender',
+                              'chars': 0}])
+        except Exception as e:  # noqa: BLE001 -- fail toward fetching
+            print(f"[CampLinkReader] marketing check failed open: {e}")
     outcomes = []
     pieces = []
     seen_sig = set()
