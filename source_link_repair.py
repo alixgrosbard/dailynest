@@ -436,6 +436,9 @@ def content_gate_enabled():
     A "See email" link ships only when the email it points to actually
     contains the row's distinctive words. The 1.0 guarantee, restored
     as a check. Set to 0 to restore the pre-gate letter byte for byte.
+    Chained in practice to SOURCE_LINK_PROOF: `oneshot_digest.
+    _gate_source_links` never calls the gate when that switch is
+    explicitly 0, so one flag rolls the whole link chain back.
     SUNSET: permanent kill switch until two clean weeks with no wrong
     link reported, then delete the flag and make the gate unconditional.
     """

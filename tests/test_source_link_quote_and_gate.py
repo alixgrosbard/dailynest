@@ -9,6 +9,8 @@
    Gmail search for the wrong subject and `_v2_prefix_program` still
    renamed the row after the wrong org ("Wildwood Afterschool Enrichment:
    Maddie's Birthday Party").
+3. The content gate ran even with SOURCE_LINK_PROOF=0, so rolling the
+   proof back was not a rollback of the letter.
 """
 import os
 import sys
@@ -180,3 +182,52 @@ def test_a_cleared_row_renders_no_button_and_no_org_prefix():
         assert 'Wildwood' not in out
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# -------------------------------------- 3. one switch rolls the whole thing back
+
+def _party_row():
+    return {'title': "Maddie's Squishy Dumpling Birthday Party",
+            'gmail_id': WILDWOOD, 'source_subject': ENRICHMENT['subject'],
+            'source_sender': ENRICHMENT['sender']}
+
+
+def test_the_gate_acts_when_proof_is_on():
+    row = _party_row()
+    od._gate_source_links({'events': [row], 'action_items': []},
+                          [ENRICHMENT])
+    assert row['gmail_id'] == ''
+
+
+def test_proof_off_makes_the_content_gate_a_no_op(monkeypatch, capsys):
+    """SOURCE_LINK_PROOF=0 is the one rollback switch: the pre-proof
+    letter, links and all, with the content gate not even shadowing."""
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '0')
+    row = _party_row()
+    before = dict(row)
+    od._gate_source_links({'events': [row], 'action_items': []},
+                          [ENRICHMENT])
+    assert row == before
+    out = capsys.readouterr().out
+    assert '[link-support] skipped: SOURCE_LINK_PROOF is off' in out
+    assert '[link-support] GATE' not in out
+    assert '[link-support] SHADOW' not in out
+
+
+def test_proof_forced_off_on_this_thread_also_skips_the_gate():
+    row = _party_row()
+    before = dict(row)
+    with od.forced_flags({'SOURCE_LINK_PROOF': False}):
+        od._gate_source_links({'events': [row], 'action_items': []},
+                              [ENRICHMENT])
+    assert row == before
+
+
+def test_gate_off_alone_still_shadows_under_proof(monkeypatch, capsys):
+    monkeypatch.setenv('SOURCE_LINK_CONTENT_GATE', '0')
+    row = _party_row()
+    before = dict(row)
+    od._gate_source_links({'events': [row], 'action_items': []},
+                          [ENRICHMENT])
+    assert row == before
+    assert '[link-support] SHADOW' in capsys.readouterr().out

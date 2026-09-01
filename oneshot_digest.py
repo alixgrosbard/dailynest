@@ -7534,11 +7534,18 @@ def _gate_source_links(parsed, emails=None):
     as a check (source_link_repair.enforce_link_support). Kill switch
     SOURCE_LINK_CONTENT_GATE=0 turns it back into a log line.
 
+    One rollback switch: SOURCE_LINK_PROOF=0 skips this gate entirely
+    (no shadow line either), so the pre-proof letter comes back byte for
+    byte. Before 2026-09-01 the gate kept acting with proof off.
+
     Fail-open: the gate only ever REMOVES a link it cannot justify, so an
     exception leaves exactly the pre-gate letter and can never cost a
     family their letter.
     """
     try:
+        if not source_link_proof_enabled():
+            print('[link-support] skipped: SOURCE_LINK_PROOF is off')
+            return parsed
         from source_link_repair import (enforce_link_support,
                                         content_gate_enabled)
         enforce_link_support(parsed, emails, act=content_gate_enabled())
