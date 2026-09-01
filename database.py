@@ -961,6 +961,35 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
 STALE_DIGEST_JOB_MINUTES = 40
 
 
+def stale_job_minutes() -> int:
+    """How long a running digest job may take before the watchdog calls
+    it orphaned. STALE_DIGEST_JOB_MINUTES is the default; the env var
+    overrides it at call time.
+
+    This has to be a knob, not a constant. It was raised 25 -> 40 on
+    2026-08-31 from a measured maximum of 24 minutes. On 2026-09-01 the
+    first day of school roughly DOUBLED the mail per family (one account
+    measured: 38 emails scanned on Aug 30, 82 on Sep 1), builds went
+    from ~7 minutes to 40+, and the watchdog began killing live jobs and
+    restarting them into the same wall — blairfrosenberg looped three
+    times before 09:00 ET and meg.r.roth lost a whole evening to it.
+
+    The right value tracks the slowest real build, which moves with the
+    school calendar. A constant means a code change and a restart during
+    a send window every time term starts. Clamped 10-240: below 10 the
+    watchdog would kill nearly everything, above 240 a genuinely dead
+    job waits half a day.
+    """
+    import os as _os
+    raw = (_os.environ.get('STALE_DIGEST_JOB_MINUTES') or '').strip()
+    if not raw:
+        return STALE_DIGEST_JOB_MINUTES
+    try:
+        return max(10, min(int(raw), 240))
+    except (TypeError, ValueError):
+        return STALE_DIGEST_JOB_MINUTES
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
