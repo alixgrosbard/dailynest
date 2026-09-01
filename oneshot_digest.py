@@ -2465,6 +2465,19 @@ def _real_gmail_id(gid):
     return '' if _placeholder_gmail_id(s) else s
 
 
+SOURCE_QUOTE_MAX_CHARS = 200
+
+
+def _source_quote(value):
+    """The writer's verbatim `source_quote`, trimmed and bounded. Carried
+    through normalization so `attach_source_from_emails._proven` can try
+    it first; before 2026-09-01 the fixed key list here dropped it, so the
+    quote arm always saw None and the strongest proof never ran."""
+    if isinstance(value, (list, dict)):
+        return ''
+    return str(value or '').strip()[:SOURCE_QUOTE_MAX_CHARS]
+
+
 def _editorial_layer(value):
     """Normalize presentation only; never drop a row for a bad layer."""
     layer = str(value or '').strip().lower()
@@ -2525,6 +2538,7 @@ def _normalize_parsed(data, children, one_brain=False):
             'source_email_num': e.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 e.get('gmail_id') or e.get('source_email_id')),
+            'source_quote': _source_quote(e.get('source_quote')),
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
@@ -2551,6 +2565,7 @@ def _normalize_parsed(data, children, one_brain=False):
             'source_email_num': a.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 a.get('gmail_id') or a.get('source_email_id')),
+            'source_quote': _source_quote(a.get('source_quote')),
             'description': (
                 str(a.get('description') or '').strip() if one_brain
                 else _shorten_oneshot_line(
@@ -7519,11 +7534,18 @@ def _gate_source_links(parsed, emails=None):
     as a check (source_link_repair.enforce_link_support). Kill switch
     SOURCE_LINK_CONTENT_GATE=0 turns it back into a log line.
 
+    One rollback switch: SOURCE_LINK_PROOF=0 skips this gate entirely
+    (no shadow line either), so the pre-proof letter comes back byte for
+    byte. Before 2026-09-01 the gate kept acting with proof off.
+
     Fail-open: the gate only ever REMOVES a link it cannot justify, so an
     exception leaves exactly the pre-gate letter and can never cost a
     family their letter.
     """
     try:
+        if not source_link_proof_enabled():
+            print('[link-support] skipped: SOURCE_LINK_PROOF is off')
+            return parsed
         from source_link_repair import (enforce_link_support,
                                         content_gate_enabled)
         enforce_link_support(parsed, emails, act=content_gate_enabled())
