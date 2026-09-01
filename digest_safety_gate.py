@@ -2875,6 +2875,42 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                 print(f"[safety-gate] hold_id={h['id']} expired "
                       f"(>{HOLD_EXPIRE_AFTER_HOURS}h) user={h.get('user_email')}")
                 continue
+            # A PARKED PRE-BUILT LETTER IS NOT A STUCK ONE (2026-09-01).
+            # FREEZE_COHORT_HOURS builds every family's letter
+            # FREEZE_LEAD_HOURS (5) before their slot and parks the exact
+            # bytes in held_digests, so a healthy frozen letter sits
+            # 'held' for hours by design — far past this sweep's
+            # HOLD_RERUN_AFTER_HOURS (2). This sweep was written for a
+            # SAFETY-GATE hold, where 'still held' means a letter that
+            # failed its checks and nobody looked, and it did two wrong
+            # things to a frozen one:
+            #   - fired a fresh re-render at the family, which
+            #     first_letter_freeze.abandon_rebuild then no-ops
+            #     (an open freeze hold is exactly the skip condition),
+            #     so it only ever burned a job row and a log line; and
+            #   - emailed the founder "digest STILL HELD" about a letter
+            #     behaving correctly. norafmurphy's 00:01 UTC letter,
+            #     parked 14:16 and perfectly healthy, produced one of
+            #     these at 19:10. Fleet-wide that is one false alarm per
+            #     family per day, which is how a real alarm gets ignored.
+            # NOT YET DUE is the whole test. A frozen letter whose
+            # release_at has PASSED and is still held is genuinely stuck
+            # (the releaser failed) and keeps the reminder and the 48h
+            # expiry above — it just never gets the pointless re-render.
+            _frozen = False
+            try:
+                import first_letter_freeze as _flf_sweep
+                if _flf_sweep.is_freeze_hold(h.get('reasons')):
+                    _frozen = True
+                    if not _flf_sweep.freeze_due(h.get('reasons')):
+                        continue
+            except Exception as _fz_sweep_err:  # noqa: BLE001
+                # Fail toward today's behaviour: unreadable = treat as a
+                # normal hold. A spurious re-render is caught downstream;
+                # a swallowed genuinely-stuck hold is not.
+                print(f"[safety-gate] freeze-hold check failed for "
+                      f"hold_id={h.get('id')} (non-fatal): {_fz_sweep_err}")
+                _frozen = False
             commit = running_commit()
             if h.get('rerun_attempted_at'):
                 last_commit = (h.get('rerun_attempted_commit') or '').strip()
@@ -2889,13 +2925,23 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                           f"commit {commit} != last attempted "
                           f"{last_commit or '(none)'}; one fresh re-render "
                           f"user={h.get('user_email')}")
-                    fn = rerun_fn or _default_rerun
-                    if threaded:
-                        threading.Thread(target=_safe_rerun,
-                                         args=(fn, h['user_id']),
-                                         daemon=True).start()
+                    # A DUE frozen letter that is still held is stuck in
+                    # the RELEASER, not in the render — and a re-render
+                    # cannot help, because abandon_rebuild skips any
+                    # build while that hold is open. Fall through to the
+                    # reminder instead of burning a job row.
+                    if _frozen:
+                        print(f"[safety-gate] hold_id={h['id']} is a "
+                              f"parked frozen letter past its slot — "
+                              f"re-render skipped, it needs the releaser")
                     else:
-                        _safe_rerun(fn, h['user_id'])
+                        fn = rerun_fn or _default_rerun
+                        if threaded:
+                            threading.Thread(target=_safe_rerun,
+                                             args=(fn, h['user_id']),
+                                             daemon=True).start()
+                        else:
+                            _safe_rerun(fn, h['user_id'])
                     continue
                 # Re-run spent on this build; make sure exactly one reminder
                 # went out — but NOT if it would lose a race with its own fix.
@@ -2925,6 +2971,14 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                         _still_held_reminder_body(h))
                 continue
             db.mark_hold_rerun_attempted(h['id'], commit=commit)
+            if _frozen:
+                # Same reasoning as the re-arm branch above: a due frozen
+                # letter needs the releaser, not another render. Marked
+                # attempted so the next pass reaches the reminder.
+                print(f"[safety-gate] hold_id={h['id']} is a parked frozen "
+                      f"letter past its slot — re-render skipped, it needs "
+                      f"the releaser user={h.get('user_email')}")
+                continue
             print(f"[safety-gate] hold_id={h['id']} attempting one fresh "
                   f"re-render user={h.get('user_email')}")
             fn = rerun_fn or _default_rerun
