@@ -29,6 +29,16 @@ back again and `FREEZE_COHORT_HOURS=""` rolls it out.
 1. **P0 — why does the site keep dying?** Exit 255, no traceback, memory
    is fine since the instance was raised. Dozens a day. This is the
    actual illness; building early only shields the letters from it.
+   **Nobody has diagnosed this — do not assume the handoff doc knows.**
+   Concrete first moves, none of them tried yet: pull the 60 seconds of
+   logs before several exits and look for what they share (same
+   endpoint? same family? same hour?); check whether the exits line up
+   with Render health-check timeouts, which kill a worker that stops
+   answering `/health` while a digest thread holds the GIL; check
+   whether `--timeout 600` is being hit by a request rather than a
+   thread; and add a heartbeat so a working job is distinguishable from
+   a dead one instead of guessed from elapsed time (`CLAUDE.md` already
+   names this as the durable fix for the watchdog).
 2. **P0 — seven families have dead Gmail connections** and are getting
    nothing, and nobody has told them. `timjasoncc`, `indigodymond`,
    `linzkgeorge`, `kevin.p.king`, `kalyanivasan`, `stegman223`, plus
@@ -44,6 +54,22 @@ back again and `FREEZE_COHORT_HOURS=""` rolls it out.
    letter-writing onto its own worker.
 4. **P2 — lateness is invisible below the 30-minute alarm.** Sep 1's
    median was +25 minutes and nothing reported it.
+
+**What is NOT verified yet, as of this handoff.**
+
+- **Whether pre-building actually parks for the whole fleet.** It was
+  turned on at 16:35 UTC on Sep 1, after being rolled back earlier the
+  same day for mailing one family's letter five hours early. The fix is
+  tested, but the first real fleet-wide night had not finished when this
+  was written. Read the morning before trusting it.
+- **Whether the link fix changed anything a parent sees.** It should
+  not — it only skips following links in bulk marketing mail — but it
+  shipped the same day as the pre-builder, so tomorrow carries two
+  changes at once. If a camp row loses detail it used to have, that is
+  the suspect: `CAMP_LINK_SKIP_MARKETING=0`.
+- **Whether letters are arriving on time now.** The whole point. There
+  is still no measurement of lateness below the 30-minute alarm, so
+  "no alarms" is not evidence.
 
 **Rules that bit last time, so do not learn them again.**
 
