@@ -2229,7 +2229,8 @@ def _maybe_send_reauth_email(db, user_id):
         print(f"[reauth-pause] money-protection reconnect failed "
               f"(non-fatal): {_le}")
     try:
-        from email_service import reauth_rescue_enabled, send_reauth_reconnect_email
+        from email_service import (reauth_rescue_enabled, reauth_rescue_allows,
+                                   send_reauth_reconnect_email)
     except Exception as _ie:
         print(f"[reauth-pause] email module import failed (non-fatal): {_ie}")
         return
@@ -2239,6 +2240,11 @@ def _maybe_send_reauth_email(db, user_id):
     if not user or not user.get('email'):
         return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    # REAUTH_RESCUE_ACCOUNTS (2026-09-01): named accounts only when set.
+    if not reauth_rescue_allows(user.get('email')):
+        print(f"[reauth-pause] {user.get('email')} not in "
+              f"REAUTH_RESCUE_ACCOUNTS; reconnect email skipped")
         return
     send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
     try:

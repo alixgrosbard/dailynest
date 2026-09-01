@@ -43504,6 +43504,15 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
+    # a comma-separated list of accounts (the seven dead-Gmail families).
+    # 'named' = list set, only they get it; 'fleet' = unset, every eligible
+    # paused account (pre-2026-09-01 behaviour). Only matters while
+    # REAUTH_RESCUE_ENABLED is on.
+    'REAUTH_RESCUE_ACCOUNTS': (
+        'email_service', 'reauth_rescue_scope', ('fleet', 'named'), 'fleet',
+        'named = the auto reconnect email goes only to the listed accounts; '
+        'fleet = every paused account with a dead Gmail token'),
     'JUDGE_SWEEP_SCOPE': (
         'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
         'fleet = the after-send judge sweep may hide stored items for EVERY '
@@ -46071,6 +46080,10 @@ _KNOWN_FLAGS = (
     # set 0 to stop the scheduled send (/admin/parked-review still works).
     # SUNSET: retire when the Ledger's own review replaces it.
     ('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None),
+    # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
+    # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
+    # run two clean weeks, or keep as the named-only rollback.
+    ('REAUTH_RESCUE_ACCOUNTS', 'enum', None),
 )
 
 
