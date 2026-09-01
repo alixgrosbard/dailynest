@@ -19,7 +19,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -836,71 +836,93 @@ def _finalize_digest_job(db, job_id, cleanup=False):
                   f"(non-fatal): {type(e).__name__}: {e}")
 
 
-# Trigger sources whose sends the duplicate guard may skip. A watchdog
-# retry inherits its parent's trigger, so a retry of a scheduled job is
-# 'scheduled' here. Manual / direct / initial_scan sends are deliberate
-# and never skipped.
-_DUP_GUARD_TRIGGERS = ('scheduled', 'catch_up')
-_DUP_GUARD_WINDOW_HOURS = 6
+# Triggers that send a DIFFERENT letter than the daily briefing, so
+# today's briefing existing is not a reason to skip them. An empty
+# trigger fails open (we cannot tell what this job is). Everything
+# else — scheduled, catch_up, admin, recovery, manual, direct,
+# freeze_release — is the daily briefing and must not mail twice.
+# repeat=1 on /admin/send-digest is the human "yes I mean a second
+# copy" and bypasses the guard without living on this list.
+_DUP_GUARD_EXEMPT_TRIGGERS = ('week_ahead', 'admin_week_ahead', 'code_test')
 
 
 def duplicate_send_guard_enabled():
-    """DUPLICATE_SEND_GUARD (unset = ON). Right before an AUTOMATED send,
-    re-read digest_history: if a letter already went out in the last 6
-    hours, skip this one. Four families got their letter twice on
-    2026-08-24 (betty, emilyschiller27, erinlorrainebone, lcfreeman)
-    because the watchdog declared slow-but-alive Grok jobs orphans and
-    the retry sent a second copy after the original finished. The
-    25-minute orphan cutoff shrinks the window; this guard makes the
-    second EMAIL structurally impossible whenever the two sends are
-    more than a few seconds apart. Set 0 to disable. SUNSET: permanent
-    kill switch — the guard is a correctness floor on delivery, same
-    category as the fail-closed rule."""
+    """DUPLICATE_SEND_GUARD (unset = ON). Right before a send, ask
+    digest_recovery.has_letter_today: if this family already got today's
+    briefing in their own timezone, skip this one.
+
+    Aug 31 2026: eleven families got the same letter more than once.
+    Admin/manual used to skip the guard entirely (a loop hitting
+    /admin/send-digest mailed Becky four times). The old 6-hour window
+    let a late catch-up mail Felicia a second copy of the morning
+    letter. The watchdog can auto-resolve a job while its thread is
+    still writing — that thread must not still send.
+
+    Trade: one late letter over a duplicate, and over silence. A
+    genuine second copy the same day requires repeat=1. Set 0 to
+    disable. SUNSET: permanent kill switch — the guard is a
+    correctness floor on delivery.
+    """
     raw = (os.environ.get('DUPLICATE_SEND_GUARD') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
-def _already_sent_recently(db, user_id, job_id, user_email=''):
-    """True when this automated job is about to email a letter the family
-    already received within the guard window — the caller must then skip
-    the send and mark the job 'skipped_duplicate'.
+def _already_sent_recently(db, user_id, job_id, user_email='',
+                          allow_repeat=False):
+    """True when this job is about to email a letter the family already
+    received today — the caller must then skip the send and mark the
+    job 'skipped_duplicate' (unless the watchdog already closed it).
 
-    Reads trigger_source off the job row (retries inherit it) and
-    MAX(sent_at) fresh from digest_history, so a copy sent while THIS
-    job was still rendering is seen. Fail-open: any error sends as
-    before — a missed skip is a duplicate letter, a wrong skip is a
-    missing one.
+    Same question as digest_recovery.has_letter_today (measurement
+    parity — do not write a second clock). A job that is no longer
+    'running' (watchdog auto-resolved it from digest_history) must
+    not send, and must not overwrite that status.
+
+    Fail-open on a missing user, a missing job, or an unexpected
+    error: a missed skip is a duplicate, a wrong skip is a missing
+    letter. has_letter_today's own fail-closed is the recovery
+    contract — if it says they have today's letter, we believe it.
     """
     if not duplicate_send_guard_enabled():
+        return False
+    if allow_repeat:
+        print(f"[dup-send-guard] repeat=1, sending anyway for "
+              f"{user_email or user_id} (job {job_id})")
         return False
     try:
         job = db.get_digest_job(job_id) if job_id else None
         trigger = ((job or {}).get('trigger_source') or '').strip()
-        if trigger not in _DUP_GUARD_TRIGGERS:
+        if not trigger or trigger in _DUP_GUARD_EXEMPT_TRIGGERS:
             return False
-        last = db.get_last_digest_sent_at(user_id)
-        if not last:
-            return False
-        try:
-            last_dt = datetime.fromisoformat(
-                str(last).replace('Z', '+00:00'))
-        except ValueError:
-            return False
-        if last_dt.tzinfo is not None:
-            # digest_history.sent_at is stored as naive UTC; normalize.
-            last_dt = last_dt.astimezone(pytz.UTC).replace(tzinfo=None)
-        age = datetime.utcnow() - last_dt
-        if timedelta(0) <= age < timedelta(hours=_DUP_GUARD_WINDOW_HOURS):
+        status = ((job or {}).get('status') or 'running').strip().lower()
+        if job and status not in ('running',):
             print(f"[dup-send-guard] SKIP {trigger} send for "
-                  f"{user_email or user_id} — a letter already went out "
-                  f"{int(age.total_seconds() // 60)} min ago (job {job_id})")
-            try:
-                db.complete_digest_job(
-                    job_id, status='skipped_duplicate',
-                    error=f'duplicate send guard: last letter sent {last}')
-            except Exception:
-                pass
+                  f"{user_email or user_id} — job {job_id} already "
+                  f"{status}")
             return True
+        user = db.get_user(user_id) if user_id else None
+        if not user:
+            return False
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        if not digest_recovery.has_letter_today(db, user, now):
+            return False
+        last = None
+        try:
+            hist = db.get_user_digest_history(user_id, limit=1) or []
+            last = (hist[0] or {}).get('sent_at') if hist else None
+        except Exception:
+            last = 'today'
+        print(f"[dup-send-guard] SKIP {trigger} send for "
+              f"{user_email or user_id} — already has today's letter"
+              f"{f' (sent {last})' if last else ''} (job {job_id})")
+        try:
+            db.complete_digest_job(
+                job_id, status='skipped_duplicate',
+                error=f'duplicate send guard: last letter sent {last}')
+        except Exception:
+            pass
+        return True
     except Exception as e:                                # noqa: BLE001
         print(f"[dup-send-guard] check skipped (fail-open): {e}")
     return False
@@ -913,7 +935,8 @@ def _one_brain_dual_trial_must_fail_closed(user_email):
 
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
-                             recipient_emails, config, graded=None):
+                             recipient_emails, config, graded=None,
+                             allow_repeat=False):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -975,7 +998,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             pass
         return None
 
-    if _already_sent_recently(db, user_id, job_id, user_email):
+    if _already_sent_recently(db, user_id, job_id, user_email,
+                             allow_repeat=allow_repeat):
         return None
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
@@ -2250,7 +2274,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          force_todo_surface: bool = False,
                          force_enrollment_pill: bool = False,
                          force_layout_refresh: bool = False,
-                         _inbox_health_failures: list = None):
+                         _inbox_health_failures: list = None,
+                         allow_repeat: bool = False):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -2292,6 +2317,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     'Ongoing' undated render section in digest_sender — so the founder can
     preview a user's real to-do list without the fleet env flip. Default
     False = deployed behavior.
+
+    allow_repeat: /admin/send-digest?repeat=1 — a deliberate second
+    copy after today's letter already went. Default False.
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -2428,7 +2456,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             if _oneshot.user_on_live_path(user_email, user=user, db=db):
                 return _run_oneshot_live_digest(
                     db, user, user_id, user_email, job_id,
-                    recipient_emails, config)
+                    recipient_emails, config,
+                    allow_repeat=allow_repeat)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2540,7 +2569,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     return _run_oneshot_live_digest(
                         db, user, user_id, user_email, job_id,
                         recipient_emails, config,
-                        graded=_dual.get('oneshot_result'))
+                        graded=_dual.get('oneshot_result'),
+                        allow_repeat=allow_repeat)
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "
@@ -4940,7 +4970,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             print(f"[first-digest-ai] pre-render pass skipped "
                   f"(non-fatal): {_fdai_err}")
 
-        if _already_sent_recently(db, user_id, job_id, user_email):
+        if _already_sent_recently(db, user_id, job_id, user_email,
+                                 allow_repeat=allow_repeat):
             return
 
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
