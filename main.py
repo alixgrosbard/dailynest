@@ -881,8 +881,9 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
     received today — the caller must then skip the send and mark the
     job 'skipped_duplicate' (unless the watchdog already closed it).
 
-    Proof is digest_recovery.history_has_letter_today (same local-day
-    clock as recovery, history row only). A success/failed job with
+    Proof is digest_recovery.history_has_letter_today (same send-slot
+    window as recovery, history row only — a letter for LAST night's
+    slot that landed after midnight does not count for tonight's). A success/failed job with
     no history is not a mailed letter. A job the watchdog already
     closed must not have its status overwritten.
 
