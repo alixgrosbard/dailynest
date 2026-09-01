@@ -955,6 +955,28 @@ def _camp_group_key(event) -> 'str | None':
     return (m.group(1).rstrip('.>') if m else sender) or 'camp'
 
 
+SCHOOL_CALENDAR_SUBJECT = 'published school calendar'
+
+
+def _is_school_calendar_source(source_subject: str = '', item=None) -> bool:
+    """A row seeded from a published school calendar came from no email.
+    school_calendar.py stamps `source_subject='published school calendar'`
+    (plus `source='school_calendar'` / `_school_calendar=True`) and no
+    gmail id, and until 2026-09-01 `_v2_source_url` turned that literal
+    into a Gmail search for the words "published school calendar"
+    (Rachel Senio's delivered letter). Such a row gets no See email."""
+    if (source_subject or '').strip().lower() == SCHOOL_CALENDAR_SUBJECT:
+        return True
+    if not isinstance(item, dict):
+        return False
+    if item.get('_school_calendar'):
+        return True
+    for key in ('source', 'source_kind'):
+        if str(item.get(key) or '').strip().lower() == 'school_calendar':
+            return True
+    return False
+
+
 def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
     """
     Build a tamper-proof View-Source-Email URL that works on any device,
@@ -6264,9 +6286,10 @@ class DigestSender:
                 source_url = self._v2_source_url(
                     str(item.get('gmail_id') or
                         item.get('source_email_id') or ''),
-                    str(item.get('source_subject') or ''))
+                    str(item.get('source_subject') or ''), item=item)
                 if source_url:
-                    lines.append('  See email: ' + source_url)
+                    lines.append('  ' + self._v2_source_link_label(item)
+                                 + ': ' + source_url)
                 lines.append('')
         lines.extend([
             'Open Dashboard: ' + self.base_url + '/dashboard',
@@ -9075,6 +9098,12 @@ class DigestSender:
             f'text-align:center;">Did it &#10003;</a>'
         )
 
+    def _v2_source_link_label(self, item) -> str:
+        """'See calendar' for a published-school-calendar row that carries
+        its own URL; 'See email' for everything else."""
+        return ('See calendar' if _is_school_calendar_source('', item)
+                else 'See email')
+
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
         all survivors one tier, 11px / 600 / #8a8a94)."""
@@ -11010,10 +11039,16 @@ class DigestSender:
         except Exception:
             return iso_date[:10]
 
-    def _v2_source_url(self, gmail_id: str, source_subject: str = '') -> str:
+    def _v2_source_url(self, gmail_id: str, source_subject: str = '',
+                       item: dict = None) -> str:
         """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
         search by subject so the See email button still exists. Empty
-        only when both are missing (caller falls back to the dashboard)."""
+        only when both are missing (caller falls back to the dashboard).
+
+        A published-school-calendar row (`_is_school_calendar_source`)
+        is not an email: it gets the calendar's own `source_url` when
+        the row carries one, else no link at all -- never a Gmail search
+        for "published school calendar"."""
         gid = (gmail_id or '').strip()
         if gid and self.user_id:
             try:
@@ -11021,6 +11056,10 @@ class DigestSender:
             except Exception:
                 pass
         subj = (source_subject or '').strip()
+        if _is_school_calendar_source(subj, item):
+            cal = (str(item.get('source_url') or '').strip()
+                   if isinstance(item, dict) else '')
+            return cal if cal.startswith('http') else ''
         if subj:
             from urllib.parse import quote
             search_query = quote(f'subject:({subj})')
@@ -14949,7 +14988,8 @@ class DigestSender:
         gmail_id = (action_dict.get('gmail_id')
                     or action_dict.get('source_email_id') or '')
         source_url = self._v2_source_url(
-            gmail_id, action_dict.get('source_subject') or '')
+            gmail_id, action_dict.get('source_subject') or '',
+            item=action_dict)
         action_id = action_dict.get('_action_id') or ''
 
         # Primary tier (blue 700, 11px): + Calendar, Edit, Dismiss, assignee chip.
@@ -15908,7 +15948,8 @@ class DigestSender:
         gmail_id = (event_dict.get('gmail_id')
                     or event_dict.get('source_email_id') or '')
         source_url = self._v2_source_url(
-            gmail_id, event_dict.get('source_subject') or '')
+            gmail_id, event_dict.get('source_subject') or '',
+            item=event_dict)
         # Bug 2 — event clustering. When the event is a synthetic
         # canonical row produced by _v2_apply_event_clustering,
         # _cluster_member_count > 1 means we collapsed N source emails
@@ -16317,7 +16358,7 @@ class DigestSender:
             ) if event_id else source_url
             secondary_links.append(
                 f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
+                f'{self._v2_source_link_label(event_dict)}</a>'
             )
 
         sep = (
@@ -16423,8 +16464,11 @@ class DigestSender:
                 _tracked_src_ev = (
                     f'{(self.base_url or "https://dailynest.io").rstrip("/")}'
                     f'/dashboard')
-            _mute_links.append(
-                self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
+            if source_url or not _is_school_calendar_source('', event_dict):
+                _mute_links.append(
+                    self._v2_new_quiet_link(
+                        _tracked_src_ev,
+                        self._v2_source_link_label(event_dict)))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = self._v2_split_affordance_row(
@@ -24868,9 +24912,9 @@ class DigestSender:
 
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''))
+            str(item.get('source_subject') or ''), item=item)
         if source_url:
-            links.append(('See email', source_url))
+            links.append((self._v2_source_link_label(item), source_url))
         if not links:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
