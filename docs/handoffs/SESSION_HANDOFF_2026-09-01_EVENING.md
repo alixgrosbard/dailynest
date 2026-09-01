@@ -74,6 +74,23 @@ hand rather than from scratch.
   a match — "Riverside School" must match on *riverside*. Kill switch
   `ENROLLED_LINK_SCHOOLS`.
 
+## FIRST THING IN THE MORNING (decided 2026-09-01 evening)
+
+**Ship the registered-schools change.** Founder agreed schools should
+count alongside camps in the enrolled-org gate, and agreed to hold it
+overnight rather than take a fourth restart. It is committed and tested
+on `claude/meg-roth-digest-delay-uhrgcf`; merge to `main` and deploy in
+the quiet window (02:00-08:00 UTC, minus 07:15-07:50).
+
+Until that ships, the one path still following links clicks for
+**registered camps only** — a family's own school is still refused. That
+is not a decision, it is a leftover.
+
+Ship this one alone. The tightened trigger, the two retail/ISD fixes and
+`link_value.py` are a separate call, below.
+
+---
+
 ## The decision someone has to make
 
 **Gate link-following to the family's OWN school and camps, or delete
