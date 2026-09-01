@@ -422,14 +422,14 @@ def run_watchdog_sweep() -> dict:
     """
     out = {'retries_spawned': 0, 'errors': []}
     try:
-        from database import Database, STALE_DIGEST_JOB_MINUTES
+        from database import Database, stale_job_minutes
         db = Database()
         # 25 min: Digest 2.0 Grok letters can sit past the old 10-minute
         # deploy-orphan cutoff. A still-running brief then got a parallel
         # retry, both died, and the founder got a stack of timeout emails
         # (jenna.p.wood 2026-08-24). Slow first-send triggers stay at 90.
         retries = db.expire_stale_digest_jobs(
-            max_age_minutes=STALE_DIGEST_JOB_MINUTES) or []
+            max_age_minutes=stale_job_minutes()) or []
         for retry in retries:
             try:
                 if db.has_running_digest_job(retry['user_id']):
@@ -900,6 +900,20 @@ def _start_scheduler():
                 print(f"[code-test-send] boot hook failed (non-fatal): {e}")
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
+
+        # Published school years (Avenues, ECFS, …) merge onto disk at
+        # boot so a family whose calendar we already know does not wait
+        # until their next letter. merge=True; already-full years no-op.
+        def _seed_school_calendar_presets():
+            try:
+                import school_calendar as _sc
+                n = _sc.seed_all_presets(Database())
+                if n:
+                    print('[school-calendar] boot seeded %s preset(s)' % n)
+            except Exception as e:  # noqa: BLE001
+                print('[school-calendar] boot seed skipped (non-fatal): %s' % e)
+        threading.Thread(target=_seed_school_calendar_presets, daemon=True,
+                         name='school-calendar-seed').start()
 
         # Retro cleanup for the 2026-08-12 spend-cap outage
         # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
@@ -39975,8 +39989,9 @@ def admin_send_digest(email):
     # Browser navigation can retry even when its UI reports a block. Claim a
     # short-lived per-user lock before creating a job or thread, and release it
     # when the worker finishes. A deliberate overlapping copy must be explicit.
-    if str(request.args.get('repeat') or '').strip().lower() not in (
-            '1', 'true', 'yes', 'on'):
+    allow_repeat = str(request.args.get('repeat') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    if not allow_repeat:
         send_claim_key = f'admin-send-active:{user_id}'
         send_claim_owner = f'{email}:{uuid.uuid4().hex}'
         try:
@@ -40065,7 +40080,7 @@ def admin_send_digest(email):
     if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -40079,7 +40094,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
@@ -40268,6 +40283,150 @@ def admin_freeze_edit():
     print(f"[freeze] hold_id={hold_id} hand-edited via /admin/freeze/edit")
     return {'ok': True, 'id': hold_id,
             'note': 'saved — this exact version sends at the slot'}
+
+
+@app.route('/admin/freeze/discard', methods=['POST'])
+def admin_freeze_discard():
+    """Reject a parked letter WITHOUT restarting the site.
+
+    docs/DIGEST_NORTHSTAR.md §10: "There must be a way to reject a parked
+    letter and rebuild it without restarting the site. Today that requires
+    an environment change, i.e. a restart — at exactly the hour when a
+    restart kills other families' letters mid-write. A parked letter you
+    cannot discard is a parked letter you will ship against your
+    judgement."
+
+    FREEZE_DISCARD_HOLDS is still the env-var path and still works; this
+    is the same operation without the restart. The row is marked
+    superseded, so it never sends and the next freeze tick rebuilds the
+    letter from scratch (or the slot builds it normally if the lead
+    window has closed by then) — the family is never left with nothing.
+
+    Refuses anything that is not a still-held freeze row, so it can never
+    supersede another kind of hold or a letter that already went out.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    hold_id = (request.form.get('id') or request.args.get('id') or '').strip()
+    if not hold_id:
+        return {'error': 'id is required'}, 400
+    db = Database()
+    try:
+        import first_letter_freeze as _flf
+        row = None
+        for candidate in (db.list_held_digests(status='held', limit=200) or []):
+            if str(candidate.get('id')) == hold_id:
+                row = candidate
+                break
+        if not row:
+            return {'error': 'no still-held row with that id'}, 404
+        if not _flf.is_freeze_hold(row.get('reasons')):
+            return {'error': 'not a frozen letter — refusing'}, 409
+        if not db.update_held_digest_status(hold_id, 'superseded'):
+            return {'error': 'not held any more (already released?)'}, 409
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] discard failed for hold_id={hold_id}: {e}")
+        return {'error': f'discard failed: {e}'}, 500
+    print(f"[freeze] hold_id={hold_id} DISCARDED via /admin/freeze/discard "
+          f"(user={row.get('user_email')}) — will rebuild, no restart")
+    return {'ok': True, 'id': hold_id, 'user': row.get('user_email'),
+            'note': 'discarded — the next tick rebuilds this letter'}
+
+
+@app.route('/admin/freeze/build')
+def admin_freeze_build():
+    """Build ONE family's letter now and PARK it, so the bytes a person
+    reviewed are the bytes that send at their slot.
+
+    Why this exists (founder, 2026-08-31, on Patricia Ryfa's first
+    morning): "the point was you were sending what you created and fix.
+    not letting her 10 am PT send and surprise you." The freeze sweep is
+    the automatic version of this, but it is a sweep — it decides for
+    itself who is eligible, it is capped at two attempts per family per
+    day, and once those are spent there is no way to ask for one. A
+    person who wants to review a specific letter had no door at all.
+
+    Deliberately bypasses the sweep's SCHEDULING guards, because an
+    operator asking by name has already made that decision:
+      - the lead window (a build is normally only started within
+        FREEZE_LEAD_HOURS of the slot), and
+      - the two-attempts-per-day cap.
+
+    Deliberately does NOT bypass the guards that protect the customer:
+      - the freeze must be enabled at all,
+      - she must still be inside her first-letters window, so this can
+        never park letter 3 for someone,
+      - she must not already have a letter today, and
+      - an intentionally quiet account (paused, stopped, dead Gmail
+        token) is refused.
+    A prior open freeze hold is left alone here; digest_sender supersedes
+    it when the new letter parks, which is the existing behaviour for a
+    watchdog-retried build.
+
+    The parked row's release_at comes from first_letter_freeze, so it
+    lands on the family's own next slot with no date arithmetic here.
+
+    Usage:
+      /admin/freeze/build?key=...&user=EMAIL              -> dry run
+      /admin/freeze/build?key=...&user=EMAIL&execute=1    -> build + park
+    Then read it at /admin/freeze, view it at /admin/freeze/view, replace
+    it with /admin/freeze/edit, and it sends itself at the slot.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target = (request.args.get('user') or '').strip().lower()
+    if not target:
+        return {'error': "missing 'user' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import first_letter_freeze as _flf
+    import digest_recovery as _dr
+    from datetime import datetime as _dt, timezone as _tz
+    now = _dt.now(_tz.utc)
+
+    refusals = []
+    if not _flf.freeze_enabled():
+        refusals.append('the freeze is switched off (FIRST_LETTER_FREEZE)')
+    if not _flf.within_first_letters(db, user['id']):
+        refusals.append('past their first-letters window — this would '
+                        'park an ordinary daily letter')
+    quiet = _dr._intentionally_quiet(db, user)
+    if quiet:
+        refusals.append(f'intentionally quiet ({quiet})')
+    if _dr.has_letter_today(db, user, now):
+        refusals.append('already has a letter today')
+
+    existing = _flf.open_freeze_hold(db, user['id'])
+    plan = {
+        'user': target,
+        'would_release_at_utc': _flf.release_at_for(user, now),
+        'existing_open_hold': (existing or {}).get('id'),
+        'note': ('an existing parked letter is superseded when the new '
+                 'one parks' if existing else None),
+    }
+    if refusals:
+        return {'status': 'refused', 'reasons': refusals, **plan}, 409
+
+    if (request.args.get('execute') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return {'status': 'dry_run',
+                'note': 'add &execute=1 to build and park it', **plan}
+
+    job_id = _flf._dispatch(db, user['id'])
+    print(f"[freeze] MANUAL build dispatched for {target} (job {job_id}) "
+          f"via /admin/freeze/build — parks for review, sends at their slot")
+    return {'status': 'building', 'job_id': job_id, **plan}
 
 
 @app.route('/admin/digest-gate/release')
@@ -42772,9 +42931,13 @@ def admin_add_event():
 
     Guardrails: child= must resolve to a registered kid's first name (comma
     list allowed) or Family/Unknown — same roster rule as edit-item's
-    reassignment. Goes through db.add_pending_event, so canonicalization +
-    the fuzzy same-day dedup apply (inserting an existing event is a no-op).
-    Audited into digest_quality_events kind='admin_edit'. Dry by default.
+    reassignment. Empty child is BLANK, never Family (north star §7:
+    a day off school belongs to no single child). Goes through
+    db.add_pending_event, so canonicalization + the fuzzy same-day dedup
+    apply (inserting an existing event is a no-op). Stamps
+    kid_write_source='user' so a human-verified row cannot be restamped
+    or dropped. Audited into digest_quality_events kind='admin_edit'.
+    Dry by default.
 
     Usage:
       /admin/add-event?key=...&user=<email>&title=...&date=YYYY-MM-DD
@@ -42824,7 +42987,7 @@ def admin_add_event():
                                  f'for {user_email} (or Family/Unknown)'}, 400
         child = ','.join(resolved)
     payload = {'user': user_email, 'title': title, 'date': date,
-               'child': child or 'Family', 'description': description}
+               'child': child, 'description': description}
     if not execute:
         return {'dry_run': True, 'would_add': payload,
                 'note': 'add &execute=1 to insert'}
@@ -42832,9 +42995,31 @@ def admin_add_event():
     new_id = db.add_pending_event(
         event_id=str(_uuid_ae.uuid4()), title=title, start_time=date,
         description=description or None, all_day=(' ' not in date),
-        child_name=child or 'Family', user_id=uid,
+        child_name=child or '', user_id=uid,
         source_subject=source_subject or 'admin manual add',
         source_sender='admin manual add', memory_type='durable')
+    stamp_id = new_id
+    if stamp_id:
+        # Insert OR same-day fuzzy dedup: both return an id. Stamp the
+        # survivor so an inbox-extracted twin becomes curated instead of
+        # staying droppable (kid_write_source='user' alone is not a floor).
+        try:
+            with db._connection() as conn:
+                if source_subject:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add', "
+                        "source_subject = ? "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (source_subject, stamp_id, uid))
+                else:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add' "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (stamp_id, uid))
+        except Exception as _e:
+            print(f"[admin-add] curated stamp failed (non-fatal): {_e}")
     try:
         import json as _json_ae
         db.log_quality_event(
@@ -45100,8 +45285,20 @@ _KNOWN_FLAGS = (
     #     waits until a stored first-day date is today or past
     #     (NOW-only). SUNSET: flip ON when the founder wants the
     #     intro in mail; delete once that is the default.
+    #   SCHOOL_CALENDAR_FLEET — every family reads their own school's
+    #     stored closures, not only the founder. Chained to
+    #     SCHOOL_CALENDAR_SPINE. Without it a seeded calendar reaches
+    #     nobody: enabled_for gated on FOUNDER_ALLOWLIST and
+    #     SCHOOL_CALENDAR_ACCOUNTS could only narrow that frozenset, so
+    #     14 stored school years sat unread by the 23 families they
+    #     belonged to. With fleet on, SCHOOL_CALENDAR_ACCOUNTS narrows
+    #     the rollout instead. Adds dates only — the intro sentence keeps
+    #     its own SCHOOL_CALENDAR_ASSURANCE gate. SUNSET: retire (make
+    #     unconditional, delete the flag and FOUNDER_ALLOWLIST) after 2
+    #     clean weeks with no wrongly-published closure.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
+    ('SCHOOL_CALENDAR_FLEET', 'bool', 'SCHOOL_CALENDAR_SPINE'),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).

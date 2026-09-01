@@ -158,16 +158,30 @@ def test_watchdog_sweep_waits_for_the_shared_threshold():
     was killing live jobs. The point of the test is that the sweep and the
     default are the SAME number, not what that number happens to be."""
     import inspect
-    from database import Database, STALE_DIGEST_JOB_MINUTES
+    import os
+    from database import (Database, STALE_DIGEST_JOB_MINUTES,
+                          stale_job_minutes)
     from pathlib import Path
     assert STALE_DIGEST_JOB_MINUTES == 40
     default = inspect.signature(
         Database.expire_stale_digest_jobs
     ).parameters['max_age_minutes'].default
     assert default == STALE_DIGEST_JOB_MINUTES
+    # 2026-09-01: the sweep now reads stale_job_minutes(), which returns
+    # the same constant unless an env var overrides it. The invariant this
+    # test exists for is unchanged — sweep and default are the SAME number
+    # — but it is now "same by default" rather than "same literal", because
+    # school terms move the slowest real build and a constant meant a
+    # restart inside a send window to change it.
+    prior = os.environ.pop('STALE_DIGEST_JOB_MINUTES', None)
+    try:
+        assert stale_job_minutes() == STALE_DIGEST_JOB_MINUTES
+    finally:
+        if prior is not None:
+            os.environ['STALE_DIGEST_JOB_MINUTES'] = prior
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
-    assert 'max_age_minutes=STALE_DIGEST_JOB_MINUTES' in text
+    assert 'max_age_minutes=stale_job_minutes()' in text
 
 
 def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):

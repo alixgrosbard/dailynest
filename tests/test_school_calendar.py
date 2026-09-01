@@ -56,7 +56,11 @@ def test_school_key_aliases_collapse():
     assert a == sc.school_key('ECFS')
     assert a == sc.school_key('Ethical Culture Fieldston School')
     assert a == sc.school_key('www.ecfs.org')
-    assert a == 'ethical-culture-fieldston-school'
+    assert a == 'ethical-culture-fieldston'
+    assert sc.school_key('ECFS', fold=False) == 'ethical-culture-fieldston-school'
+    keys = sc.roster_calendar_keys('ECFS')
+    assert 'ethical-culture-fieldston' in keys
+    assert 'ethical-culture-fieldston-school' in keys
 
 
 def test_parse_ics_value_date_and_classify():
@@ -115,6 +119,79 @@ def test_preset_for_school_aliases():
     assert sc.preset_for_school('ecfs.org') is p
     assert sc.preset_for_school('PS 87') is None
     assert sc.preset_for_school('') is None
+
+
+def test_avenues_preset_matches_grace_roster():
+    p = sc.preset_for_school('Avenues The World School')
+    assert p is sc.PRESETS['avenues-ny-2026-27']
+    assert sc.preset_for_school('Avenues') is None
+    by_date = {d['date']: d for d in p['dates']}
+    assert by_date['2026-09-09']['kind'] == 'first_last_day'
+    assert by_date['2026-09-07']['kind'] == 'no_school'
+    assert by_date['2026-12-21']['end_date'] == '2027-01-03'
+    assert by_date['2027-06-18']['kind'] == 'first_last_day'
+    # Classes-resume days are the end of the break, not their own rows.
+    assert '2027-01-04' not in by_date
+    assert '2027-03-29' not in by_date
+
+
+def test_waverly_park_and_eisenhower_presets_match_roster():
+    w = sc.preset_for_school('Waverly Park')
+    assert w is sc.PRESETS['fwisd-waverly-park-2026-27']
+    assert w['dates'][0]['date'] == '2026-08-10'
+    last = [d for d in w['dates'] if d['kind'] == 'first_last_day'][-1]
+    assert last['date'] == '2027-05-21'
+    e = sc.preset_for_school('Eisenhower')
+    assert e is sc.PRESETS['hopkins-eisenhower-2026-27']
+    by_date = {d['date']: d for d in e['dates']}
+    assert by_date['2026-08-31']['kind'] == 'first_last_day'
+    assert by_date['2026-09-01']['kind'] == 'first_last_day'
+    assert by_date['2027-06-09']['kind'] == 'first_last_day'
+
+
+def test_seed_merges_rest_of_year_onto_a_thin_avenues_calendar(tmp_path):
+    """Grace already had first day + two conference windows. The rest of
+    the year from her screenshot still has to land."""
+    db = _db(str(tmp_path))
+    uid = db.create_user('grace.b.ormond@gmail.com', 'g-grace', 'Grace')
+    db.add_child(uid, 'Riley', school='Avenues The World School')
+    thin = [
+        {'date': '2026-09-09',
+         'title': 'First day for LD & UD, phase-in begins for ELC',
+         'kind': 'first_last_day'},
+        {'date': '2026-11-23', 'end_date': '2026-11-24',
+         'title': 'ELC, LD, & UD virtual conferences, no classes for students',
+         'kind': 'conference'},
+        {'date': '2027-02-11', 'end_date': '2027-02-12',
+         'title': 'ELC virtual conferences, no classes for ELC students only',
+         'kind': 'conference'},
+    ]
+    sc.apply_dates(db, 'avenues-the-world', 'Avenues The World School',
+                   thin, source='web')
+    n = sc.seed_presets_for_user(db, uid, [
+        {'name': 'Riley', 'school': 'Avenues The World School'}])
+    assert n == 1
+    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    rows = db.get_school_calendar_events(cal['id'])
+    dates = {(r.get('date') or '')[:10] for r in rows}
+    assert '2026-09-09' in dates
+    assert '2026-09-07' in dates
+    assert '2026-12-21' in dates
+    assert '2027-06-18' in dates
+    # Second seed is a no-op once the year is full.
+    assert sc.seed_presets_for_user(db, uid, [
+        {'name': 'Riley', 'school': 'Avenues The World School'}]) == 0
+
+
+def test_seed_all_presets_writes_avenues_without_a_user(tmp_path):
+    db = _db(str(tmp_path))
+    n = sc.seed_all_presets(db)
+    assert n >= 1
+    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    assert cal is not None
+    rows = db.get_school_calendar_events(cal['id'])
+    assert any((r.get('date') or '')[:10] == '2026-09-09' for r in rows)
+    assert sc.seed_all_presets(db) == 0
 
 
 def _ecfs_kids():
@@ -354,6 +431,43 @@ def test_env_may_only_narrow(monkeypatch):
     assert sc.enabled_for('beckykatzdavis@gmail.com') is False
     monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'beckykatzdavis@gmail.com')
     assert sc.enabled_for('alixgrosbard@gmail.com') is False
+
+
+def test_fleet_off_is_founder_only(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('joshgold@gmail.com') is False
+
+
+def test_fleet_on_reaches_every_family(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is True
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('') is False
+    assert sc.enabled_for(None) is False
+
+
+def test_fleet_accounts_narrows_the_rollout(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'joshgold@gmail.com')
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is False
+    # The founder is not automatically exempt from a narrowed rollout.
+    assert sc.enabled_for('alixgrosbard@gmail.com') is False
+
+
+def test_fleet_is_chained_to_the_spine(monkeypatch):
+    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for('joshgold@gmail.com') is False
 
 
 # ---------------------------------------------------------------------------
