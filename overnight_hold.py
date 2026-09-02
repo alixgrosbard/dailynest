@@ -94,22 +94,80 @@ def morning_release_at(user, now=None) -> str:
     return release.astimezone(timezone.utc).isoformat()
 
 
-def should_hold(user, trigger_source, now=None) -> bool:
-    """The decision, side-effect free."""
+MORNING_SLOT_WINDOW_HOURS = 4   # a slot inside 06:00-09:59 is "soon"
+
+
+def morning_slot_soon(user, local_now) -> bool:
+    """True when one of the family's own slots falls between MORNING_HOUR
+    and MORNING_HOUR + MORNING_SLOT_WINDOW_HOURS local. Holding a letter
+    for 06:01 would mail a stale one and then block the fresh slot letter
+    as a duplicate; such a family is skipped instead of held."""
+    from digest_recovery import slot_times
+    for hour, _minute in slot_times(user):
+        if MORNING_HOUR <= hour < MORNING_HOUR + MORNING_SLOT_WINDOW_HOURS:
+            return True
+    return False
+
+
+def _quiet_automatic(user, trigger_source, now=None):
+    """(local_now, True) when this is an automatic send inside quiet
+    hours and not on its own slot; (local_now, False) otherwise."""
     if not enabled():
-        return False
+        return None, False
     trigger = str(trigger_source or '').strip()
     if trigger not in HELD_TRIGGERS:
-        return False
+        return None, False
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     local = now.astimezone(_tz(user))
     if not in_quiet_hours(local):
-        return False
+        return local, False
     if near_own_slot(user, local):
+        return local, False
+    return local, True
+
+
+def should_hold(user, trigger_source, now=None) -> bool:
+    """The decision, side-effect free: hold for 06:01."""
+    local, quiet = _quiet_automatic(user, trigger_source, now=now)
+    if not quiet:
         return False
-    return True
+    return not morning_slot_soon(user, local)
+
+
+def should_skip(user, trigger_source, now=None) -> bool:
+    """Overnight automatic send for a family whose own slot is within a
+    few hours after 06:00: do not build, their slot builds fresh."""
+    local, quiet = _quiet_automatic(user, trigger_source, now=now)
+    if not quiet:
+        return False
+    return morning_slot_soon(user, local)
+
+
+def abandon_for_morning_slot(db, user, job_id=None, trigger_source=None,
+                             now=None) -> bool:
+    """Mark the job skipped and return True when `should_skip`. Called
+    before any build so no model call is spent. Fail-open to False."""
+    try:
+        if not should_skip(user, trigger_source, now=now):
+            return False
+        email = (user or {}).get('email') or (user or {}).get('id') or ''
+        print(f"[overnight-hold] {email} trigger={trigger_source}: "
+              f"skipping the overnight build, their morning slot is "
+              f"hours away and builds fresh (job {job_id})")
+        if job_id and db is not None:
+            try:
+                db.complete_digest_job(
+                    job_id, status='skipped',
+                    error='skipped: overnight; the morning slot builds fresh')
+            except Exception as mark_err:  # noqa: BLE001
+                print(f"[overnight-hold] job mark failed (non-fatal): "
+                      f"{mark_err}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[overnight-hold] morning-slot skip failed open: {e}")
+        return False
 
 
 def maybe_park(sender, db, user, job_id=None, trigger_source=None,

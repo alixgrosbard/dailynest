@@ -110,3 +110,40 @@ def test_maybe_park_never_overrides_a_freeze_park(flag_on):
 def test_main_calls_the_hold_at_both_sender_sites():
     src = open(os.path.join(os.path.dirname(__file__), '..', 'main.py')).read()
     assert src.count('_onh.maybe_park(sender, db, user, job_id') == 2
+
+
+def test_morning_slot_family_is_skipped_not_held(flag_on):
+    """A 7am family's letter retried at 22:00 is not parked for 06:01
+    (stale, and it would block the fresh 07:00 letter): it is skipped."""
+    user = dict(MEG, digest_time='07:00')
+    assert oh.should_hold(user, 'catch_up', now=_at(22)) is False
+    assert oh.should_skip(user, 'catch_up', now=_at(22)) is True
+    # Meg (19:00) is held, never skipped
+    assert oh.should_skip(MEG, 'catch_up', now=_at(0, 46, day=2)) is False
+    # daytime: neither
+    assert oh.should_skip(user, 'catch_up', now=_at(12)) is False
+    # a 7am+7pm family at 23:00 has a morning slot: skip
+    both = dict(MEG, digest_time='07:00,19:00')
+    assert oh.should_skip(both, 'catch_up', now=_at(23)) is True
+
+
+def test_abandon_for_morning_slot_marks_job_skipped(flag_on):
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def complete_digest_job(self, job_id, status=None, error=None):
+            self.calls.append((job_id, status, error))
+
+    db = DB()
+    user = dict(MEG, digest_time='07:00')
+    assert oh.abandon_for_morning_slot(db, user, 'j9', 'catch_up',
+                                       now=_at(22)) is True
+    assert db.calls and db.calls[0][1] == 'skipped'
+    assert oh.abandon_for_morning_slot(db, MEG, 'j9', 'catch_up',
+                                       now=_at(22)) is False
+
+
+def test_main_skips_morning_slot_family_before_building():
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'main.py')).read()
+    assert '_onh_skip.abandon_for_morning_slot(' in src

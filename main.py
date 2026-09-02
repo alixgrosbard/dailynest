@@ -2536,6 +2536,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as _flf_skip_err:
                 print(f"[freeze] skip check failed open (building): "
                       f"{_flf_skip_err}")
+            # OVERNIGHT, MORNING-SLOT FAMILY (2026-09-02): a 7am family's
+            # letter retried at 22:00 must not be built now and parked
+            # for 06:01 — that mails a stale letter and then blocks the
+            # fresh 07:00 one as a duplicate. Skip; their slot is hours
+            # away and builds fresh. Fail-open = build as today.
+            try:
+                import overnight_hold as _onh_skip
+                if _onh_skip.abandon_for_morning_slot(
+                        db, user, job_id,
+                        trigger_source=_job_trigger_source):
+                    return None
+            except Exception as _onh_skip_err:  # noqa: BLE001
+                print(f"[overnight-hold] morning-slot skip failed open "
+                      f"(building): {_onh_skip_err}")
 
         # NEVER-CONNECTED GUARD (2026-07-31, email-first signup). An account
         # can now exist before Gmail is attached. household_is_onboarded keeps

@@ -17756,7 +17756,7 @@ class DigestSender:
             # has already passed ages out with the events.
             actions, a_dropped = _el.filter_today_rows(
                 parsed_data.get('action_items') or [], 'deadline',
-                today_str, hour, minute, keep_dateonly=True)
+                today_str, hour, minute, keep_dateonly=True, keep_all=True)
             bring, b_dropped = _el.filter_today_rows(
                 parsed_data.get('items_to_bring') or [], 'date_needed',
                 today_str, hour, minute)
