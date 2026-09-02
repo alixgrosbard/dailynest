@@ -301,4 +301,4 @@ def test_flag_is_registered_and_scheduler_jobs_named():
                errors='ignore').read()
     assert "('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None)" in src
     assert "parked_letter_review_" in src
-    assert plr.REVIEW_TIMES_UTC == ((19, 0), (5, 30))
+    assert plr.REVIEW_TIMES_UTC == ((9, 30), (21, 30))
