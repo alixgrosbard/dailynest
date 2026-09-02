@@ -98,8 +98,13 @@ from datetime import datetime, timedelta
 
 import letter_ledger as ll
 
-# Alix's account, by her own offer. Env may only NARROW this.
-SHADOW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Households whose no-send ledger shadows Alix explicitly approved.
+# Env may only NARROW this consent boundary.
+SHADOW_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'norafmurphy@gmail.com',
+})
 
 # How much of an email exists, for BOTH purposes: the slice the model is
 # shown, and the slice code will accept a quote from. One constant, used
