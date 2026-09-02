@@ -1115,6 +1115,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         except Exception:
             pass
         raise RuntimeError(error)
+    # OVERNIGHT HOLD (founder 2026-09-02): an automatic send finishing
+    # between 9pm and 6am local parks for 06:00 instead of mailing at
+    # 1am. Never overrides a freeze park. Fail-open = sends now.
+    try:
+        import overnight_hold as _onh
+        _onh.maybe_park(sender, db, user, job_id,
+                        trigger_source=job_trigger_source)
+    except Exception as _onh_err:  # noqa: BLE001
+        print(f"[overnight-hold] skipped (non-fatal): {_onh_err}")
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
     # The early check avoids wasting a full writer call when another job
@@ -4919,6 +4928,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 pass
             print(f"[freeze] advance build refused: {_flf_err}")
             raise
+        # OVERNIGHT HOLD (founder 2026-09-02): same rule as the 2.0 site —
+        # an automatic send finishing between 9pm and 6am local parks for
+        # 06:00. Never overrides a freeze park. Fail-open = sends now.
+        try:
+            import overnight_hold as _onh
+            _onh.maybe_park(sender, db, user, job_id,
+                            trigger_source=_job_trigger_source)
+        except Exception as _onh_err:  # noqa: BLE001
+            print(f"[overnight-hold] skipped (non-fatal): {_onh_err}")
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
         # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
         # rescoped 2026-08-04 (first-touch redesign) — see
