@@ -666,6 +666,52 @@ def daily_school_lookback_allowed(db, user_id, user_email, today_iso,
     return allowed
 
 
+# The daily school-start hunt asks ONE question: is there a first-day /
+# orientation / phase-in email we missed? Meg Roth 2026-09-01: the
+# Sept-1 gather returned 193 emails -> 5 sequential 40-email model calls
+# (~47 min), then the May-1 gather kept 473 -> 12 more. Only the emails
+# that can actually answer the question go to the model, and one chunk
+# is the cap, so the hunt is one model call, not seventeen.
+DAILY_SCHOOL_LOOKBACK_MAX_EMAILS = 30
+
+
+def narrow_school_start_candidates(emails, children=None, parsed=None,
+                                   cap=DAILY_SCHOOL_LOOKBACK_MAX_EMAILS):
+    """Keep only emails that could carry a school START, best first:
+    school-start vocabulary (first day, orientation, meet the teacher,
+    phase-in, back-to-school night ...) scores highest, the registered
+    school's name in the subject next, in the body last. No match = out.
+    Returns at most `cap` emails; an empty list means "nothing here can
+    answer the question" and the caller skips the model call."""
+    emails = list(emails or [])
+    if not emails:
+        return []
+    try:
+        tokens = {t for t in (inferred_school_tokens(children, emails, parsed)
+                              or ()) if t and len(t) >= 4}
+    except Exception:
+        tokens = set()
+    scored = []
+    for idx, em in enumerate(emails):
+        if not isinstance(em, dict):
+            continue
+        subject = (em.get('subject') or '')
+        body = (em.get('body') or em.get('snippet') or '')[:6000]
+        subj_low = subject.lower()
+        body_low = body.lower()
+        score = 0
+        if _SCHOOL_START_RE.search(subject) or _SCHOOL_START_RE.search(body):
+            score += 4
+        if any(t in subj_low for t in tokens):
+            score += 2
+        elif any(t in body_low for t in tokens):
+            score += 1
+        if score:
+            scored.append((-score, idx, em))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return [em for _s, _i, em in scored[:max(1, int(cap))]]
+
+
 def deep_scan_claim_key(user_id, one_brain=False):
     version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
                else DEEP_SCAN_CLAIM_VERSION)
@@ -8910,7 +8956,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 client, model, user=user, injected=emails_injected,
                 school_retry_emails=school_retry_emails,
                 school_retry_may1_emails=school_retry_may1_emails,
-                one_brain=one_brain, open_events=open_events)
+                one_brain=one_brain, open_events=open_events,
+                narrow=not gathered_via_may1)
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx)
@@ -10689,7 +10736,8 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
 def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
-        school_retry_may1_emails=None, one_brain=None, open_events=None):
+        school_retry_may1_emails=None, one_brain=None, open_events=None,
+        narrow=False):
     """If we know the school and this letter has no first day /
     orientation, look back again — Sept 1 first, then May 1 if still
     nothing. Chess and calendar-login do not count as already having
@@ -10698,6 +10746,11 @@ def maybe_school_item_lookback(
     Inject `school_retry_emails` / `school_retry_may1_emails` to stay
     offline in tests. When the first gather was injected and no retry
     lists are passed, skip Gmail (fail-open to the letter we have).
+
+    `narrow=True` (the DAILY hunt, not a family's first letter): only
+    emails that could carry a school start go to the model, capped at
+    one chunk (`narrow_school_start_candidates`). Meg Roth 2026-09-01:
+    the un-narrowed hunt was 17 sequential model calls and ~60 minutes.
     """
     parsed = parsed or {}
     emails = list(emails or [])
@@ -10713,18 +10766,27 @@ def maybe_school_item_lookback(
 
     seen = {(e.get('gmail_id') or '') for e in emails if e.get('gmail_id')}
 
+    def _narrow(gathered, until):
+        if not narrow or not gathered:
+            return gathered
+        kept = narrow_school_start_candidates(
+            gathered, children=children, parsed=parsed)
+        print(f'[oneshot] school-{until} narrowed uid={user_id} '
+              f'gathered={len(gathered)} kept={len(kept)}')
+        return kept
+
     def _extra(source_emails, until):
         if source_emails is not None:
-            return gather_school_lookback_emails(
+            return _narrow(gather_school_lookback_emails(
                 user_id, as_of=today_iso, emails=source_emails,
                 until=until, exclude_ids=seen, children=children,
-                seed_emails=emails, parsed=parsed)
+                seed_emails=emails, parsed=parsed), until)
         if injected:
             return []
         try:
-            return gather_school_lookback_emails(
+            return _narrow(gather_school_lookback_emails(
                 user_id, as_of=today_iso, until=until, exclude_ids=seen,
-                children=children, seed_emails=emails, parsed=parsed)
+                children=children, seed_emails=emails, parsed=parsed), until)
         except Exception as e:
             print(f'[oneshot] school lookback {until} skipped: {e}')
             return []
