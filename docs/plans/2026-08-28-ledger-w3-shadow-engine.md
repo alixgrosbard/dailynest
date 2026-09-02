@@ -337,7 +337,7 @@ And the two-day memory: a run that missed a night lost that night's mail
 minimum 7, one rule for shadow and live), and a shadow seeded from a
 two-day window never learned the season (an opening ledger now reads
 back to May 1 like a real first letter). Legacy state is set aside, never
-deleted, with `/admin/letter-ledger/run?…&rebuild=1&execute=1`.
+deleted, with `/admin/letter-ledger/run?…&rebuild=1&execute=1` (bypasses the day claim like `&force=1`; the May-1 opening seed is a chunked brief, so that first morning is several capped calls, not one).
 
 Not addressed here: the school-calendar web fetcher's second review
 before any account beyond Alix, and a hand-graded frozen-wrong column on

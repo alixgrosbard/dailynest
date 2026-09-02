@@ -427,6 +427,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             state = _load_live_state(user_email, target)
             first = not state.get('initialized_at')
             engine.advance_and_age_rows(state, day)
+            engine.demote_own_letter_evidence(state, day)
 
             if emails is None:
                 if fetch_emails is not None:

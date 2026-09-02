@@ -2200,7 +2200,8 @@ def test_the_page_reads_with_no_ledger_yet(admin):
     assert b'Nothing yet' in r.data
     # The scope is never empty, so the account still gets a line -- it
     # just says the list has not started.
-    assert b'0 open rows, 0 emails read, last days: none' in r.data
+    assert (b'0 open rows (0 due in the next 60 days), 0 emails read, '
+            b'last days: none') in r.data
 
 
 def test_the_page_shows_where_the_list_stands_and_flags_a_bad_morning(admin):

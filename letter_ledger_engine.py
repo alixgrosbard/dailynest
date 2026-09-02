@@ -172,7 +172,9 @@ _KID_VOCAB_RE = re.compile(
     r"scouts?|troop|league|tournament|gear|supplies|backpack|lunchbox|"
     r"diapers?|stroller|pediatric\w*|dentist|orthodont\w*|doctor|vaccine|"
     r"physical|medication|sitter|nanny|babysit\w*|kids?|child|children|"
-    r"student|students|toddler|baby|infant)\b",
+    r"student|students|toddler|baby|infant|yearbook|book fair|scholastic|"
+    r"picture day|school pictures|class photos?|spirit wear|fundraiser|"
+    r"pta|pto|tuition|registration fee|season pass|tickets? for)\b",
     re.IGNORECASE)
 
 _ACTING_OPS = (
@@ -979,10 +981,13 @@ def parent_undismiss(state, row_id, day=None):
 
 
 def _row_is_kid_shaped(blob, title, children):
-    """Registered kid named, school-shaped, or kid vocabulary present."""
+    """Registered kid named anywhere on the row, school-shaped, or kid
+    vocabulary present. The name check reads the whole blob (title,
+    description, source subject), not the title alone -- "Your order has
+    shipped" with description "Books for Jack" is Jack's."""
     try:
         from oneshot_digest import _title_names_roster_kid
-        if _title_names_roster_kid(title, children):
+        if _title_names_roster_kid(blob or title, children):
             return True
     except Exception:
         # Cannot read the roster: be conservative and call it kid-shaped.
@@ -1054,6 +1059,11 @@ def same_source_twins(state, day):
     pairs = []
     taken = set()
     for i, a in enumerate(rows):
+        if a.get('id') in taken:
+            # A row already folded away cannot be named as a survivor:
+            # the parent must always be able to see the row a Hidden-
+            # footer reason points at.
+            continue
         for b in rows[i + 1:]:
             if b.get('id') in taken:
                 continue
@@ -3304,10 +3314,12 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         emails = list(emails or [])
         # Our own letters, forwarded or quoted, are not evidence. The
         # window fetch drops our sender; this drops the rest by shape.
-        own = [em for em in emails if is_own_letter(em)]
+        kept, own = [], []
+        for em in emails:
+            (own if is_own_letter(em) else kept).append(em)
         if own:
             report['own_letters_excluded'] = len(own)
-            emails = [em for em in emails if not is_own_letter(em)]
+            emails = kept
         if children is None and db is not None:
             children = _children(db, user_id)
         # Stamp once. The ops prompt and quote check must see the
@@ -3546,6 +3558,11 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
         # Unknown worker capacity must fail closed for optional shadow work.
         print(f'[letter-ledger] shadow capacity check failed: {error}')
         return None
+    # A rebuild is always deliberate -- the founder asked for the old list
+    # to be set aside -- so it must not be refused because the nightly
+    # tick already claimed the day. It is treated exactly like `force`:
+    # no claim taken, none released.
+    force = bool(force or rebuild)
     claimed = not force
     if claimed and not claim_day(user_email, day):
         print(f'[letter-ledger] {day} already claimed for {user_email}')

@@ -387,3 +387,62 @@ def test_the_report_says_how_many_rows_were_due_and_how_many_carried(tmp_path):
     assert out['rows'] == 2
     assert out['due'] == 1
     assert out['carried_beyond_window'] == 1
+
+
+# ---------------------------------------------------------------------------
+# What the code review of this change caught
+# ---------------------------------------------------------------------------
+
+def test_a_kid_named_in_the_description_keeps_a_delivery_row():
+    parsed = _parsed(
+        {'title': 'Your order has shipped', 'kind': 'action',
+         'description': 'Books for Jack', 'source_subject': 'Amazon order'},
+        {'title': 'Your order has shipped', 'kind': 'action',
+         'description': 'Scholastic book fair order'},
+        {'title': 'Order confirmation', 'kind': 'action',
+         'description': 'Yearbook orders close Friday'},
+    )
+    assert e.parent_life_findings(parsed, KIDS) == []
+
+
+def test_a_folded_twin_is_never_named_as_a_survivor():
+    # Containment is not transitive: A within B, C within B, A and C apart.
+    state = seeded([
+        {'kind': 'event', 'title': 'Baseball pickup', 'child': 'Jack',
+         'date': '2026-09-09', 'gmail_id': 'm1'},
+        {'kind': 'event', 'title': 'Baseball pickup at Field 3 today',
+         'child': 'Jack', 'date': '2026-09-09', 'gmail_id': 'm1'},
+        {'kind': 'event', 'title': 'Pickup at Field 3', 'child': 'Jack',
+         'date': '2026-09-09', 'gmail_id': 'm1'},
+    ])
+    pairs = e.same_source_twins(state, DAY)
+    survivors = {a for a, _ in pairs}
+    folded = {b for _, b in pairs}
+    assert not (survivors & folded)
+    state, _log = e.apply_render_floors(state, DAY, children=KIDS, findings=[])
+    for row in state['rows'].values():
+        if row['status'] == 'floor_hidden':
+            named = row['floor_reason'].split(':')[0].split()[-1]
+            assert state['rows'][named]['status'] == 'open'
+
+
+def test_rebuild_is_deliberate_and_bypasses_the_day_claim(monkeypatch):
+    calls = {}
+    monkeypatch.setattr(e, 'run_shadow_day',
+                        lambda *a, **k: calls.setdefault('kw', k) or {'mode': 'seed'})
+    monkeypatch.setattr(e, 'claim_day', lambda *a: False)   # tick already ran
+    import types
+    monkeypatch.setitem(__import__('sys').modules, 'first_letter_freeze',
+                        types.SimpleNamespace(build_in_flight=lambda: False))
+    monkeypatch.setitem(__import__('sys').modules, 'database',
+                        types.SimpleNamespace(Database=lambda: None))
+    thread = e.spawn_shadow_day('u1', ALIX, day=DAY, rebuild=True)
+    assert thread is not None
+    thread.join(5)
+    assert calls['kw']['rebuild'] is True
+
+
+def test_the_live_build_demotes_our_letter_evidence_too():
+    import inspect
+    src = inspect.getsource(live.build_letter)
+    assert 'demote_own_letter_evidence' in src
