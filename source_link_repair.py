@@ -325,6 +325,21 @@ monday tuesday wednesday thursday friday saturday sunday info information
 new open closed time times date dates due deadline before after
 """.split())
 
+# The writer phrases a to-do as an instruction -- "Check on", "Confirm",
+# "Follow up", "Pack", "Purchase" -- and the email never says those words;
+# it says "low balance" and the row says "add funds". Measured on the
+# first live morning (2026-09-02): "Add funds to Jasper's MySchoolBucks
+# lunch account" was dropped from "MySchoolBucks Low Balance Notification",
+# and "Check on Luna's three unscored past-due assignments" from "LUNA
+# ROSALIE KNIGHTSTON's Grading Notification" -- both the right email. The
+# verb is the model's framing, not evidence about the source.
+_IMPERATIVE = frozenset("""
+add check confirm follow purchase pack send read verify watch gather reply
+contact call text fill upload download print arrange schedule book order
+review update renew make bring bring pay buy note remember respond attend
+prepare finish look visit drop pick provide share
+""".split())
+
 
 def distinctive_tokens(text):
     """Words specific enough to identify WHICH email a row came from.
@@ -338,7 +353,10 @@ def distinctive_tokens(text):
     out = []
     for w in words:
         w = w.strip("'")
-        if not w or w in _STOPWORDS or w in _GENERIC:
+        # "Luna's" in the row, "LUNA" in the mail. Same word.
+        if w.endswith("'s"):
+            w = w[:-2]
+        if not w or w in _STOPWORDS or w in _GENERIC or w in _IMPERATIVE:
             continue
         if len(w) >= 4 or any(c.isdigit() for c in w):
             out.append(w)
@@ -349,6 +367,7 @@ def distinctive_tokens(text):
 # has any opinion, and this share of them must appear in the email.
 MIN_DISTINCTIVE = 3
 SUPPORT_THRESHOLD = 0.5
+MIN_MISSING = 2
 
 
 def link_support(row, email):
@@ -360,20 +379,58 @@ def link_support(row, email):
       insufficient  the row says nothing distinctive; no opinion
     """
     title = (row.get('title') or row.get('task') or '')
-    tokens = distinctive_tokens(title)
-    # De-duplicate but keep it cheap; order does not matter here.
-    tokens = list(dict.fromkeys(tokens))
+    all_tokens = list(dict.fromkeys(distinctive_tokens(title)))
+    # "East Side Elementary: Yom Kippur -- schools closed". The school's
+    # own mail never names the school, so the words before a short "Org:"
+    # prefix are the renderer's framing, not evidence. Measured on the
+    # first live morning (2026-09-02): that row was dropped from
+    # "Accepted: Yom Kippur - Schools Closed", the calendar notice for
+    # exactly that day. So the SUBSTANCE after the prefix is judged first:
+    # if every substantive word is in the email, the link stands whatever
+    # the prefix says. The prefix is still counted when the substance is
+    # too thin to judge on its own -- "GYFL Flag Football: first practice"
+    # has nothing distinctive after the colon, and GYFL is the evidence.
+    head, sep, tail = title.partition(': ')
+    tail_tokens = []
+    if sep and tail.strip() and len(head.split()) <= 5:
+        tail_tokens = list(dict.fromkeys(distinctive_tokens(tail)))
+    if sep and tail.strip() and len(head.split()) <= 5 and not tail_tokens:
+        # "East Side Elementary: first day of school" -- nothing after the
+        # prefix survives the boilerplate filter, so the only distinctive
+        # words are the school's name, which its own mail never says.
+        # There is nothing to check; declining is the honest answer.
+        return ('insufficient', {'distinctive': all_tokens, 'found': []})
+    tokens = (tail_tokens if len(tail_tokens) >= MIN_DISTINCTIVE
+              else all_tokens)
     if len(tokens) < MIN_DISTINCTIVE:
         return ('insufficient', {'distinctive': tokens, 'found': []})
 
-    haystack = ' '.join(re.findall(
+    hay_words = re.findall(
         r"[a-z0-9']+",
         ('%s %s' % ((email or {}).get('subject') or '',
-                    (email or {}).get('body') or '')).lower()))
-    haystack = ' %s ' % haystack
-    found = [t for t in tokens if (' %s ' % t) in haystack]
+                    (email or {}).get('body') or '')).lower())
+    hay_words = [w[:-2] if w.endswith("'s") else w for w in hay_words]
+    haystack = ' %s ' % ' '.join(w.strip("'") for w in hay_words)
+    def _in(t):
+        return (' %s ' % t) in haystack
+
+    # Substance-first: every substantive word present means this IS the
+    # email, whatever the org prefix says.
+    if tail_tokens and all(_in(t) for t in tail_tokens):
+        return ('supported', {'distinctive': tail_tokens,
+                              'found': list(tail_tokens), 'share': 1.0})
+
+    found = [t for t in tokens if _in(t)]
     share = len(found) / float(len(tokens))
-    verdict = 'supported' if share >= SUPPORT_THRESHOLD else 'unsupported'
+    missing = len(tokens) - len(found)
+    # Unsupported needs a real signal, not a paraphrase: below half, at
+    # least two words the email never says, and -- when the title is
+    # short -- NOTHING distinctive found at all. "JV tennis: practice
+    # cancelled" against "NO JVV practice this week" shares one word of
+    # three; that is the writer's phrasing, not a different email.
+    unsupported = (share < SUPPORT_THRESHOLD and missing >= MIN_MISSING
+                   and (not found or len(tokens) >= 5))
+    verdict = 'unsupported' if unsupported else 'supported'
     return (verdict, {'distinctive': tokens, 'found': found,
                       'share': round(share, 2)})
 

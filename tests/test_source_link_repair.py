@@ -489,6 +489,69 @@ def test_a_row_with_nothing_distinctive_gets_no_opinion():
     assert verdict == 'insufficient'
 
 
+# ------------------------------------------ the first live morning's drops
+#
+# 2026-09-02, pre-build sweep: 40 letters, 421 checkable links, 102
+# dropped. Most were right. These were not, and each names a class the
+# rule had to learn: the school's own mail never names the school; the
+# writer's imperative verb is framing, not evidence; a possessive is the
+# same word; one missing word on a short title is paraphrase.
+
+def _sup(title, subject, body):
+    return slr.link_support({'title': title},
+                            {'subject': subject, 'body': body})[0]
+
+
+def test_the_schools_own_mail_never_names_the_school():
+    assert _sup('East Side Elementary: Yom Kippur — schools closed',
+                'Accepted: Yom Kippur - Schools Closed @ Mon Sep 21',
+                'Yom Kippur - Schools Closed. Accepted.') == 'supported'
+
+
+def test_a_prefix_with_no_substance_behind_it_gets_no_opinion():
+    assert _sup('East Side Elementary: first day of school',
+                'Accepted: First Day of School (NYC Public Schools)',
+                'First Day of School. Accepted.') == 'insufficient'
+
+
+def test_but_a_distinctive_program_prefix_still_counts():
+    """"GYFL Flag Football: first practice" against a special-ed teacher's
+    introduction. GYFL IS the evidence and it is absent."""
+    assert _sup('GYFL Flag Football: first practice',
+                'Re: Introduction Letter: Mrs. Hobson',
+                'Hello, I am Mrs Hobson, your special education teacher.'
+                ) == 'unsupported'
+
+
+def test_the_writers_imperative_verb_is_not_evidence():
+    assert _sup("Add funds to Jasper's MySchoolBucks lunch account",
+                'MySchoolBucks Low Balance Notification - 1st Notice',
+                "Jasper's meal account balance is low. Add money today."
+                ) == 'supported'
+
+
+def test_a_possessive_is_the_same_word():
+    assert _sup("Check on Luna's three unscored past-due assignments",
+                "LUNA ROSALIE KNIGHTSTON's Grading Notification",
+                'Luna has 3 assignments past due, not yet scored.'
+                ) == 'supported'
+
+
+def test_one_missing_word_on_a_short_title_is_paraphrase():
+    assert _sup('JV tennis: practice cancelled', 'NO JVV practice this week',
+                'There is no JV practice this week.') == 'supported'
+
+
+def test_a_different_email_is_still_caught():
+    assert _sup('HaRo Referral Meeting at Grassland Middle School',
+                'Social Studies', 'Social studies homework is due Friday.'
+                ) == 'unsupported'
+    assert _sup('Walnut Grove Elementary: 2nd grade spelling test',
+                'Health Screening Permission Reminder 2026-2027',
+                'Please return the health screening permission slip.'
+                ) == 'unsupported'
+
+
 def test_generic_school_words_alone_are_not_evidence():
     verdict, _ = slr.link_support(
         {'title': 'First day of school registration form due'}, ENRICHMENT)

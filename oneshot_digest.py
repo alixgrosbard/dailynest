@@ -7667,6 +7667,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             from source_link_repair import find_by_quote
             hits = find_by_quote(item.get('source_quote'), emails)
             if len(hits) == 1:
+                quote_hits[0] += 1
                 return hits[0]
         except Exception as e:                            # noqa: BLE001
             print(f'[source-link] quote arm skipped: {e}')
@@ -7681,6 +7682,9 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                               + (parsed.get('action_items') or []))
             if isinstance(item, dict)]
     would_move = would_blank = 0
+    quote_hits = [0]
+    quoted = sum(1 for item in rows
+                 if (item.get('source_quote') or '').strip())
     for item in rows:
         if proof:
             em = _proven(item)
@@ -7708,7 +7712,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         unresolved = sum(1 for item in rows
                          if _placeholder_gmail_id(item.get('gmail_id')))
         print(f'[source-link] rows={len(rows)} '
-              f'resolved={len(rows) - unresolved} unresolved={unresolved}')
+              f'resolved={len(rows) - unresolved} unresolved={unresolved} '
+              f'quoted={quoted} quote_hits={quote_hits[0]}')
     elif rows and (would_move or would_blank):
         print(f'[source-link] shadow rows={len(rows)} '
               f'would_move={would_move} would_blank={would_blank}')
