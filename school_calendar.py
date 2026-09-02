@@ -664,7 +664,10 @@ def _typed_matches_preset(school_name, preset):
         return False
     if pk == key:
         return True
-    return preset_is_generic(preset) and _full_name_key(school_name, preset) == pk
+    # A full typed name ('Waverly Park Elementary FWISD') keys onto the
+    # preset whether or not the preset is generic; generic ones then still
+    # have to pass preset_applies.
+    return _full_name_key(school_name, preset) == pk
 
 
 def preset_for_school(school_name, user_ctx=None):
