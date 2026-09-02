@@ -283,6 +283,9 @@ PRESETS = {
         'school_key': 'eisenhower',
         'school_name': 'Eisenhower',
         'generic': True,
+        # The family this year was seeded for (2026-09-01). A pinned family
+        # never needs inbox or timezone proof; every other family does.
+        'families': ('norafmurphy@gmail.com',),
         'domains': ('hopkinsschools.org',),
         'timezone': 'America/Chicago',
         'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
@@ -291,7 +294,6 @@ PRESETS = {
     'fwisd-waverly-park-2026-27': {
         'school_key': 'waverly-park',
         'school_name': 'Waverly Park',
-        'generic': True,
         'domains': ('fwisd.org',),
         'timezone': 'America/Chicago',
         'place_words': ('fwisd', 'fort worth', 'fortworth'),
@@ -569,12 +571,14 @@ def user_context(db, user_id):
     {'timezone': users.timezone, 'sender_domains': set()}. Every read
     fails closed to blank, which means a generic preset does not apply.
     """
-    ctx = {'timezone': '', 'sender_domains': set(), 'user_id': user_id}
+    ctx = {'timezone': '', 'sender_domains': set(), 'user_id': user_id,
+           'email': ''}
     if db is None or not user_id:
         return ctx
     try:
         user = db.get_user(user_id) or {}
         ctx['timezone'] = (user.get('timezone') or '').strip()
+        ctx['email'] = (user.get('email') or '').strip().lower()
     except Exception as e:
         print('[school-calendar] user timezone read skipped: %s' % e)
     ctx['sender_domains'] = sender_domains_for_user(db, user_id)
@@ -609,6 +613,10 @@ def preset_applies(user_ctx, preset):
     if not ctx:
         return False
     if ctx.get('_any_family'):
+        return True
+    fam = (ctx.get('email') or '').strip().lower()
+    if fam and fam in {(f or '').strip().lower()
+                       for f in (preset.get('families') or ())}:
         return True
     if _domain_hit(ctx.get('sender_domains') or (), preset.get('domains') or ()):
         return True
