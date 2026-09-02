@@ -9835,6 +9835,16 @@ _LOOKBACK_REMEMBER = (
     'One registration = one row.\n\n'
 )
 
+# The memory block goes to the FIRST chunk of a chunked brief only. Later
+# chunks get this instead, so a two-chunk day does not write every
+# remembered row twice (Alix, delivered 2026-09-02).
+_CHUNK_TAIL_REMEMBER = (
+    "CONTINUATION CHUNK. The family's remembered rows, open to-dos and "
+    "yesterday's briefing were already written by an earlier pass over "
+    "other emails. Do NOT restate or carry them here. Report ONLY what "
+    "the emails below add or change.\n\n"
+)
+
 DEEP_SCAN_CLAIM_ALREADY = 'already_claimed'
 
 
@@ -10722,11 +10732,22 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         return None
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
     emails = cap_brief_emails(emails, children, n, caller=caller)
+    chunked = len(emails) > n
 
     def _one(i):
+        # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
+        # makes the writer carry every Remember / open row, so a 71-email
+        # day split into two chunks emitted every remembered row TWICE,
+        # paraphrased, and the exact-twin fold could not see them as
+        # one. Only the FIRST chunk carries the family's memory; every
+        # later chunk is told those rows are already written and must
+        # report only what its own emails add.
+        rb = remember_block
+        if chunked and i > 0 and remember_block:
+            rb = _CHUNK_TAIL_REMEMBER
         return _brief_chunk(
             user, children, emails[i:i + n], today_iso, client, model,
-            user_id, caller=caller, remember_block=remember_block,
+            user_id, caller=caller, remember_block=rb,
             one_brain=one_brain)
 
     chunks = run_brief_chunks(
