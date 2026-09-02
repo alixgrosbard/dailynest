@@ -422,6 +422,24 @@ def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
     assert len(alerts) == 1, 'founder still gets the alert'
 
 
+def test_one_brain_gate_cannot_release_an_advance_snapshot(
+        tmp, monkeypatch):
+    _s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        uid, 'parent@example.com',
+        reasons='advance_snapshot|{"release_at":"later"}',
+        html='<p>parked bytes</p>')
+    monkeypatch.setattr(gate, 'run_checks', lambda *_a, **_k: [])
+
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<p>new render</p>',
+        text_body='new render', subject='Digest', parsed_data={},
+        recipients=['parent@example.com'], never_hold=True)
+
+    assert result['action'] == 'send'
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 def test_preview_allowlist_account_is_never_held(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     # Founder is the remaining test-bed account (friends paused 2026-06-11;
@@ -739,6 +757,69 @@ def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
     assert reruns == [], 'holds younger than 2h must wait'
 
 
+def test_freeze_hold_with_future_release_is_never_still_held(
+        tmp, monkeypatch, sent_emails):
+    """2026-09-01 evidence: a first-letter-freeze hold parked hours ahead
+    of its own send slot (release_at still in the future) must not be
+    treated as a failed digest stuck in review. It was SUPPOSED to be
+    held. No auto-rerun, no expiry, and above all no 'STILL HELD' founder
+    alert while release_at has not passed."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() + timedelta(hours=2)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    # Backdate well past both the 2h stale threshold and the 48h expiry
+    # threshold — old enough that a non-freeze hold would have expired.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+
+    assert reruns == [], 'a not-yet-due freeze hold must never trigger a rerun'
+    assert alerts == [], 'a not-yet-due freeze hold must never send STILL HELD'
+    hold = db.get_held_digest(hold_id)
+    assert hold['status'] == 'held', 'still parked, waiting on its own slot'
+    assert not hold.get('rerun_attempted_at')
+    assert not hold.get('reminder_sent_at')
+
+
+def test_freeze_hold_past_release_falls_back_to_normal_stale_handling(
+        tmp, monkeypatch, sent_emails):
+    """Once a freeze hold's own release_at has passed and it is STILL
+    'held' (the releaser should have sent it by now), something is
+    genuinely wrong — it must fall back into the ordinary stale-hold
+    rerun/reminder machinery, same as any other hold."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() - timedelta(hours=1)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [uid], (
+        'a freeze hold overdue for its own release must be treated like '
+        'any other stale hold once release_at has passed')
+
+
 def test_passing_rerun_marks_hold_released_auto(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     s, db, uid = _sender_with_db(tmp)
@@ -917,6 +998,24 @@ def test_release_endpoint_fails_closed(gate_client):
         '/admin/digest-gate/release?key=wrong&hold_id=1').status_code == 404
 
 
+def test_admin_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance@example.com', 'g-advance', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance@example.com"]')
+
+    response = client.get(
+        f'/admin/digest-gate/release?key=test-admin-key-123&hold_id={hold_id}')
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 # ============================== signed (credential-free) release from email
 
 def _held_for_signed(db, email='signed@example.com'):
@@ -958,6 +1057,24 @@ def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
     assert resp2.status_code == 200
     assert 'Already released' in resp2.get_data(as_text=True)
     assert len(sends) == 1
+
+
+def test_signed_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance2@example.com', 'g-advance2', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance2@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance2@example.com"]')
+    url = gate.signed_release_url('', hold_id, uid)
+
+    response = client.get(url)
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
 
 
 def test_signed_release_tampered_token_is_404_and_sends_nothing(

@@ -233,6 +233,102 @@ def local_day_start_utc(user, now):
     return midnight.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
 
 
+# A letter released a little BEFORE its slot (the first-letter freeze
+# mails at the slot, but a hand release or an early tick can land ahead
+# of it) must still count as that slot's letter. 60 minutes covers every
+# early-release path in the codebase today; the freeze's own build lead
+# (3h) is not a send, so it does not need covering.
+SLOT_GRACE_MINUTES = 180
+
+
+def slot_times(user):
+    """Every scheduled send slot on this account as (hour, minute), in
+    the order written. `digest_time` may be a comma list ('07:00,19:00').
+    Unparseable or empty falls back to the 07:00 default the scheduler
+    itself uses."""
+    raw = str((user or {}).get('digest_time') or '07:00')
+    out = []
+    for part in raw.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            hour, minute = (int(p) for p in part.split(':')[:2])
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            out.append((hour, minute))
+    return out or [(7, 0)]
+
+
+def slot_window_start_utc(user, now, upcoming=False):
+    """The instant from which a digest_history row counts as THIS slot's
+    letter, as the 'YYYY-MM-DD HH:MM:SS' UTC string sent_at is stored in.
+
+    Two steps:
+      1. The CURRENT slot is the most recent scheduled send (today's or
+         yesterday's, every comma-listed time) whose (slot - grace) is
+         already behind `now`, so a letter released up to
+         SLOT_GRACE_MINUTES early is judged against the slot it was
+         written for, not the one before it.
+      2. The window opens HALFWAY back to the previous slot. A letter is
+         attributed to whichever slot it is nearer: for a 7pm family that
+         is 07:00 the same day, so a retried letter that lands at 00:46
+         belongs to LAST night; for a 7am family it is 19:00 the night
+         before, so a hand release at 05:00 is still this morning's letter
+         and recovery / the 7am send do not mail a second one.
+
+    Why not local midnight (2026-09-01, Meg Roth): a 7pm family's late or
+    retried letter that lands after midnight (hers at 00:46 local) sits on
+    the NEXT calendar day, so "any letter since local midnight" said she
+    already had that day's letter and the evening send, the catch-up and
+    the freeze release all skipped. The question every caller actually
+    means is "has this family had a letter for THIS slot," and that
+    window does not start at midnight.
+    """
+    import pytz
+    from datetime import datetime as _dt
+    tz = _tz(user)
+    local_now = now.astimezone(tz)
+    grace = timedelta(minutes=SLOT_GRACE_MINUTES)
+    slots = []
+    for day_offset in (-2, -1, 0, 1):
+        day = (local_now + timedelta(days=day_offset)).date()
+        for hour, minute in slot_times(user):
+            naive = _dt(day.year, day.month, day.day, hour, minute)
+            try:
+                slots.append(tz.localize(naive))
+            except AttributeError:
+                slots.append(naive.replace(tzinfo=tz))
+    slots.sort()
+    # A letter belongs to the slot it FOLLOWS: it is sent at the slot or
+    # after it (retries, catch-up, recovery), never much before it
+    # (a hand or freeze release up to SLOT_GRACE_MINUTES early). So the
+    # window for slot S opens at S - grace and a late letter from the
+    # previous slot, however late, never counts for S. The earlier
+    # "halfway back" rule attributed a 7am family's 8:45pm recovery
+    # letter to the NEXT morning and starved it.
+    #
+    # upcoming=False: S is the latest slot already open (send-time and
+    # catch-up guards, the releaser). upcoming=True: S is the NEXT slot
+    # (the pre-builder asks hours ahead whether the letter it is about to
+    # build already exists).
+    current = None
+    if upcoming:
+        for slot in slots:
+            if slot - grace > local_now:
+                current = slot
+                break
+    else:
+        for slot in slots:
+            if slot - grace <= local_now:
+                current = slot
+    if current is None:
+        return local_day_start_utc(user, now)
+    start = current - grace
+    return start.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
 def _parse_stamp(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -284,15 +380,18 @@ def _parse_stamp(value):
 NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build')
 
 
-def history_has_letter_today(db, user, now):
-    """True only when digest_history has a same-local-day row.
+def history_has_letter_today(db, user, now, upcoming=False):
+    """True only when digest_history has a row since the START OF THEIR
+    CURRENT SEND SLOT (minus grace) — see slot_window_start_utc. The name
+    is kept because every caller (dup-send guard, catch-up, freeze
+    release, freeze tick, recovery) asks this one question.
 
     That row means Resend was called. A success digest_jobs row without
     one is a hold, a quiet-start, or a parked freeze — not a mailed
     letter. Raises on an unreadable DB so callers pick fail-open
     (send path) or fail-closed (recovery).
     """
-    since = local_day_start_utc(user, now)
+    since = slot_window_start_utc(user, now, upcoming=upcoming)
     floor = _parse_stamp(since)
     for row in db.get_user_digest_history(user['id'], limit=10) or []:
         stamp = _parse_stamp(row.get('sent_at'))
@@ -301,7 +400,7 @@ def history_has_letter_today(db, user, now):
     return False
 
 
-def has_letter_today(db, user, now):
+def has_letter_today(db, user, now, upcoming=False):
     """Authoritative same-day stop. True when a letter really went out.
 
     Reads digest_history first (a row there means Resend was called) and
@@ -309,10 +408,14 @@ def has_letter_today(db, user, now):
     CLOSED — an unreadable answer counts as "already sent", because the
     cost of a wrong False here is a second letter in her inbox and the
     cost of a wrong True is one more quiet sweep.
+
+    Both reads use the same slot window (slot_window_start_utc), so a
+    letter that landed after midnight for LAST NIGHT's slot never blocks
+    tonight's.
     """
-    since = local_day_start_utc(user, now)
+    since = slot_window_start_utc(user, now, upcoming=upcoming)
     try:
-        if history_has_letter_today(db, user, now):
+        if history_has_letter_today(db, user, now, upcoming=upcoming):
             return True
     except Exception as e:                        # noqa: BLE001 — fail-closed
         print(f"[digest-recovery] history read failed for "
@@ -468,10 +571,12 @@ def _dispatch(db, user_id, job_id):
         try:
             if hh_id:
                 from main import run_digest_for_household
-                run_digest_for_household(hh_id, job_id=job_id)
+                run_digest_for_household(
+                    hh_id, job_id=job_id, _job_trigger_source=TRIGGER)
             else:
                 from main import run_digest_for_user
-                run_digest_for_user(user_id, job_id=job_id)
+                run_digest_for_user(
+                    user_id, job_id=job_id, _job_trigger_source=TRIGGER)
         except Exception as e:                    # noqa: BLE001 — fail-soft
             print(f"[digest-recovery] run {job_id} failed: {e}")
         finally:

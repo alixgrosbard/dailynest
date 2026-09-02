@@ -45,12 +45,17 @@ def _mk_user(db, email, gid, digest_time='07:00', tz='America/New_York',
         conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
                      "WHERE id = ?", (digest_time, tz, uid))
         # Established = has already had letters, so the first-letters
-        # window does NOT cover them.
+        # window does NOT cover them. Anchor these to the test clock rather
+        # than SQLite's wall clock so a late-night run cannot turn yesterday's
+        # fixture into a letter from the last four hours.
         for i in range(letters):
+            sent_at = (datetime(2026, 9, 1, 7, 0, tzinfo=timezone.utc)
+                       - timedelta(days=i + 1)).strftime(
+                           '%Y-%m-%d %H:%M:%S')
             conn.execute(
                 "INSERT INTO digest_history (user_id, sent_at, subject) "
-                "VALUES (?, datetime('now', ?), ?)",
-                (uid, f'-{i + 1} days', f'old letter {i}'))
+                "VALUES (?, ?, ?)",
+                (uid, sent_at, f'old letter {i}'))
     return uid
 
 
@@ -169,6 +174,7 @@ class TestOnWidens:
 
     def test_candidates_includes_established_when_set(self, db,
                                                       monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         uid = _mk_user(db, 'established@x.com', 'g1', letters=9)
         assert uid in flf._candidates(db)
@@ -176,6 +182,7 @@ class TestOnWidens:
     def test_new_family_is_ordered_before_the_wave(self, db, monkeypatch):
         """MAX_DISPATCH_PER_TICK is 2. A brand-new customer's first
         letter must never queue behind 26 established families."""
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         established = _mk_user(db, 'old@x.com', 'g1', letters=9)
         newbie = _mk_user(db, 'new@x.com', 'g2', letters=0)
@@ -183,10 +190,27 @@ class TestOnWidens:
         assert ids.index(newbie) < ids.index(established)
 
     def test_no_duplicate_ids(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
         monkeypatch.setenv(COHORT, '7')
         _mk_user(db, 'new@x.com', 'g2', letters=0)
         ids = flf._candidates(db)
         assert len(ids) == len(set(ids))
+
+    def test_established_freeze_build_is_parked_for_its_slot(
+            self, db, monkeypatch):
+        """A cohort build is an advance snapshot, never an early send."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '7')
+        uid = _mk_user(db, 'meg@x.com', 'g1', letters=9)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class Sender:
+            pass
+
+        sender = Sender()
+        assert flf.maybe_mark_sender(
+            sender, db, db.get_user(uid), jid) is True
+        assert sender._freeze_park['release_at']
 
 
 # ------------------------------------------- widening is SCOPE ONLY (north star Q1)

@@ -31,8 +31,9 @@ responses never get parsed.
 import json
 import os
 import re
+from html.parser import HTMLParser
 from datetime import datetime, timedelta, date as date_cls
-from urllib.parse import urlparse, urljoin
+from urllib.parse import parse_qsl, urlencode, urlparse, urljoin, urlunparse
 import llm_client
 
 FOUNDER_ALLOWLIST = frozenset({
@@ -248,28 +249,63 @@ FWISD_WAVERLY_PARK_2026_27 = (
      'kind': 'first_last_day'},
 )
 
+# Preset fields (2026-09-01):
+#   domains     — the school's own sender domains. A GENERIC preset applies
+#                 to a family only when their inbox already carries mail
+#                 from one of these (or the timezone + full-name rule).
+#   timezone    — the school's IANA zone, for the full-name rule.
+#   generic     — the school name is one common surname / place word
+#                 (Eisenhower, Waverly Park). There is an Eisenhower in
+#                 nearly every state; "Eisenhower Middle School" typed by a
+#                 family in New York must NOT get Hopkins, Minnesota's
+#                 holidays pinned on their kid. A blank is recoverable;
+#                 another state's calendar under a kid's name is not.
+#   place_words — words that make a typed name the FULL name of THIS
+#                 school ("Eisenhower Elementary Hopkins"), accepted only
+#                 together with a matching timezone.
+# Distinctive names (ECFS, Avenues, Breck, Riverdale ...) are not generic
+# and keep today's behaviour: the name alone is enough.
 PRESETS = {
     'ecfs-2026-27': {
         'school_key': 'ecfs.org',
         'school_name': 'Ethical Culture Fieldston School',
+        'domains': ('ecfs.org',),
+        'timezone': 'America/New_York',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
     },
     'avenues-ny-2026-27': {
         'school_key': 'avenues-the-world',
         'school_name': 'Avenues The World School',
+        'domains': ('avenues.org',),
+        'timezone': 'America/New_York',
         'dates': AVENUES_NY_FAMILY_CALENDAR_2026_27,
     },
     'hopkins-eisenhower-2026-27': {
         'school_key': 'eisenhower',
         'school_name': 'Eisenhower',
+        'generic': True,
+        # The family this year was seeded for (2026-09-01). A pinned family
+        # never needs inbox or timezone proof; every other family does.
+        'families': ('norafmurphy@gmail.com',),
+        'domains': ('hopkinsschools.org',),
+        'timezone': 'America/Chicago',
+        'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
         'dates': HOPKINS_EISENHOWER_2026_27,
     },
     'fwisd-waverly-park-2026-27': {
         'school_key': 'waverly-park',
         'school_name': 'Waverly Park',
+        'domains': ('fwisd.org',),
+        'timezone': 'America/Chicago',
+        'place_words': ('fwisd', 'fort worth', 'fortworth'),
         'dates': FWISD_WAVERLY_PARK_2026_27,
     },
 }
+
+# find_calendar / preset_for_school context for callers that are not one
+# family: the preset seeder (looking up the preset's OWN row) and the admin
+# coverage inventory. Never pass this on a render or seed-for-user path.
+ANY_FAMILY = {'_any_family': True}
 
 # Title needles that mean "this row is already the published school day."
 # Used so First day of school (already in the brief) is not added twice.
@@ -480,22 +516,203 @@ def enabled_for(email):
     return addr in _narrow_allowlist(FOUNDER_ALLOWLIST, 'SCHOOL_CALENDAR_ACCOUNTS')
 
 
-def preset_for_school(school_name):
+def _preset_key(preset):
+    return (school_key((preset or {}).get('school_key'))
+            or school_key((preset or {}).get('school_name')))
+
+
+def preset_is_generic(preset):
+    """A preset whose name is one common surname / place word.
+
+    Explicit `generic: True`, or a school_name that folds to a single
+    word. Distinctive multi-word names (Ethical Culture Fieldston,
+    Avenues The World) are never generic.
+    """
+    if not isinstance(preset, dict):
+        return False
+    if preset.get('generic'):
+        return True
+    folded = _fold_phrase((preset.get('school_name') or '').lower())
+    words = [w for w in re.findall(r'[a-z0-9]+', folded) if w]
+    return len(words) <= 1
+
+
+def _sender_domain(sender):
+    m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+    if not m:
+        return ''
+    return m.group(1).strip('.').rstrip('>')
+
+
+def sender_domains_for_user(db, user_id):
+    """Domains this family's inbox has already shown the scanner.
+
+    Reuses the cheapest existing read (`get_scanner_seen_mail`:
+    processed_emails plus capture_log). Never fetches Gmail. Fails
+    CLOSED to an empty set — no evidence means no generic preset.
+    """
+    out = set()
+    if db is None or not user_id:
+        return out
+    try:
+        rows = db.get_scanner_seen_mail(user_id, limit=2000) or []
+    except Exception as e:
+        print('[school-calendar] sender-domain read skipped: %s' % e)
+        return out
+    for r in rows:
+        d = _sender_domain((r or {}).get('sender') if isinstance(r, dict) else '')
+        if d:
+            out.add(d)
+    return out
+
+
+def user_context(db, user_id):
+    """What preset_applies needs to know about one family.
+
+    {'timezone': users.timezone, 'sender_domains': set()}. Every read
+    fails closed to blank, which means a generic preset does not apply.
+    """
+    ctx = {'timezone': '', 'sender_domains': set(), 'user_id': user_id,
+           'email': ''}
+    if db is None or not user_id:
+        return ctx
+    try:
+        user = db.get_user(user_id) or {}
+        ctx['timezone'] = (user.get('timezone') or '').strip()
+        ctx['email'] = (user.get('email') or '').strip().lower()
+    except Exception as e:
+        print('[school-calendar] user timezone read skipped: %s' % e)
+    ctx['sender_domains'] = sender_domains_for_user(db, user_id)
+    return ctx
+
+
+def _domain_hit(have, wanted):
+    for h in have:
+        h = (h or '').lower().strip()
+        for d in wanted:
+            d = (d or '').lower().strip()
+            if d and (h == d or h.endswith('.' + d)):
+                return True
+    return False
+
+
+def preset_applies(user_ctx, preset):
+    """May this preset's dates be shown to THIS family?
+
+    Distinctive preset → always. Generic preset (one common word) →
+    only when (1) the family's inbox carries mail from the school's own
+    sender domain, or (2) the family's stored timezone matches the
+    school's AND the typed school name is the full name (carries one of
+    the preset's place words). No context, or neither test → False, and
+    nothing renders. Used by BOTH preset_for_school and find_calendar.
+    ANY_FAMILY is the one non-family caller escape (seeder, admin
+    inventory).
+    """
+    if not preset_is_generic(preset):
+        return True
+    ctx = user_ctx if isinstance(user_ctx, dict) else None
+    if not ctx:
+        return False
+    if ctx.get('_any_family'):
+        return True
+    fam = (ctx.get('email') or '').strip().lower()
+    if fam and fam in {(f or '').strip().lower()
+                       for f in (preset.get('families') or ())}:
+        return True
+    if _domain_hit(ctx.get('sender_domains') or (), preset.get('domains') or ()):
+        return True
+    tz = (ctx.get('timezone') or '').strip()
+    if tz and tz == (preset.get('timezone') or ''):
+        typed = ' '.join(re.findall(
+            r'[a-z0-9]+', (ctx.get('typed_school') or '').lower()))
+        if typed:
+            padded = ' ' + typed + ' '
+            for w in preset.get('place_words') or ():
+                wf = ' '.join(re.findall(r'[a-z0-9]+', (w or '').lower()))
+                if wf and (' ' + wf + ' ') in padded:
+                    return True
+    return False
+
+
+def _with_typed(user_ctx, typed_name):
+    if not isinstance(user_ctx, dict):
+        return user_ctx
+    ctx = dict(user_ctx)
+    ctx['typed_school'] = typed_name or ''
+    return ctx
+
+
+def _full_name_key(school_name, preset):
+    """Key of a typed FULL name with this generic preset's place words
+    removed ("Eisenhower Elementary Hopkins" → eisenhower), or '' when
+    the typed name carries none of them."""
+    words = re.findall(r'[a-z0-9]+', (school_name or '').lower())
+    if not words:
+        return ''
+    place = set()
+    for w in (preset or {}).get('place_words') or ():
+        place.update(re.findall(r'[a-z0-9]+', (w or '').lower()))
+    if not place or not (set(words) & place):
+        return ''
+    rest = ' '.join(w for w in words if w not in place)
+    return school_key(rest) if rest else ''
+
+
+def _typed_matches_preset(school_name, preset):
+    key = school_key(school_name)
+    pk = _preset_key(preset)
+    if not key or not pk:
+        return False
+    if pk == key:
+        return True
+    # A full typed name ('Waverly Park Elementary FWISD') keys onto the
+    # preset whether or not the preset is generic; generic ones then still
+    # have to pass preset_applies.
+    return _full_name_key(school_name, preset) == pk
+
+
+def preset_for_school(school_name, user_ctx=None):
     """Published year for a roster school name, or None.
 
     Matches ECFS / Ethical Culture Fieldston School / ecfs.org onto the
     2026-27 short calendar. Unknown schools return None — we never invent
-    dates.
+    dates. A GENERIC preset (Eisenhower, Waverly Park) needs `user_ctx`
+    (see user_context) and preset_applies; without it, None. The full
+    name ("Eisenhower Elementary Hopkins") keys onto the same preset.
     """
-    key = school_key(school_name)
-    if not key:
+    if not school_key(school_name):
         return None
     for preset in PRESETS.values():
-        pk = (school_key(preset.get('school_key'))
-              or school_key(preset.get('school_name')))
-        if pk and pk == key:
+        if _typed_matches_preset(school_name, preset):
+            if not preset_applies(_with_typed(user_ctx, school_name), preset):
+                return None
             return preset
     return None
+
+
+def preset_for_calendar_row(cal):
+    """The preset a stored calendar row was seeded from, or None."""
+    if not isinstance(cal, dict):
+        return None
+    keys = set()
+    for raw in (cal.get('school_key') or '', cal.get('school_name') or ''):
+        if raw:
+            keys.add(school_key(raw, fold=True))
+    keys.discard('')
+    if not keys:
+        return None
+    for preset in PRESETS.values():
+        if _preset_key(preset) in keys:
+            return preset
+    return None
+
+
+def _row_allowed(cal, typed_name, user_ctx):
+    """A stored row seeded from a generic preset needs preset_applies."""
+    preset = preset_for_calendar_row(cal)
+    if preset is None:
+        return True
+    return preset_applies(_with_typed(user_ctx, typed_name), preset)
 
 
 # Generic K-12 tails, longest first. Stripped only when fold=True.
@@ -664,12 +881,16 @@ def roster_calendar_keys(raw, stored_calendars=None):
     return out
 
 
-def find_calendar(db, name, stored=None):
+def find_calendar(db, name, stored=None, user_ctx=None):
     """Resolve a roster string to one calendar row.
 
     Exact canonical, then exact legacy, then walk stored rows by folded
     match. Prefer the row whose key is already canonical so
     edgemont-elementary-school still hits a family who typed Edgemont.
+
+    A row seeded from a GENERIC preset (Eisenhower, Waverly Park) is
+    returned only when preset_applies(user_ctx, preset) — the same rule
+    preset_for_school uses. No user_ctx → such a row is never returned.
     """
     canonical = school_key(name, fold=True)
     legacy = school_key(name, fold=False)
@@ -680,9 +901,12 @@ def find_calendar(db, name, stored=None):
         if not k:
             return None
         try:
-            return db.get_school_calendar_by_key(k)
+            row = db.get_school_calendar_by_key(k)
         except Exception:
             return None
+        if row and not _row_allowed(row, name, user_ctx):
+            return None
+        return row
 
     hit = _by_key(canonical)
     if hit:
@@ -691,6 +915,16 @@ def find_calendar(db, name, stored=None):
         hit = _by_key(legacy)
         if hit:
             return hit
+    # A typed FULL name of a generic preset school ("Eisenhower
+    # Elementary Hopkins") keys onto that preset's row, still gated.
+    for preset in PRESETS.values():
+        if not preset_is_generic(preset):
+            continue
+        fk = _full_name_key(name, preset)
+        if fk and fk == _preset_key(preset):
+            hit = _by_key(fk)
+            if hit:
+                return hit
     if stored is None:
         try:
             stored = db.list_school_calendars() or []
@@ -706,6 +940,8 @@ def find_calendar(db, name, stored=None):
             continue
         if (school_key(stored_key, fold=True) == canonical
                 or school_key(stored_name, fold=True) == canonical):
+            if not _row_allowed(cal, name, user_ctx):
+                continue
             matches.append(cal)
     if not matches:
         return None
@@ -727,11 +963,12 @@ def calendars_for_user(db, user_id):
         stored = []
     out = []
     seen_ids = set()
+    ctx = user_context(db, user_id)
     for child in children:
         raw = ((child or {}).get('school') or '').strip()
         if not raw:
             continue
-        cal = find_calendar(db, raw, stored=stored)
+        cal = find_calendar(db, raw, stored=stored, user_ctx=ctx)
         if not cal:
             continue
         cid = cal.get('id')
@@ -786,7 +1023,9 @@ def decorate_coverage_rows(db, grouped_schools):
         if isinstance(r, dict):
             family_count = int(r.get('family_count') or 0)
         key = school_key(school)
-        cal = find_calendar(db, school, stored=stored) if school else None
+        # Admin inventory across families, not a render for one family.
+        cal = (find_calendar(db, school, stored=stored, user_ctx=ANY_FAMILY)
+               if school else None)
         event_count = 0
         if cal:
             try:
@@ -1025,14 +1264,16 @@ def parse_ics(text):
 
 
 class FetchResult:
-    __slots__ = ('ok', 'events', 'status', 'error', 'content_type')
+    __slots__ = ('ok', 'events', 'status', 'error', 'content_type', 'body')
 
-    def __init__(self, ok, events=None, status='active', error='', content_type=''):
+    def __init__(self, ok, events=None, status='active', error='',
+                 content_type='', body=''):
         self.ok = ok
         self.events = events or []
         self.status = status
         self.error = error
         self.content_type = content_type
+        self.body = body or ''
 
 
 def fetch_ics(url, http_get=None):
@@ -1046,7 +1287,9 @@ def fetch_ics(url, http_get=None):
     except Exception as e:
         return FetchResult(False, status='error', error='fetch:%s' % type(e).__name__)
     if err:
-        return FetchResult(False, status='error', error=err, content_type=content_type)
+        return FetchResult(
+            False, status='error', error=err, content_type=content_type,
+            body=body)
     sample = (body or '')[:2000].lstrip('\ufeff').lstrip()
     if 'BEGIN:VCALENDAR' not in sample.upper() and 'BEGIN:VCALENDAR' not in (body or '').upper():
         looks_html = bool(re.search(r'<html|<!doctype html', sample, re.I))
@@ -1055,9 +1298,12 @@ def fetch_ics(url, http_get=None):
             status='needs_user' if looks_html else 'error',
             error='html_login_wall' if looks_html else 'not_ics',
             content_type=content_type,
+            body=body,
         )
     events = parse_ics(body)
-    return FetchResult(True, events=events, status='active', content_type=content_type)
+    return FetchResult(
+        True, events=events, status='active', content_type=content_type,
+        body=body)
 
 
 def _default_http_get(url):
@@ -1174,12 +1420,13 @@ def remember_lines(db, user_id, today_iso, school_label=None):
     return lines
 
 
-def refresh_for_user(db, user_id, http_get=None):
-    """Fetch stale active ICS feeds for this user's schools. Non-fatal.
+def refresh_for_user(db, user_id, http_get=None, as_of=None):
+    """Fetch stale active feeds for this user's schools. Non-fatal.
 
     Records added/removed/moved rows against the prior stored set
     BEFORE replacing, so Gap D has history to diff. An empty feed
-    does not wipe stored dates.
+    does not wipe stored dates. Explicit structured web calendars use the
+    same source-fact path as their initial discovery and never invoke a model.
     """
     try:
         cals = db.list_school_calendars_for_user(user_id) or []
@@ -1187,13 +1434,19 @@ def refresh_for_user(db, user_id, http_get=None):
         print('[school-calendar] list for user failed (non-fatal): %s' % e)
         return {'refreshed': 0, 'skipped': 0, 'errors': 1}
     refreshed = skipped = errors = 0
-    cutoff = datetime.utcnow() - timedelta(days=REFRESH_AFTER_DAYS)
+    clock = datetime.utcnow()
+    if as_of:
+        try:
+            clock = datetime.strptime(str(as_of)[:10], '%Y-%m-%d')
+        except ValueError:
+            pass
+    cutoff = clock - timedelta(days=REFRESH_AFTER_DAYS)
     for cal in cals:
         if (cal.get('status') or '') != 'active':
             skipped += 1
             continue
         url = (cal.get('feed_url') or '').strip()
-        if not looks_like_ics_url(url):
+        if not url or not _url_is_fetchable(url):
             skipped += 1
             continue
         last = cal.get('last_fetched_at') or ''
@@ -1209,34 +1462,31 @@ def refresh_for_user(db, user_id, http_get=None):
                 skipped += 1
                 continue
         result = fetch_ics(url, http_get=http_get)
-        if not result.ok:
+        events = list(result.events or []) if result.ok else []
+        if not events and result.body:
+            events, _followed = _structured_calendar_rows(
+                url, result.body, http_get, as_of or clock.date().isoformat(),
+                {'left': 12})
+        if not events:
             errors += 1
             try:
                 db.touch_school_calendar(
                     cal['id'], status=cal.get('status') or 'active',
-                    last_error=result.error[:200])
+                    last_error=(result.error or 'unreadable_feed')[:200])
             except Exception as e:
                 print('[school-calendar] touch failed (non-fatal): %s' % e)
             print('[school-calendar] refresh miss cal=%s err=%s' % (
                 cal.get('school_key'), result.error))
             continue
-        if not result.events:
-            skipped += 1
-            try:
-                db.touch_school_calendar(
-                    cal['id'], last_error='empty_feed', fetched=True)
-            except Exception:
-                pass
-            continue
         try:
             _commit_calendar_rows(
-                db, cal['id'], result.events, merge=False,
+                db, cal['id'], events, merge=False,
                 detect_removals=True)
             db.touch_school_calendar(
                 cal['id'], status='active', last_error='', fetched=True)
             refreshed += 1
             print('[school-calendar] refreshed %s events=%s' % (
-                cal.get('school_key'), len(result.events)))
+                cal.get('school_key'), len(events)))
         except Exception as e:
             errors += 1
             print('[school-calendar] upsert failed (non-fatal): %s' % e)
@@ -1299,7 +1549,9 @@ def _seed_one_preset(db, preset, log_uid=''):
     if not key or not dates:
         return False
     try:
-        existing = find_calendar(db, preset.get('school_name') or key)
+        # The preset's OWN row: not a family lookup, so no family gate.
+        existing = find_calendar(
+            db, preset.get('school_name') or key, user_ctx=ANY_FAMILY)
     except Exception:
         existing = None
     if existing and (existing.get('status') or '') == 'active':
@@ -1326,8 +1578,9 @@ def seed_presets_for_user(db, user_id, children):
     """
     seeded = 0
     seen = set()
+    ctx = user_context(db, user_id)
     for child in children or []:
-        preset = preset_for_school((child or {}).get('school'))
+        preset = preset_for_school((child or {}).get('school'), user_ctx=ctx)
         if not preset:
             continue
         key = (school_key(preset.get('school_key'))
@@ -1501,11 +1754,13 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
     return parsed
 
 
-def merge_published_school_days(parsed, children, today_iso):
+def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
     """Add published closures from the roster school name.
 
     Does not ask the model. Only preset dates. Horizon is the same 60
     days Remember uses. Skips a day the brief already has (first day).
+    `user_ctx` (see user_context) is what lets a GENERIC preset apply;
+    without it Eisenhower / Waverly Park add nothing and pin no kid.
     """
     parsed = parsed or {}
     if parsed.get('error'):
@@ -1523,7 +1778,7 @@ def merge_published_school_days(parsed, children, today_iso):
     seen_schools = set()
     for child in children or []:
         school_raw = (child or {}).get('school')
-        preset = preset_for_school(school_raw)
+        preset = preset_for_school(school_raw, user_ctx=user_ctx)
         if not preset:
             continue
         key = (school_key(preset.get('school_key'))
@@ -1799,6 +2054,165 @@ def fetch_document_text(url, http_get=None):
     return text, 'ok'
 
 
+class _StructuredCalendarHTMLParser(HTMLParser):
+    """Read explicit provider event records without interpreting prose.
+
+    Finalsite calendars state the date, title, and occurrence id in HTML
+    attributes. Those are source facts, not a model judgment. The parser is
+    deliberately provider-shaped: an ordinary page never becomes an active
+    calendar merely because it contains a date and a link.
+    """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.current_date = ''
+        self.rows = []
+        self.next_month = ''
+        self.saw_calendar = False
+        self.saw_calendar_date = False
+        self.saw_event_title = False
+        self._pending = None
+        self._pending_text = []
+
+    @staticmethod
+    def _attrs(attrs):
+        return {str(k or '').lower(): (v or '') for k, v in attrs}
+
+    @staticmethod
+    def _classes(attrs):
+        return set(str(attrs.get('class') or '').split())
+
+    def handle_starttag(self, tag, attrs):
+        data = self._attrs(attrs)
+        classes = self._classes(data)
+        if 'fsCalendar' in classes and data.get('data-calendar-ids'):
+            self.saw_calendar = True
+        if 'fsCalendarNextMonth' in classes:
+            value = str(data.get('value') or '')[:10]
+            if re.match(r'^\d{4}-\d{2}-01$', value):
+                self.next_month = value
+        if 'fsCalendarDate' in classes:
+            try:
+                year = int(data.get('data-year'))
+                # Finalsite's data-month is zero based.
+                month = int(data.get('data-month')) + 1
+                day = int(data.get('data-day'))
+                self.current_date = date_cls(year, month, day).isoformat()
+                self.saw_calendar_date = True
+            except (TypeError, ValueError):
+                self.current_date = ''
+        if tag.lower() == 'a' and 'fsCalendarEventTitle' in classes:
+            self.saw_event_title = True
+            self._pending = {
+                'date': self.current_date,
+                'title': str(data.get('title') or '').strip(),
+                'occur_id': str(data.get('data-occur-id') or '').strip(),
+            }
+            self._pending_text = []
+
+    def handle_data(self, data):
+        if self._pending is not None:
+            self._pending_text.append(str(data or ''))
+
+    def handle_endtag(self, tag):
+        if tag.lower() != 'a' or self._pending is None:
+            return
+        title = self._pending['title'] or re.sub(
+            r'\s+', ' ', ''.join(self._pending_text)).strip()
+        date = self._pending['date']
+        occurrence = self._pending['occur_id']
+        if date and title:
+            self.rows.append({
+                'date': date,
+                'end_date': None,
+                'title': title,
+                'kind': classify(title),
+                'raw_uid': ('finalsite:' + occurrence) if occurrence else '',
+            })
+        self._pending = None
+        self._pending_text = []
+
+
+def _structured_calendar_page(html):
+    parser = _StructuredCalendarHTMLParser()
+    try:
+        parser.feed(str(html or ''))
+        parser.close()
+    except Exception:
+        return [], ''
+    if not (parser.saw_calendar and parser.saw_calendar_date
+            and parser.saw_event_title):
+        return [], ''
+    return _normalize_event_rows(parser.rows), parser.next_month
+
+
+def parse_structured_calendar_html(html):
+    """Return every explicitly dated event from a supported calendar page."""
+    rows, _next = _structured_calendar_page(html)
+    return rows
+
+
+def _calendar_month_url(url, month):
+    parsed = urlparse(url or '')
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    query['cal_date'] = month
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
+    """Collect one academic year's explicit provider rows with a hard cap."""
+    rows, next_month = _structured_calendar_page(first_body)
+    if not rows:
+        return [], []
+    followed = []
+    seen_pages = {str(url or '').lower().rstrip('/')}
+    seen_rows = set()
+    combined = []
+
+    def _add(page_rows):
+        for row in page_rows:
+            key = (row.get('raw_uid') or '', row.get('date') or '',
+                   _title_key(row.get('title')))
+            if key in seen_rows:
+                continue
+            seen_rows.add(key)
+            combined.append(row)
+
+    _add(rows)
+    academic_end = date_cls(
+        academic_year_start(as_of).year + 1, 7, 31)
+    pages = 1
+    while next_month and pages < 12 and budget.get('left', 0) > 0:
+        try:
+            month_date = datetime.strptime(next_month, '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            break
+        if month_date > academic_end:
+            break
+        page_url = _calendar_month_url(url, next_month)
+        page_key = page_url.lower().rstrip('/')
+        if page_key in seen_pages:
+            break
+        seen_pages.add(page_key)
+        budget['left'] = budget.get('left', 0) - 1
+        fetched = fetch_ics(page_url, http_get=http_get)
+        page_rows, later = _structured_calendar_page(fetched.body)
+        followed.append({
+            'url': page_url,
+            'kind': 'html_feed' if page_rows else 'miss',
+            'dates': page_rows,
+            'n_structure': _n_structure(page_rows),
+            'outcome': 'html',
+            'followed': [],
+        })
+        if not page_rows:
+            break
+        _add(page_rows)
+        next_month = later
+        pages += 1
+    return combined, followed
+
+
 def page_looks_like_published_calendar(text, url=''):
     """True when this page lists closures, not a marketing calendar hub."""
     blob = text or ''
@@ -1844,11 +2258,11 @@ def _empty_follow(url, outcome=''):
 def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
                         school_name='', as_of=None, depth=0, max_depth=1,
                         domain='', _seen=None, _budget=None):
-    """ICS first, then one hop through an HTML calendar page.
+    """ICS or explicit provider events, then one linked page.
 
-    Nested ICS with structure kinds wins. A published-dates HTML page
-    or calendar PDF is previewed (kind html_dates / pdf), never treated
-    as an auto-apply feed. Caps fetches so a sweep cannot crawl a site.
+    A provider calendar whose markup explicitly states event dates, titles,
+    and occurrence ids is an active source. Prose HTML and calendar PDFs stay
+    preview-only. Caps fetches so a sweep cannot crawl a site.
     """
     url = _rewrite_webcal((url or '').strip())
     empty = _empty_follow(url)
@@ -1856,7 +2270,7 @@ def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
         empty['outcome'] = 'url_refused'
         return empty
     seen = _seen if _seen is not None else set()
-    budget = _budget if _budget is not None else {'left': 8}
+    budget = _budget if _budget is not None else {'left': 12}
     key = url.lower().rstrip('/')
     if key in seen:
         empty['outcome'] = 'dup'
@@ -1877,6 +2291,18 @@ def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
             'n_structure': n,
             'outcome': 'ics',
             'followed': [],
+        }
+
+    structured, structured_followed = _structured_calendar_rows(
+        url, ics.body, http_get, as_of, budget)
+    if structured:
+        return {
+            'url': url,
+            'kind': 'html_feed',
+            'dates': structured,
+            'n_structure': _n_structure(structured),
+            'outcome': 'html',
+            'followed': structured_followed,
         }
 
     text, outcome = fetch_document_text(url, http_get=pdf_http_get)
@@ -1917,7 +2343,8 @@ def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
                 as_of=as_of, depth=depth + 1, max_depth=max_depth,
                 domain=domain, _seen=seen, _budget=budget)
             nested_hits.append(child)
-            if child.get('kind') == 'feed' and child.get('n_structure'):
+            if (child.get('kind') in ('feed', 'html_feed')
+                    and child.get('dates')):
                 won = dict(child)
                 won['via'] = url
                 won['followed'] = nested_hits
@@ -2270,7 +2697,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     follow_kw = _follow_kwargs(
         http_get, pdf_http_get, claude_call, school, as_of, domain)
     follow_seen = set()
-    follow_budget = {'left': 10}
+    follow_budget = {'left': 14}
     hits = []
     seen_urls = set()
 
@@ -2297,13 +2724,15 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                 email_urls.append((source_label, u))
         for source_label, u in email_urls[:8]:
             hit = _take(u, 'email', source_label)
-            if hit and hit.get('kind') == 'feed' and hit.get('n_structure'):
+            if (hit and hit.get('kind') in ('feed', 'html_feed')
+                    and hit.get('dates')):
                 break
 
     # (a2) Site-probe ICS. Skip when email already found closures.
     probed_url, probed = (None, None)
     email_feed = next(
-        (h for h in hits if h.get('kind') == 'feed' and h.get('n_structure')),
+        (h for h in hits if h.get('kind') in ('feed', 'html_feed')
+         and h.get('dates')),
         None)
     if domain and not email_feed:
         probed_url, probed = probe_domain(domain, http_get=http_get)
@@ -2318,11 +2747,13 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         pages.extend(calendar_page_urls(domain)[:5])
         for page_url in pages:
             hit = _take(page_url, 'site', page_url)
-            if hit and hit.get('kind') == 'feed' and hit.get('n_structure'):
+            if (hit and hit.get('kind') in ('feed', 'html_feed')
+                    and hit.get('dates')):
                 break
 
     feed_hit = next(
-        (h for h in hits if h.get('kind') == 'feed' and h.get('n_structure')),
+        (h for h in hits if h.get('kind') in ('feed', 'html_feed')
+         and h.get('dates')),
         None)
     html_hit = max(
         (h for h in hits if h.get('kind') == 'html_dates' and h.get('n_structure')),
@@ -2725,4 +3156,3 @@ def assurance_lines(db, user_id, today_iso, stamp=False, preview=False):
             except Exception as e:
                 print('[school-calendar] change stamp skipped: %s' % e)
     return lines
-

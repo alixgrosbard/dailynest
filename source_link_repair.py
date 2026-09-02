@@ -493,6 +493,9 @@ def content_gate_enabled():
     A "See email" link ships only when the email it points to actually
     contains the row's distinctive words. The 1.0 guarantee, restored
     as a check. Set to 0 to restore the pre-gate letter byte for byte.
+    Chained in practice to SOURCE_LINK_PROOF: `oneshot_digest.
+    _gate_source_links` never calls the gate when that switch is
+    explicitly 0, so one flag rolls the whole link chain back.
     SUNSET: permanent kill switch until two clean weeks with no wrong
     link reported, then delete the flag and make the gate unconditional.
     """
@@ -529,12 +532,18 @@ def find_by_quote(quote, emails):
 
 def enforce_link_support(parsed, emails=None, act=True):
     """The gate. Same walk as audit_link_support, and when `act` is
-    true an unsupported row loses its link (id blanked; subject kept so
-    the button becomes a search). Returns the stats.
+    true an unsupported row loses its link AND the subject + sender that
+    were stamped from that same wrong email (the lcfreeman class: the
+    stored pair is self-consistent and entirely wrong, so a kept subject
+    became a Gmail search for the WRONG subject and `_v2_prefix_program`
+    still renamed the row after the wrong org). The row itself stays;
+    it renders with no See email button and no org prefix. Returns the
+    stats.
 
-    A row whose linked email is not in this window is left alone: no
-    text to check against. Those are cleaned at the store by the repair
-    drawer, once, so they stop arriving here.
+    `insufficient` (no opinion) touches nothing. A row whose linked
+    email is not in this window is left alone: no text to check
+    against. Those are cleaned at the store by the repair drawer, once,
+    so they stop arriving here.
     """
     parsed = parsed or {}
     rows = [r for r in ((parsed.get('events') or [])
@@ -573,6 +582,15 @@ def enforce_link_support(parsed, emails=None, act=True):
             })
         if act:
             row['gmail_id'] = ''
+            # The subject and sender came from the same wrong email as the
+            # id; keeping them keeps the wrong search and the wrong org
+            # prefix. Every twin of each field goes with it.
+            for key in ('source_email_id', 'source_subject', 'source_sender',
+                        'source_from', 'source_domain'):
+                if key in row:
+                    row[key] = ''
+            print('[source-link] cleared subject+sender for %s'
+                  % (row.get('title') or row.get('task') or ''))
             out['dropped'] += 1
 
     mode = 'GATE' if act else 'SHADOW'

@@ -507,6 +507,7 @@ def process_reauth_rescue(db: Database = None):
     # Phase 2 — reconnect email (flag-gated, once per episode).
     try:
         from email_service import (reauth_rescue_enabled,
+                                   reauth_rescue_allows,
                                    send_reauth_reconnect_email)
     except Exception as e:
         print(f"[ReauthRescue] email module import failed: {e}")
@@ -521,6 +522,13 @@ def process_reauth_rescue(db: Database = None):
     if eligible:
         print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
     for u in eligible:
+        # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
+        # accounts get the auto email. Not stamped, so they are still
+        # eligible the day the list widens.
+        if not reauth_rescue_allows(u.get('email')):
+            print(f"[ReauthRescue] {u.get('email')} not in "
+                  f"REAUTH_RESCUE_ACCOUNTS; skipped")
+            continue
         try:
             send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
             db.mark_reauth_email_sent(u['id'])

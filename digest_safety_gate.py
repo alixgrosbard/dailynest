@@ -2606,7 +2606,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                 except Exception:
                     pass
             try:
-                open_hold = db.get_open_hold_for_user(user_id) if db else None
+                open_hold = (db.get_open_safety_hold_for_user(user_id)
+                             if db else None)
                 if open_hold:
                     db.update_held_digest_status(
                         open_hold['id'], 'released_auto')
@@ -2673,7 +2674,7 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
 
         # Clean pass — a fresh good render supersedes any open hold.
         try:
-            open_hold = db.get_open_hold_for_user(user_id)
+            open_hold = db.get_open_safety_hold_for_user(user_id)
             if open_hold:
                 db.update_held_digest_status(open_hold['id'], 'released_auto')
                 print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
@@ -2698,7 +2699,7 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
     findings (no catastrophic present) — the alert subject says so, so the
     founder can tell a would-have-sent-anyway hold from a true catastrophe.
     """
-    open_hold = db.get_open_hold_for_user(user_id)
+    open_hold = db.get_open_safety_hold_for_user(user_id)
     if open_hold:
         hold_id = open_hold['id']
         # Keep the hold's reasons current with the LATEST failed attempt so
@@ -2870,6 +2871,22 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
         return
     for h in holds or []:
         try:
+            # FIRST-LETTER FREEZE rows are a parked-for-later letter
+            # waiting on the customer's own send slot (release_at in the
+            # reason meta), not a failed render stuck in review — they
+            # share held_digests with the safety-gate holds this sweep
+            # exists for, but must not be treated as stale (no auto-rerun,
+            # no expiry, no STILL-HELD reminder) while their release is
+            # still in the future. web_server._release_expired_review_holds
+            # is the one place that sends them, gated the same way.
+            try:
+                import first_letter_freeze as _flf
+                if (_flf.is_freeze_hold(h.get('reasons'))
+                        and not _flf.freeze_due(h.get('reasons'))):
+                    continue
+            except Exception as _flf_err:
+                print(f"[safety-gate] freeze-hold check failed open "
+                      f"(non-fatal): {_flf_err}")
             if (h.get('age_hours') or 0) >= HOLD_EXPIRE_AFTER_HOURS:
                 db.update_held_digest_status(h['id'], 'expired')
                 print(f"[safety-gate] hold_id={h['id']} expired "

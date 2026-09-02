@@ -191,7 +191,7 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
     emails = list(emails or [])
     try:
         import calendar_alert as _cal_ann
-        emails = _cal_ann.annotate_emails(emails, today_iso)
+        emails = _cal_ann.annotate_emails(emails, today_iso, children=children)
     except Exception as e:
         print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
 

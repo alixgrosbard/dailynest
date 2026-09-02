@@ -445,7 +445,10 @@ class MultiUserScheduler:
                 threading.Thread(
                     target=run_digest_for_household,
                     args=(hh_id,),
-                    kwargs={'job_id': job_id},
+                    kwargs={
+                        'job_id': job_id,
+                        '_job_trigger_source': 'catch_up',
+                    },
                     daemon=True,
                 ).start()
                 print(f"[Scheduler] Catch-up digest dispatched for household {hh_id}")
@@ -738,7 +741,9 @@ class MultiUserScheduler:
 
             # Import here to avoid circular dependency
             from main import run_digest_for_household
-            run_digest_for_household(household_id, job_id=job_id)
+            run_digest_for_household(
+                household_id, job_id=job_id,
+                _job_trigger_source='scheduled')
 
         except Exception as e:
             print(f"[Scheduler] Error running digest for household {household_id}: {e}")
@@ -785,7 +790,9 @@ class MultiUserScheduler:
                 return
             job_id = self.db.create_digest_job(user_id, trigger_source='scheduled')
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=recipient_emails, job_id=job_id)
+            run_digest_for_user(
+                user_id, recipient_emails=recipient_emails, job_id=job_id,
+                _job_trigger_source='scheduled')
         except Exception as e:
             print(f"[Scheduler] Legacy _run_user_digest error for {user_id}: {e}")
             import traceback
