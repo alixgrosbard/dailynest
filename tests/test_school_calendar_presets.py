@@ -56,7 +56,7 @@ def _user(db, email='ny.family@example.com', tz='America/New_York',
 
 def test_generic_presets_are_marked_and_every_preset_has_domains():
     assert sc.preset_is_generic(EISENHOWER)
-    assert sc.preset_is_generic(WAVERLY)
+    assert not sc.preset_is_generic(WAVERLY)  # two-word distinctive name (2026-09-02)
     assert not sc.preset_is_generic(ECFS)
     assert not sc.preset_is_generic(sc.PRESETS['avenues-ny-2026-27'])
     for name, preset in sc.PRESETS.items():
@@ -79,7 +79,8 @@ def test_eisenhower_typed_by_a_ny_family_with_no_hopkins_mail_is_no_preset():
 
 def test_no_context_at_all_means_no_generic_preset():
     assert sc.preset_for_school('Eisenhower Middle School') is None
-    assert sc.preset_for_school('Waverly Park') is None
+    # Waverly Park is a two-word distinctive name: not generic (2026-09-02).
+    assert sc.preset_for_school('Waverly Park') is WAVERLY
     assert not sc.preset_applies(None, EISENHOWER)
     assert not sc.preset_applies({}, EISENHOWER)
 
@@ -106,7 +107,7 @@ def test_matching_timezone_plus_full_name_unlocks_the_preset():
     assert sc.preset_for_school('Eisenhower Elementary Hopkins', user_ctx=NY_NO_MAIL) is None
     # Waverly Park, Fort Worth.
     assert sc.preset_for_school('Waverly Park Elementary FWISD', user_ctx=chicago) is WAVERLY
-    assert sc.preset_for_school('Waverly Park', user_ctx=chicago) is None
+    assert sc.preset_for_school('Waverly Park', user_ctx=chicago) is WAVERLY
 
 
 def test_ecfs_and_avenues_are_unchanged():
