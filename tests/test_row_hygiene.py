@@ -25,6 +25,7 @@ import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import row_hygiene  # noqa: E402
 from digest_sender import DigestSender  # noqa: E402
 
 FLAG = 'ROW_HYGIENE_ENABLED'
@@ -428,3 +429,106 @@ class TestScopeAndSwitch:
         src = open(os.path.join(ROOT, 'web_server.py'), errors='ignore').read()
         m = re.search(r'_KNOWN_FLAGS = \((.*?)\n\)\n', src, re.S)
         assert m and "('ROW_HYGIENE_ENABLED', 'killsw', None)" in m.group(1)
+
+
+# ---------------------------------------------------------------------------
+# FIX 6 — Becky's parked letter, read before it sent (2026-09-02)
+# ---------------------------------------------------------------------------
+
+MILLIE_TIP = ("Tip Millie's camp staff via the Grazzee app (search bunk "
+              "'Ducks B-MD', AM bus 'LIME', PM bus 'GOLD', swim instructor "
+              "'Nada Ali' under 'Aquatics')")
+OLIVER_TIP = ("Tip Oliver's camp staff via the Grazzee app (search 'LIME' "
+              "for bus, 'Aquatics' for swim instructor Eleanor Grogan, "
+              "bunk 'Rangers I')")
+
+
+def test_a_paragraph_title_is_cut_at_its_first_clean_boundary():
+    assert (row_hygiene.shorten_runaway_title(MILLIE_TIP)
+            == "Tip Millie's camp staff via the Grazzee app")
+    long_sentence = ("Submit the signed field trip permission slip to the "
+                     "front office. Bring $12 in an envelope marked with "
+                     "the class name.")
+    assert row_hygiene.shorten_runaway_title(long_sentence) == (
+        "Submit the signed field trip permission slip to the front office")
+
+
+def test_a_short_title_and_an_unbreakable_one_are_left_alone():
+    short = 'Submit the signed permission slip'
+    assert row_hygiene.shorten_runaway_title(short) == short
+    unbreakable = ('Tip camp staff and then also do a great many other '
+                   'things without any punctuation at all in this very '
+                   'long sentence indeed yes')
+    assert row_hygiene.shorten_runaway_title(unbreakable) == unbreakable
+
+
+def test_two_siblings_rows_keep_their_names_when_stripping_would_collide():
+    rows = [
+        {'task': MILLIE_TIP, 'child': 'Millie', 'deadline': '2026-09-05'},
+        {'task': OLIVER_TIP, 'child': 'Oliver', 'deadline': '2026-09-05'},
+    ]
+    res = row_hygiene.apply(rows, [], '2026-09-02',
+                            kid_names=['Millie', 'Oliver'])
+    tasks = [a['task'] for a in res.actions]
+    assert tasks == ["Tip Millie's camp staff via the Grazzee app",
+                     "Tip Oliver's camp staff via the Grazzee app"]
+    assert len(res.keep_kid_titles) == 2
+    for t in tasks:
+        assert row_hygiene._norm(t) in res.keep_kid_titles
+
+
+def test_an_ordinary_row_does_not_protect_its_kid_name():
+    rows = [
+        {'task': "Sign Millie's permission slip", 'child': 'Millie',
+         'deadline': '2026-09-05'},
+        {'task': "Sign Oliver's field trip form", 'child': 'Oliver',
+         'deadline': '2026-09-05'},
+    ]
+    res = row_hygiene.apply(rows, [], '2026-09-02',
+                            kid_names=['Millie', 'Oliver'])
+    assert res.keep_kid_titles == frozenset()
+
+
+def test_same_kid_twice_is_not_a_disambiguation_case():
+    """Two rows for ONE kid never protect the name — the pill says who."""
+    rows = [
+        {'task': MILLIE_TIP, 'child': 'Millie', 'deadline': '2026-09-05'},
+        {'task': MILLIE_TIP.replace('Ducks B-MD', 'Rangers I'),
+         'child': 'Millie', 'deadline': '2026-09-05'},
+    ]
+    res = row_hygiene.apply(rows, [], '2026-09-02', kid_names=['Millie'])
+    assert res.keep_kid_titles == frozenset()
+
+
+def test_renderer_keeps_the_protected_kid_name_and_strips_the_ordinary_one():
+    """The whole point of the cross-row pass: the strip that makes two
+    sibling rows identical is the one that must not happen."""
+    s = _sender(children=[{'name': 'Millie'}, {'name': 'Oliver'}])
+    parsed = {'action_items': [
+        {'task': MILLIE_TIP, 'child': 'Millie', 'deadline': '2026-09-05',
+         'action_id': 'a1'},
+        {'task': OLIVER_TIP, 'child': 'Oliver', 'deadline': '2026-09-05',
+         'action_id': 'a2'},
+        {'task': "Sign Millie's permission slip", 'child': 'Millie',
+         'deadline': '2026-09-05', 'action_id': 'a3'},
+    ], 'events': [], 'schedule_changes': [], 'items_to_bring': []}
+    s._v2_apply_row_hygiene(parsed)
+    kept = [s._v2_strip_kid_prefix(a['task'], a['child'])
+            for a in parsed['action_items']]
+    assert "Tip Millie's camp staff via the Grazzee app" in kept
+    assert "Tip Oliver's camp staff via the Grazzee app" in kept
+    assert 'Sign permission slip' in kept
+    assert len(set(kept)) == 3
+
+
+def test_off_leaves_the_paragraph_title_and_the_strip_alone(monkeypatch):
+    monkeypatch.setenv(FLAG, '0')
+    s = _sender(children=[{'name': 'Millie'}, {'name': 'Oliver'}])
+    parsed = {'action_items': [
+        {'task': MILLIE_TIP, 'child': 'Millie', 'deadline': '2026-09-05',
+         'action_id': 'a1'},
+    ], 'events': [], 'schedule_changes': [], 'items_to_bring': []}
+    s._v2_apply_row_hygiene(parsed)
+    assert parsed['action_items'][0]['task'] == MILLIE_TIP
+    assert s._v2_strip_kid_prefix(MILLIE_TIP, 'Millie').startswith(
+        'Tip camp staff')

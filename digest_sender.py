@@ -8512,6 +8512,23 @@ class DigestSender:
         self._roster_prefix_list = out
         return out
 
+    def _v2_kid_name_is_load_bearing(self, title: str) -> bool:
+        """True when this title must KEEP the kid's possessive name.
+
+        Row hygiene reads the whole letter and marks the titles where two
+        siblings' rows would read as the same sentence once each name was
+        stripped (Becky, parked letter 2026-09-02: a camp tipping to-do
+        for Millie and one for Oliver, both rendered "Tip camp staff via
+        the Grazzee app"). Fail-open to False = strip as before."""
+        try:
+            protected = getattr(self, '_v2_keep_kid_titles', None)
+            if not protected:
+                return False
+            from row_hygiene import _norm
+            return _norm(title) in protected
+        except Exception:
+            return False
+
     def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
         """Strip a redundant leading kid-name prefix from an event title.
 
@@ -8595,7 +8612,7 @@ class DigestSender:
         # local to the renderer because it's display-only (an action
         # item's task field shouldn't change in storage just because
         # the renderer wants the kid name out of the sentence).
-        if not is_generic:
+        if not is_generic and not self._v2_kid_name_is_load_bearing(result):
             for candidate in (kid, kid.split()[0]):
                 esc = _re.escape(candidate)
                 # \b<name>['’]s\s+  — possessive form followed by whitespace.
@@ -17820,6 +17837,10 @@ class DigestSender:
             if res.hidden or res.folded or res.fixed:
                 parsed_data['action_items'] = res.actions
                 parsed_data['events'] = res.events
+            # Titles the possessive strip must leave alone: two siblings'
+            # rows that would otherwise read as the same sentence twice
+            # (Becky's two camp tipping to-dos, parked letter 2026-09-02).
+            self._v2_keep_kid_titles = res.keep_kid_titles
             for kind, row, reason in res.hidden:
                 self._v2_row_hygiene_hide(kind, row, reason)
             for kind, twin, survivor in res.folded:
