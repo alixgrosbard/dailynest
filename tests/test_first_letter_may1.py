@@ -833,3 +833,58 @@ def test_graded_may1_letter_claims_after_persist():
     db.claim_code_test_send.assert_called_once()
     key = oneshot_digest.deep_scan_claim_key('u1')
     assert db.claim_code_test_send.call_args[0][0] == key
+
+
+def test_narrow_school_start_candidates_keeps_only_answers():
+    """Meg Roth 2026-09-01: 193 gathered emails became 5 model calls.
+    Only mail that can carry a school start reaches the model, best
+    first, capped at one chunk."""
+    kids = [{'name': 'Mila', 'school': 'Packer Collegiate'}]
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu week {i}',
+              'body': 'Pizza on Friday.', 'sender': 'x@packer.edu'}
+             for i in range(60)]
+    first_day = {'gmail_id': 'fd', 'subject': 'Welcome back!',
+                 'body': 'The first day of school is Tuesday, Sept 8.',
+                 'sender': 'office@packer.edu'}
+    packer_subj = {'gmail_id': 'ps', 'subject': 'Packer fall schedule',
+                   'body': 'Chess club meets Wednesdays.',
+                   'sender': 'chess@packer.edu'}
+    unrelated = {'gmail_id': 'u', 'subject': 'Your Amazon order',
+                 'body': 'shipped', 'sender': 'no-reply@amazon.com'}
+    kept = oneshot_digest.narrow_school_start_candidates(
+        noise[:30] + [unrelated, packer_subj, first_day] + noise[30:], kids)
+    ids = [e['gmail_id'] for e in kept]
+    assert ids[0] == 'fd'
+    assert ids[1] == 'ps'
+    assert 'u' not in ids
+    assert len(kept) <= oneshot_digest.DAILY_SCHOOL_LOOKBACK_MAX_EMAILS
+
+
+def test_daily_lookback_is_narrowed_and_zero_matches_skip_the_model(
+        monkeypatch):
+    """A daily gather with nothing school-start-shaped makes no model
+    call at all; the first-day mail alone reaches the model when it is."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = True
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
+              'body': 'Pizza.', 'sender': 'x@unrelated.com',
+              'date': '2026-08-20'} for i in range(45)]
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL], persist=True,
+        as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=noise, school_retry_may1_emails=[])
+    assert client.messages.create.call_count == 1
+    assert parsed.get('_school_lookback') in ('empty', 'sept1', None) \
+        or not any('First day' in (e.get('title') or '')
+                   for e in parsed.get('events') or [])
+
+    client2 = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed2 = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client2, emails=[PACKER_CHESS_MAIL], persist=True,
+        as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=noise + [FIRST_DAY])
+    assert parsed2.get('_school_lookback') == 'sept1'
+    assert client2.messages.create.call_count == 2
