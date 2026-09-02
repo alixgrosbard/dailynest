@@ -919,7 +919,16 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
             return False
         import digest_recovery
         now = datetime.now(timezone.utc)
-        if not digest_recovery.history_has_letter_today(db, user, now):
+        # A pre-build (freeze_build) runs HOURS before its slot, so the
+        # question is "has the UPCOMING slot been served", never "the
+        # slot just past" — otherwise every 7am pre-build at 02:00 ET
+        # reads yesterday's 7am letter as today's and skips (Alix and
+        # Heather, 2026-09-02 06:04 UTC, the first morning after the
+        # slot-window rule shipped). Same `upcoming` the pre-builder's
+        # own eligibility check asks with.
+        _upcoming = (trigger == 'freeze_build')
+        if not digest_recovery.history_has_letter_today(
+                db, user, now, upcoming=_upcoming):
             return False
         last = None
         try:

@@ -129,3 +129,25 @@ def test_yesterdays_letter_never_counts_for_todays_slot(db):
     # A hand release two hours early IS today's letter (recovery invariant).
     _add_history(db, user['id'], _local(2026, 9, 1, 5, 0))
     assert dr.history_has_letter_today(db, user, _local(2026, 9, 1, 7, 5)) is True
+
+
+def test_pre_build_asks_about_the_upcoming_slot(db, monkeypatch):
+    """Alix and Heather, 2026-09-02 06:04 UTC: the 7am pre-build at 02:04
+    ET read yesterday's 07:24 letter as today's and skipped. A
+    freeze_build asks about the UPCOMING slot; a catch-up still asks
+    about the slot just past."""
+    import main
+    user = _mk_user(db, 'pre@example.com', '07:00')
+    _add_history(db, user['id'], _local(2026, 9, 1, 7, 24))
+    fixed = _local(2026, 9, 2, 2, 4).astimezone(pytz.utc)
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(main, 'datetime', _Now)
+    pre = db.create_digest_job(user['id'], trigger_source='freeze_build')
+    assert main._already_sent_recently(db, user['id'], pre, 'pre@example.com') is False
+    late = db.create_digest_job(user['id'], trigger_source='catch_up')
+    assert main._already_sent_recently(db, user['id'], late, 'pre@example.com') is True
