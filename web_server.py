@@ -44000,6 +44000,16 @@ _ENUM_FLAGS = {
         'email_service', 'reauth_rescue_scope', ('fleet', 'named'), 'fleet',
         'named = the auto reconnect email goes only to the listed accounts; '
         'fleet = every paused account with a dead Gmail token'),
+    # 2026-09-02: VIP_SIGNUP_EMAILS names signups that skip the trial-card
+    # coin flip and get VIP_PROMO_CODE applied at checkout (vip_signups.py).
+    'VIP_SIGNUP_EMAILS': (
+        'vip_signups', 'vip_scope', ('off', 'named'), 'off',
+        'named = the listed addresses always see checkout at signup with the '
+        'VIP promo code applied; off = nobody is special'),
+    'VIP_PROMO_CODE': (
+        'vip_signups', 'vip_promo_scope', ('unset', 'set'), 'unset',
+        'set = this Stripe promotion code is applied at checkout for '
+        'VIP_SIGNUP_EMAILS; unset = they get the promo-code box instead'),
     'JUDGE_SWEEP_SCOPE': (
         'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
         'fleet = the after-send judge sweep may hide stored items for EVERY '
@@ -46624,6 +46634,12 @@ _KNOWN_FLAGS = (
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
     ('REAUTH_RESCUE_ACCOUNTS', 'enum', None),
+    # 2026-09-02: named VIP signups (see _ENUM_FLAGS). VIP_PROMO_CODE is the
+    # Stripe promotion code string applied for them. SUNSET: remove the
+    # address once she is a customer; keep or delete the drawer with the
+    # sale + experiment.
+    ('VIP_SIGNUP_EMAILS', 'enum', None),
+    ('VIP_PROMO_CODE', 'enum', None),
 )
 
 

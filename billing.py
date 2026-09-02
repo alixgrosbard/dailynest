@@ -521,7 +521,26 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
         # setup" page rather than letting them slip into the dashboard.
         cancel_url=f'{base_url}billing/setup-required',
     )
-    if _promo_coupon_id:
+    # VIP signup (vip_signups.py, 2026-09-02): a listed address gets the
+    # founder's promo code applied for her, and never the public sale
+    # coupon (which would also have hidden the code box, see below). If the
+    # code cannot be resolved, she gets the box and types it herself.
+    _vip_promo_id = None
+    try:
+        import vip_signups
+        if vip_signups.is_vip(user_email):
+            _promo_coupon_id = None
+            _vip_promo_id = vip_signups.resolve_promotion_code_id(
+                vip_signups.vip_promo_code())
+            print(f"[vip-signup] checkout for {user_email}: "
+                  f"promo={'applied' if _vip_promo_id else 'box shown'}")
+    except Exception as e:                             # noqa: BLE001
+        print(f"[vip-signup] checkout check failed (non-fatal): {e}")
+        _vip_promo_id = None
+
+    if _vip_promo_id:
+        _checkout_kwargs['discounts'] = [{'promotion_code': _vip_promo_id}]
+    elif _promo_coupon_id:
         # Stripe REJECTS a session that sets both `discounts` and
         # `allow_promotion_codes` (real API constraint, not a style
         # choice) — so an auto-applied promo and the customer-typed-code
