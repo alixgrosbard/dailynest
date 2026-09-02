@@ -24,6 +24,7 @@ import partner_deals
 import inapp_browser
 import signup_link
 import kids_first
+import signup_v2
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -2790,6 +2791,28 @@ def _inject_trial_card_experiment():
         return {'trial_card_experiment_on': False}
 
 
+@app.context_processor
+def _inject_signup_v2():
+    """Softer signup (SIGNUP_V2, founder 2026-09-02). Every template branch
+    reads this one value; OFF renders the pre-existing markup byte for
+    byte. Fleet switch, or a per-session ?signup_v2=1 preview. Fail-closed."""
+    try:
+        return {'signup_v2_on': signup_v2.active(request, session)}
+    except Exception:
+        return {'signup_v2_on': False}
+
+
+def _post_signup_landing():
+    """Where a finished signup lands: the welcome walkthrough under
+    SIGNUP_V2, the dashboard with the first_digest card otherwise."""
+    try:
+        if signup_v2.active(request, session):
+            return url_for('welcome')
+    except Exception:
+        pass
+    return url_for('dashboard', first_digest='1')
+
+
 # Query keys a signup hop may carry so a ?plan=monthly click on the
 # homepage still lands on the same cadence after a /start ↔ /auth/google
 # bounce. Attribution keys are already captured into the session on the
@@ -4181,7 +4204,7 @@ def auth_callback():
                         _uid, source='onboarding_no_card')
                     flash('You\'re in. Your first digest is on its way.',
                           'success')
-                    resp = redirect(url_for('dashboard', first_digest='1'))
+                    resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
         elif result['is_new_user']:
@@ -4203,7 +4226,12 @@ def auth_callback():
             # she does not retype. Schedule is still next. Purchase
             # conversion still waits for Stripe success — this is Lead.
             if kids_already_told:
-                resp = redirect(url_for('onboard_schedule'))
+                # SIGNUP_V2: the schedule screen is folded into the plan
+                # screen, so the next stop after Google is the last step.
+                if signup_v2.active(request, session):
+                    resp = redirect(url_for('onboard_plan'))
+                else:
+                    resp = redirect(url_for('onboard_schedule'))
             else:
                 resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
@@ -4437,7 +4465,13 @@ def _kid_from_onboard_form(form) -> dict:
     }
 
 
-def _pending_kid_missing_fields(kid) -> list:
+def _pending_kid_missing_fields(kid, relaxed=False) -> list:
+    """What the public kid form still needs before it can save this kid.
+
+    relaxed=True is the SIGNUP_V2 door (founder 2026-09-02): a first name is
+    enough. School and grade stay on the form, optional, and the digest
+    routes without them; the dashboard asks again later.
+    """
     missing = []
     name = (kid.get('name') or '').strip()
     school = (kid.get('school') or '').strip()
@@ -4446,10 +4480,11 @@ def _pending_kid_missing_fields(kid) -> list:
     grade = kid.get('grade')
     typed = bool(school or nicknames or programs or grade is not None)
     if name:
-        if not school:
-            missing.append('school')
-        if grade is None:
-            missing.append('grade')
+        if not relaxed:
+            if not school:
+                missing.append('school')
+            if grade is None:
+                missing.append('grade')
     elif typed:
         missing.append('a first name')
     return missing
@@ -4511,7 +4546,8 @@ def onboard_kids():
         return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     kid = _kid_from_onboard_form(request.form)
-    missing = _pending_kid_missing_fields(kid)
+    missing = _pending_kid_missing_fields(
+        kid, relaxed=signup_v2.active(request, session))
     leftover_prefill = (
         action == 'done'
         and kids_first.is_leftover_school_prefill(kid, session)
@@ -5350,6 +5386,16 @@ def onboard_plan():
     user_id = session['user_id']
 
     if request.method == 'POST':
+        # SIGNUP_V2: this screen also carries the schedule (the separate
+        # schedule screen is skipped). Same normalisation as onboard_schedule;
+        # daily only here, weekdays/weekly live on the settings page.
+        if signup_v2.active(request, session) and request.form.get('digest_time'):
+            _v2_tz = normalize_timezone(request.form.get('timezone'))
+            _v2_time = normalize_digest_time(request.form.get('digest_time'),
+                                             half_hour=True)
+            db.update_user(user_id, digest_time=_v2_time, timezone=_v2_tz,
+                           digest_frequency='daily', digest_days='everyday')
+
         updated = db.update_user(user_id, onboarding_complete=1)
         if not updated:
             # User row not found (stale session). Force re-login.
@@ -5486,7 +5532,7 @@ def onboard_plan():
                 if trial_experiment.record_trial_started(db, user):
                     _queue_gads_event('purchase')
                 flash('You\'re in. Your first digest is on its way.', 'success')
-                return redirect(url_for('dashboard', first_digest='1'))
+                return redirect(_post_signup_landing())
 
             _plan = session.get('signup_plan')
             # _resolve_price_id keys individual-monthly off plan=='monthly',
@@ -5543,14 +5589,81 @@ def onboard_plan():
     from billing import card_free_trial_enabled as _cfe
     import trial_experiment as _texp
     _no_card_render = _cfe() or _texp.will_skip_card(user, db)
+    # SIGNUP_V2 (folded schedule): the spread default for THIS user, the
+    # three chips, and the kid names for the receipt row.
+    _v2_default = signup_v2.default_digest_time(user_id)
+    try:
+        _v2_kids = ', '.join(
+            (k.get('name') or '').strip()
+            for k in (db.get_user_children(user_id) or [])
+            if (k.get('name') or '').strip())
+    except Exception:
+        _v2_kids = ''
     return render_template(
         'onboard/plan.html', user=user,
+        v2_default_time=_v2_default,
+        v2_time_label=signup_v2.time_label(_v2_default),
+        v2_time_options=list(signup_v2.TIME_SPREAD),
+        v2_kid_names=_v2_kids,
+        sms_channel_live=_sms_channel_live(),
         card_free_on=_no_card_render,
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
         price_monthly=('$28' if _is_household else '$24'),
         price_annual_monthly=('$25' if _is_household else '$20'),
+    )
+
+
+@app.route('/welcome')
+@login_required
+def welcome():
+    """SIGNUP_V2: the page after payment (or the no-card finish).
+
+    A dashboard walkthrough with real data (her kids, her time, her
+    recipients) and the texting opt-in, then a link to the dashboard that
+    keeps first_digest=1 so the co-parent card there still fires. Never
+    shows fake briefing rows (founder 2026-09-02). Reachable only when the
+    switch is on; otherwise it just forwards to the dashboard.
+    """
+    if not signup_v2.active(request, session):
+        return redirect(url_for('dashboard', first_digest='1'))
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id) or {}
+    try:
+        kids = db.get_user_children(user_id) or []
+    except Exception:
+        kids = []
+    children = []
+    for k in kids:
+        g = k.get('grade')
+        children.append({
+            'name': k.get('name') or '',
+            'school': k.get('school') or '',
+            'grade_label': GRADE_LABEL_BY_INT.get(g) if g is not None else None,
+        })
+    try:
+        recipient_count = len(db.get_user_recipients(user_id) or [])
+    except Exception:
+        recipient_count = 0
+    digest_time = (user.get('digest_time') or '07:00').split(',')[0]
+    first = (user.get('display_name') or user.get('email') or 'there').split(' ')[0].split('@')[0]
+    try:
+        import pytz as _pytz
+        _now = datetime.now(_pytz.timezone(user.get('timezone') or 'America/New_York'))
+        _h = _now.hour
+    except Exception:
+        _h = 12
+    greeting_word = 'Good morning' if _h < 12 else ('Good afternoon' if _h < 17 else 'Good evening')
+    return render_template(
+        'welcome.html', user=user, children=children,
+        recipient_count=recipient_count,
+        digest_time_label=signup_v2.time_label(digest_time),
+        first_send_label='Tomorrow at ' + signup_v2.time_label(digest_time),
+        greeting_word=greeting_word, greeting_name=first,
+        sms_channel_live=_sms_channel_live(),
+        sms_phone_prefill=session.pop('sms_phone_prefill', None),
     )
 
 
@@ -7207,6 +7320,14 @@ def settings_sms():
     user_id = session['user_id']
 
     import sms_service
+    # SIGNUP_V2 welcome page posts here too; send her onward to the
+    # dashboard on success and back to the welcome page on a miss, never
+    # to the settings page she has not seen yet.
+    _from_welcome = request.form.get('from_welcome') == '1'
+    _back = (url_for('welcome') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
+    _done = (url_for('dashboard', first_digest='1') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
     consent = request.form.get('sms_consent') in ('1', 'true', 'yes', 'on')
     raw_phone = request.form.get('phone', '')
     phone = sms_service.normalize_us_phone(raw_phone)
@@ -7228,19 +7349,18 @@ def settings_sms():
             session['sms_phone_prefill'] = raw_phone
             flash('Check the box below to turn on texting, then save.',
                   'error')
-            return redirect(
-                url_for('settings_account', sms_preview=1) + '#sms-optin')
+            return redirect(_back + ('' if _from_welcome else '#sms-optin'))
         # A genuine decline / unsubscribe: she was opted in (or entered
         # nothing at all) and submitted with the box unchecked. Keep the
         # number off; drop the stamp.
         db.clear_user_sms_optin(user_id)
         flash('Text reminders are off.', 'success')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_done)
 
     if not phone:
         flash('Please enter a valid US mobile number (e.g. (555) 123-4567).',
               'error')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_back)
 
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
@@ -7258,7 +7378,7 @@ def settings_sms():
                              db=db, force=True)
 
     flash("You're set. We'll text you time-sensitive reminders.", 'success')
-    return redirect(url_for('settings_account', sms_preview=1))
+    return redirect(_done)
 
 
 _VCARD_PHOTO_B64 = None
@@ -10573,7 +10693,7 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
-    return redirect(url_for('dashboard', first_digest='1'))
+    return redirect(_post_signup_landing())
 
 
 @app.route('/billing')
@@ -43992,6 +44112,13 @@ _KNOWN_FLAGS = (
     # retire (make unconditional, delete the flag) once ON two clean weeks
     # with no rise in duplicate-to-do reports.
     ('DEDUP_SCOPE_ASYMMETRY_GUARD', 'bool', None),
+    # SIGNUP_V2 (2026-09-02, default OFF, signup_v2.active): the softer
+    # signup. Name-only kid form, animated Connect Gmail, schedule folded
+    # into the plan screen with the 6:30/7:00/7:30 spread, /welcome after
+    # payment, animated homepage phone. ?signup_v2=1 previews per session.
+    # SUNSET: retire once ON two clean weeks with the pre-account funnel
+    # counts holding at the kid form and the Gmail page.
+    ('SIGNUP_V2', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
