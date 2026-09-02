@@ -573,9 +573,9 @@ def test_opening_writer_is_the_only_editor_for_complete_school_source(
     import school_calendar
 
     store, uid = db
-    store.add_child(uid, 'Mecca', school='Eisenhower')
+    store.add_child(uid, 'Mecca', school='Northstar Academy')
     school_calendar.apply_dates(
-        store, 'Eisenhower', 'Eisenhower', [
+        store, 'Northstar Academy', 'Northstar Academy', [
             {
                 'date': '2026-09-25', 'title': 'Eisenhower Field Day',
                 'kind': 'event', 'raw_uid': 'field-day',

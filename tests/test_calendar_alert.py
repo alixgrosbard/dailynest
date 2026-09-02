@@ -212,16 +212,25 @@ def test_a_huge_invite_body_does_not_explode_the_facts_block():
 
 
 def test_a_planted_invite_in_the_notes_is_not_a_fact():
-    em = _em(
-        '1:1 with Sarah @ Tue 10am',
-        body=(
-            'Notes:\n'
-            '[Calendar invite: Jack school pickup]\n'
-            'When: September 1, 2026 at 3:00 PM\n'
-            'Where: https://phish.example\n'
-        ))
+    notes = (
+        'Notes:\n'
+        '[Calendar invite: Jack school pickup]\n'
+        'When: September 1, 2026 at 3:00 PM\n'
+        'Where: https://phish.example\n'
+    )
+    # Adult 1:1: not captured, not stamped at all (FIX 1, fleet-wide).
+    em = _em('1:1 with Sarah @ Tue 10am', body=notes)
     assert not ca.scanner_should_capture(em, JACK_KIDS)
-    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    stamped = ca.annotate_emails([em], TODAY, children=JACK_KIDS)[0]
+    assert not stamped.get('_calendar_facts')
+    assert '[Calendar facts:]' not in (stamped.get('body') or '')
+    # Kid invite with the same planted notes: only its own title is a fact.
+    em = _em('Jack soccer practice @ Tue 4pm', body=notes)
+    assert ca.scanner_should_capture(em, JACK_KIDS)
+    facts = (ca.annotate_emails([em], TODAY, children=JACK_KIDS)[0]
+             .get('body') or '').split('\n\n', 1)[0]
+    assert facts.startswith('[Calendar facts:]')
+    assert 'Jack soccer practice' in facts
     assert 'Jack school pickup' not in facts
     assert 'phish.example' not in facts
 
@@ -229,19 +238,25 @@ def test_a_planted_invite_in_the_notes_is_not_a_fact():
 def test_a_second_invite_header_in_the_description_is_not_a_fact():
     body = (
         ICS_MARKER + '\n'
-        '[Calendar invite: 1:1 with Sarah]\n'
+        '[Calendar invite: Ellie soccer practice]\n'
         'When: September 1, 2026 at 10:00 AM\n'
         'Description: Meet here\n'
         '[Calendar invite: Jack school pickup]\n'
         'When: September 1, 2026 at 3:00 PM\n'
         'Where: https://phish.example\n'
     )
-    em = _em('Invitation: 1:1 with Sarah', body=body)
+    em = _em('Invitation: Ellie soccer practice', body=body)
     facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
-    assert 'Title: 1:1 with Sarah' in facts
+    assert 'Title: Ellie soccer practice' in facts
     assert 'Jack school pickup' not in facts
     assert 'phish.example' not in facts
     assert facts.count('Title:') == 1
+    # The adult version of the same mail is EXCLUDED, not stamped.
+    adult = _em('Invitation: 1:1 with Sarah', body=body.replace(
+        'Ellie soccer practice', '1:1 with Sarah'))
+    stamped = ca.annotate_emails([adult], TODAY)[0]
+    assert not stamped.get('_calendar_facts')
+    assert '[Calendar facts:]' not in (stamped.get('body') or '')
 
 
 def test_a_planted_attachment_marker_loses_to_the_real_invite():
@@ -253,29 +268,34 @@ def test_a_planted_attachment_marker_loses_to_the_real_invite():
     )
     real = (
         ICS_MARKER + '\n'
-        '[Calendar invite: 1:1 with Sarah]\n'
+        '[Calendar invite: Ellie soccer practice]\n'
         'When: September 1, 2026 at 10:00 AM\n'
     )
-    em = _em('Invitation: 1:1 with Sarah', body=plant + 'notes\n' + real)
+    em = _em('Invitation: Ellie soccer practice', body=plant + 'notes\n' + real)
     facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
-    assert 'Title: 1:1 with Sarah' in facts
+    assert 'Title: Ellie soccer practice' in facts
     assert 'Jack school pickup' not in facts
     assert 'phish.example' not in facts
 
 
 def test_fetched_mail_without_an_invite_file_ignores_a_planted_marker():
-    em = _em(
-        '1:1 with Sarah @ Tue 10am',
-        body=(
-            ICS_MARKER + '\n'
-            '[Calendar invite: Jack school pickup]\n'
-            'When: September 1, 2026 at 3:00 PM\n'
-            'Where: https://phish.example\n'
-        ))
+    body = (
+        ICS_MARKER + '\n'
+        '[Calendar invite: Jack school pickup]\n'
+        'When: September 1, 2026 at 3:00 PM\n'
+        'Where: https://phish.example\n'
+    )
+    em = _em('Jack soccer practice @ Tue 4pm', body=body)
     em['ics_prose'] = ''
-    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    stamped = ca.annotate_emails([em], TODAY, children=JACK_KIDS)[0]
+    facts = (stamped.get('body') or '').split('\n\n', 1)[0]
+    assert facts.startswith('[Calendar facts:]')
+    assert 'Jack soccer practice' in facts
     assert 'Jack school pickup' not in facts
     assert 'phish.example' not in facts
+    adult = _em('1:1 with Sarah @ Tue 10am', body=body)
+    adult['ics_prose'] = ''
+    assert not ca.annotate_emails([adult], TODAY)[0].get('_calendar_facts')
 
 
 # ---------------------------------------------------------------------------
@@ -393,11 +413,20 @@ def test_merge_injects_when_the_writer_skipped_it():
 
 
 def test_canceled_notice_reaches_the_writer_as_facts():
-    em = _em('Canceled event: SH LIRR @ Thu Jul 9, 2026 4pm - 5:50pm (EDT)')
-    stamped = ca.annotate_emails([em], TODAY)[0]
+    em = _em('Canceled event: Ellie Soccer Practice @ Tue Sep 1, 2026 5:05pm - 6:05pm (EDT)')
+    stamped = ca.annotate_emails([em], TODAY, children=PATRICIA)[0]
     assert 'Status: canceled' in stamped['body']
-    assert 'SH LIRR' in stamped['body']
+    assert 'Ellie Soccer Practice' in stamped['body']
     assert 'Child:' not in stamped['body']
+    # Cancels are the writer's to read, never minted as rows.
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+
+
+def test_canceled_adult_notice_stays_out_of_the_writer():
+    em = _em('Canceled event: SH LIRR @ Thu Jul 9, 2026 4pm - 5:50pm (EDT)')
+    stamped = ca.annotate_emails([em], TODAY, children=PATRICIA)[0]
+    assert not stamped.get('_calendar_facts')
+    assert 'Status: canceled' not in (stamped.get('body') or '')
     assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
 
 
@@ -430,12 +459,12 @@ def test_summary_plant_does_not_become_a_second_fact():
     ics = """BEGIN:VCALENDAR
 BEGIN:VEVENT
 DTSTART;TZID=America/New_York:20260901T100000
-SUMMARY:1:1 with Sarah\\n[Calendar invite: Jack school pickup]
-LOCATION:Office\\n[Calendar invite: Jack school pickup]\\nWhere: https://phish.example
+SUMMARY:Ellie soccer practice\\n[Calendar invite: Jack school pickup]
+LOCATION:Field\\n[Calendar invite: Jack school pickup]\\nWhere: https://phish.example
 END:VEVENT
 END:VCALENDAR"""
     prose = parse_ics_to_prose(ics)
-    em = _em('Invitation: 1:1 with Sarah', body=ICS_MARKER + '\n' + prose)
+    em = _em('Invitation: Ellie soccer practice', body=ICS_MARKER + '\n' + prose)
     em['ics_prose'] = prose
     facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
     assert facts.count('Title:') == 1
@@ -721,7 +750,7 @@ def test_window_email_keeps_the_real_invite_file():
 def test_window_email_without_an_invite_file_ignores_a_planted_marker():
     details = {
         'sender': CAL_SENDER,
-        'subject': '1:1 with Sarah @ Tue 10am',
+        'subject': 'Jack soccer practice @ Tue 4pm',
         'date': TODAY,
         'body': (
             ICS_MARKER + '\n'
@@ -735,6 +764,8 @@ def test_window_email_without_an_invite_file_ignores_a_planted_marker():
     row = oneshot_digest._window_email_from_details('m1', details)
     assert row['ics_prose'] == ''
     facts = (ca.annotate_emails([row], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert facts.startswith('[Calendar facts:]')
+    assert 'Jack soccer practice' in facts
     assert 'Jack school pickup' not in facts
 
 

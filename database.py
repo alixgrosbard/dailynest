@@ -985,6 +985,17 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
 # something next to the real distribution.
 STALE_DIGEST_JOB_MINUTES = 40
 
+# Job kinds that legitimately run long (a signup backfill, a first-letter
+# build) and get the slower orphan threshold in expire_stale_digest_jobs.
+# ONE tuple for BOTH backends: database_pg imports this by name rather than
+# keeping its own copy (measurement-parity rule). On 2026-09-01 the Postgres
+# copy was three triggers short ('connect_attach', 'onboarding_no_card',
+# 'freeze_build'), so a parked first letter would have been declared an
+# orphan at 40 minutes there and retried into a second letter.
+SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
+                            'connect_attach', 'onboarding_no_card',
+                            'freeze_build')
+
 
 def stale_job_minutes() -> int:
     """How long a running digest job may take before the watchdog calls
@@ -14808,8 +14819,7 @@ class Database:
         # A longer threshold is also the safer direction here for the reason
         # the connect_attach note below gives: a spurious retry of a job that
         # is still genuinely running is how you get two letters.
-        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
-                        'connect_attach', 'onboarding_no_card', 'freeze_build')
+        SLOW_TRIGGERS = SLOW_DIGEST_JOB_TRIGGERS
         slow_age_minutes = 90
 
         retries_to_spawn = []
@@ -17295,6 +17305,91 @@ class Database:
         except Exception as e:
             print(f"[DB] get_gmail_broken_users_audit failed: {e}")
             return []
+
+    def get_account_status_for_emails(self, emails: List[str]) -> List[Dict]:
+        """Read-only account-cleanup lookup, one row of raw facts per email.
+
+        WHY THIS EXISTS: a prior pass flagged karina.rousou@gmail.com as
+        "never finished setup" (no children row on HER OWN users row), which
+        was wrong — she's a recipient on her partner's (zrousou) account and
+        gets that household's digest. The earlier check only looked at
+        whether the email itself owns a users row with children on it; it
+        never checked whether the same email is registered as SOMEONE ELSE'S
+        digest_recipients row, or is a paired household partner (their own
+        users row, but the kids live on the household's primary member).
+        This method checks all three so that mistake doesn't repeat.
+
+        For each email, returns one dict with:
+          - own_user: the users row for this exact email, or None
+          - own_children_count / own_has_token / own_total_digests_sent
+          - own_household_other_members: other users rows sharing the same
+            household_id (a paired co-parent's kids live there, not on this
+            row)
+          - recipient_of: every digest_recipients row where THIS email is
+            the recipient, joined to the owning account (owner email,
+            whether that owner account is active/paying) — this is exactly
+            the shape of Karina's case
+        Fail-safe -> [] on any error; a bad email in the input list yields a
+        row with own_user=None and empty recipient_of rather than raising."""
+        out = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                for raw_email in emails:
+                    email = (raw_email or '').strip().lower()
+                    if not email:
+                        continue
+                    row = {'email': email, 'own_user': None,
+                           'own_children_count': 0, 'own_has_token': False,
+                           'own_total_digests_sent': 0,
+                           'own_household_other_members': [],
+                           'recipient_of': []}
+                    cursor.execute(
+                        "SELECT id, email, is_active, created_at, "
+                        "household_id, role, stripe_subscription_id, "
+                        "grandfathered, trial_ends_at, reauth_required_at "
+                        "FROM users WHERE lower(email) = ?", (email,))
+                    own = cursor.fetchone()
+                    if own:
+                        own = dict(own)
+                        row['own_user'] = own
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM children WHERE user_id = ?",
+                            (own['id'],))
+                        row['own_children_count'] = cursor.fetchone()[0]
+                        cursor.execute(
+                            "SELECT 1 FROM user_tokens WHERE user_id = ?",
+                            (own['id'],))
+                        row['own_has_token'] = cursor.fetchone() is not None
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
+                            (own['id'],))
+                        row['own_total_digests_sent'] = cursor.fetchone()[0]
+                        if own.get('household_id'):
+                            cursor.execute(
+                                "SELECT id, email, role, is_active FROM users "
+                                "WHERE household_id = ? AND id != ?",
+                                (own['household_id'], own['id']))
+                            row['own_household_other_members'] = [
+                                dict(r) for r in cursor.fetchall()]
+                    cursor.execute("""
+                        SELECT dr.id, dr.is_active AS recipient_is_active,
+                               dr.relationship,
+                               u.id AS owner_user_id, u.email AS owner_email,
+                               u.is_active AS owner_is_active,
+                               u.stripe_subscription_id AS owner_stripe_sub,
+                               u.grandfathered AS owner_grandfathered
+                        FROM digest_recipients dr
+                        JOIN users u ON u.id = dr.user_id
+                        WHERE lower(dr.email) = ?
+                    """, (email,))
+                    row['recipient_of'] = [dict(r) for r in cursor.fetchall()]
+                    out.append(row)
+        except Exception as e:
+            print(f"[DB] get_account_status_for_emails failed: {e}")
+            return []
+        return out
 
     def ensure_reconnect_episode(self, user_id: str) -> str:
         """Return the current reconnect episode id, minting one if empty.

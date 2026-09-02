@@ -2871,6 +2871,22 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
         return
     for h in holds or []:
         try:
+            # FIRST-LETTER FREEZE rows are a parked-for-later letter
+            # waiting on the customer's own send slot (release_at in the
+            # reason meta), not a failed render stuck in review — they
+            # share held_digests with the safety-gate holds this sweep
+            # exists for, but must not be treated as stale (no auto-rerun,
+            # no expiry, no STILL-HELD reminder) while their release is
+            # still in the future. web_server._release_expired_review_holds
+            # is the one place that sends them, gated the same way.
+            try:
+                import first_letter_freeze as _flf
+                if (_flf.is_freeze_hold(h.get('reasons'))
+                        and not _flf.freeze_due(h.get('reasons'))):
+                    continue
+            except Exception as _flf_err:
+                print(f"[safety-gate] freeze-hold check failed open "
+                      f"(non-fatal): {_flf_err}")
             if (h.get('age_hours') or 0) >= HOLD_EXPIRE_AFTER_HOURS:
                 db.update_held_digest_status(h['id'], 'expired')
                 print(f"[safety-gate] hold_id={h['id']} expired "

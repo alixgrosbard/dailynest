@@ -123,6 +123,26 @@ def build_in_flight(user_id=None) -> bool:
 
 # ------------------------------------------------------------------ flags
 
+
+RECENT_LETTER_HOURS = 4
+
+
+def _letter_within_hours(db, user, now, hours):
+    """True when digest_history has a row in the last `hours`. Fails
+    closed (an unreadable read counts as a letter), like has_letter_today."""
+    from datetime import timedelta as _td
+    try:
+        rows = db.get_user_digest_history(user['id'], limit=1) or []
+    except Exception:
+        return True
+    if not rows:
+        return False
+    import digest_recovery as _dr
+    stamp = _dr._parse_stamp((rows[0] or {}).get('sent_at'))
+    if stamp is None:
+        return True
+    return (now - stamp) < _td(hours=hours)
+
 def _truthy(raw) -> bool:
     return (raw or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
@@ -499,7 +519,9 @@ def eligible(db, user, now=None):
     quiet = digest_recovery._intentionally_quiet(db, user)
     if quiet:
         return False, f'intentionally quiet ({quiet})'
-    if digest_recovery.has_letter_today(db, user, now):
+    # The pre-builder asks hours AHEAD of the slot: has the letter it is
+    # about to build already gone out (upcoming slot), not last slot's.
+    if digest_recovery.has_letter_today(db, user, now, upcoming=True):
         return False, 'already has a letter today'
     if open_freeze_hold(db, user.get('id')):
         return False, 'frozen letter already waiting'
@@ -514,6 +536,11 @@ def eligible(db, user, now=None):
         return False, 'too close to (or past) the slot'
     if local_now < slot - timedelta(hours=lead_hours()):
         return False, 'slot still outside the lead window'
+    # A letter that went out in the last few hours (a late retry, a hand
+    # release) means nobody needs another one built right now, whichever
+    # slot it belonged to. The slot-time send still runs if it is owed.
+    if _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
+        return False, 'already has a letter today'
     return True, ''
 
 
@@ -836,58 +863,34 @@ def abandon_rebuild(db, user_id, job_id=None, where=''):
 
 def log_review_manifest(hold_id, user_email, subject, release_at_iso,
                         parsed_data=None, html=''):
-    """Print the frozen letter's full contents to the application log,
-    one row per line, so a REVIEWER WITH LOG ACCESS BUT NO SITE ACCESS
-    can read and judge it before it sends.
+    """Log COUNTS ONLY for a parked letter, never its contents.
 
-    Founder 2026-08-30: "I don't want these emailed to me — I need
-    someone as smart as you reviewing and making sure it didn't miss
-    anything important / looks amazing." So this deliberately does NOT
-    email her. The log is the review surface: it carries the subject,
-    every rendered row with its kid tag and date, the counts, and the
-    render size, which is what "did it miss something" is judged on.
+    This used to print every row title, kid tag, opener and description
+    of every parked letter into the Render log. On 2026-09-01 that log
+    carried medication notes and insurance codes from customers'
+    letters. A hosting provider's log pipeline is a third party; a kid's
+    medical detail does not belong there. The reviewer reads the letter
+    itself at /admin/freeze/view (or the parked-letter review email);
+    the log only says that a letter was parked and how big it is.
 
-    Prefixed `[freeze-review]` and one row per line on purpose — long
-    single lines get truncated by the log pipeline, and a grep on that
-    prefix must return the whole letter, not a clipped head.
-
-    Contains a customer's kid details, so it goes to the app log only —
-    never to a third party, never to an inbox. Fail-soft; the park
-    stands even if this logging fails."""
+    Prefixed `[freeze-review]`, BEGIN/END kept so existing greps still
+    find the run. Fail-soft; the park stands even if this logging
+    fails."""
     try:
-        rows = []
         pd = parsed_data or {}
-        for ev in (pd.get('events') or []):
-            rows.append(('event', (ev.get('title') or '').strip(),
-                         ev.get('child') or 'Family',
-                         (ev.get('date') or '').strip()))
-        for a in (pd.get('action_items') or []):
-            rows.append(('todo', (a.get('task') or '').strip(),
-                         a.get('child') or 'Family',
-                         (a.get('deadline') or '').strip()))
-        for sc in (pd.get('schedule_changes') or []):
-            rows.append(('change', (sc.get('title')
-                                    or sc.get('task') or '').strip(),
-                         sc.get('child') or 'Family',
-                         (sc.get('date') or '').strip()))
-        for br in (pd.get('items_to_bring') or []):
-            rows.append(('bring', (br.get('item')
-                                   or br.get('title') or '').strip(),
-                         br.get('child') or 'Family',
-                         (br.get('date') or '').strip()))
-
+        events = len(pd.get('events') or [])
+        todos = len(pd.get('action_items') or [])
+        rows = (events + todos
+                + len(pd.get('schedule_changes') or [])
+                + len(pd.get('items_to_bring') or []))
+        localpart = (user_email or '').split('@')[0]
         print(f"[freeze-review] BEGIN hold_id={hold_id} "
-              f"user={user_email} releases_at={release_at_iso}")
-        print(f"[freeze-review] subject={subject!r}")
-        print(f"[freeze-review] rows={len(rows)} "
+              f"user={localpart} releases_at={release_at_iso}")
+        print(f"[freeze-review] hold_id={hold_id} user={localpart} "
+              f"rows={rows} events={events} todos={todos} "
               f"html_bytes={len(html or '')} "
-              f"emails_read={pd.get('_email_count')}")
-        for kind, title, kid, when in rows:
-            print(f"[freeze-review] {kind} | kid={kid} | when={when or '-'} "
-                  f"| {title}")
-        narrative = (pd.get('summary') or '').strip()
-        if narrative:
-            print(f"[freeze-review] opener={narrative[:300]!r}")
+              f"emails_read={pd.get('_email_count')} "
+              f"subject_len={len(subject or '')}")
         print(f"[freeze-review] END hold_id={hold_id}")
         return True
     except Exception as e:  # noqa: BLE001

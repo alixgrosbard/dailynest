@@ -249,28 +249,61 @@ FWISD_WAVERLY_PARK_2026_27 = (
      'kind': 'first_last_day'},
 )
 
+# Preset fields (2026-09-01):
+#   domains     — the school's own sender domains. A GENERIC preset applies
+#                 to a family only when their inbox already carries mail
+#                 from one of these (or the timezone + full-name rule).
+#   timezone    — the school's IANA zone, for the full-name rule.
+#   generic     — the school name is one common surname / place word
+#                 (Eisenhower, Waverly Park). There is an Eisenhower in
+#                 nearly every state; "Eisenhower Middle School" typed by a
+#                 family in New York must NOT get Hopkins, Minnesota's
+#                 holidays pinned on their kid. A blank is recoverable;
+#                 another state's calendar under a kid's name is not.
+#   place_words — words that make a typed name the FULL name of THIS
+#                 school ("Eisenhower Elementary Hopkins"), accepted only
+#                 together with a matching timezone.
+# Distinctive names (ECFS, Avenues, Breck, Riverdale ...) are not generic
+# and keep today's behaviour: the name alone is enough.
 PRESETS = {
     'ecfs-2026-27': {
         'school_key': 'ecfs.org',
         'school_name': 'Ethical Culture Fieldston School',
+        'domains': ('ecfs.org',),
+        'timezone': 'America/New_York',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
     },
     'avenues-ny-2026-27': {
         'school_key': 'avenues-the-world',
         'school_name': 'Avenues The World School',
+        'domains': ('avenues.org',),
+        'timezone': 'America/New_York',
         'dates': AVENUES_NY_FAMILY_CALENDAR_2026_27,
     },
     'hopkins-eisenhower-2026-27': {
         'school_key': 'eisenhower',
         'school_name': 'Eisenhower',
+        'generic': True,
+        'domains': ('hopkinsschools.org',),
+        'timezone': 'America/Chicago',
+        'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
         'dates': HOPKINS_EISENHOWER_2026_27,
     },
     'fwisd-waverly-park-2026-27': {
         'school_key': 'waverly-park',
         'school_name': 'Waverly Park',
+        'generic': True,
+        'domains': ('fwisd.org',),
+        'timezone': 'America/Chicago',
+        'place_words': ('fwisd', 'fort worth', 'fortworth'),
         'dates': FWISD_WAVERLY_PARK_2026_27,
     },
 }
+
+# find_calendar / preset_for_school context for callers that are not one
+# family: the preset seeder (looking up the preset's OWN row) and the admin
+# coverage inventory. Never pass this on a render or seed-for-user path.
+ANY_FAMILY = {'_any_family': True}
 
 # Title needles that mean "this row is already the published school day."
 # Used so First day of school (already in the brief) is not added twice.
@@ -481,22 +514,194 @@ def enabled_for(email):
     return addr in _narrow_allowlist(FOUNDER_ALLOWLIST, 'SCHOOL_CALENDAR_ACCOUNTS')
 
 
-def preset_for_school(school_name):
+def _preset_key(preset):
+    return (school_key((preset or {}).get('school_key'))
+            or school_key((preset or {}).get('school_name')))
+
+
+def preset_is_generic(preset):
+    """A preset whose name is one common surname / place word.
+
+    Explicit `generic: True`, or a school_name that folds to a single
+    word. Distinctive multi-word names (Ethical Culture Fieldston,
+    Avenues The World) are never generic.
+    """
+    if not isinstance(preset, dict):
+        return False
+    if preset.get('generic'):
+        return True
+    folded = _fold_phrase((preset.get('school_name') or '').lower())
+    words = [w for w in re.findall(r'[a-z0-9]+', folded) if w]
+    return len(words) <= 1
+
+
+def _sender_domain(sender):
+    m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+    if not m:
+        return ''
+    return m.group(1).strip('.').rstrip('>')
+
+
+def sender_domains_for_user(db, user_id):
+    """Domains this family's inbox has already shown the scanner.
+
+    Reuses the cheapest existing read (`get_scanner_seen_mail`:
+    processed_emails plus capture_log). Never fetches Gmail. Fails
+    CLOSED to an empty set — no evidence means no generic preset.
+    """
+    out = set()
+    if db is None or not user_id:
+        return out
+    try:
+        rows = db.get_scanner_seen_mail(user_id, limit=2000) or []
+    except Exception as e:
+        print('[school-calendar] sender-domain read skipped: %s' % e)
+        return out
+    for r in rows:
+        d = _sender_domain((r or {}).get('sender') if isinstance(r, dict) else '')
+        if d:
+            out.add(d)
+    return out
+
+
+def user_context(db, user_id):
+    """What preset_applies needs to know about one family.
+
+    {'timezone': users.timezone, 'sender_domains': set()}. Every read
+    fails closed to blank, which means a generic preset does not apply.
+    """
+    ctx = {'timezone': '', 'sender_domains': set(), 'user_id': user_id}
+    if db is None or not user_id:
+        return ctx
+    try:
+        user = db.get_user(user_id) or {}
+        ctx['timezone'] = (user.get('timezone') or '').strip()
+    except Exception as e:
+        print('[school-calendar] user timezone read skipped: %s' % e)
+    ctx['sender_domains'] = sender_domains_for_user(db, user_id)
+    return ctx
+
+
+def _domain_hit(have, wanted):
+    for h in have:
+        h = (h or '').lower().strip()
+        for d in wanted:
+            d = (d or '').lower().strip()
+            if d and (h == d or h.endswith('.' + d)):
+                return True
+    return False
+
+
+def preset_applies(user_ctx, preset):
+    """May this preset's dates be shown to THIS family?
+
+    Distinctive preset → always. Generic preset (one common word) →
+    only when (1) the family's inbox carries mail from the school's own
+    sender domain, or (2) the family's stored timezone matches the
+    school's AND the typed school name is the full name (carries one of
+    the preset's place words). No context, or neither test → False, and
+    nothing renders. Used by BOTH preset_for_school and find_calendar.
+    ANY_FAMILY is the one non-family caller escape (seeder, admin
+    inventory).
+    """
+    if not preset_is_generic(preset):
+        return True
+    ctx = user_ctx if isinstance(user_ctx, dict) else None
+    if not ctx:
+        return False
+    if ctx.get('_any_family'):
+        return True
+    if _domain_hit(ctx.get('sender_domains') or (), preset.get('domains') or ()):
+        return True
+    tz = (ctx.get('timezone') or '').strip()
+    if tz and tz == (preset.get('timezone') or ''):
+        typed = ' '.join(re.findall(
+            r'[a-z0-9]+', (ctx.get('typed_school') or '').lower()))
+        if typed:
+            padded = ' ' + typed + ' '
+            for w in preset.get('place_words') or ():
+                wf = ' '.join(re.findall(r'[a-z0-9]+', (w or '').lower()))
+                if wf and (' ' + wf + ' ') in padded:
+                    return True
+    return False
+
+
+def _with_typed(user_ctx, typed_name):
+    if not isinstance(user_ctx, dict):
+        return user_ctx
+    ctx = dict(user_ctx)
+    ctx['typed_school'] = typed_name or ''
+    return ctx
+
+
+def _full_name_key(school_name, preset):
+    """Key of a typed FULL name with this generic preset's place words
+    removed ("Eisenhower Elementary Hopkins" → eisenhower), or '' when
+    the typed name carries none of them."""
+    words = re.findall(r'[a-z0-9]+', (school_name or '').lower())
+    if not words:
+        return ''
+    place = set()
+    for w in (preset or {}).get('place_words') or ():
+        place.update(re.findall(r'[a-z0-9]+', (w or '').lower()))
+    if not place or not (set(words) & place):
+        return ''
+    rest = ' '.join(w for w in words if w not in place)
+    return school_key(rest) if rest else ''
+
+
+def _typed_matches_preset(school_name, preset):
+    key = school_key(school_name)
+    pk = _preset_key(preset)
+    if not key or not pk:
+        return False
+    if pk == key:
+        return True
+    return preset_is_generic(preset) and _full_name_key(school_name, preset) == pk
+
+
+def preset_for_school(school_name, user_ctx=None):
     """Published year for a roster school name, or None.
 
     Matches ECFS / Ethical Culture Fieldston School / ecfs.org onto the
     2026-27 short calendar. Unknown schools return None — we never invent
-    dates.
+    dates. A GENERIC preset (Eisenhower, Waverly Park) needs `user_ctx`
+    (see user_context) and preset_applies; without it, None. The full
+    name ("Eisenhower Elementary Hopkins") keys onto the same preset.
     """
-    key = school_key(school_name)
-    if not key:
+    if not school_key(school_name):
         return None
     for preset in PRESETS.values():
-        pk = (school_key(preset.get('school_key'))
-              or school_key(preset.get('school_name')))
-        if pk and pk == key:
+        if _typed_matches_preset(school_name, preset):
+            if not preset_applies(_with_typed(user_ctx, school_name), preset):
+                return None
             return preset
     return None
+
+
+def preset_for_calendar_row(cal):
+    """The preset a stored calendar row was seeded from, or None."""
+    if not isinstance(cal, dict):
+        return None
+    keys = set()
+    for raw in (cal.get('school_key') or '', cal.get('school_name') or ''):
+        if raw:
+            keys.add(school_key(raw, fold=True))
+    keys.discard('')
+    if not keys:
+        return None
+    for preset in PRESETS.values():
+        if _preset_key(preset) in keys:
+            return preset
+    return None
+
+
+def _row_allowed(cal, typed_name, user_ctx):
+    """A stored row seeded from a generic preset needs preset_applies."""
+    preset = preset_for_calendar_row(cal)
+    if preset is None:
+        return True
+    return preset_applies(_with_typed(user_ctx, typed_name), preset)
 
 
 # Generic K-12 tails, longest first. Stripped only when fold=True.
@@ -665,12 +870,16 @@ def roster_calendar_keys(raw, stored_calendars=None):
     return out
 
 
-def find_calendar(db, name, stored=None):
+def find_calendar(db, name, stored=None, user_ctx=None):
     """Resolve a roster string to one calendar row.
 
     Exact canonical, then exact legacy, then walk stored rows by folded
     match. Prefer the row whose key is already canonical so
     edgemont-elementary-school still hits a family who typed Edgemont.
+
+    A row seeded from a GENERIC preset (Eisenhower, Waverly Park) is
+    returned only when preset_applies(user_ctx, preset) — the same rule
+    preset_for_school uses. No user_ctx → such a row is never returned.
     """
     canonical = school_key(name, fold=True)
     legacy = school_key(name, fold=False)
@@ -681,9 +890,12 @@ def find_calendar(db, name, stored=None):
         if not k:
             return None
         try:
-            return db.get_school_calendar_by_key(k)
+            row = db.get_school_calendar_by_key(k)
         except Exception:
             return None
+        if row and not _row_allowed(row, name, user_ctx):
+            return None
+        return row
 
     hit = _by_key(canonical)
     if hit:
@@ -692,6 +904,16 @@ def find_calendar(db, name, stored=None):
         hit = _by_key(legacy)
         if hit:
             return hit
+    # A typed FULL name of a generic preset school ("Eisenhower
+    # Elementary Hopkins") keys onto that preset's row, still gated.
+    for preset in PRESETS.values():
+        if not preset_is_generic(preset):
+            continue
+        fk = _full_name_key(name, preset)
+        if fk and fk == _preset_key(preset):
+            hit = _by_key(fk)
+            if hit:
+                return hit
     if stored is None:
         try:
             stored = db.list_school_calendars() or []
@@ -707,6 +929,8 @@ def find_calendar(db, name, stored=None):
             continue
         if (school_key(stored_key, fold=True) == canonical
                 or school_key(stored_name, fold=True) == canonical):
+            if not _row_allowed(cal, name, user_ctx):
+                continue
             matches.append(cal)
     if not matches:
         return None
@@ -728,11 +952,12 @@ def calendars_for_user(db, user_id):
         stored = []
     out = []
     seen_ids = set()
+    ctx = user_context(db, user_id)
     for child in children:
         raw = ((child or {}).get('school') or '').strip()
         if not raw:
             continue
-        cal = find_calendar(db, raw, stored=stored)
+        cal = find_calendar(db, raw, stored=stored, user_ctx=ctx)
         if not cal:
             continue
         cid = cal.get('id')
@@ -787,7 +1012,9 @@ def decorate_coverage_rows(db, grouped_schools):
         if isinstance(r, dict):
             family_count = int(r.get('family_count') or 0)
         key = school_key(school)
-        cal = find_calendar(db, school, stored=stored) if school else None
+        # Admin inventory across families, not a render for one family.
+        cal = (find_calendar(db, school, stored=stored, user_ctx=ANY_FAMILY)
+               if school else None)
         event_count = 0
         if cal:
             try:
@@ -1311,7 +1538,9 @@ def _seed_one_preset(db, preset, log_uid=''):
     if not key or not dates:
         return False
     try:
-        existing = find_calendar(db, preset.get('school_name') or key)
+        # The preset's OWN row: not a family lookup, so no family gate.
+        existing = find_calendar(
+            db, preset.get('school_name') or key, user_ctx=ANY_FAMILY)
     except Exception:
         existing = None
     if existing and (existing.get('status') or '') == 'active':
@@ -1338,8 +1567,9 @@ def seed_presets_for_user(db, user_id, children):
     """
     seeded = 0
     seen = set()
+    ctx = user_context(db, user_id)
     for child in children or []:
-        preset = preset_for_school((child or {}).get('school'))
+        preset = preset_for_school((child or {}).get('school'), user_ctx=ctx)
         if not preset:
             continue
         key = (school_key(preset.get('school_key'))
@@ -1513,11 +1743,13 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
     return parsed
 
 
-def merge_published_school_days(parsed, children, today_iso):
+def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
     """Add published closures from the roster school name.
 
     Does not ask the model. Only preset dates. Horizon is the same 60
     days Remember uses. Skips a day the brief already has (first day).
+    `user_ctx` (see user_context) is what lets a GENERIC preset apply;
+    without it Eisenhower / Waverly Park add nothing and pin no kid.
     """
     parsed = parsed or {}
     if parsed.get('error'):
@@ -1535,7 +1767,7 @@ def merge_published_school_days(parsed, children, today_iso):
     seen_schools = set()
     for child in children or []:
         school_raw = (child or {}).get('school')
-        preset = preset_for_school(school_raw)
+        preset = preset_for_school(school_raw, user_ctx=user_ctx)
         if not preset:
             continue
         key = (school_key(preset.get('school_key'))

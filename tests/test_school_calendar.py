@@ -153,12 +153,15 @@ def test_avenues_preset_matches_grace_roster():
 
 
 def test_waverly_park_and_eisenhower_presets_match_roster():
-    w = sc.preset_for_school('Waverly Park')
+    # Generic names: the family's inbox has to carry the school's mail.
+    w = sc.preset_for_school(
+        'Waverly Park', user_ctx={'sender_domains': {'fwisd.org'}})
     assert w is sc.PRESETS['fwisd-waverly-park-2026-27']
     assert w['dates'][0]['date'] == '2026-08-10'
     last = [d for d in w['dates'] if d['kind'] == 'first_last_day'][-1]
     assert last['date'] == '2027-05-21'
-    e = sc.preset_for_school('Eisenhower')
+    e = sc.preset_for_school(
+        'Eisenhower', user_ctx={'sender_domains': {'hopkinsschools.org'}})
     assert e is sc.PRESETS['hopkins-eisenhower-2026-27']
     by_date = {d['date']: d for d in e['dates']}
     assert by_date['2026-08-31']['kind'] == 'first_last_day'
@@ -896,10 +899,10 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
         tmp_path):
     db = _db(str(tmp_path))
     uid = db.create_user('parent@example.com', 'g-refresh-web', 'Pat')
-    db.add_child(uid, 'Mecca', school='Eisenhower Elementary')
+    db.add_child(uid, 'Mecca', school='Northstar Academy')
     source_url = 'https://school.example/families/calendar'
     sc.apply_dates(
-        db, 'Eisenhower Elementary', 'Eisenhower Elementary', [{
+        db, 'Northstar Academy', 'Northstar Academy', [{
             'date': '2026-09-01', 'title': 'First Day of School',
             'kind': 'first_last_day', 'raw_uid': 'old-first-day',
         }], source='web', feed_url=source_url)
@@ -914,7 +917,7 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
 
     assert result == {'refreshed': 1, 'skipped': 0, 'errors': 0}
     cal = db.get_school_calendar_by_key(
-        sc.school_key('Eisenhower Elementary'))
+        sc.school_key('Northstar Academy'))
     rows = db.get_school_calendar_events(cal['id'])
     assert {row['raw_uid'] for row in rows} == {
         'finalsite:29308764', 'finalsite:picture-day',

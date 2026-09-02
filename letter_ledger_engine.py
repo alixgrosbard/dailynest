@@ -563,13 +563,14 @@ OPS_SCHEMA = '''{
 }'''
 
 
-def _stamp_calendar_facts(emails, today_iso):
+def _stamp_calendar_facts(emails, today_iso, children=None):
     """Same [Calendar facts:] the ops model reads. apply_ops must check
     quotes against this body, or a next-Tuesday date the stamp computed
-    is thrown away as 'not in the email'."""
+    is thrown away as 'not in the email'. Only kid-shaped invites are
+    stamped (roster-aware when `children` is given)."""
     try:
         import calendar_alert as _cal_ann
-        return _cal_ann.annotate_emails(emails, today_iso)
+        return _cal_ann.annotate_emails(emails, today_iso, children=children)
     except Exception as e:
         print(f'[letter-ledger] calendar-alert annotate skipped: {e}')
         return list(emails or [])
@@ -616,7 +617,7 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
     rows_block = '\n'.join(row_lines) or '(the list is empty)'
 
     mail_blocks = []
-    emails = _stamp_calendar_facts(emails, today_iso)
+    emails = _stamp_calendar_facts(emails, today_iso, children)
     for i, em in enumerate(emails or [], 1):
         body = str((em or {}).get('body') or '')[:EVIDENCE_CHARS]
         mail_blocks.append(
@@ -704,8 +705,9 @@ The rules, in the order they matter:
 """
     try:
         import calendar_alert as _cal
-        if _cal.LEDGER_OPS_RULE:
-            return prompt.rstrip() + '\n' + _cal.LEDGER_OPS_RULE + '\n'
+        rule = _cal.ledger_ops_rule()
+        if rule:
+            return prompt.rstrip() + '\n' + rule + '\n'
     except Exception as e:
         print(f'[letter-ledger] calendar-alert ops rule skipped: {e}')
     return prompt
@@ -969,7 +971,7 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
     log = []
     # Same stamp the ops prompt showed. A quote of next Tuesday from
     # [Calendar facts:] must verify here or the op is dropped.
-    emails = _stamp_calendar_facts(emails, day)
+    emails = _stamp_calendar_facts(emails, day, children)
 
     for op in (ops or []):
         if not isinstance(op, dict):
@@ -2943,12 +2945,12 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                     user_id, days))
             emails = fetch()
         emails = list(emails or [])
-        # Stamp once. The ops prompt and quote check must see the
-        # same body, or a computed next-Tuesday is refused as unquoted.
-        emails = _stamp_calendar_facts(emails, day)
-        fresh = new_mail(emails, state)
         if children is None and db is not None:
             children = _children(db, user_id)
+        # Stamp once. The ops prompt and quote check must see the
+        # same body, or a computed next-Tuesday is refused as unquoted.
+        emails = _stamp_calendar_facts(emails, day, children)
+        fresh = new_mail(emails, state)
 
         # Trusted kid calendar notifications are direct facts. They are
         # admitted deterministically and are not also offered to the model,

@@ -738,11 +738,14 @@ class TestReviewSurface:
         out = capsys.readouterr().out
         assert 'BEGIN hold_id=7' in out and 'END hold_id=7' in out
         assert 'rows=4' in out and 'emails_read=41' in out
+        # 2026-09-01: counts only. The log is a third party's pipeline and
+        # it was carrying medication notes; no row text may appear.
         for needle in ('First day at Riverside', 'Sign the media release',
-                       'Early dismissal', 'Water bottle'):
-            assert needle in out
-        assert 'kid=Paisley' in out
-        assert 'Two forms are due' in out
+                       'Early dismissal', 'Water bottle', 'Paisley',
+                       'Two forms are due', 'Subj'):
+            assert needle not in out
+        assert 'events=1' in out and 'todos=1' in out
+        assert 'user=felicia' in out and 'felicia@example.com' not in out
 
     def test_no_founder_email_helper_survives(self):
         """Pinned: reintroducing an email-the-founder path is the defect."""
