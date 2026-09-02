@@ -1654,22 +1654,46 @@ ANNOUNCE_SCHEDULE = {
 ANNOUNCE_SEND_HOURS = (10, 11)
 
 
-def build_texting_announcement_email(first_name: str) -> dict:
+def _texting_number_label() -> str:
+    """The number a parent texts, as a person would write it. Read at send
+    time so a Twilio number change never ships a stale digit."""
+    raw = (os.environ.get('TWILIO_PHONE_NUMBER') or '+18336325313').strip()
+    digits = ''.join(ch for ch in raw if ch.isdigit())
+    if len(digits) == 11 and digits.startswith('1'):
+        d = digits[1:]
+        return f"({d[:3]}) {d[3:6]}-{d[6:]}"
+    return raw
+
+
+def build_texting_announcement_email(first_name: str,
+                                     signed_up: bool = False) -> dict:
+    """Everyone gets this one (Alix, 2026-09-01): it is a how-to for the
+    fall, not a sign-up pitch. The ending is the only thing that changes —
+    a parent who already texts us gets the number; one who doesn't gets
+    the setup button."""
     paras = [
         "Not everything about your kids arrives by email.",
         "The class WhatsApp thread. A flyer that came home in a backpack. "
         "A sign-up sheet taped to the school door. Something another parent "
         "mentions at pickup.",
-        "You can send those to DailyNest by text. Screenshot it, photograph "
-        "it, or just type the note. We pull out the dates and the to-dos, "
-        "and they land in your briefing alongside your school email.",
+        "Snap a photo, take a screenshot, or just type the thing you want "
+        "to remember, and text it to DailyNest. We pull out the dates and "
+        "the to-dos, and they land in your briefing alongside your school "
+        "email.",
     ]
+    if signed_up:
+        number = _texting_number_label()
+        paras.append(f"Your number is already set up. Text {number} any "
+                     f"time, day or night.")
+        cta_label, cta_url = 'See how it works', DASHBOARD_URL
+    else:
+        cta_label, cta_url = 'Set up texting', DASHBOARD_URL
     return {
         'subject': 'Text us the class WhatsApp thread',
-        'html_body': _shell_html(first_name, paras, 'Set up texting',
-                                 DASHBOARD_URL, sign_off='-DailyNest team'),
-        'text_body': _shell_text(first_name, paras, 'Set up texting',
-                                 DASHBOARD_URL, sign_off='-DailyNest team'),
+        'html_body': _shell_html(first_name, paras, cta_label, cta_url,
+                                 sign_off='-DailyNest team'),
+        'text_body': _shell_text(first_name, paras, cta_label, cta_url,
+                                 sign_off='-DailyNest team'),
     }
 
 
@@ -1711,6 +1735,9 @@ def build_announcement(db, variant: str, user: dict) -> dict:
         except Exception:
             recipients = []
         return build_checkup_for_customer(user, children, recipients)
+    if variant == 'texting':
+        return build_texting_announcement_email(
+            _first_name(user), signed_up=bool(user.get('sms_opted_in_at')))
     return ANNOUNCE_BUILDERS[variant](_first_name(user))
 
 
@@ -1747,9 +1774,11 @@ def announcement_recipients(db, variant: str, now: datetime = None,
             continue
         if not (user.get('email') or '').strip():
             continue
-        # Don't say the same thing twice: onboarding Email 3 is the texting
-        # letter and Email 5 is the checkup.
-        _twin = {'texting': 'onboard_3', 'checkup': 'onboard_5'}.get(variant)
+        # Don't say the same thing twice: onboarding Email 5 is the checkup.
+        # The texting letter is deliberately NOT twinned with Email 3: that
+        # one was a sign-up pitch, this one is a how-to for the fall, and
+        # Alix wants it in front of people who already text us too.
+        _twin = {'checkup': 'onboard_5'}.get(variant)
         if _twin and already_sent(db, user['id'], 'onboarding', _twin,
                                   ONBOARD_EPISODE):
             continue

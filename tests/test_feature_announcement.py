@@ -67,6 +67,30 @@ def test_texting_letter_names_the_actual_use_case():
     assert 'dailynest.io/dashboard' in body
 
 
+def test_texting_letter_gives_the_number_to_people_already_signed_up(monkeypatch):
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18336325313')
+    yes = lifecycle.build_texting_announcement_email('Sarah', signed_up=True)
+    no = lifecycle.build_texting_announcement_email('Sarah', signed_up=False)
+    assert '(833) 632-5313' in yes['text_body']
+    assert '(833) 632-5313' not in no['text_body']
+    assert 'Set up texting' in no['text_body']
+    # Same letter otherwise: the how-to is for everyone.
+    assert yes['text_body'].split('Your number')[0] == no['text_body'].split('Set up texting')[0]
+
+
+def test_texting_letter_goes_to_people_who_already_text_us(db):
+    user = _customer(db)
+    db.update_user(user['id'], sms_opted_in_at='2026-08-01T00:00:00')
+    lifecycle.record_send(db, user, 'onboarding', 'onboard_3',
+                          episode_id=lifecycle.ONBOARD_EPISODE,
+                          trigger='test', send_status='sent')
+    sender = Recorder()
+    out = lifecycle.process_feature_announcement(
+        db=db, variant='texting', execute=True, sender=sender)
+    assert out['counts'] == {'sent': 1}
+    assert 'Your number is already set up' in sender.calls[0]['text_body']
+
+
 def test_upload_letter_points_at_the_upload_page():
     body = lifecycle.build_upload_schedule_announcement_email(
         'Sarah')['html_body']
@@ -155,17 +179,15 @@ def test_brand_new_accounts_are_skipped_while_onboarding_runs(db):
     assert out['eligible'] == 0
 
 
-def test_customer_who_already_got_onboarding_email_3_is_skipped(db):
+def test_onboarding_email_3_does_not_block_the_fall_texting_letter(db):
+    # Email 3 was a sign-up pitch; this is a how-to. Alix 2026-09-01: send
+    # it to everyone, including people who already text us.
     user = _customer(db)
     lifecycle.record_send(db, user, 'onboarding', 'onboard_3',
                           episode_id=lifecycle.ONBOARD_EPISODE,
                           trigger='test', send_status='sent')
     texting = lifecycle.process_feature_announcement(db=db, variant='texting')
-    assert texting['eligible'] == 0
-    # The upload letter is a different feature; Email 3 says nothing about it.
-    upload = lifecycle.process_feature_announcement(
-        db=db, variant='upload_schedule')
-    assert upload['eligible'] == 1
+    assert texting['eligible'] == 1
 
 
 def test_limit_is_a_canary(db):
