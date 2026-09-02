@@ -295,8 +295,10 @@ class TestEveningGuards:
         ]
         s._v2_apply_evening_letter(parsed)
         titles = [a['title'] for a in parsed['action_items']]
-        assert titles == ['Pay the fall soccer fee']
-        assert parsed['action_items'][0].get('_evening_tonight') is True
+        # every to-do due today stays (row hygiene keeps a past to-do for
+        # three days; the evening letter is never stricter than tomorrow's)
+        assert titles == ['Pay the fall soccer fee', 'Morning drop-off form']
+        assert all(a.get('_evening_tonight') for a in parsed['action_items'])
         assert NO_TIME_TITLE not in [e['title'] for e in parsed['events']]
 
     def test_filter_keeps_dateonly_todo_and_drops_past_timed_one(self):
@@ -310,4 +312,8 @@ class TestEveningGuards:
             rows, 'deadline', TODAY, 19, 0, keep_dateonly=True)
         assert [r['title'] for r in kept] == ['Form', 'Late']
         assert dropped == 1
+        kept_all, dropped_all = el.filter_today_rows(
+            rows, 'deadline', TODAY, 19, 0, keep_all=True)
+        assert [r['title'] for r in kept_all] == ['Form', 'Pickup', 'Late']
+        assert dropped_all == 0
         assert all(r.get('_evening_tonight') for r in kept)

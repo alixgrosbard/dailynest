@@ -153,7 +153,8 @@ def row_still_live_at_slot(date_field: str, slot_hour: int, slot_minute: int,
 def filter_today_rows(rows: Sequence[dict], date_key: str, today_str: str,
                       slot_hour: int, slot_minute: int,
                       end_key: str = None,
-                      keep_dateonly: bool = False) -> Tuple[list, int]:
+                      keep_dateonly: bool = False,
+                      keep_all: bool = False) -> Tuple[list, int]:
     """Split `rows` into (survivors, dropped_count).
 
     A row not dated today passes through untouched (identity-preserved,
@@ -180,6 +181,11 @@ def filter_today_rows(rows: Sequence[dict], date_key: str, today_str: str,
         keep = row_still_live_at_slot(date_val, slot_hour, slot_minute,
                                       end_date=end_val, today_str=today_str)
         if not keep and keep_dateonly and _parse_clock(date_val) is None:
+            keep = True
+        if not keep and keep_all:
+            # A to-do due today is still due (row hygiene keeps a past
+            # to-do for three days; an evening letter must not be
+            # stricter than tomorrow morning's).
             keep = True
         if keep:
             live = dict(row)

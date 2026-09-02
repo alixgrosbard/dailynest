@@ -722,7 +722,7 @@ def narrow_school_start_candidates(emails, children=None, parsed=None,
 #   2. chunks run in parallel (BRIEF_CHUNK_WORKERS at a time), so the wall
 #      clock is ~2 rounds, not 12 in a row. Results keep chunk order so the
 #      union is the same as the sequential one.
-MAX_BRIEF_CHUNKS = 6
+MAX_BRIEF_CHUNKS = 8
 BRIEF_CHUNK_WORKERS = 4
 
 
@@ -761,6 +761,16 @@ def _kid_relevance_score(em, kid_names, tokens):
         import school_items_gap as _gap
         if _gap.is_schoolish(subject + ' ' + body[:1500], tokens):
             score += 1
+    except Exception:
+        pass
+    # Activity mail (practice, lesson, camp, team, recital, playdate,
+    # pickup...) that names neither the kid nor the school is still kid
+    # mail — the same vocabulary the calendar-notice admission uses.
+    try:
+        import calendar_alert as _ca
+        if _ca._kid_shaped_title(subject) or _ca._kid_shaped_title(
+                body[:1500]):
+            score += 2
     except Exception:
         pass
     return score
