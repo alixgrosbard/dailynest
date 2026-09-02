@@ -342,3 +342,19 @@ deleted, with `/admin/letter-ledger/run?…&rebuild=1&execute=1` (bypasses the d
 Not addressed here: the school-calendar web fetcher's second review
 before any account beyond Alix, and a hand-graded frozen-wrong column on
 three clean nights — the 7-to-1 number is still unmeasured.
+
+
+## The first rebuilt shadow (2026-09-02, graded C+), and what changed
+
+Rebuilt from May 1 on the fixes above: 370 emails, 13 minutes, 37 open
+rows (26 due, 11 carried), Homecoming present, June 2027 gone. Six
+blocking items; five are now engine code, one needs the run's JSON:
+
+| what the letter did | why | now |
+|---|---|---|
+| two August 5 forms at the top | aging ran before the seed existed | age again after seeding and admission |
+| Yom Kippur / Indigenous Peoples' Day twice | email row and calendar row were two rows | `_published_twin`: the calendar attaches to the email row; a writer add of a calendar fact corroborates it |
+| picnic, basketball class, Harvest Festival missing | the delivered letter had them from the STORE; the shadow seeded from mail alone and the cap dropped 49 emails | `seed_from_store` opens the ledger from the family's durable rows (LOW, no evidence, See email kept) |
+| 13 minutes per family | May-1 gather (9 min of Gmail) + 8 capped chunks | a family with a store opens from store + a 7-day brief; May-1 only for a family with no store |
+| recall number untrustworthy | delivered HTML repeats rows and appends clocks | `dedupe_shipped` + `display_title`; raw and folded counts reported |
+| undated generic baseball row | unknown without the op log | open — read the run JSON |

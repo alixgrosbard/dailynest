@@ -1080,8 +1080,12 @@ def same_source_twins(state, day):
             ta, tb = a.get('title') or '', b.get('title') or ''
             if ll.task_vs_subject(ta, tb):
                 continue
-            if not (ll.normalize_title(ta) == ll.normalize_title(tb)
-                    or ll.titles_same_thing(ta, tb)):
+            # Identity of words, never containment: one newsletter can
+            # carry "Halloween Parade" and "Halloween Parade costume
+            # guidelines" on the same day and those are two facts. Only
+            # the renderer's clock suffix is forgiven.
+            if ll.normalize_title(display_title(ta)) != ll.normalize_title(
+                    display_title(tb)):
                 continue
             taken.add(b.get('id'))
             pairs.append((a.get('id'), b.get('id')))
@@ -1329,6 +1333,29 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
                 _record(log, op, 'skipped',
                         f'she settled {blocked} and that has not expired',
                         row_id=blocked)
+                continue
+            published = '' if isinstance(direct, dict) else _published_twin(
+                state, row.get('kind') or 'event', row.get('date'),
+                row['title'], row.get('description') or '',
+                require_source_kind='school_calendar')
+            if published:
+                # The school's own email restating a published closure is
+                # a second source for one fact, not a second row.
+                target = rows[published]
+                if not target.get('gmail_id'):
+                    target['gmail_id'] = row.get('gmail_id') or ''
+                    target['source_subject'] = row.get('source_subject') or ''
+                    target['source_thread_id'] = row.get('source_thread_id') or ''
+                if not target.get('evidence'):
+                    target['evidence'] = evidence
+                target['confidence'] = HIGH
+                target['last_seen'] = day
+                target.setdefault('notes', []).append(
+                    f'{day}: the school\'s email also states this; '
+                    'attached as a second source')
+                _record(log, op, 'applied',
+                        'corroborated the published-calendar row',
+                        row_id=published)
                 continue
             twin = _open_lookalike(state, row)
             identity_twin = _same_source_identity_twin(state, row, twin)
@@ -1846,6 +1873,54 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
     return changed
 
 
+def _published_twin(state, kind, date, title, description='',
+                    require_source_kind=None):
+    """The ONE open row this fact already lives on, across sources, or ''.
+
+    Identity is date + words, nothing softer: the row must carry the same
+    day (or the day inside its date..end_date range), be the same kind,
+    and its title must say the same thing as the incoming title (W2's
+    containment rule, or the incoming title's significant words all
+    present in the row's title and description -- "Yom Kippur" inside
+    "No school: Yom Kippur (closed)"). Ambiguity (two candidates) means
+    no twin: a visible duplicate is recoverable, a wrong fold is not.
+
+    Founder shadow 2026-09-02 (C+): the school's email and the published
+    calendar each produced a Yom Kippur row and an Indigenous Peoples'
+    Day row, and the letter printed both. One fact is one row whatever
+    source said it; the second source attaches to the first row.
+    """
+    day_ = _day(date)
+    if not day_ or not title:
+        return ''
+    incoming_tokens = ll.significant_tokens(title)
+    found = []
+    for row in (state.get('rows') or {}).values():
+        if not isinstance(row, dict) or row.get('status') != 'open':
+            continue
+        if (row.get('kind') or 'event') != (kind or 'event'):
+            continue
+        if require_source_kind and row.get('source_kind') != require_source_kind:
+            continue
+        start, end = _day(row.get('date')), _day(row.get('end_date'))
+        if not start:
+            continue
+        if not (start == day_ or (end and start <= day_ <= end)):
+            continue
+        rt = display_title(row.get('title') or '')
+        # Title only. A description is a bag of facts ("No school. Early
+        # dismissal the Friday before"), and matching against it would let
+        # an "Early dismissal" add be swallowed as corroboration of the
+        # holiday it merely mentions -- a distinct fact lost with no row.
+        same = (ll.normalize_title(rt) == ll.normalize_title(title)
+                or ll.titles_same_thing(rt, title))
+        if not same and len(incoming_tokens) >= 2:
+            same = incoming_tokens <= ll.significant_tokens(rt)
+        if same:
+            found.append(row.get('id'))
+    return found[0] if len(found) == 1 else ''
+
+
 def admit_source_rows(state, candidates, day, children=None):
     """One deterministic admission seam for every non-email source.
 
@@ -1893,12 +1968,27 @@ def admit_source_rows(state, candidates, day, children=None):
             if len(matches) == 1:
                 target = matches[0]
 
+        if target is None and data.get('source_kind') == 'school_calendar':
+            twin_id = _published_twin(
+                state, data.get('kind') or 'event', data.get('date'),
+                title, data.get('description') or '')
+            if twin_id:
+                target = state['rows'][twin_id]
+                # The email is the primary wording; the calendar is a
+                # second source. Mark it so tomorrow's identity match on
+                # the aliased uid fills gaps only and never retitles.
+                target['source_secondary'] = True
+                target.setdefault('notes', []).append(
+                    f'{_day(day)}: the published school calendar also '
+                    'states this; attached as a second source')
+
         if target is not None:
             explicit_change = data.get('_source_change') in (
                 'update', 'cancel')
             source_can_refresh = (
                 identity_match
-                and data.get('source_kind') != 'google_calendar')
+                and data.get('source_kind') != 'google_calendar'
+                and not target.get('source_secondary'))
             if _apply_source_candidate(
                     target, data, day, children,
                     overwrite=(explicit_change or source_can_refresh)):
@@ -2639,6 +2729,10 @@ def to_parsed(state, email_count=0, day=None):
     for row in (state.get('rows') or {}).values():
         if not isinstance(row, dict) or row.get('status') != 'floor_hidden':
             continue
+        if not row_is_due(row, day):
+            # A hidden row beyond the window would name a survivor the
+            # letter does not print; it joins the footer when it is due.
+            continue
         floor_hidden.append({
             'id': row.get('id') or '',
             'title': row.get('title') or '',
@@ -2699,6 +2793,50 @@ def to_parsed(state, email_count=0, day=None):
 # ---------------------------------------------------------------------------
 # Comparing against the letter that actually shipped
 # ---------------------------------------------------------------------------
+
+_TRAILING_TIME_RE = re.compile(
+    r"""[\s,·-]*\b(?:
+        \d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?\s*(?:[-–]|to)\s*
+        \d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)
+      | \d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)
+    )\s*$""", re.IGNORECASE | re.VERBOSE)
+
+
+def display_title(title):
+    """A delivered row's title with the renderer's display furniture
+    removed: a trailing clock ("Mattheo's party 12 pm", "Pickup 3:30-5
+    pm"). The ledger stores the bare title, so the comparison must too."""
+    t = str(title or '').strip()
+    t = _TRAILING_TIME_RE.sub('', t).strip(' ,·-–')
+    return t
+
+
+def dedupe_shipped(rows, ledger_rows=None):
+    """Fold the delivered HTML's repeats of one row (several sections,
+    formatting-only variants) -- but only the repeats the LEDGER cannot
+    account for. A delivered row carries no date, so four "Pre-K
+    Transition, Whole Group" / Lucie rows may be four real days; they
+    fold only down to however many rows the ledger holds under that
+    (title, kid), never below one."""
+    allowance = {}
+    for r in ledger_rows or []:
+        key = (ll.normalize_title(display_title(r.get('title'))),
+               normalize_kid_label(r.get('child')))
+        allowance[key] = allowance.get(key, 0) + 1
+    seen = {}
+    out = []
+    for r in rows or []:
+        key = (ll.normalize_title(display_title(r.get('title'))),
+               normalize_kid_label(r.get('child')))
+        if not key[0]:
+            continue
+        cap = max(1, allowance.get(key, 0))
+        if seen.get(key, 0) >= cap:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        out.append(dict(r, title=display_title(r.get('title'))))
+    return out
+
 
 def rows_from_shipped(html):
     """What a parent actually saw, read back out of the delivered HTML.
@@ -2850,7 +2988,8 @@ def compare_to_shipped(state, shipped_html, day=None):
     # the ledger" would grade the design choice as a loss.
     ledger_rows = due_entries(state, day)
     carried = len(open_entries(state)) - len(ledger_rows)
-    shipped = rows_from_shipped(shipped_html)
+    shipped_raw = rows_from_shipped(shipped_html)
+    shipped = dedupe_shipped(shipped_raw, ledger_rows)
     pairing = ll.match_letters(ledger_rows, shipped)
 
     only_ledger = []
@@ -2918,6 +3057,8 @@ def compare_to_shipped(state, shipped_html, day=None):
         'ledger_rows': len(ledger_rows),
         'carried_beyond_window': carried,
         'shipped_rows': len(shipped),
+        'shipped_rows_raw': len(shipped_raw),
+        'shipped_duplicates_folded': len(shipped_raw) - len(shipped),
         'both': len(pairing['matched']),
         'only_in_ledger': only_ledger,
         'only_in_shipped': only_shipped,
@@ -3252,15 +3393,128 @@ def quarantine_state_for_rebuild(user_email, day, path=None):
     return moved
 
 
-def _shadow_initial_fetch(user_id, day, days):
-    """A family's OPENING ledger reads back to May 1, the way a real first
-    letter and the live build do (`gather_may1_emails`), so the list
-    starts with the season's enrolments rather than the last two days.
-    The founder's legacy shadow ledger was seeded from a two-day window
-    and never learned Homecoming, which the live letter carried from the
-    store. Falls back to the plain window if the deep gather is not
-    available. Returns (emails, used_may1)."""
+OPENING_WINDOW_DAYS = 7
+
+
+def store_rows(db, user_id, day):
+    """The family's durable open rows, the way the live letter reads them
+    (`get_week_ahead_events` + `get_open_action_items`, 60-day window).
+    Returns [] on any error -- an unreadable store must never crash an
+    opening ledger, it only makes it thinner."""
+    if db is None or not user_id:
+        return []
+    out = []
+    try:
+        for item in (db.get_week_ahead_events(user_id, as_of=day) or []):
+            if not isinstance(item, dict):
+                continue
+            start = str(item.get('start_time') or '')
+            clock = ''
+            if 'T' in start and len(start) >= 16 and not item.get('all_day'):
+                clock = start[11:16]
+            out.append({
+                'kind': 'event',
+                'title': item.get('title') or '',
+                'date': _day(start),
+                'end_date': _day(item.get('end_time')),
+                'time': clock,
+                'child': item.get('child_name') or '',
+                'location': item.get('location') or '',
+                'description': item.get('description') or '',
+                'gmail_id': item.get('source_email_id') or '',
+                'source_subject': item.get('source_subject') or '',
+                'source_sender': item.get('source_sender') or '',
+            })
+        for item in (db.get_open_action_items(user_id, as_of=day) or []):
+            if not isinstance(item, dict):
+                continue
+            out.append({
+                'kind': 'action',
+                'title': item.get('task') or '',
+                'date': _day(item.get('deadline')),
+                'child': item.get('child_name') or '',
+                'urgency': item.get('urgency') or 'medium',
+                'description': item.get('description') or '',
+                'gmail_id': item.get('source_email_id') or '',
+                'source_subject': item.get('source_subject') or '',
+                'source_sender': item.get('source_sender') or '',
+            })
+    except Exception as error:
+        print(f'[letter-ledger] store read skipped: {error}')
+        return []
+    return [r for r in out if (r.get('title') or '').strip()]
+
+
+def seed_from_store(state, db, user_id, day, children=None, rows=None):
+    """Open the ledger with what the family's letters already carry.
+
+    The store IS the family's memory of the season: every live letter
+    has been conserving these rows for weeks. Reading them costs no model
+    call and no Gmail fetch, and it is why a shadow seeded from a window
+    kept missing what the delivered letter had (the Link Family picnic,
+    the basketball class, the Fall Harvest Festival -- founder shadow
+    2026-09-02, C+). Rows arrive LOW with no evidence excerpt (nothing
+    to repair from; they are carried word-for-word) and keep their
+    See-email id and subject. A row already on the ledger (the brief
+    wrote it) is not duplicated; the store's id and subject fill that
+    row's gaps instead. A kid label survives only when a registered
+    kid is named on the row itself.
+    """
+    state = _copy_state(state)
+    added = []
+    rows = store_rows(db, user_id, day) if rows is None else list(rows or [])
+    for data in rows:
+        row_id = ll.next_id(state['rows'])
+        row = new_row(row_id, data, day, evidence='', confidence=LOW,
+                      provenance='store')
+        if not row['title']:
+            continue
+        row['gmail_id'] = _clean(data.get('gmail_id'), 60)
+        row['source_subject'] = _clean(data.get('source_subject'), 200)
+        _blank_unproved_child(row, children, quote=' '.join((
+            row.get('title') or '', row.get('description') or '',
+            row.get('source_subject') or '')))
+        if _settled_lookalike(state, row, day):
+            continue
+        twin_id = _open_lookalike(state, row)
+        if twin_id:
+            twin = state['rows'][twin_id]
+            if not twin.get('gmail_id') and row['gmail_id']:
+                twin['gmail_id'] = row['gmail_id']
+                twin['source_subject'] = row['source_subject']
+                twin.setdefault('notes', []).append(
+                    f'{_day(day)}: See-email link filled from the store')
+            continue
+        state['rows'][row_id] = row
+        added.append(row_id)
+    return state, added
+
+
+def opening_plan(db, user_id, day, store=None):
+    """How a family's FIRST ledger is opened.
+
+    A family with a store opens from the store plus a short window: one
+    brief over a week of mail, no May-1 gather. The May-1 deep read
+    (371 emails, nine minutes of Gmail, eight capped model chunks that
+    dropped 49 emails on the founder's 2026-09-02 rebuild) is for a
+    family with NO store -- a real first letter -- where nothing else
+    knows the season.
+    """
+    try:
+        rows = store_rows(db, user_id, day) if store is None else store
+        return 'may1' if not rows else 'store_window'
+    except Exception:
+        return 'may1'
+
+
+def _shadow_initial_fetch(user_id, day, days, db=None, store=None):
+    """Fetch for a family's OPENING ledger per `opening_plan`. Returns
+    (emails, used_may1). Falls back to the plain window if the deep
+    gather is not available."""
     od = __import__('oneshot_digest')
+    if opening_plan(db, user_id, day, store=store) == 'store_window':
+        window = max(int(days or 0), OPENING_WINDOW_DAYS)
+        return list(od._fetch_window_emails(user_id, window) or []), False
     try:
         emails = od.gather_may1_emails(user_id, as_of=day)
         return list(emails or []), True
@@ -3301,11 +3555,13 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                   'evidence was one of our own letters')
 
         used_may1 = False
+        store = store_rows(db, user_id, day) if first_letter else []
         if emails is None:
             if fetch_emails is not None:
                 emails = fetch_emails()
             elif first_letter:
-                emails, used_may1 = _shadow_initial_fetch(user_id, day, days)
+                emails, used_may1 = _shadow_initial_fetch(
+                    user_id, day, days, db=db, store=store)
             else:
                 fetch_days = incremental_fetch_days(state, day, minimum=days)
                 report['fetch_days'] = fetch_days
@@ -3354,22 +3610,31 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             # first_double_check stays False (its default) on purpose:
             # the opening-letter deep reviewer emails the founder, and
             # this run emails nobody.
-            seed_kwargs = {}
-            if used_may1:
-                seed_kwargs = {'as_of': day, 'may1_first': True,
-                               'remember_override': ''}
+            # Anchor the writer to the ledger day and hand it NO Remember
+            # block: the store is read into the ledger by seed_from_store
+            # below, so the writer must not re-emit (and paraphrase) it.
+            # may1_first only when the gather really was May 1.
+            seed_kwargs = {'as_of': day, 'remember_override': '',
+                           'may1_first': bool(used_may1)}
+            seed_days = days if used_may1 else max(
+                int(days or 0), OPENING_WINDOW_DAYS)
             brief = full_brief or (
                 lambda: __import__('oneshot_digest').run_oneshot_digest(
-                    db, user_id, days=days, emails=model_mail, persist=False,
-                    caller_prefix='letter_ledger.seed', **seed_kwargs))
+                    db, user_id, days=seed_days, emails=model_mail,
+                    persist=False, caller_prefix='letter_ledger.seed',
+                    **seed_kwargs))
             parsed = brief() or {}
             if parsed.get('error'):
                 report['error'] = str(parsed['error'])
                 return report
             state, seeded = seed_from_parsed(
                 state, parsed, model_mail, day, children=children)
+            state, from_store = seed_from_store(
+                state, db, user_id, day, children=children, rows=store)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
+            report['seeded_from_store'] = len(from_store)
+            report['opening'] = 'may1' if used_may1 else 'store_window'
             log = []
         else:
             n = scrub_unsure_kids(state, children)
@@ -3420,6 +3685,13 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         if (not first_letter and report.get('mode') == 'quiet'
                 and source_added):
             report['mode'] = 'source'
+
+        # Age once more, AFTER seeding and admission: a row that arrived
+        # already past its date (an August form seeded in September) must
+        # not escape the aging rule because aging ran before it existed.
+        # Founder shadow 2026-09-02 (C+): two expired medication forms at
+        # the very top of the letter.
+        advance_and_age_rows(state, day)
 
         state, floor_log = apply_render_floors(
             state, day, children=children)
