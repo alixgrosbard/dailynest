@@ -1,0 +1,47 @@
+{#- Softer signup (SIGNUP_V2): the looping inbox-to-briefing card.
+    Three beats of four seconds: a real-looking inbox, the junk collapses
+    and the kid rows get their pills, then the same rows read as tomorrow's
+    briefing. Pure CSS, no assets, no script. Names are invented on
+    purpose (Lincoln Elementary, Maya, Leo) so nobody reads it as their own
+    inbox. Included by login.html when kids are waiting. -#}
+<style>
+.sv2a-wrap { border-radius: 20px; padding: 18px 14px; background: linear-gradient(160deg, var(--blue-soft, #DCE7FB) 0%, var(--coral-soft, #FBE6E1) 55%, var(--cream, #FDF8F3) 100%); text-align: left; }
+.sv2a-card { position: relative; background: #FFFFFF; border: 1px solid var(--line, #E4DCD0); border-radius: 16px; padding-top: 38px; overflow: hidden; animation: sv2a-card 12s infinite; }
+.sv2a-hdr { position: absolute; left: 14px; right: 14px; top: 12px; font-size: 12px; font-weight: 800; color: var(--ink, #1A1A1F); opacity: 0; animation: sv2a-fade 12s infinite; display: flex; justify-content: space-between; align-items: center; }
+.sv2a-hdr.h2 { animation-delay: 4s; color: var(--blue, #4A7AE5); }
+.sv2a-hdr.h3 { animation-delay: 8s; color: var(--coral, #E8726A); }
+.sv2a-row { max-height: 52px; overflow: hidden; }
+.sv2a-in { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid #F0E9DF; }
+.sv2a-av { flex: none; width: 26px; height: 26px; border-radius: 50%; font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+.sv2a-txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sv2a-s { font-size: 12.5px; font-weight: 800; color: var(--ink, #1A1A1F); }
+.sv2a-j { font-size: 12px; color: var(--text-dim, #4A4A52); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv2a-pill { display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap; opacity: 0; transform: translateX(6px); animation: sv2a-pill 12s infinite; }
+.sv2a-when { font-size: 10px; font-weight: 800; color: var(--coral, #E8726A); letter-spacing: 0.08em; text-transform: uppercase; max-height: 0; overflow: hidden; opacity: 0; animation: sv2a-when 12s infinite; }
+.sv2a-junk { animation: sv2a-junk 12s infinite; }
+.sv2a-kid { animation: sv2a-kidrow 12s infinite; }
+@keyframes sv2a-fade { 0%,3% { opacity: 0; transform: translateY(4px);} 8%,30% { opacity: 1; transform: none;} 33%,100% { opacity: 0; } }
+@keyframes sv2a-junk { 0%,30% { max-height: 52px; opacity: 1; } 38% { opacity: 0; max-height: 52px; } 44%,96% { max-height: 0; opacity: 0; } 100% { max-height: 52px; opacity: 1; } }
+@keyframes sv2a-pill { 0%,38% { opacity: 0; transform: translateX(6px);} 46%,96% { opacity: 1; transform: none;} 100% { opacity: 0; } }
+@keyframes sv2a-when { 0%,66% { max-height: 0; opacity: 0;} 72%,96% { max-height: 14px; opacity: 1;} 100% { max-height: 0; opacity: 0;} }
+@keyframes sv2a-kidrow { 0%,66% { max-height: 52px; } 72%,96% { max-height: 70px; } 100% { max-height: 52px; } }
+@keyframes sv2a-card { 0%,66% { box-shadow: 0 1px 2px rgba(26,26,31,0.04); border-color: var(--line, #E4DCD0);} 72%,96% { box-shadow: 0 14px 34px rgba(74,122,229,0.22); border-color: #C9D8F7;} 100% { box-shadow: 0 1px 2px rgba(26,26,31,0.04); border-color: var(--line, #E4DCD0);} }
+@media (prefers-reduced-motion: reduce) {
+  .sv2a-card, .sv2a-hdr, .sv2a-pill, .sv2a-when, .sv2a-junk, .sv2a-kid { animation: none !important; }
+  .sv2a-hdr.h2 { opacity: 1; } .sv2a-junk { max-height: 0; } .sv2a-pill { opacity: 1; transform: none; }
+}
+</style>
+<div class="sv2a-wrap" aria-hidden="true">
+  <div class="sv2a-card">
+    <div class="sv2a-hdr h1"><span>Inbox <span style="font-weight: 600; color: var(--text-mute, #8A8A94);">231 emails</span></span><span style="font-size: 10px; font-weight: 800; color: #EA4335;">M</span></div>
+    <div class="sv2a-hdr h2"><span>Found 3 for your kids</span><span style="font-size: 10px; color: var(--text-mute, #8A8A94); font-weight: 700;">228 left alone</span></div>
+    <div class="sv2a-hdr h3"><span>Tomorrow, 7:00 AM</span><span style="font-size: 10px; color: var(--blue, #4A7AE5); font-weight: 800;">+ Calendar</span></div>
+    <div class="sv2a-row sv2a-junk"><div class="sv2a-in"><span class="sv2a-av" style="background: #DCE7FB; color: #3565C7;">in</span><div class="sv2a-txt"><div class="sv2a-s">LinkedIn</div><div class="sv2a-j">You appeared in 12 searches this week</div></div></div></div>
+    <div class="sv2a-row sv2a-kid"><div class="sv2a-in"><span class="sv2a-av" style="background: #DCE7FB; color: #3565C7;">LE</span><div class="sv2a-txt"><span class="sv2a-when">Friday</span><div class="sv2a-s">Lincoln Elementary</div><div class="sv2a-j">Field trip permission slip, due Friday</div></div><span class="sv2a-pill" style="background: #E8EFDF; color: #506342;">Maya</span></div></div>
+    <div class="sv2a-row sv2a-junk"><div class="sv2a-in"><span class="sv2a-av" style="background: #F4E6EE; color: #8B4A6B;">U</span><div class="sv2a-txt"><div class="sv2a-s">Uber Eats</div><div class="sv2a-j">$10 off your next order</div></div></div></div>
+    <div class="sv2a-row sv2a-kid"><div class="sv2a-in"><span class="sv2a-av" style="background: #E6F1ED; color: #2D6A4F;">CD</span><div class="sv2a-txt"><span class="sv2a-when">Tuesday</span><div class="sv2a-s">Coach Dan</div><div class="sv2a-j">Practice moved to 5:00 on Tuesdays</div></div><span class="sv2a-pill" style="background: #F4E1E1; color: #8A4848;">Leo</span></div></div>
+    <div class="sv2a-row sv2a-junk"><div class="sv2a-in"><span class="sv2a-av" style="background: #F4EFDA; color: #8A6914;">A</span><div class="sv2a-txt"><div class="sv2a-s">Amazon</div><div class="sv2a-j">Your order has shipped</div></div></div></div>
+    <div class="sv2a-row sv2a-kid"><div class="sv2a-in"><span class="sv2a-av" style="background: #FBE6E1; color: #C0392B;">CB</span><div class="sv2a-txt"><span class="sv2a-when">Monday</span><div class="sv2a-s">Camp Birchwood</div><div class="sv2a-j">Pack list for Monday, swim test at 9</div></div><span class="sv2a-pill" style="background: #E8EFDF; color: #506342;">Maya</span></div></div>
+    <div class="sv2a-row sv2a-junk"><div class="sv2a-in"><span class="sv2a-av" style="background: #E5EBEF; color: #465B6A;">S</span><div class="sv2a-txt"><div class="sv2a-s">Spotify</div><div class="sv2a-j">Your mid-year wrapped is here</div></div></div></div>
+  </div>
+</div>

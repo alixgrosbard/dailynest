@@ -41,7 +41,7 @@
         Same Fraunces treatment, coral upright plus blue italic; the split puts
         the noun in the italic half so the emphasis lands on the word that
         matters. -#}
-    <h1>Your <em>family.</em></h1>
+    {% if signup_v2_on %}<h1>Help us sort through <em>the inbox noise.</em></h1>{% else %}<h1>Your <em>family.</em></h1>{% endif %}
 </div>
 
 {% if children %}
@@ -74,8 +74,8 @@
         anything and it was a disaster"). The line's job is to make the size
         of the ask make sense: it is the whole ask, once. -#}
     <p class="kid-framing">
-        This is all the setup we ever need from you. After this, you never
-        type an event, a deadline, or a permission slip again.
+        {% if signup_v2_on %}A first name is all we need. School and grade help us hide what's meant for other grades.{% else %}This is all the setup we ever need from you. After this, you never
+        type an event, a deadline, or a permission slip again.{% endif %}
     </p>
 
     <form action="{{ form_action or url_for('onboard_children') }}" method="POST">
@@ -91,7 +91,7 @@
 
         <div class="form-group">
             <label for="school">School</label>
-            <input type="text" id="school" name="school" placeholder="e.g., PS 234" required
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234"{% if not signup_v2_on %} required{% endif %}
                    value="{{ form_values.school or prefill_school or '' }}">
             {% if prefill_school and prefill_school_from and not form_values.school %}
             <small class="text-muted">Same school as {{ prefill_school_from }}. Change it if it's different.</small>
@@ -100,13 +100,13 @@
 
         <div class="form-group">
             <label for="grade">Grade</label>
-            <select id="grade" name="grade" required>
+            <select id="grade" name="grade"{% if not signup_v2_on %} required{% endif %}>
                 <option value="">Select a grade…</option>
                 {% for value, label in grade_labels %}
                 <option value="{{ value }}"{% if form_values.grade == value|string %} selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
-            <small class="text-muted">Lets us drop other grades' noise.</small>
+            <small class="text-muted">{% if signup_v2_on %}So other grades' field trips don't show up.{% else %}Lets us drop other grades' noise.{% endif %}</small>
         </div>
 
         {#- Nickname and camp stay collapsed. School and grade cannot be
@@ -155,7 +155,11 @@
             <p class="kid-actions-hint">More than one kid? Add them one at a time.</p>
             <button type="submit" name="action" value="add" class="btn btn-add-kid">+ Add another kid</button>
             <button type="submit" name="action" value="done" class="btn btn-primary btn-done"
-                    {% if children %}formnovalidate{% endif %}>That's everyone &rarr;</button>
+                    {% if children %}formnovalidate{% endif %}>{% if signup_v2_on %}Continue{% else %}That's everyone &rarr;{% endif %}</button>
+            {% if signup_v2_on %}
+            <p class="kid-next-line">Next: connect the inbox where school mail lands. Read-only.</p>
+            <p class="kid-lock-line"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg> We never share or sell anything about your kids.</p>
+            {% endif %}
         </div>
     </form>
 </div>
@@ -275,6 +279,8 @@
     font-family: Nunito, sans-serif;
     font-weight: 700;
 }
+.kid-next-line { margin: 4px 0 0; text-align: center; font-size: 14px; color: var(--text-dim, #4A4A52); line-height: 1.5; }
+.kid-lock-line { margin: 0; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12.5px; color: var(--text-mute, #8A8A94); }
 
 /* Skip link, deliberately de-emphasized. No native browser dialog on the
    way out: a "dailynest.io says" modal on a phone reads as a browser

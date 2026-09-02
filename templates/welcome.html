@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{#- Softer signup (SIGNUP_V2): the page after payment (or the no-card
+    finish). Two jobs: show her the dashboard with the four things she can
+    change, and ask for texting while the moment is warm. Real data only:
+    her kids, her time, her recipients. No fake briefing rows, on purpose
+    (founder 2026-09-02: placeholders read as "you got my events wrong").
+    "Not now" always goes to the dashboard with first_digest=1 so the
+    co-parent card there still fires. -#}
+{% block title %}You're in - DailyNest{% endblock %}
+{% block container_class %}container-wide{% endblock %}
+{% block content %}
+<style>
+.wv-head { display: flex; align-items: center; gap: 10px; margin: 18px 0 12px; }
+.wv-check { display: inline-flex; width: 28px; height: 28px; border-radius: 999px; background: var(--good, #2F7D57); align-items: center; justify-content: center; }
+.wv-eyebrow { font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase; color: var(--good, #2F7D57); }
+.wv-h1 { font-family: 'Fraunces', Georgia, serif; font-size: 30px; font-weight: 400; color: var(--ink); line-height: 1.08; letter-spacing: -0.4px; margin: 0 0 12px; }
+.wv-h1 em { color: var(--blue); font-style: italic; }
+.wv-sub { font-size: 16px; color: var(--text-dim); line-height: 1.5; margin: 0 0 26px; max-width: 560px; }
+.wv-grid { display: grid; grid-template-columns: 1fr; gap: 28px; }
+@media (min-width: 900px) { .wv-grid { grid-template-columns: 1.1fr 1fr; align-items: start; } }
+.wv-label { display: flex; justify-content: space-between; font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase; color: var(--coral); margin: 0 2px 10px; }
+.wv-label span:last-child { letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--text-mute); }
+.wv-dash { border-radius: 20px; border: 1px solid var(--line); background: var(--cream); padding: 16px 14px 14px; box-shadow: 0 10px 30px rgba(26,26,31,0.08); display: flex; flex-direction: column; gap: 12px; }
+.wv-greet { font-family: 'Fraunces', Georgia, serif; font-size: 22px; color: var(--ink); }
+.wv-greet em { color: var(--blue); font-style: italic; }
+.wv-status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--good, #2F7D57); font-weight: 700; }
+.wv-status i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
+.wv-sec { font-size: 11px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; color: var(--coral); margin-top: 4px; }
+.wv-kid { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; gap: 11px; align-items: flex-start; }
+.wv-av { flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; background: var(--blue-soft); color: var(--blue-deep); }
+.wv-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.wv-tile { position: relative; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; text-decoration: none; color: inherit; display: block; }
+.wv-tile b { display: block; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.wv-tile span { display: block; font-size: 11.5px; color: var(--text-dim); margin-top: 3px; }
+.wv-tile.accent { background: var(--blue); border-color: var(--blue); }
+.wv-tile.accent b { color: #fff; } .wv-tile.accent span { color: rgba(255,255,255,0.85); }
+.wv-n { position: absolute; top: -9px; right: -9px; width: 22px; height: 22px; border-radius: 999px; background: var(--coral); color: #fff; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(232,114,106,0.4); }
+.wv-rel { position: relative; }
+.wv-legend { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+.wv-legend div { display: flex; gap: 12px; align-items: flex-start; font-size: 14.5px; color: var(--text-dim); line-height: 1.45; }
+.wv-legend div i { flex-shrink: 0; width: 22px; height: 22px; border-radius: 999px; background: var(--coral); color: #fff; font-size: 12px; font-weight: 800; font-style: normal; display: flex; align-items: center; justify-content: center; }
+.wv-legend b { color: var(--ink); font-weight: 800; }
+.wv-sms { border-radius: 22px; background: var(--blue); padding: 24px 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 14px 34px rgba(74,122,229,0.32); color: #fff; }
+.wv-sms .eyebrow { font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase; color: rgba(255,255,255,0.75); }
+.wv-sms h2 { font-family: 'Fraunces', Georgia, serif; font-size: 26px; font-weight: 400; color: #fff; line-height: 1.1; margin: 0; }
+.wv-sms p { font-size: 15px; color: rgba(255,255,255,0.88); line-height: 1.5; margin: 0; }
+.wv-thread { background: #fff; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); color: var(--ink); }
+.wv-thread-hd { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 12px; border-bottom: 1px solid #F0E9DF; background: #F7F7F8; font-size: 12px; font-weight: 700; }
+.wv-msgs { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+.wv-out, .wv-in { max-width: 82%; padding: 8px 12px; font-size: 14px; line-height: 1.35; }
+.wv-out { align-self: flex-end; background: var(--blue); color: #fff; border-radius: 18px 18px 4px 18px; }
+.wv-in { align-self: flex-start; background: #E9E9EB; color: var(--ink); border-radius: 18px 18px 18px 4px; }
+.wv-stamp { text-align: center; font-size: 11px; color: var(--text-mute); }
+.wv-sms input[type=tel] { width: 100%; box-sizing: border-box; min-height: 54px; padding: 12px 16px; border-radius: 12px; border: none; background: #fff; font-size: 17px; font-family: inherit; color: var(--ink); margin: 0; }
+.wv-sms .consent { display: flex; align-items: flex-start; gap: 10px; font-size: 12px; color: rgba(255,255,255,0.85); line-height: 1.5; cursor: pointer; }
+.wv-sms .consent input { margin-top: 3px; accent-color: #fff; }
+.wv-sms button { width: 100%; min-height: 56px; border-radius: 999px; background: #fff; color: var(--blue-deep); font-weight: 800; font-size: 17px; border: none; font-family: inherit; cursor: pointer; }
+.wv-notnow { display: flex; align-items: center; justify-content: center; min-height: 44px; font-size: 15px; font-weight: 700; color: var(--blue); text-decoration: none; margin-top: 8px; }
+</style>
+
+<div class="wv-head">
+  <span class="wv-check"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+  <span class="wv-eyebrow">You're all set</span>
+</div>
+<h1 class="wv-h1">{{ first_send_label }}, <em>your first briefing.</em></h1>
+<p class="wv-sub">While you wait, your dashboard is where you make any changes, turn on texting, pause while on vacation, add recipients, or manage your account. There's a link at the bottom of every briefing.</p>
+
+<div class="wv-grid">
+  <div>
+    <div class="wv-label"><span>Your dashboard</span><span>dailynest.io/dashboard</span></div>
+    <div class="wv-dash">
+      <div>
+        <div class="wv-greet">{{ greeting_word }}, <em>{{ greeting_name }}.</em></div>
+        <div class="wv-status"><i></i>Active <span style="color: var(--text-mute); font-weight: 600;">&middot; next {{ digest_time_label }}</span></div>
+      </div>
+      <div class="wv-sec">Your family</div>
+      <div class="wv-rel" style="display: flex; flex-direction: column; gap: 8px;">
+        {% for k in children %}
+        <div class="wv-kid"><div class="wv-av">{{ (k.name or '?')[:1]|upper }}</div><div><div style="font-size: 14px; font-weight: 800; color: var(--ink);">{{ k.name }}</div><div style="font-size: 12px; color: var(--text-dim);">{% if k.grade_label %}{{ k.grade_label }}{% endif %}{% if k.grade_label and k.school %} &middot; {% endif %}{{ k.school or '' }}</div></div></div>
+        {% else %}
+        <div class="wv-kid"><div class="wv-av">+</div><div style="font-size: 14px; color: var(--text-dim);">No kids added yet.</div></div>
+        {% endfor %}
+        <span class="wv-n">1</span>
+      </div>
+      <div class="wv-sec">Your digest</div>
+      <div class="wv-tiles">
+        <a class="wv-tile" href="{{ url_for('settings_schedule') }}"><b>Arrives</b><span>{{ digest_time_label }}</span><span class="wv-n">2</span></a>
+        <a class="wv-tile" href="{{ url_for('settings_recipients') }}"><b>Recipients</b><span>{% if recipient_count == 0 %}Just you{% else %}You + {{ recipient_count }}{% endif %}</span><span class="wv-n">3</span></a>
+        <a class="wv-tile" href="{{ url_for('settings_pause') }}"><b>Pause digests</b><span>Not paused</span></a>
+        <a class="wv-tile accent" href="{{ url_for('dashboard', first_digest='1') }}"><b>Send digest now</b><span>Don't wait for morning</span><span class="wv-n">4</span></a>
+      </div>
+    </div>
+    <div class="wv-legend">
+      <div><i>1</i><div><b>Your kids.</b> Add one, fix a grade, add the school later.</div></div>
+      <div><i>2</i><div><b>Arrives.</b> Change the time or the timezone any day.</div></div>
+      <div><i>3</i><div><b>Recipients.</b> Add a co-parent or caretaker. They get the same briefing, no account needed.</div></div>
+      <div><i>4</i><div><b>Send digest now.</b> Receive one anytime.</div></div>
+    </div>
+  </div>
+
+  <div>
+    {% if sms_channel_live %}
+    <div class="wv-sms">
+      <div class="eyebrow">Text DailyNest</div>
+      <h2>The stuff that never hits your inbox.</h2>
+      <p>The flyer on the door. The date the coach said at pickup. Text it and it lands in tomorrow's briefing. The night before something needs you, we text first.</p>
+      <div class="wv-thread" aria-hidden="true">
+        <div class="wv-thread-hd"><span>DailyNest &rsaquo;</span></div>
+        <div class="wv-msgs">
+          <div class="wv-out">Coach moved practice to 5 on Tuesdays</div>
+          <div class="wv-in">Got it. Soccer is now Tue 5:00 pm. It's in tomorrow's briefing.</div>
+          <div class="wv-stamp">8:00 PM</div>
+          <div class="wv-in">Reminder: early pickup tomorrow. School lets out at 1:30 pm.</div>
+          <div class="wv-stamp">Delivered</div>
+        </div>
+      </div>
+      <form action="{{ url_for('settings_sms') }}" method="POST" style="display: flex; flex-direction: column; gap: 10px;">
+        <input type="hidden" name="from_welcome" value="1">
+        <input type="tel" name="phone" inputmode="tel" placeholder="Your mobile number" autocomplete="tel" value="{{ sms_phone_prefill or user.phone or '' }}" aria-label="Mobile number">
+        <label class="consent"><input type="checkbox" name="sms_consent" value="1" checked><span>Yes, text me about my kids' schedule. A few texts a week, only when something needs you. Msg and data rates may apply. Reply STOP any time.</span></label>
+        <button type="submit">Turn on texting</button>
+      </form>
+    </div>
+    {% endif %}
+    <a class="wv-notnow" href="{{ url_for('dashboard', first_digest='1') }}">{% if sms_channel_live %}Not now, take me to my dashboard{% else %}Take me to my dashboard{% endif %}</a>
+  </div>
+</div>
+{% endblock %}
