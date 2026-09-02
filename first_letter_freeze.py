@@ -380,11 +380,6 @@ def eligible(db, user, now=None):
     # about to build already gone out (upcoming slot), not last slot's.
     if digest_recovery.has_letter_today(db, user, now, upcoming=True):
         return False, 'already has a letter today'
-    # A letter that went out in the last few hours (a late retry, a hand
-    # release) means nobody needs another one built right now, whichever
-    # slot it belonged to. The slot-time send still runs if it is owed.
-    if _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
-        return False, 'already has a letter today'
     if open_freeze_hold(db, user.get('id')):
         return False, 'frozen letter already waiting'
     if digest_recovery._job_running(db, user):
@@ -398,6 +393,11 @@ def eligible(db, user, now=None):
         return False, 'too close to (or past) the slot'
     if local_now < slot - timedelta(hours=lead_hours()):
         return False, 'slot still outside the lead window'
+    # A letter that went out in the last few hours (a late retry, a hand
+    # release) means nobody needs another one built right now, whichever
+    # slot it belonged to. The slot-time send still runs if it is owed.
+    if _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
+        return False, 'already has a letter today'
     return True, ''
 
 
