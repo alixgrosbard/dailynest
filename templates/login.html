@@ -112,7 +112,50 @@
    headline, for both the first-time and returning branches. One include
    site instead of the previous two, because "above the branch" is the
    same position in both and two copies is two chances to drift. #}
-{% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
+{# SIGNUP_V2 inside Instagram / Facebook, kids already typed: the emailed
+   link becomes the hero (Google cannot open in the webview and the iOS
+   Safari button is dead, see inapp_browser.escape_url). The escape banner
+   still leads when the texted link is on, because a tapped text is the one
+   escape that always works; otherwise this screen replaces it. #}
+{% set v2_inapp = signup_v2_on and kids_waiting|default(false) and inapp|default(false) and not gmail_retry|default(false) and not is_returning|default(false) %}
+{% if inapp and (not v2_inapp or inapp.send_link) %}{% include "_inapp_escape.html" %}{% endif %}
+{% if v2_inapp %}
+        <style>
+            .v2i-head { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px; line-height: 1.12; letter-spacing: -0.3px; color: var(--ink, #1A1A1F); margin: 0 0 10px; text-align: left; }
+            .v2i-head em { color: var(--blue, #4A7AE5); font-style: italic; }
+            .v2i-sub { font-size: 16px; line-height: 1.5; color: var(--text-dim, #4A4A52); margin: 0 0 18px; text-align: left; }
+            .v2i-kids { font-family: Nunito, sans-serif; font-size: 14px; color: var(--text-dim, #4A4A52); margin: 0 0 18px; text-align: left; }
+            .v2i-kids strong { color: var(--ink, #1A1A1F); }
+            .v2i-form { background: var(--paper, #fff); border: 1px solid var(--line, #E4DCD0); border-radius: 14px; padding: 16px 16px 14px; text-align: left; }
+            .v2i-form label { display: block; font-family: Nunito, sans-serif; font-weight: 800; font-size: 12px; letter-spacing: 2.4px; text-transform: uppercase; color: var(--coral, #E8726A); margin: 0 0 8px; }
+            .v2i-form input { width: 100%; box-sizing: border-box; font-family: Nunito, sans-serif; font-size: 16px; padding: 14px 16px; border: 1px solid var(--line, #E4DCD0); border-radius: 12px; background: var(--paper, #fff); color: var(--ink, #1A1A1F); }
+            .v2i-form button { width: 100%; margin-top: 12px; min-height: 52px; background: var(--blue, #4A7AE5); color: #fff; border: none; font-family: Nunito, sans-serif; font-weight: 800; font-size: 17px; border-radius: 999px; cursor: pointer; }
+            .v2i-note { font-size: 13px; line-height: 1.5; color: var(--text-mute, #8A8A94); margin: 10px 0 0; }
+            .v2i-or { border-top: 1px solid var(--line, #E4DCD0); margin: 22px 0 0; padding-top: 16px; font-size: 14px; line-height: 1.55; color: var(--text-dim, #4A4A52); text-align: left; }
+            .v2i-or .inapp-escape-dots { display: inline-block; margin-right: 6px; padding: 2px 8px 5px; border-radius: 8px; border: 1px solid var(--line, #E4DCD0); background: var(--paper, #fff); color: var(--ink, #1A1A1F); font-size: 14px; font-weight: 800; letter-spacing: 1.5px; line-height: 1; vertical-align: 1px; }
+            .v2i-quiet { display: block; margin: 14px 0 0; font-size: 14px; font-weight: 700; color: var(--blue, #4A7AE5); text-align: left; }
+        </style>
+        <h1 class="v2i-head">Google won't open inside {{ inapp.app_name or 'this app' }}. <em>We'll email you a link.</em></h1>
+        <p class="v2i-sub">Tap it from your mail app and it opens in your browser, where Gmail connects in one tap. Your kids are already saved.</p>
+        {% if pending_kids %}
+        <p class="v2i-kids">{% for child in pending_kids %}<strong>{{ child.name }}</strong>{% if not loop.last %}, {% endif %}{% endfor %} <a href="{{ url_for('onboard_kids') }}" style="color:var(--blue);">Edit</a></p>
+        {% endif %}
+        <form method="post" action="{{ url_for('signup_start') }}" class="v2i-form">
+            <input type="hidden" name="send_link" value="1">
+            <label for="v2i-email">Your email</label>
+            <input id="v2i-email" name="email" type="email" required autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com">
+            <button type="submit">Email me the link</button>
+            <p class="v2i-note">One email, no password. Your briefings will go to this address too.</p>
+        </form>
+        <p class="v2i-or">Or open this page in your browser yourself: {% if inapp.platform == 'ios' %}<span class="inapp-escape-dots" aria-hidden="true">&bull;&bull;&bull;</span>{% endif %}{{ inapp.instructions }}</p>
+        {% if inapp.escape_url %}<a class="v2i-quiet" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
+        <a class="v2i-quiet" href="{{ url_for('auth_google') }}">Already signed in to Google here? Try connecting anyway</a>
+        <div class="login-privacy-link" style="margin-top: 22px;">
+            <a href="{{ url_for('privacy') }}">Privacy Policy</a>
+            <span style="margin: 0 6px; color: var(--border);">|</span>
+            <a href="{{ url_for('faq') }}">FAQ</a>
+        </div>
+{% else %}
         {# Sign in (/auth/login, no kids yet) carries signin=1 so a returning
            parent on a new phone still reaches Google. Connect Gmail after
            kids stays a plain /auth/google — she already passed the kid door. #}
@@ -255,6 +298,7 @@
         {% endif %}
         {% endif %}
         {% include "_provider_notify.html" %}
+{% endif %}{# v2_inapp #}
     </div>
 </div>
 {% endblock %}

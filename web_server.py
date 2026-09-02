@@ -4227,7 +4227,13 @@ def auth_callback():
             _fire_first_digest_async(_uid, source='connect_attach')
             if not result.get('onboarding_complete'):
                 flash('You\'re connected. Let\'s finish setting up.', 'success')
-                resp = redirect(url_for('onboard'))
+                # SIGNUP_V2 in-app path: kids came over from Instagram, the
+                # mailed link was sent before time and plan were asked, so
+                # the merged last-step screen is next, not the start page.
+                if signup_v2.active(request, session):
+                    resp = redirect(url_for('onboard_plan'))
+                else:
+                    resp = redirect(url_for('onboard'))
             else:
                 # trial_card_required experiment: for a no_card-arm account
                 # that already finished onboarding (email-first flow: kids +
@@ -8879,10 +8885,17 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
     try:
         from email_service import send_connect_link_email
         raw = Database().mint_connect_token(user['id'])
+        # A ?signup_v2=1 preview session lives in THIS browser only; the
+        # link opens in Safari. Carry the preview so the Safari side renders
+        # the same flow. With the env flag on this adds nothing.
+        _link_kw = {}
+        if signup_v2.active(request, session) and not signup_v2.enabled():
+            _link_kw['signup_v2'] = '1'
         send_connect_link_email(
             to_email=user['email'],
             user_name=user.get('display_name') or '',
-            connect_url=url_for('connect_landing', token=raw, _external=True),
+            connect_url=url_for('connect_landing', token=raw, _external=True,
+                                **_link_kw),
         )
         print(f"[Signup] connect link sent ({reason}) user={user['id']}")
         return True
@@ -8972,11 +8985,16 @@ def signup_start():
     db = Database()
     existing = db.get_user_by_email(email)
 
+    # The in-app Connect Gmail hero (SIGNUP_V2): she typed her kids, Google
+    # cannot open inside Instagram, so this form mails the link NOW and the
+    # rest of setup (time, plan, card) happens in Safari after the attach.
+    send_link_now = (request.form.get('send_link') or '').strip() == '1'
+
     if existing and not auth_user_is_claimed(existing):
         # (b) Unclaimed. Reuse the row; never create a second.
         if session.get('user_id') == existing['id'] and _signup_session_active():
             _begin_signup_session(existing['id'], email)
-            return redirect(url_for('onboard_children'))
+            return _signup_after_account(db, existing, ip, send_link_now)
         # Any half-finished signup in this browser was for a DIFFERENT
         # address, and leaving it in place would name one address on the next
         # screen while the resend button mailed another.
@@ -9038,6 +9056,49 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
+                                 ip, send_link_now)
+
+
+def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
+    """Where /start goes once the typed-email account exists.
+
+    Kids she typed on the public kid form BEFORE tapping "Email me a link"
+    used to be dropped here (2026-09-02, walked on a real in-app session:
+    Maya typed at /onboard/kids, gone at /onboard/children, retyped on the
+    heavier logged-in form). They are written onto the account now, and a
+    family that already has kids skips the second kid form.
+
+    send_link_now (SIGNUP_V2 in-app hero): mail the connect link immediately
+    and park her on check-your-email. Time and plan wait for Safari, where
+    the attach lands her on the merged last-step screen. Without kids on the
+    account there is nothing to carry, so it falls back to the ordinary
+    screens rather than mailing a link for an empty family.
+    """
+    user_id = user['id']
+    try:
+        carried = kids_first.commit_pending_kids(db, user_id, session)
+    except Exception as e:
+        print(f"[Signup] kid carry failed for {user_id}: {e!r}")
+        carried = 0
+    if carried:
+        print(f"[Signup] carried {carried} pending kid(s) onto {user_id}")
+    has_kids = bool(carried)
+    if not has_kids:
+        try:
+            has_kids = bool(db.get_user_children(user_id))
+        except Exception:
+            has_kids = False
+
+    if send_link_now and has_kids and signup_v2.active(request, session):
+        _mail_connect_link(user, ip, reason='inapp_v2')
+        session[SIGNUP_PENDING_EMAIL_KEY] = user.get('email') or ''
+        return redirect(url_for('signup_check_email'))
+
+    if has_kids:
+        if signup_v2.active(request, session):
+            return redirect(url_for('onboard_plan'))
+        return redirect(url_for('onboard_schedule'))
     return redirect(url_for('onboard_children'))
 
 

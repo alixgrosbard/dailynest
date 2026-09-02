@@ -13,7 +13,7 @@
     {{ copy.CHECK_EMAIL_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.CHECK_EMAIL_HEADLINE_EM }}</em>
   </h1>
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
-    {{ copy.CHECK_EMAIL_BODY }}
+    {% if signup_v2_on %}We emailed you a link. Tap it from your mail app: it opens in your browser, Gmail connects in one tap, and you pick your time and plan there. You can close this.{% else %}{{ copy.CHECK_EMAIL_BODY }}{% endif %}
   </p>
   <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 24px;word-break:break-word;">
     {{ account_email }}
