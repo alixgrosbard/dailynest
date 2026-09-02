@@ -299,21 +299,9 @@ def _default_initial_fetch(user_id, day):
 
 
 def _incremental_fetch_days(state, day, minimum=7):
-    """Cover every day since the last saved build, plus one-day overlap."""
-    prior = ''
-    for item in reversed(list((state or {}).get('history') or [])):
-        if (isinstance(item, dict) and item.get('day')
-                and item.get('mode') in ('seed', 'ops', 'quiet', 'source')):
-            prior = str(item['day'])[:10]
-            break
-    prior = prior or str((state or {}).get('initialized_at') or '')[:10]
-    try:
-        then = datetime.strptime(prior, '%Y-%m-%d').date()
-        now = datetime.strptime(str(day)[:10], '%Y-%m-%d').date()
-        needed = (now - then).days + 2
-    except (TypeError, ValueError):
-        needed = 0
-    return max(1, min(120, max(int(minimum or 7), needed)))
+    """Cover every day since the last saved build, plus one-day overlap.
+    One rule for shadow and live (measurement-parity)."""
+    return engine.incremental_fetch_days(state, day, minimum=minimum)
 
 
 def _scheduled_letter_day(db, user_id, now=None):
@@ -439,6 +427,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             state = _load_live_state(user_email, target)
             first = not state.get('initialized_at')
             engine.advance_and_age_rows(state, day)
+            engine.demote_own_letter_evidence(state, day)
 
             if emails is None:
                 if fetch_emails is not None:
@@ -560,7 +549,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             engine.save_state(state, user_email, path=target)
             _ack_parent_actions(user_email, queued_action_ids, target)
 
-            parsed = engine.to_parsed(state, email_count=len(emails))
+            parsed = engine.to_parsed(state, email_count=len(emails), day=day)
             parsed['_letter_ledger_live'] = True
             parsed['_letter_ledger_day'] = day
             parsed['_letter_ledger_mode'] = mode

@@ -24266,11 +24266,14 @@ def admin_letter_ledger():
     flag = 'on' if lle.shadow_enabled() else 'off'
     state_rows = []
     db = Database()
+    _today_iso = datetime.now().strftime('%Y-%m-%d')
     for em in scope:
         st = lle.load_state(em)
         recent = (st.get('history') or [])[-3:]
         state_rows.append(
-            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows, '
+            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows '
+            f'({len(lle.due_entries(st, _today_iso))} due in the next '
+            f'{lle.DUE_HORIZON_DAYS} days), '
             f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
             + (html.escape(', '.join(
                 f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
@@ -24352,14 +24355,21 @@ def admin_letter_ledger_run():
     user = db.get_user_by_email(raw)
     if not user:
         return {'error': 'no such user', 'user': raw}, 400
+    rebuild = request.args.get('rebuild', '') == '1'
     if request.args.get('execute', '') != '1':
         return {'dry_run': True, 'user': raw, 'user_id': user['id'],
-                'would': 'take yesterday\'s ledger, apply today\'s changes, '
-                         'render to disk, and diff against the shipped letter',
+                'would': ('set the saved ledger aside (renamed, not '
+                          'deleted) and open a fresh one from a May-1 '
+                          'seed, then render and diff' if rebuild else
+                          'take yesterday\'s ledger, apply today\'s '
+                          'changes, render to disk, and diff against the '
+                          'shipped letter'),
+                'rebuild': rebuild,
                 'sends_email': False, 'writes_customer_tables': False}
     force = request.args.get('force', '') == '1'
     started = lle.spawn_shadow_day(
-        user['id'], raw, day=request.args.get('day'), force=force)
+        user['id'], raw, day=request.args.get('day'), force=force,
+        rebuild=rebuild)
     if started is None:
         # One run per family per day, and the button is not exempt: a
         # second click would buy a second Gmail fetch and a second model
