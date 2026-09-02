@@ -8481,6 +8481,24 @@ def _one_brain_same_source_group(row, kind):
             _norm(row.get('time')), _norm(row.get('location')))
 
 
+def _one_brain_same_fact_key(row, kind):
+    """One fact however many emails said it: exact title (articles and
+    punctuation aside), same day, same audience, same clock time.
+
+    Not fuzzy. `_one_brain_twin_title` keeps every real word, so
+    "medical form" and "permission form" are two keys. A named kid never
+    folds into a generic label (Family / blank) and vice versa; two
+    generic labels are one audience. A row with no title has no key."""
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    title = _one_brain_twin_title(row.get(title_key))
+    if not title:
+        return None
+    return (kind, title, _norm_twin_field(row.get(date_key))[:10],
+            _one_brain_twin_audience(row.get('child')),
+            _norm_twin_field(row.get('time')))
+
+
 def _merge_one_brain_provable_twins(existing, duplicate):
     """Keep the fullest deterministic representation of one source fact."""
     for key, value in duplicate.items():
@@ -8541,6 +8559,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         title_key = 'title' if kind == 'event' else 'task'
         seen = {}
         groups = {}
+        facts = {}
         kept = []
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
@@ -8548,6 +8567,18 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
                 _merge_one_brain_provable_twins(seen[identity], row)
+                continue
+            # SAME FACT, ANY SOURCE (Alix, delivered 2026-09-02): the same
+            # title (articles and punctuation aside), the same day, the
+            # same audience and the same clock time is one fact however
+            # many emails said it. Two chunks re-emitting a remembered
+            # row, a reminder email next to the invitation, an en-dash
+            # next to a hyphen: all one row. Still not fuzzy: the words
+            # must match exactly, so "medical form" and "permission form"
+            # stay two rows.
+            fact = _one_brain_same_fact_key(row, kind)
+            if fact is not None and fact in facts:
+                _merge_one_brain_provable_twins(facts[fact], row)
                 continue
             group = _one_brain_same_source_group(row, kind)
             if group is not None:
@@ -8562,6 +8593,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                     continue
                 groups.setdefault(group, []).append(row)
             seen[identity] = row
+            if fact is not None:
+                facts[fact] = row
             kept.append(row)
         parsed[key] = kept
 
