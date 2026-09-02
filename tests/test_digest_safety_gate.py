@@ -739,6 +739,69 @@ def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
     assert reruns == [], 'holds younger than 2h must wait'
 
 
+def test_freeze_hold_with_future_release_is_never_still_held(
+        tmp, monkeypatch, sent_emails):
+    """2026-09-01 evidence: a first-letter-freeze hold parked hours ahead
+    of its own send slot (release_at still in the future) must not be
+    treated as a failed digest stuck in review. It was SUPPOSED to be
+    held. No auto-rerun, no expiry, and above all no 'STILL HELD' founder
+    alert while release_at has not passed."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() + timedelta(hours=2)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    # Backdate well past both the 2h stale threshold and the 48h expiry
+    # threshold — old enough that a non-freeze hold would have expired.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+
+    assert reruns == [], 'a not-yet-due freeze hold must never trigger a rerun'
+    assert alerts == [], 'a not-yet-due freeze hold must never send STILL HELD'
+    hold = db.get_held_digest(hold_id)
+    assert hold['status'] == 'held', 'still parked, waiting on its own slot'
+    assert not hold.get('rerun_attempted_at')
+    assert not hold.get('reminder_sent_at')
+
+
+def test_freeze_hold_past_release_falls_back_to_normal_stale_handling(
+        tmp, monkeypatch, sent_emails):
+    """Once a freeze hold's own release_at has passed and it is STILL
+    'held' (the releaser should have sent it by now), something is
+    genuinely wrong — it must fall back into the ordinary stale-hold
+    rerun/reminder machinery, same as any other hold."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() - timedelta(hours=1)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [uid], (
+        'a freeze hold overdue for its own release must be treated like '
+        'any other stale hold once release_at has passed')
+
+
 def test_passing_rerun_marks_hold_released_auto(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     s, db, uid = _sender_with_db(tmp)

@@ -283,6 +283,48 @@ class TestMissedAlert:
         assert out['missed'] == []
         assert out['skipped'].get('job_running_today') == 1
 
+    def test_parked_freeze_letter_does_not_false_alarm(self, temp_db):
+        """2026-09-01 evidence: norafmurphy@gmail.com and
+        karyn.marciniak@gmail.com both had a first-letter-freeze build
+        parked for their own (later) send slot, and the watchdog paged the
+        founder anyway because nothing in digest_jobs said a letter was
+        already waiting. A hold whose release_at is still in the future
+        must never read as a missed digest."""
+        import json as _json
+        import first_letter_freeze as _flf
+        uid, _ = _mk_household(temp_db, 'frozen@example.com')
+        now = _local_today_at('America/New_York', 8, 0)   # past grace
+        release_at = _utc(now + timedelta(hours=1)).isoformat()
+        reasons = _flf.REASON_PREFIX + '|' + _json.dumps(
+            {'release_at': release_at})
+        temp_db.create_held_digest(
+            user_id=uid, user_email='frozen@example.com', reasons=reasons,
+            html='<html>frozen</html>', subject='s', text_body='t',
+            recipients=_json.dumps(['frozen@example.com']))
+        out = mdw.check_missed_digests(temp_db, now_utc=_utc(now),
+                                       send_alert_fn=_Capture(), enabled=True)
+        assert out['missed'] == []
+        assert out['skipped'].get('letter_parked_for_later_slot') == 1
+
+    def test_freeze_letter_past_release_still_alarms(self, temp_db):
+        """A freeze hold whose own release_at has already passed and is
+        STILL sitting unsent is a genuine problem — it falls back to the
+        normal alert logic, same as any other missed digest."""
+        import json as _json
+        import first_letter_freeze as _flf
+        uid, _ = _mk_household(temp_db, 'stuckfrozen@example.com')
+        now = _local_today_at('America/New_York', 8, 0)
+        release_at = _utc(now - timedelta(hours=1)).isoformat()
+        reasons = _flf.REASON_PREFIX + '|' + _json.dumps(
+            {'release_at': release_at})
+        temp_db.create_held_digest(
+            user_id=uid, user_email='stuckfrozen@example.com',
+            reasons=reasons, html='<html>frozen</html>', subject='s',
+            text_body='t', recipients=_json.dumps(['stuckfrozen@example.com']))
+        out = mdw.check_missed_digests(temp_db, now_utc=_utc(now),
+                                       send_alert_fn=_Capture(), enabled=True)
+        assert len(out['missed']) == 1
+
     def test_within_grace_no_alert(self, temp_db):
         _mk_household(temp_db, 'grace@example.com')
         out = mdw.check_missed_digests(
@@ -303,6 +345,40 @@ class TestMissedAlert:
         assert [m['email'] for m in out['missed']] == ['ny@example.com']
         assert out['skipped'].get('before_grace') == 1
         assert uid_ny  # (used for clarity; the assertion above is the point)
+
+
+class TestSlotWindow:
+    """The 'sent today' check now asks digest_recovery's per-SLOT question
+    (slot_window_start_utc) instead of 'since local midnight'. A stale job
+    that crossed midnight for a PREVIOUS slot must not silently satisfy a
+    later slot's own check."""
+
+    def test_stale_cross_midnight_job_does_not_cover_todays_slot(self, temp_db):
+        uid, _ = _mk_household(temp_db, 'crossmidnight@example.com',
+                               digest_time='07:00')
+        # A retried job for what was really YESTERDAY's slot only
+        # succeeded a few minutes after today's local midnight.
+        _add_job(temp_db, uid, 'success',
+                 _local_today_at('America/New_York', 0, 15))
+        out = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(_local_today_at('America/New_York', 8, 0)),
+            send_alert_fn=_Capture(), enabled=True)
+        assert len(out['missed']) == 1, (
+            "a job that landed after midnight for a PRIOR slot must not "
+            "be read as evidence today's own 07:00 slot was covered")
+
+    def test_job_within_todays_slot_window_still_counts(self, temp_db):
+        """No regression: a normal same-morning send still satisfies the
+        check."""
+        uid, _ = _mk_household(temp_db, 'normal@example.com',
+                               digest_time='07:00')
+        _add_job(temp_db, uid, 'success',
+                 _local_today_at('America/New_York', 6, 50))
+        out = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(_local_today_at('America/New_York', 9, 0)),
+            send_alert_fn=_Capture(), enabled=True)
+        assert out['missed'] == []
+        assert out['skipped'].get('sent_today') == 1
 
 
 class TestPartnerRole:
@@ -453,15 +529,19 @@ class TestFlagAndFailSoft:
         assert out['missed'] == []
         assert out['skipped'].get('billing_canceled') == 1
 
-    def test_reauth_household_alerts_with_reason(self, temp_db, monkeypatch):
+    def test_reauth_household_stays_quiet(self, temp_db, monkeypatch):
+        """2026-09-02: a dead/expired Gmail connection is intentional quiet
+        (the same state digest_recovery._intentionally_quiet calls "needs
+        to reconnect Gmail"), not a page-the-founder outage — it already
+        has its own reconnect-rescue emails. This used to alert."""
         _mk_household(temp_db, 'reauth@example.com')
         monkeypatch.setattr(type(temp_db), 'is_reauth_required',
                             lambda self, uid: True, raising=False)
         out = mdw.check_missed_digests(
             temp_db, now_utc=_utc(_local_today_at('America/New_York', 8, 0)),
             send_alert_fn=_Capture(), enabled=True)
-        assert len(out['missed']) == 1
-        assert out['missed'][0]['reason'] == 'reauth_required'
+        assert out['missed'] == []
+        assert out['skipped'].get('reauth_required') == 1
 
     def test_check_never_raises_on_broken_db(self):
         class _Broken:
