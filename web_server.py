@@ -46140,6 +46140,15 @@ _KNOWN_FLAGS = (
     #   letter. SUNSET: delete with row_hygiene.py when the letter
     #   ledger's admission rules replace it.
     ('ROW_HYGIENE_ENABLED', 'killsw', None),
+    #   EVENING_LETTER_TOMORROW -- KILL SWITCH, unset = ON. 2.0 evening
+    #   sends (send slot at/after 15:00 local) never say "Today" — a
+    #   today row with no future clock time ages out of the render (not
+    #   hidden, not deleted); a still-live today row renders under
+    #   "Tonight"; the subject/preheader/one-thing line lead with
+    #   Tomorrow instead. Morning/afternoon sends are untouched. Set 0
+    #   for the pre-feature letter. SUNSET: retire when the Ledger
+    #   renderer owns day framing.
+    ('EVENING_LETTER_TOMORROW', 'killsw', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in

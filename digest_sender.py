@@ -5605,6 +5605,22 @@ class DigestSender:
         return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:
+        subject = self._generate_subject_impl(parsed_data)
+        # EVENING_LETTER_TOMORROW safety net: whichever lever produced the
+        # subject (voice cohort, mechanical lead, v3-state fallback, the
+        # 1.0 legacy tail), an evening 2.0 letter's subject never carries
+        # the literal word "Today" — swap it for "Tonight". Byte-identical
+        # for every other render (the word never appears in a non-evening
+        # or non-2.0 subject in the first place).
+        try:
+            if self._evening_letter_active():
+                import evening_letter as _el
+                subject = _el.sanitize_today_word(subject)
+        except Exception as e:
+            print(f"[evening-letter] subject sanitize skipped (non-fatal): {e}")
+        return subject
+
+    def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
             must = []
             for kind, key in (('event', 'events'),
@@ -7915,6 +7931,20 @@ class DigestSender:
             candidates = self._v2_subject_voice_candidates(parsed_data)
             if not candidates:
                 return (None, None)
+            # EVENING_LETTER_TOMORROW: the voice subject never leads with a
+            # today row either — same "lead with tomorrow" rule as the
+            # mechanical lever below. Dropping today candidates here (rather
+            # than after compose_subject_voice picks one) lets its own
+            # tomorrow/future branch take over unchanged.
+            try:
+                if self._evening_letter_active():
+                    _today_v = self._v2_now_local().strftime('%Y-%m-%d')
+                    candidates = [c for c in candidates
+                                 if (c.get('date') or '')[:10] != _today_v]
+                    if not candidates:
+                        return (None, None)
+            except Exception:
+                pass
             kids = self._v2_registered_kid_first_names()
             now_local = self._v2_now_local()
             subject = _sv.compose_subject_voice(candidates, kids, now_local)
@@ -8169,8 +8199,20 @@ class DigestSender:
         _rendered_event_ids = (
             self._v2_rendered_event_ids() if _ha_subject else None)
 
+        # EVENING_LETTER_TOMORROW: an evening 2.0 letter's subject never
+        # leads with a today row (even a still-live "Tonight" one) — it
+        # leads with TOMORROW's first row instead. Skipping da==0 here
+        # (rather than after the fact) lets the rest of the picker fall
+        # through to the tomorrow/future candidates unchanged.
+        try:
+            _evening_subj = self._evening_letter_active()
+        except Exception:
+            _evening_subj = False
+
         chosen_iso = None
         for da, _rank, _o, raw, kid, iso, src in candidates:
+            if _evening_subj and da == 0:
+                continue
             if self._subject_lead_blocked(raw, src):
                 continue
             if _rendered_event_ids is not None and _rank == 1:
@@ -8943,6 +8985,17 @@ class DigestSender:
         )
 
     def _v2_eyebrow(self, label: str) -> str:
+        # EVENING_LETTER_TOMORROW: an evening 2.0 letter never labels a
+        # section "Today" — the surviving today-dated rows (already
+        # filtered to future-clock-time-only by _v2_apply_evening_letter)
+        # render under "Tonight" instead, whichever of the two section
+        # names would otherwise have carried them.
+        if label in ('Today', 'Later tonight'):
+            try:
+                if self._evening_letter_active():
+                    label = 'Tonight'
+            except Exception:
+                pass
         # RENDER CONTRACT marker (digest_lint.py R3): every section eyebrow is
         # prefixed with a zero-pixel <!--dn-eyebrow--> comment so the lint can
         # detect an empty section (an eyebrow with no row before the next one)
@@ -11222,7 +11275,19 @@ class DigestSender:
             # Just show the time-of-day word (or empty for all-day).
             # See _v2_active_section_label set by the body builder.
             active = getattr(self, '_v2_active_section_label', None)
-            if active and base.lower() == active.lower():
+            suppress = bool(active and base.lower() == active.lower())
+            # EVENING_LETTER_TOMORROW: a "Today"-shaped row label is
+            # suppressed the same way even when _v2_active_section_label
+            # was never set to 'today' — the section it renders in is
+            # "Tonight" now (Later tonight has no active-label of its
+            # own), and this per-row label must never say "Today" either.
+            if not suppress and base == 'Today':
+                try:
+                    if self._evening_letter_active():
+                        suppress = True
+                except Exception:
+                    pass
+            if suppress:
                 if time_of_day_word:
                     return time_of_day_word.capitalize()
                 return ''
@@ -17609,6 +17674,102 @@ class DigestSender:
                 copy['hidden_reason'] = reason
                 qc.append(copy)
 
+    def _evening_letter_active(self) -> bool:
+        """EVENING_LETTER_TOMORROW (kill switch, unset = ON) — true only
+        for a Digest 2.0 send whose SEND SLOT is at or after 15:00
+        local. Founder rule 2026-09-02: an evening letter never says
+        "Today" and never shows a stale today row. See
+        `evening_letter.py`. Cached on self for the lifetime of the
+        render (same idiom as `_v2_now_local`)."""
+        if hasattr(self, '_evening_letter_active_cache'):
+            return self._evening_letter_active_cache
+        active = False
+        try:
+            if self._is_oneshot_render():
+                import evening_letter as _el
+                if _el.enabled():
+                    user_obj = None
+                    if self.db and self.user_id:
+                        user_obj = self.db.get_user(self.user_id)
+                    hour, _minute = _el.slot_hour_minute(
+                        user_obj,
+                        explicit_hour=getattr(
+                            self, '_evening_letter_slot_hour', None),
+                        explicit_minute=getattr(
+                            self, '_evening_letter_slot_minute', None))
+                    # BOTH the slot and the render clock must be evening.
+                    # The slot alone is wrong twice over: a twice-daily
+                    # family's 7am build resolves to their latest (7pm)
+                    # slot, and a 7pm family's after-midnight catch-up
+                    # (Meg Roth 2026-09-01, 00:46 local) would age out
+                    # the NEW day's all-day rows against a slot that has
+                    # not happened yet. Before 15:00 local nothing here
+                    # fires, which is the pre-feature letter.
+                    active = (_el.is_evening_hour(hour)
+                              and _el.is_evening_hour(
+                                  self._v2_now_local().hour))
+        except Exception as e:
+            print(f"[evening-letter] active check skipped (non-fatal): {e}")
+            active = False
+        self._evening_letter_active_cache = active
+        return active
+
+    def _v2_apply_evening_letter(self, parsed_data) -> None:
+        """EVENING_LETTER_TOMORROW — the founder's "no 'Today' in an
+        evening letter" rule (2026-09-02, see `evening_letter.py`).
+        Runs once per parsed_data dict (stamped `_evening_letter_done`),
+        2.0 evening sends only, before any bucket reads the lists, so
+        the subject, preheader and HTML all see the same survivors.
+
+        A row dated TODAY with no confidently future clock time
+        (relative to the family's send slot) leaves `events` /
+        `action_items` / `items_to_bring` entirely — aged out, not
+        hidden to a footer, not deleted from the store. A row dated
+        TODAY that IS still live at the slot is tagged
+        `_evening_tonight` so the section renderer eyebrows it
+        "Tonight" instead of "Today" / "Later tonight". Fail-open: any
+        error leaves parsed_data exactly as it was."""
+        if not isinstance(parsed_data, dict):
+            return
+        if parsed_data.get('_evening_letter_done'):
+            return
+        if not self._evening_letter_active():
+            return
+        try:
+            import evening_letter as _el
+            parsed_data['_evening_letter_done'] = True
+            today_str = self._v2_now_local().strftime('%Y-%m-%d')
+            user_obj = None
+            if self.db and self.user_id:
+                user_obj = self.db.get_user(self.user_id)
+            hour, minute = _el.slot_hour_minute(
+                user_obj,
+                explicit_hour=getattr(self, '_evening_letter_slot_hour', None),
+                explicit_minute=getattr(
+                    self, '_evening_letter_slot_minute', None))
+            events, e_dropped = _el.filter_today_rows(
+                parsed_data.get('events') or [], 'date', today_str,
+                hour, minute, end_key='end_date')
+            # A to-do due TODAY is still due at 7pm (an online form, a
+            # payment) — it stays, tagged so its label reads "Tonight"
+            # rather than "Today". Only a to-do with a clock time that
+            # has already passed ages out with the events.
+            actions, a_dropped = _el.filter_today_rows(
+                parsed_data.get('action_items') or [], 'deadline',
+                today_str, hour, minute, keep_dateonly=True)
+            bring, b_dropped = _el.filter_today_rows(
+                parsed_data.get('items_to_bring') or [], 'date_needed',
+                today_str, hour, minute)
+            parsed_data['events'] = events
+            parsed_data['action_items'] = actions
+            parsed_data['items_to_bring'] = bring
+            if e_dropped or a_dropped or b_dropped:
+                print(f"[evening-letter] aged_out events={e_dropped} "
+                      f"actions={a_dropped} items_to_bring={b_dropped} "
+                      f"slot={hour:02d}:{minute:02d}")
+        except Exception as e:
+            print(f"[evening-letter] skipped (non-fatal): {e}")
+
     def _v2_apply_row_hygiene(self, parsed_data) -> None:
         """ROW_HYGIENE_ENABLED (kill switch, unset = ON) — the ONE choke
         point for the 2.0 row-hygiene pass (see `_row_hygiene_enabled` and
@@ -17689,6 +17850,11 @@ class DigestSender:
         # choke point. Stale to-dos, fragments and duplicate twins leave
         # the lists here, recoverably, before any bucket reads them.
         self._v2_apply_row_hygiene(parsed_data)
+        # EVENING_LETTER_TOMORROW (2.0 evening sends only): today rows age
+        # out or survive tagged _evening_tonight, BEFORE row hygiene's stale
+        # to-do window and every bucket below reads the lists. See
+        # evening_letter.py.
+        self._v2_apply_evening_letter(parsed_data)
         # First-digest 30-day lookback. Reset here so a standalone bucket
         # call (admin preview, tests) cannot leak yesterday's rows into
         # a later render. Actions are filled later in _generate_html_v2.
@@ -22357,6 +22523,15 @@ class DigestSender:
                 today_iso=today)
             if not text:
                 return ''
+            # EVENING_LETTER_TOMORROW: the opening line never says "today"
+            # either — same safety net as the subject/preheader.
+            try:
+                if self._evening_letter_active():
+                    import evening_letter as _el
+                    text = _el.sanitize_today_word(text)
+            except Exception as _el_e:
+                print(f"[evening-letter] one-thing sanitize skipped "
+                      f"(non-fatal): {_el_e}")
             text = _soften_dashes(text)
             return (
                 f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
@@ -27349,6 +27524,17 @@ class DigestSender:
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
+
+        # EVENING_LETTER_TOMORROW safety net: same "no 'Today'" rule as the
+        # subject, applied to the FINAL preheader string regardless of which
+        # branch above produced it.
+        try:
+            if self._evening_letter_active():
+                import evening_letter as _el
+                preheader = _el.sanitize_today_word(preheader)
+        except Exception as _el_e:
+            print(f"[evening-letter] preheader sanitize skipped "
+                  f"(non-fatal): {_el_e}")
 
         # FOUR-SET CONTRACT: record the final preheader surface (the string the
         # inbox preview shows). Output-neutral; read only by the contract check.
