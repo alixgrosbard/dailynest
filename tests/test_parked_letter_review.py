@@ -81,7 +81,7 @@ def _three_parked(db):
     # 2. two rows for the same kid that are nearly the same
     _park(db, 'meg@example.com', _letter(
         _row('Soccer practice at Riverside Park', 'Owen', 'SEP 3'),
-        _row('Soccer practice Riverside Park Tuesday', 'Owen', 'SEP 3'),
+        _row('Soccer practice at the Riverside Park', 'Owen', 'SEP 3'),
         _row('Piano recital at the community center', 'Owen', 'SEP 9')))
     # 3. fragment titles
     _park(db, 'jordan@example.com', _letter(
@@ -129,7 +129,8 @@ def test_parse_date_label(label, expected):
 @pytest.mark.parametrize('title,fragment', [
     ('their permission slip', True),
     ('or the bus form', True),
-    ('Bake sale', True),
+    ('Bake sale', False),           # short is not cut
+    ('No School', False),
     ('Pick up Millie from practice or', True),
     ('Sign the form, and', True),
     ('Field trip to the zoo,', True),
@@ -142,15 +143,20 @@ def test_title_is_fragment(title, fragment):
     assert plr.title_is_fragment(title) is fragment
 
 
-def test_flag_rows_near_duplicate_needs_same_kid():
+def test_flag_rows_same_row_is_the_letters_own_twin_rule_not_fuzzy():
     rows = [
-        {'title': 'Soccer practice at Riverside Park', 'kid': 'Owen', 'date_label': ''},
-        {'title': 'Soccer practice Riverside Park Tuesday', 'kid': 'Owen', 'date_label': ''},
-        {'title': 'Soccer practice at Riverside Park', 'kid': 'Maddie', 'date_label': ''},
+        {'title': 'Soccer practice at Riverside Park', 'kid': 'Owen', 'date_label': 'SEP 3'},
+        {'title': 'Soccer practice at the Riverside Park', 'kid': 'Owen', 'date_label': 'SEP 3'},
+        {'title': 'Soccer practice at Riverside Park', 'kid': 'Maddie', 'date_label': 'SEP 3'},
+        {'title': 'Soccer practice Riverside Park Tuesday', 'kid': 'Owen', 'date_label': 'SEP 3'},
+        {'title': 'Soccer practice at Riverside Park', 'kid': 'Owen', 'date_label': 'SEP 10'},
+        {'title': 'CGPS: first day of school', 'kid': 'Owen', 'date_label': 'SEP 8'},
+        {'title': 'PS 198: first day of school', 'kid': 'Owen', 'date_label': 'SEP 8'},
     ]
     flags = plr.flag_rows(rows, TODAY)
     by_idx = {f['idx']: f['reasons'] for f in flags}
-    assert by_idx == {0: ['near-duplicate of row 2'], 1: ['near-duplicate of row 1']}
+    # Only the article-only twin on the same day for the same kid.
+    assert by_idx == {0: ['same row as row 2'], 1: ['same row as row 1']}
 
 
 def test_signed_discard_link_round_trips_and_rejects_forgery(monkeypatch):
@@ -182,11 +188,11 @@ def test_three_parked_letters_produce_the_expected_flags(db):
     m = by['meg']
     assert m['row_count'] == 3
     assert [x['idx'] for x in m['flags']] == [0, 1]
-    assert 'near-duplicate of row 2' in m['flags'][0]['reasons']
+    assert 'same row as row 2' in m['flags'][0]['reasons']
 
     j = by['jordan']
     titles = [x['row']['title'] for x in j['flags']]
-    assert titles == ['their permission slip', 'Bake sale',
+    assert titles == ['their permission slip',
                       'Pick up Millie from practice or']
     for x in j['flags']:
         assert 'title reads as a fragment' in x['reasons']
@@ -210,9 +216,9 @@ def test_report_sends_one_founder_email_with_flags_and_discard_links(db, monkeyp
     assert len(sends) == 1
     to, subject, html, text = sends[0]
     assert to == 'alixgrosbard@gmail.com'
-    assert '3 parked letters' in subject and '3 flagged' in subject
+    assert '3 letters parked' in subject and '3 with a note' in subject
     for needle in ('felicia', 'meg', 'jordan', 'Wed Sep 2, 7:02 AM ET',
-                   'Sign the media release form', 'near-duplicate',
+                   'Sign the media release form', 'same row as',
                    'their permission slip', '/freeze/discard/'):
         assert needle in html and needle in text
     assert 'other' not in text.split('discard')[0] or 'other@' not in text
