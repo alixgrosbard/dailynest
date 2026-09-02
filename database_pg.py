@@ -3004,6 +3004,35 @@ class PostgresDatabase:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
+    def update_pending_event_title(self, user_id: str, event_id: str,
+                                   title: str) -> bool:
+        """Rename one stored event (parked-letter row edit). Mirrors
+        database.update_pending_event_title. Never touches a dismissed row."""
+        title = (title or '').strip()
+        if not title:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE pending_events SET title = %s "
+                "WHERE event_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (title, event_id, user_id))
+            return cur.rowcount > 0
+
+    def update_action_item_task(self, user_id: str, item_id: str,
+                                task: str) -> bool:
+        """Action-side counterpart of update_pending_event_title."""
+        task = (task or '').strip()
+        if not task:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE action_items SET task = %s "
+                "WHERE item_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (task, item_id, user_id))
+            return cur.rowcount > 0
+
     def unhide_action(self, user_id: str, item_id: str,
                       source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an action item. Same `source` provenance

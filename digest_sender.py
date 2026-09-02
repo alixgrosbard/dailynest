@@ -4596,6 +4596,9 @@ class DigestSender:
         """Use the writer-owned subject unchanged in one-brain mode."""
         if (parsed_data or {}).get('_one_brain_two_layer'):
             return subject
+        # A parked-letter re-render (parked_letter_edit) makes no model call.
+        if getattr(self, '_no_model_render', False):
+            return subject
         return self._review_subject_headline(subject, html, parsed_data)
 
     def _post_render_autofix(self, html, parsed_data):
@@ -4712,6 +4715,19 @@ class DigestSender:
             to_emails = [to_emails]
 
         self._anchor_live_ledger_render_clock(parsed_data)
+
+        # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
+        # a JSON-safe copy of the rows it was handed, taken BEFORE the
+        # render mutates titles in place, so an edit can replay exactly
+        # this input through exactly this renderer. Fail-open.
+        self._freeze_rows_snapshot = None
+        try:
+            if getattr(self, '_freeze_park', None) and not dry_run:
+                import parked_letter_edit as _ple
+                if _ple.edit_enabled():
+                    self._freeze_rows_snapshot = _ple.snapshot_parsed(parsed_data)
+        except Exception as _snap_err:  # noqa: BLE001
+            print(f"[parked-edit] row snapshot skipped (non-fatal): {_snap_err}")
 
         # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
         # show/hide/relabel for this digest, in a daemon thread, without touching
@@ -5109,6 +5125,20 @@ class DigestSender:
                 )
                 if not _fz_hold_id:
                     raise RuntimeError('snapshot store returned no id')
+                # Save the rows next to the parked bytes so a person can
+                # hide a row or fix a title before it mails
+                # (parked_letter_edit). Reviewable holds only; an advance
+                # ledger snapshot is never hand-edited. Fail-open.
+                try:
+                    _snap = getattr(self, '_freeze_rows_snapshot', None)
+                    if _snap is not None and not _fz_is_advance:
+                        import parked_letter_edit as _ple
+                        _ple.save_rows(
+                            _fz_hold_id, _snap, email_count, list(to_emails),
+                            now_local=self._v2_now_local().isoformat())
+                except Exception as _ple_err:  # noqa: BLE001
+                    print(f"[parked-edit] row save skipped "
+                          f"(non-fatal): {_ple_err}")
                 # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
                 # caller finalizes this job on a True return, and a plain
                 # success row makes digest_recovery.has_letter_today read
@@ -22026,7 +22056,8 @@ class DigestSender:
         corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
-        if getattr(self, '_strict_shadow_render', False):
+        if (getattr(self, '_strict_shadow_render', False)
+                or getattr(self, '_no_model_render', False)):
             return ''
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
@@ -24022,7 +24053,8 @@ class DigestSender:
             return self._saturday_closing_cache
 
         import llm_client as _llmk
-        _have_model = (False if getattr(self, '_strict_shadow_render', False)
+        _have_model = (False if (getattr(self, '_strict_shadow_render', False)
+                                 or getattr(self, '_no_model_render', False))
                        else _llmk.active_vendor_key_present())
         if not _have_model:
             import hashlib as _hashlib
@@ -25895,7 +25927,8 @@ class DigestSender:
             import qc_quality_review as _editor
             _ed_mode = _editor.editor_mode(self._cached_user_email or '')
             if (_ed_mode != 'off'
-                    and not getattr(self, '_strict_shadow_render', False)):
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_no_model_render', False)):
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
                 if self._is_oneshot_render():

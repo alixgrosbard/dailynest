@@ -40947,6 +40947,137 @@ def freeze_discard_signed(hold_id):
     return _page('Could not discard.', _esc(payload.get('error') or 'unknown')), status
 
 
+@app.route('/freeze/rows/<hold_id>', methods=['GET', 'POST'])
+def freeze_rows_signed(hold_id):
+    """Fix a parked letter's rows before it mails (parked_letter_edit,
+    2026-09-02). Every row the parent will see, with Hide and a title
+    box. Each POST re-renders the letter from the saved rows, no inbox
+    and no model, and stores the new bytes on the same hold. Signed like
+    /freeze/discard: an HMAC bound to (hold_id, user_id), no ADMIN_KEY in
+    the email. GET only shows; POST acts. Any mismatch is a plain 404."""
+    import parked_letter_edit as _ple
+    import parked_letter_review as _plr
+    from markupsafe import escape as _esc
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not _ple.verify_rows_token(hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    who = _esc((hold.get('user_email') or '').split('@')[0])
+    self_url = f"/freeze/rows/{_esc(hold_id)}?t={_esc(token)}"
+
+    def _page(headline, body):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,-apple-system,'
+            'Helvetica,Arial,sans-serif;color:#2A2A33">'
+            '<div style="max-width:640px;margin:40px auto;padding:0 20px">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;'
+            f'margin-bottom:6px">{headline}</div>'
+            f'{body}</div></body></html>')
+
+    _btn = ('style="background:#4A7AE5;color:#fff;border:0;border-radius:100px;'
+            'padding:7px 16px;font-weight:700;font-size:14px;cursor:pointer"')
+    _ghost = ('style="background:#fff;color:#4A7AE5;border:1px solid #4A7AE5;'
+              'border-radius:100px;padding:6px 14px;font-weight:700;font-size:13px;'
+              'cursor:pointer"')
+
+    if not _ple.edit_enabled():
+        return _page('Row editing is switched off.',
+                     '<p>Nothing was changed. Discard and rebuild is still available '
+                     'from the review email.</p>')
+
+    notice = ''
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        key = (request.form.get('k') or '').strip()
+        title = request.form.get('title')
+        try:
+            result = _ple.apply_edit(db, hold_id, action, key, title=title,
+                                     base_url=_ple.BASE_URL)
+            notice = (f'<p style="background:#E7F5EC;color:#1E6B3A;padding:10px 14px;'
+                      f'border-radius:10px">Done: {_esc(result["what"])}. '
+                      f'The letter was re-rendered ({result["row_count"]} rows).'
+                      + ('' if result.get('store_updated') else
+                         ' The saved copy of this row could not be updated, so '
+                         'tomorrow may show the old version.')
+                      + '</p>')
+        except Exception as e:  # noqa: BLE001
+            print(f"[parked-edit] edit failed hold_id={hold_id}: {e}")
+            notice = (f'<p style="background:#FBE9E7;color:#B5443C;padding:10px 14px;'
+                      f'border-radius:10px">Could not do that: {_esc(str(e))}. '
+                      'Nothing was changed.</p>')
+
+    hold, saved, why = _ple.editable(db, hold_id)
+    if not saved:
+        discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id,
+                                          (hold or {}).get('user_id'))
+        extra = (f'<p><a href="{_esc(discard)}" {_btn}>Discard and rebuild</a></p>'
+                 if discard and (hold or {}).get('status') == 'held' else '')
+        return _page(f"{who}'s parked letter", notice + f'<p>{_esc(why)}.</p>' + extra)
+
+    rows = _ple.list_rows(saved)
+    release = _esc(_plr._release_et(hold.get('reasons')))
+    head = (f'<p style="color:#8a8a94;margin:0 0 14px">releases {release} &middot; '
+            f'{len(rows)} rows &middot; subject: {_esc(hold.get("subject") or "")}</p>')
+    hide_key = (request.args.get('hide') or '').strip() if request.method == 'GET' else ''
+    if hide_key:
+        found = [r for r in rows if r['key'] == hide_key]
+        if not found:
+            body = (notice + head + '<p>That row is not in the letter any more '
+                    '(maybe you already hid it).</p>'
+                    f'<p><a href="{self_url}">See every row</a></p>')
+            return _page(f"{who}'s parked letter", body)
+        r = found[0]
+        kid = f' <span style="color:#4A7AE5">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        body = (notice + head +
+                f'<p style="font-size:17px">Hide this {_esc(r["label"])}?</p>'
+                f'<p style="font-family:Fraunces,Georgia,serif;font-size:18px">'
+                f'{_esc(r["title"])}{kid}'
+                f'<span style="color:#8a8a94;font-size:13px"> {_esc(r["date"])}</span></p>'
+                '<p>It moves to the Hidden footer with one tap back, and stays '
+                'hidden tomorrow.</p>'
+                f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}">'
+                f'<input type="hidden" name="t" value="{_esc(token)}">'
+                f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+                '<input type="hidden" name="action" value="hide">'
+                f'<button type="submit" {_btn}>Yes, hide it</button> '
+                f'<a href="{self_url}" style="margin-left:10px;color:#4A7AE5">'
+                'See every row instead</a></form>')
+        return _page(f"{who}'s parked letter", body)
+
+    items = []
+    for r in rows:
+        kid = f' <span style="color:#4A7AE5;font-size:13px">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        when = f' <span style="color:#8a8a94;font-size:13px">{_esc(r["date"])}</span>' if r['date'] else ''
+        items.append(
+            '<div style="background:#fff;border:1px solid #E4DCD0;border-radius:12px;'
+            'padding:12px 14px;margin:0 0 10px">'
+            f'<div style="color:#8a8a94;font-size:11px;font-weight:800;letter-spacing:1.6px;'
+            f'text-transform:uppercase">{_esc(r["label"])}</div>'
+            f'<div style="font-family:Fraunces,Georgia,serif;font-size:17px;margin:2px 0 8px">'
+            f'{_esc(r["title"])}{kid}{when}</div>'
+            f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}" '
+            'style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0">'
+            f'<input type="hidden" name="t" value="{_esc(token)}">'
+            f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+            f'<input type="text" name="title" value="{_esc(r["title"])}" maxlength="160" '
+            'style="flex:1;min-width:220px;padding:6px 10px;border:1px solid #E4DCD0;'
+            'border-radius:8px;font-family:inherit;font-size:14px">'
+            f'<button type="submit" name="action" value="title" {_ghost}>Save title</button>'
+            f'<button type="submit" name="action" value="hide" {_ghost}>Hide</button>'
+            '</form></div>')
+    discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id, hold.get('user_id'))
+    body = (notice + head + ''.join(items)
+            + '<p style="color:#8a8a94;font-size:13px;margin-top:18px">Each change '
+              're-renders the letter from these rows and replaces the parked copy. '
+              f'<a href="{_esc(discard)}" style="color:#4A7AE5">Discard and rebuild</a> '
+              'instead if the whole letter is wrong.</p>')
+    return _page(f"{who}'s parked letter", body)
+
+
 @app.route('/admin/parked-review')
 def admin_parked_review():
     """The parked-letter review as a page: every still-held first letter
@@ -46630,6 +46761,14 @@ _KNOWN_FLAGS = (
     # set 0 to stop the scheduled send (/admin/parked-review still works).
     # SUNSET: retire when the Ledger's own review replaces it.
     ('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None),
+    # 2026-09-02: fix a parked letter's rows before it mails
+    # (parked_letter_edit.py): rows saved next to the parked bytes, Hide /
+    # Save title buttons in the review email and on a signed page, each
+    # edit re-renders in place with no inbox and no model. Unset = ON; a
+    # family's letter only changes when a person clicks. Set 0 to stop
+    # saving rows and hide the buttons. SUNSET: retire when the Ledger's
+    # own review replaces it.
+    ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
