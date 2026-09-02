@@ -575,6 +575,70 @@ def test_daily_lookback_skips_when_store_already_has_first_day(monkeypatch):
     assert client.messages.create.call_count == 1
 
 
+def test_daily_lookback_runs_once_per_season_on_live_send(monkeypatch):
+    """Meg Roth 2026-09-01: the Sept-1 / May-1 hunt re-ran on the build,
+    the catch-up and the watchdog retry, ~50 min each, and every attempt
+    was cut before send. A live send spends a once-per-season claim; a
+    retry that lost it skips the hunt and ships the letter it has."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = False
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=True, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_claimed'
+    assert client.messages.create.call_count == 1
+    key = oneshot_digest.school_lookback_claim_key('u1', '2026-08-30')
+    assert key == 'school_lookback_daily:u1:2026'
+    assert any(c[0][0] == key
+               for c in db.claim_code_test_send.call_args_list)
+
+
+def test_daily_lookback_first_live_attempt_wins_claim(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=True, as_of='2026-08-30',
+        may1_first=False, check=False, school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+
+
+def test_daily_lookback_shadow_peeks_never_spends(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.has_code_test_send.return_value = True
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_claimed'
+    assert client.messages.create.call_count == 1
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_first_letter_lookback_ignores_season_claim(monkeypatch):
+    """A family's true first letter (May-1 gather) keeps its hunt; the
+    season claim gates only the later-morning path."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    season_key = oneshot_digest.school_lookback_claim_key('u1', '2026-08-30')
+    db.has_code_test_send.side_effect = lambda key: key == season_key
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=False, as_of='2026-08-30',
+        may1_first=True, check=False, school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+
+
 def test_daily_window_default_stays_two_days():
     from inspect import signature
     assert signature(

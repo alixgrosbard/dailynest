@@ -625,6 +625,47 @@ def lookback_days_to_sept1(as_of=None):
     return max((today - sept1).days, 1)
 
 
+SCHOOL_LOOKBACK_CLAIM_PREFIX = 'school_lookback_daily'
+
+
+def school_lookback_claim_key(user_id, today_iso=None):
+    """One daily school-start hunt per family per back-to-school season.
+    The hunt re-gathers the same Sept-1 / May-1 mail every time it runs,
+    so a second run in the same season only adds the one new day the
+    ordinary window already covers. Meg Roth, 2026-09-01: the hunt ran on
+    the 00:00 build, the 01:32 catch-up and the 02:48 watchdog retry, ~50
+    minutes each, and every attempt was cut by the watchdog before send."""
+    season = str(today_iso or datetime.now().strftime('%Y-%m-%d'))[:4]
+    return f'{SCHOOL_LOOKBACK_CLAIM_PREFIX}:{user_id}:{season}'
+
+
+def daily_school_lookback_allowed(db, user_id, user_email, today_iso,
+                                  persist=True):
+    """May the NOT-first-letter school-start hunt run on this build?
+    Live send (persist=True): win the once-per-season claim or skip.
+    Shadow / dual trial (persist=False): peek only, never spend it.
+    A missing claim helper (offline tests) allows the hunt."""
+    key = school_lookback_claim_key(user_id, today_iso)
+    if db is None:
+        return True
+    if not persist:
+        peek = getattr(db, 'has_code_test_send', None)
+        if not callable(peek):
+            return True
+        try:
+            return peek(key) is not True
+        except Exception as e:
+            print(f'[oneshot] school-lookback peek failed uid={user_id}: {e}')
+            return False
+    if not hasattr(db, 'claim_code_test_send'):
+        return True
+    allowed = _claim_once(db, key, user_email)
+    if not allowed:
+        print(f'[oneshot] school-lookback already spent this season '
+              f'uid={user_id} (skip)')
+    return allowed
+
+
 def deep_scan_claim_key(user_id, one_brain=False):
     version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
                else DEEP_SCAN_CLAIM_VERSION)
@@ -8790,9 +8831,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx)
 
-        if should_run_school_start_lookback(
-                gathered_via_may1, parsed, children, emails, today_iso,
-                open_events=open_events):
+        run_lookback = should_run_school_start_lookback(
+            gathered_via_may1, parsed, children, emails, today_iso,
+            open_events=open_events)
+        if run_lookback and not gathered_via_may1 and \
+                not daily_school_lookback_allowed(
+                    db, user_id, user_email, today_iso, persist=persist):
+            run_lookback = False
+            parsed['_school_lookback'] = 'skip_claimed'
+        if run_lookback:
             if gathered_via_may1:
                 parsed['_may1_first'] = True
                 parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
