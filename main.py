@@ -804,10 +804,15 @@ def _finalize_freeze_park(db, job_id, sender):
     try:
         if not getattr(sender, '_freeze_parked', False):
             return False
-        db.complete_digest_job(
-            job_id, status='skipped',
-            error='parked: frozen for review, releases at the slot')
-        print(f"[freeze] job {job_id} closed as skipped (parked, not sent)")
+        automatic = bool((getattr(sender, '_freeze_park', None) or {}).get(
+            'automatic_advance_snapshot'))
+        reason = ('parked: automatic advance snapshot releases at the slot'
+                  if automatic else
+                  'parked: frozen for review, releases at the slot')
+        db.complete_digest_job(job_id, status='skipped', error=reason)
+        label = 'advance snapshot' if automatic else 'frozen letter'
+        print(f"[freeze] job {job_id} closed as skipped "
+              f"({label} parked, not sent)")
         return True
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] park job-status write failed (non-fatal): {e}")
@@ -949,7 +954,7 @@ def _one_brain_dual_trial_must_fail_closed(user_email):
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None,
-                             allow_repeat=False):
+                             allow_repeat=False, job_trigger_source=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -966,6 +971,57 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
+    # LETTER LEDGER LIVE (default off, founder only). This path is allowed to
+    # write the letter only from the hours-early freeze job. A scheduled,
+    # direct, or recovery job may release a stored snapshot elsewhere, but it
+    # may never reconstruct the letter at send time.
+    _letter_ledger_live = None
+    _use_letter_ledger = False
+    _advance_context = None
+    _ledger_switch = str(
+        os.environ.get('LETTER_LEDGER_LIVE_ENABLED') or '').strip().lower()
+    if _ledger_switch in ('1', 'true', 'yes', 'on'):
+        import letter_ledger_live as _letter_ledger_live
+        try:
+            _use_letter_ledger = _letter_ledger_live.enabled_for(
+                user_email, user=user, db=db, strict=True)
+        except Exception as _eligibility_err:
+            error = f'live letter ledger eligibility failed: {_eligibility_err}'
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            import first_letter_freeze as _flf_alert
+            _flf_alert.alert_advance_failure(
+                f'DailyNest: advance build eligibility failed for {user_email}',
+                error)
+            return None
+    # A release that already delivered this morning owns the send. Check
+    # before the send-time ledger refusal so the scheduler records a truthful
+    # duplicate skip instead of a false architecture failure.
+    if _already_sent_recently(db, user_id, job_id, user_email,
+                             allow_repeat=allow_repeat):
+        return None
+    if _use_letter_ledger:
+        try:
+            import first_letter_freeze as _flf_context
+            _advance_context = _flf_context.require_advance_build_context(
+                db, user, job_id)
+        except Exception as _context_err:
+            error = ('live letter ledger requires a current advance snapshot '
+                     f'build: {_context_err}')
+            print(f"[letter-ledger-live] refusing send-time or stale rebuild "
+                  f"for {user_email} (job {job_id}): {_context_err}")
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            _flf_context.alert_advance_failure(
+                f"DailyNest: advance snapshot missing for {user_email}",
+                "The scheduled send found no delivered or parked advance "
+                "snapshot, so nothing shipped.\n\n" + str(_context_err))
+            return None
+
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
     # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
     # THAT — the lookback is in the letter, not a background job for
@@ -978,25 +1034,35 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # flag is on); do not rebuild them on a 2-day slice. Dual-trial
     # persist=False never spends the claim; the live persist of that
     # graded letter does.
-    may1_first = (
-        graded is None and oneshot_digest.first_letter_may1_enabled())
-    try:
-        if not may1_first:
-            oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
-    except Exception as _deep_err:
-        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
+    if _use_letter_ledger:
+        if graded is not None:
+            parsed = {'error': (
+                'live letter ledger cannot accept a separately written '
+                'graded letter')}
+        else:
+            parsed = _letter_ledger_live.build_letter(
+                db, user_id, user_email,
+                day=_advance_context['delivery_day'], base_url=base_url)
+    else:
+        may1_first = (
+            graded is None and oneshot_digest.first_letter_may1_enabled())
+        try:
+            if not may1_first:
+                oneshot_digest.maybe_spawn_cutover_deep_scan(
+                    user_id, user_email)
+        except Exception as _deep_err:
+            print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
-    # first_double_check is always on: the engine itself decides whether
-    # this family still has an unspent opening-letter slot. It used to be
-    # `graded is None`, which meant a new family's graded FIRST letter —
-    # the one that decides whether they stay — was the only letter the
-    # deep read never saw, and the pass landed on letter 2 instead.
-    parsed = oneshot_digest.run_oneshot_digest(
-        db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest',
-        first_double_check=True,
-        parsed=graded,
-        may1_first=may1_first)
+        # first_double_check is always on: the engine itself decides whether
+        # this family still has an unspent opening-letter slot. It used to be
+        # `graded is None`, which meant a new family's graded FIRST letter was
+        # the only letter the deep read never saw.
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, user_id, days=2, persist=True, base_url=base_url,
+            caller_prefix='oneshot_digest',
+            first_double_check=True,
+            parsed=graded,
+            may1_first=may1_first)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -1021,29 +1087,55 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             pass
         return None
 
-    if _already_sent_recently(db, user_id, job_id, user_email,
-                             allow_repeat=allow_repeat):
-        return None
-
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
-    # FIRST-LETTER FREEZE (2026-08-30): a run dispatched with
-    # trigger_source='freeze_build' parks its final bytes for review
-    # instead of sending; the releaser sends the exact snapshot at their
-    # slot. Fail-open = no stamp = sends now (early beats never).
+    # A freeze_build parks final bytes for the exact-snapshot releaser. Every
+    # advance build fails closed if it cannot arm that contract. The live
+    # ledger uses the separate automatic advance marker.
+    _freeze_marked = False
     try:
         import first_letter_freeze as _flf_mark
-        _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+        _freeze_marked = _flf_mark.arm_sender_for_job(
+            sender, db, user, job_id, automatic=_use_letter_ledger,
+            advance_context=_advance_context,
+            trigger_source=job_trigger_source)
     except Exception as _flf_err:
-        print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
+        error = str(_flf_err)
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error[:500])
+        except Exception:
+            pass
+        print(f"[freeze] advance build refused: {_flf_err}")
+        raise
+    if _use_letter_ledger and not (
+            _freeze_marked and getattr(sender, '_freeze_park', None)):
+        error = 'live letter ledger advance build could not arm its snapshot'
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error)
+        except Exception:
+            pass
+        raise RuntimeError(error)
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
+    # The early check avoids wasting a full writer call when another job
+    # already completed. The existing 2.0 path still needs this late check:
+    # two jobs can overlap for minutes and both can pass the early read before
+    # the first one writes digest_history. Advance builds park bytes instead
+    # of sending, so their release CAS owns duplicate prevention separately.
+    if (not _use_letter_ledger and _already_sent_recently(
+            db, user_id, job_id, user_email,
+            allow_repeat=allow_repeat)):
+        return None
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
-    print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    if _use_letter_ledger and not getattr(sender, '_freeze_parked', False):
+        raise RuntimeError(
+            'live letter ledger returned without storing its advance snapshot')
+    print(f"[oneshot] LIVE output completed for {recipient_emails} "
+          f"for {user_email}")
     # A parked freeze is not a delivered letter: close the job as
     # non-sending and skip the delivery bookkeeping below.
     if _finalize_freeze_park(db, job_id, sender):
@@ -2310,7 +2402,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          force_enrollment_pill: bool = False,
                          force_layout_refresh: bool = False,
                          _inbox_health_failures: list = None,
-                         allow_repeat: bool = False):
+                         allow_repeat: bool = False,
+                         _job_trigger_source: str = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -2365,6 +2458,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     # If no job_id provided, create one so errors are always tracked
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='direct')
+        _job_trigger_source = 'direct'
 
     try:
         user = db.get_user(user_id)
@@ -2492,7 +2586,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 return _run_oneshot_live_digest(
                     db, user, user_id, user_email, job_id,
                     recipient_emails, config,
-                    allow_repeat=allow_repeat)
+                    allow_repeat=allow_repeat,
+                    job_trigger_source=_job_trigger_source)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2605,7 +2700,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         db, user, user_id, user_email, job_id,
                         recipient_emails, config,
                         graded=_dual.get('oneshot_result'),
-                        allow_repeat=allow_repeat)
+                        allow_repeat=allow_repeat,
+                        job_trigger_source=_job_trigger_source)
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "
@@ -4807,12 +4903,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         # FIRST-LETTER FREEZE (2026-08-30): same stamp as the 2.0 site —
         # a freeze_build run parks its final bytes instead of sending.
-        # Covers the dual-trial-kept-1.0 family. Fail-open = sends now.
+        # Covers the dual-trial-kept-1.0 family. A freeze_build that cannot
+        # park fails closed, because an hours-early build may never send now.
         try:
             import first_letter_freeze as _flf_mark
-            _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+            _flf_mark.arm_sender_for_job(
+                sender, db, user, job_id, automatic=False,
+                trigger_source=_job_trigger_source)
         except Exception as _flf_err:
-            print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
+            error = str(_flf_err)
+            try:
+                db.complete_digest_job(
+                    job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            print(f"[freeze] advance build refused: {_flf_err}")
+            raise
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
         # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
         # rescoped 2026-08-04 (first-touch redesign) — see
@@ -5323,7 +5429,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
-                             job_id: str = None, force_saturday_recap: bool = False):
+                             job_id: str = None, force_saturday_recap: bool = False,
+                             _job_trigger_source: str = None):
     """Run the digest workflow for a whole household: ONE digest, pulling from
     every active member's inbox, deduplicated, sent to every household
     recipient (members + co-parents/sitters from digest_recipients).
@@ -5379,6 +5486,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         if not job_id:
             job_id = db.create_digest_job(_stop_owner_uid,
                                           trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-stopped] skipping household digest for household "
               f"{household_id} (job {job_id}) — account holder stopped digests")
         try:
@@ -5438,6 +5546,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
                 if not job_id:
                     job_id = db.create_digest_job(_stop_owner_uid,
                                                   trigger_source='direct')
+                    _job_trigger_source = 'direct'
                 print(f"[first-digest-gate] skipping household digest for "
                       f"household {household_id} (job {job_id}) — first-send "
                       f"backfill still running; catch-up will send after it "
@@ -5465,6 +5574,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
             recipient_emails=recipient_emails,
             job_id=job_id,
             force_saturday_recap=force_saturday_recap,
+            _job_trigger_source=_job_trigger_source,
         )
 
     # FULL-PAUSE SWITCH (DIGESTS_PAUSED): the paired path scans EVERY member
@@ -5478,6 +5588,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         skip_user_id = members[0]['id']
         if not job_id:
             job_id = db.create_digest_job(skip_user_id, trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-paused] skipping household digest for "
               f"household {household_id} (job {job_id}) — DIGESTS_PAUSED is on")
         try:
@@ -5547,6 +5658,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         force_saturday_recap=force_saturday_recap,
         _preloaded_emails=merged_emails,
         _inbox_health_failures=_health_failures,
+        _job_trigger_source=_job_trigger_source,
     )
 
 
@@ -6003,4 +6115,3 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             pass
 
         raise
-

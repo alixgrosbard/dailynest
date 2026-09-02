@@ -165,7 +165,7 @@ def _capture_run(monkeypatch):
     calls = []
     import main
     monkeypatch.setattr(main, 'run_digest_for_household',
-                        lambda hh_id, job_id=None: calls.append(hh_id))
+                        lambda hh_id, job_id=None, **_kwargs: calls.append(hh_id))
     return calls
 
 

@@ -18,6 +18,31 @@ from typing import List, Dict, Optional
 from entitlement import entitled_sql as _entitled_sql
 
 
+def _held_release_requeue_status(delivery_state, source_status='releasing'):
+    """Lifecycle to resume after a stale immutable-snapshot release claim.
+
+    Once the primary recipient is durably marked sent, the row is partial
+    even if the worker died before closing the claim. Returning it to `held`
+    would let the same-day supersede check abandon every pending co-recipient.
+    """
+    if str(source_status or '') == 'releasing_partial':
+        return 'released_partial'
+    try:
+        state = (json.loads(delivery_state or '{}')
+                 if isinstance(delivery_state, str)
+                 else (delivery_state or {}))
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        return 'held'
+    primary = str(state.get('primary') or '').strip().lower()
+    recipients = state.get('recipients') or {}
+    progress = recipients.get(primary) if isinstance(recipients, dict) else None
+    if isinstance(progress, dict) and progress.get('status') == 'sent':
+        return 'released_partial'
+    return 'held'
+
+
 def _extract_payment_amount(task: str):
     """Return the normalized dollar amount in a payment task as a float
     (e.g. "Pay $35.00 (Extended Day)" -> 35.0, "$1,200 tuition" -> 1200.0), or
@@ -4398,7 +4423,10 @@ class Database:
                     rerun_attempted_at TIMESTAMP,
                     rerun_attempted_commit TEXT,
                     reminder_sent_at TIMESTAMP,
-                    released_at TIMESTAMP
+                    released_at TIMESTAMP,
+                    release_claimed_at TIMESTAMP,
+                    delivery_state TEXT,
+                    digest_history_id INTEGER
                 )
             """)
             cursor.execute(
@@ -4495,6 +4523,54 @@ class Database:
                           "column to held_digests")
                 except Exception as e:
                     print(f"[DB Migration] Warning (resolved_followup_sent_at): {e}")
+
+            # A held snapshot is claimed atomically before its provider call.
+            # The timestamp lets a crashed worker retry with the same provider
+            # idempotency key instead of stranding the letter forever.
+            try:
+                cursor.execute(
+                    "SELECT release_claimed_at FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN release_claimed_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added release_claimed_at "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (release_claimed_at): {e}")
+
+            # Durable per-recipient provider progress. A secondary-address
+            # failure cannot make a successful parent receive the same frozen
+            # snapshot again on the next releaser pass.
+            try:
+                cursor.execute(
+                    "SELECT delivery_state FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN delivery_state TEXT")
+                    conn.commit()
+                    print("[DB Migration] Added delivery_state "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (delivery_state): {e}")
+
+            try:
+                cursor.execute(
+                    "SELECT digest_history_id FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN digest_history_id INTEGER")
+                    conn.commit()
+                    print("[DB Migration] Added digest_history_id "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (digest_history_id): {e}")
 
             # ============ Persistent entity store (foundation slice) ============
             # SHADOW build for the 2026-06-21 design review. One row per
@@ -19849,6 +19925,42 @@ class Database:
                  subject, text_body, recipients, status))
             return cur.lastrowid
 
+    def replace_held_digest(self, user_id: str, user_email: str, reasons: str,
+                            html: str, subject: str = None,
+                            text_body: str = None, recipients: str = None,
+                            replace_reason_prefixes=()) -> int:
+        """Atomically store one snapshot and supersede its predecessors.
+
+        The insert and supersede happen in one write transaction. If the new
+        snapshot cannot be stored, the prior one remains held. Prefixes keep
+        this transport operation from touching unrelated safety-gate holds.
+        """
+        prefixes = tuple(str(value or '') for value in
+                         replace_reason_prefixes if str(value or ''))
+        if not prefixes:
+            raise ValueError('replace_reason_prefixes is required')
+        clauses = []
+        params = [user_id]
+        for prefix in prefixes:
+            clauses.append('substr(COALESCE(reasons, \'\'), 1, ?) = ?')
+            params.extend((len(prefix), prefix))
+        with self._connection() as conn:
+            # Serialize snapshot replacements across SQLite processes. The
+            # transaction rolls back both statements if the insert fails.
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute(
+                "UPDATE held_digests SET status = 'superseded' "
+                "WHERE user_id = ? AND status = 'held' AND ("
+                + ' OR '.join(clauses) + ')', params)
+            cur = conn.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'held')""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients))
+            return cur.lastrowid
+
     def get_held_digest(self, hold_id) -> Optional[Dict]:
         """Full row (including the html snapshot) for the release endpoint."""
         with self._connection() as conn:
@@ -19859,14 +19971,46 @@ class Database:
         return dict(row) if row else None
 
     def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
-        """Newest still-held row for a user (None when nothing is held).
-        Used to dedupe repeat holds and to auto-release on a clean pass."""
+        """Newest still-held row for legacy hold callers."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = ? "
+                "AND status = 'held' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_active_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Newest transport row that is parked or actively releasing."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = ? "
+                "AND status IN ('held', 'releasing', "
+                "               'released_partial', 'releasing_partial') "
+                "AND (COALESCE(reasons, '') LIKE 'first_letter_freeze%' "
+                "     OR COALESCE(reasons, '') LIKE 'advance_snapshot%') "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_open_safety_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Held safety-gate row, excluding timed transport snapshots."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT id, user_id, user_email, created_at, reasons, status, "
                 "       rerun_attempted_at, reminder_sent_at "
                 "FROM held_digests WHERE user_id = ? AND status = 'held' "
+                "AND COALESCE(reasons, '') NOT LIKE 'first_letter_freeze%' "
+                "AND COALESCE(reasons, '') NOT LIKE 'advance_snapshot%' "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (user_id,)
             ).fetchone()
@@ -19878,7 +20022,7 @@ class Database:
         'alerted' throttle markers)."""
         q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
              "       subject, rerun_attempted_at, reminder_sent_at, "
-             "       released_at "
+             "       released_at, release_claimed_at "
              "FROM held_digests ")
         params: list = []
         if status:
@@ -19898,7 +20042,8 @@ class Database:
         """Flip a hold's status; release-style statuses also stamp
         released_at."""
         with self._connection() as conn:
-            if status in ('released', 'released_auto', 'expired'):
+            if status in ('released', 'released_auto', 'released_partial',
+                          'released_with_failures', 'expired'):
                 cur = conn.execute(
                     "UPDATE held_digests SET status = ?, "
                     "released_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -19908,6 +20053,103 @@ class Database:
                     "UPDATE held_digests SET status = ? WHERE id = ?",
                     (status, hold_id))
             return cur.rowcount > 0
+
+    def transition_held_digest_status(self, hold_id, expected_status: str,
+                                      new_status: str) -> bool:
+        """Compare-and-swap one hold lifecycle transition."""
+        with self._connection() as conn:
+            if new_status in ('releasing', 'releasing_partial'):
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            elif new_status in ('released', 'released_auto',
+                                'released_partial',
+                                'released_with_failures', 'expired'):
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "released_at = CURRENT_TIMESTAMP, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            elif new_status == 'held':
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            else:
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ? "
+                    "WHERE id = ? AND status = ?",
+                    (new_status, hold_id, expected_status))
+            return cur.rowcount > 0
+
+    def update_held_digest_delivery_state(self, hold_id, state,
+                                          expected_status: str = None) -> bool:
+        """Persist per-recipient progress while one release owner holds CAS."""
+        payload = json.dumps(state or {}, sort_keys=True, separators=(',', ':'))
+        with self._connection() as conn:
+            if expected_status:
+                cur = conn.execute(
+                    "UPDATE held_digests SET delivery_state = ? "
+                    "WHERE id = ? AND status = ?",
+                    (payload, hold_id, expected_status))
+            else:
+                cur = conn.execute(
+                    "UPDATE held_digests SET delivery_state = ? WHERE id = ?",
+                    (payload, hold_id))
+            return cur.rowcount > 0
+
+    def log_held_digest_once(self, hold_id, user_id: str,
+                             email_count: int, items_extracted: int,
+                             content: str, digest_state: str = None,
+                             subject: str = None):
+        """Atomically attach exactly one digest_history row to a hold."""
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            row = cursor.execute(
+                "SELECT digest_history_id FROM held_digests WHERE id = ?",
+                (hold_id,)).fetchone()
+            if not row:
+                raise RuntimeError('held digest does not exist')
+            if row[0] is not None:
+                return row[0]
+            cursor.execute(
+                """INSERT INTO digest_history
+                   (user_id, email_count, items_extracted, digest_content,
+                    digest_state, resend_message_id, subject)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?)""",
+                (user_id, email_count, items_extracted, content,
+                 digest_state, subject))
+            history_id = cursor.lastrowid
+            cursor.execute(
+                "UPDATE held_digests SET digest_history_id = ? WHERE id = ?",
+                (history_id, hold_id))
+            return history_id
+
+    def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
+        """Recover a worker crash after claim, before lifecycle completion."""
+        minutes = max(1, min(int(minutes or 40), 120))
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT id, status, delivery_state FROM held_digests "
+                "WHERE status IN ('releasing', 'releasing_partial') "
+                "AND release_claimed_at IS NOT NULL "
+                "AND release_claimed_at < datetime('now', ?)",
+                (f'-{minutes} minutes',)).fetchall()
+            recovered = 0
+            for hold_id, source_status, delivery_state in rows:
+                target = _held_release_requeue_status(
+                    delivery_state, source_status)
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "release_claimed_at = NULL WHERE id = ? AND status = ?",
+                    (target, hold_id, source_status))
+                recovered += int(cur.rowcount or 0)
+            return recovered
 
     def update_held_digest_content(self, hold_id, html: str = None,
                                    subject: str = None,
@@ -20397,6 +20639,12 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                feed_url = str(cal.get('feed_url') or '').strip()
+                source = str(cal.get('source') or '').strip()
+                r['source_url'] = (
+                    feed_url if feed_url.startswith(('http://', 'https://'))
+                    else source if source.startswith(('http://', 'https://'))
+                    else '')
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out

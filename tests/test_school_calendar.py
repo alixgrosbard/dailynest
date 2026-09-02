@@ -105,6 +105,23 @@ def test_refresh_idempotent(tmp_path):
     assert titles.count('Yom Kippur - school closed') == 1
 
 
+def test_family_calendar_rows_carry_the_published_source_url(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    db.add_child(uid, 'Maya', school='Walnut Acres Elementary')
+    source_url = 'https://www.walnutacrespfc.net/key-dates'
+    sc.apply_dates(
+        db, 'walnut-acres', 'Walnut Acres Elementary',
+        [{'date': '2026-09-08', 'title': 'First day of school',
+          'kind': 'first_last_day'}],
+        source='web', feed_url=source_url)
+
+    rows = db.get_school_calendar_events_for_user(uid)
+
+    assert len(rows) == 1
+    assert rows[0]['source_url'] == source_url
+
+
 def test_preset_has_sept10_and_sept21():
     dates = sc.PRESETS['ecfs-2026-27']['dates']
     by_date = {d['date']: d for d in dates}
@@ -751,6 +768,164 @@ def test_discover_html_dates_never_auto_applies(tmp_path, monkeypatch):
     assert cal['status'] == 'needs_user'
 
 
+FINALSITE_SEPTEMBER = '''
+<html><body>
+<section class="fsCalendar" data-calendar-ids="357,349,352">
+  <button class="fsCalendarNextMonth" value="2026-10-01">next</button>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="1" data-year="2026"
+         data-month="8">September 1</div>
+    <a class="fsCalendarEventTitle" data-occur-id="29308764" href="#"
+       title="First Day of School, Kindergarten, Grades 7-8 and 10-12">
+       First Day of School, Kindergarten, Grades 7-8 and 10-12
+    </a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="15" data-year="2026"
+         data-month="8">September 15</div>
+    <a class="fsCalendarEventTitle" data-occur-id="picture-day"
+       title="Eisenhower Elementary Picture Day" href="#">Picture Day</a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="25" data-year="2026"
+         data-month="8">September 25</div>
+    <a class="fsCalendarEventTitle" data-occur-id="field-day"
+       title="Eisenhower Elementary Field Day" href="#">Field Day</a>
+  </div>
+</section>
+</body></html>
+'''
+
+
+FINALSITE_OCTOBER = '''
+<html><body>
+<section class="fsCalendar" data-calendar-ids="357,349,352">
+  <button class="fsCalendarNextMonth" value="2026-11-01">next</button>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="15" data-year="2026"
+         data-month="9">October 15</div>
+    <a class="fsCalendarEventTitle" data-occur-id="mea-1"
+       title="No School E-12, MEA" href="#">No School E-12, MEA</a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="28" data-year="2026"
+         data-month="9">October 28</div>
+    <a class="fsCalendarEventTitle" data-occur-id="picture-retake"
+       title="Eisenhower Elementary Picture Retake Day" href="#">
+       Picture Retake Day
+    </a>
+  </div>
+</section>
+</body></html>
+'''
+
+
+def test_structured_html_calendar_keeps_every_explicit_event_without_a_reader():
+    rows = sc.parse_structured_calendar_html(FINALSITE_SEPTEMBER)
+
+    assert [(row['date'], row['title'], row['raw_uid']) for row in rows] == [
+        ('2026-09-01',
+         'First Day of School, Kindergarten, Grades 7-8 and 10-12',
+         'finalsite:29308764'),
+        ('2026-09-15', 'Eisenhower Elementary Picture Day',
+         'finalsite:picture-day'),
+        ('2026-09-25', 'Eisenhower Elementary Field Day',
+         'finalsite:field-day'),
+    ]
+
+
+def test_follow_structured_calendar_collects_the_next_month_without_model_filtering():
+    requested = []
+
+    def fake_get(url):
+        requested.append(url)
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    def no_reader(_prompt):
+        raise AssertionError('structured source facts must not need a reader')
+
+    result = sc.follow_calendar_url(
+        'https://school.example/families/calendar', http_get=fake_get,
+        claude_call=no_reader, as_of='2026-09-01')
+
+    assert result['kind'] == 'html_feed'
+    assert result['n_structure'] == 2
+    assert {row['title'] for row in result['dates']} == {
+        'First Day of School, Kindergarten, Grades 7-8 and 10-12',
+        'Eisenhower Elementary Picture Day',
+        'Eisenhower Elementary Field Day',
+        'No School E-12, MEA',
+        'Eisenhower Elementary Picture Retake Day',
+    }
+    assert any('cal_date=2026-10-01' in url for url in requested)
+
+
+def test_discover_structured_html_calendar_stores_complete_active_source(
+        tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-finalsite', 'Pat')
+    db.add_child(uid, 'Mecca', school='Eisenhower Elementary')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [
+        ('school-email',
+         'Calendar: https://school.example/families/calendar'),
+    ])
+
+    def fake_get(url):
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    result = sc.discover_school(
+        db, 'Eisenhower Elementary', domain='school.example', user_id=uid,
+        execute=True, http_get=fake_get, scan_pdfs=False,
+        as_of='2026-09-01')
+
+    assert result['outcome'] == 'found_feed'
+    assert result['stored'] is True
+    assert result['calendar']['status'] == 'active'
+    assert result['calendar']['feed_url'] == (
+        'https://school.example/families/calendar')
+    rows = db.get_school_calendar_events(result['calendar']['id'])
+    assert {row['raw_uid'] for row in rows} == {
+        'finalsite:29308764', 'finalsite:picture-day',
+        'finalsite:field-day', 'finalsite:mea-1',
+        'finalsite:picture-retake',
+    }
+
+
+def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
+        tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-refresh-web', 'Pat')
+    db.add_child(uid, 'Mecca', school='Northstar Academy')
+    source_url = 'https://school.example/families/calendar'
+    sc.apply_dates(
+        db, 'Northstar Academy', 'Northstar Academy', [{
+            'date': '2026-09-01', 'title': 'First Day of School',
+            'kind': 'first_last_day', 'raw_uid': 'old-first-day',
+        }], source='web', feed_url=source_url)
+
+    def fake_get(url):
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    result = sc.refresh_for_user(
+        db, uid, http_get=fake_get, as_of='2026-09-10')
+
+    assert result == {'refreshed': 1, 'skipped': 0, 'errors': 0}
+    cal = db.get_school_calendar_by_key(
+        sc.school_key('Northstar Academy'))
+    rows = db.get_school_calendar_events(cal['id'])
+    assert {row['raw_uid'] for row in rows} == {
+        'finalsite:29308764', 'finalsite:picture-day',
+        'finalsite:field-day', 'finalsite:mea-1',
+        'finalsite:picture-retake',
+    }
+
+
 # ---------------------------------------------------------------------------
 # Gap D — once-only assurance + change history
 # ---------------------------------------------------------------------------
@@ -1149,4 +1324,3 @@ def test_last_day_title_is_not_a_first_day(tmp_path):
           'kind': 'first_last_day'}],
         source='web')
     assert sc.school_has_started(db, cal['id'], '2026-08-16') is False
-

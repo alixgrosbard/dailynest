@@ -1006,6 +1006,49 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def _ledger_action_token(action: str, user_id: str, row_id: str) -> str:
+    if not action or not user_id or not row_id:
+        return ''
+    secret = os.environ.get(
+        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"letter_ledger:{action}:{user_id}:{row_id}".encode('utf-8')
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_ledger_dismiss_url(base_url: str, user_id: str,
+                              row_id: str) -> str:
+    """Tamper-proof parent dismissal for a durable ledger row."""
+    token = _ledger_action_token('dismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/dismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_dismiss_token(user_id: str, row_id: str,
+                                token: str) -> bool:
+    expected = _ledger_action_token('dismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
+
+
+def signed_ledger_undismiss_url(base_url: str, user_id: str,
+                                row_id: str) -> str:
+    """Tamper-proof undo for a parent-dismissed ledger row."""
+    token = _ledger_action_token('undismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/undismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_undismiss_token(user_id: str, row_id: str,
+                                  token: str) -> bool:
+    expected = _ledger_action_token('undismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
+
+
 def signed_picker_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
     """Build a tamper-proof URL to the On Deck picker page for an item.
 
@@ -4576,10 +4619,99 @@ class DigestSender:
             return fixed_html
         return html
 
+    def _enforce_letter_ledger_conservation(self, parsed_data):
+        """Every due live-ledger row must render exactly once.
+
+        This runs against the renderer's actual emitted item list, after HTML,
+        text, and subject exist but before any quiet-start, snapshot, review,
+        or email path. It has no editorial authority. Equality passes; any
+        missing, repeated, or unexpected id fails closed.
+        """
+        parsed_data = parsed_data or {}
+        if not parsed_data.get('_letter_ledger_live'):
+            return None
+        due = [str(value) for value in
+               (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        emitted = []
+        for _kind, item in (getattr(
+                self, '_v2_rendered_op_items', None) or []):
+            row_id = str((item or {}).get('_ledger_id') or '').strip()
+            if row_id:
+                emitted.append(row_id)
+
+        from collections import Counter
+        due_counts = Counter(due)
+        emitted_counts = Counter(emitted)
+        missing = sorted(row_id for row_id in due_counts
+                         if emitted_counts[row_id] == 0)
+        repeated = sorted(row_id for row_id, count in emitted_counts.items()
+                          if count > 1 or due_counts[row_id] > 1)
+        unexpected = sorted(row_id for row_id in emitted_counts
+                            if row_id not in due_counts)
+        if not due and not parsed_data.get('_empty_proven'):
+            missing = ['empty-proof']
+        manifest = {
+            'due_ids': due,
+            'rendered_ids': emitted,
+            'missing_ids': missing,
+            'repeated_ids': repeated,
+            'unexpected_ids': unexpected,
+            'conservation_ok': not (missing or repeated or unexpected),
+        }
+        parsed_data['_letter_ledger_manifest'] = manifest
+        if not manifest['conservation_ok']:
+            detail = []
+            if missing:
+                detail.append('missing=' + ','.join(missing))
+            if repeated:
+                detail.append('repeated=' + ','.join(repeated))
+            if unexpected:
+                detail.append('unexpected=' + ','.join(unexpected))
+            raise RuntimeError(
+                'letter ledger conservation failed: ' + '; '.join(detail))
+        print(f"[letter-ledger-live] conservation ok rows={len(due)}")
+        return manifest
+
+    def _anchor_live_ledger_render_clock(self, parsed_data):
+        """Render an advance snapshot as the letter's delivery day.
+
+        The ordinary renderer correctly uses the current local clock. An
+        advance build happens the prior evening, so its Today/Tomorrow labels
+        and date header must instead use the scheduled delivery slot recorded
+        by the ledger. Missing or malformed delivery facts fail closed.
+        """
+        if not (parsed_data or {}).get('_letter_ledger_live'):
+            return
+        day = str((parsed_data or {}).get('_letter_ledger_day') or '')[:10]
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+            user = self.db.get_user(self.user_id) if self.db and self.user_id else None
+            if not user:
+                raise ValueError('missing user')
+            timezone_name = str(
+                user.get('timezone') or 'America/New_York').strip()
+            slots = [part.strip() for part in
+                     str(user.get('digest_time') or '07:00').split(',')
+                     if part.strip()]
+            if len(slots) != 1:
+                raise ValueError('advance snapshot requires one send slot')
+            hour, minute = (int(part) for part in slots[0].split(':')[:2])
+            import pytz
+            zone = pytz.timezone(timezone_name)
+            naive = datetime.strptime(day, '%Y-%m-%d').replace(
+                hour=hour, minute=minute)
+            self._v2_local_now_cache = zone.localize(naive)
+        except Exception as err:
+            raise RuntimeError(
+                'live letter ledger has no valid delivery-day render clock'
+            ) from err
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+
+        self._anchor_live_ledger_render_clock(parsed_data)
 
         # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
         # show/hide/relabel for this digest, in a daemon thread, without touching
@@ -4612,6 +4744,7 @@ class DigestSender:
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
+        self._enforce_letter_ledger_conservation(parsed_data)
         try:
             if never_claim_day_clear_enabled():
                 _n_read = int(email_count or 0)
@@ -4718,7 +4851,8 @@ class DigestSender:
         # Kill switch QUIET_START_EMAIL=0. Fully fail-open: any error here
         # falls through and the ordinary digest goes out.
         try:
-            if self._maybe_send_quiet_start(to_emails):
+            if (not (parsed_data or {}).get('_letter_ledger_live')
+                    and self._maybe_send_quiet_start(to_emails)):
                 # B1 amendment A: this branch is a real send that returns
                 # ABOVE the manifest block below, so record an explicit
                 # zero-row manifest (flag-gated inside; fail-open) — the
@@ -4921,23 +5055,21 @@ class DigestSender:
         # manual hold carries so _write_history_for_released_hold writes
         # the same history row a normal send writes. A prior open freeze
         # row for this user is superseded (a watchdog-retried build must
-        # not leave two rows that both release at the slot). Fail-open:
-        # any error falls through to the normal send — early beats never.
+        # not leave two rows that both release at the slot). Once a sender is
+        # armed for an advance build, every storage failure is fail-closed.
+        # An hours-early build may never become an hours-early send.
+        #
+        # The live ledger reuses only this exact-byte release transport. It
+        # stores an automatic advance snapshot, never creates a review task,
+        # and fails closed if storage fails. That prevents an hours-early
+        # build from falling through into an hours-early customer send.
         try:
             _fz = getattr(self, '_freeze_park', None)
             if _fz and not dry_run and self.db and self.user_id:
                 import json as _fz_json
                 import first_letter_freeze as _flf
-                _fz_prior = None
-                try:
-                    _fz_prior = _flf.open_freeze_hold(self.db, self.user_id)
-                except Exception:
-                    _fz_prior = None
-                if _fz_prior:
-                    self.db.update_held_digest_status(
-                        _fz_prior['id'], 'superseded')
-                    print(f"[freeze] superseded stale frozen letter "
-                          f"hold_id={_fz_prior['id']}")
+                _fz_is_advance = bool(
+                    (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = (
                     len(parsed_data.get('events', []) or [])
                     + len(parsed_data.get('action_items', []) or [])
@@ -4949,19 +5081,34 @@ class DigestSender:
                     'items_count': _fz_items,
                     'digest_state': getattr(self, '_v2_digest_state', None),
                     'base_subject': (base_subject or '').strip() or None,
+                    'letter_ledger_version': (
+                        parsed_data.get('_letter_ledger_version')
+                        if _fz_is_advance else None),
+                    'letter_ledger_source_cursor': (
+                        parsed_data.get('_letter_ledger_source_cursor')
+                        if _fz_is_advance else None),
+                    'letter_ledger_manifest': (
+                        parsed_data.get('_letter_ledger_manifest')
+                        if _fz_is_advance else None),
                 })
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
-                _fz_hold_id = self.db.create_held_digest(
+                _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
-                    _flf.REASON_PREFIX + '|' + _fz_meta,
+                    (_flf.ADVANCE_SNAPSHOT_PREFIX if _fz_is_advance
+                     else _flf.REASON_PREFIX) + '|' + _fz_meta,
                     base_html,
                     subject=_fz_subject,
                     text_body=base_text,
                     recipients=_fz_json.dumps(list(to_emails)),
+                    replace_reason_prefixes=(
+                        _flf.REASON_PREFIX,
+                        _flf.ADVANCE_SNAPSHOT_PREFIX),
                 )
+                if not _fz_hold_id:
+                    raise RuntimeError('snapshot store returned no id')
                 # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
                 # caller finalizes this job on a True return, and a plain
                 # success row makes digest_recovery.has_letter_today read
@@ -4972,7 +5119,9 @@ class DigestSender:
                 # caller reads this flag and records a non-sending status
                 # instead.
                 self._freeze_parked = True
-                print(f"[freeze] letter frozen for review "
+                _fz_label = ('advance snapshot stored' if _fz_is_advance
+                             else 'letter frozen for review')
+                print(f"[freeze] {_fz_label} "
                       f"(hold_id={_fz_hold_id}, user={self.user_id}, "
                       f"release_at={_fz.get('release_at')})")
                 try:
@@ -4980,16 +5129,20 @@ class DigestSender:
                     # to the founder (2026-08-30: she is not the
                     # reviewer) — the manifest goes to the app log where
                     # a reviewer reads it before the slot.
-                    _flf.log_review_manifest(
-                        _fz_hold_id, _fz_user.get('email') or '',
-                        _fz_subject or '', _fz.get('release_at') or '',
-                        parsed_data=parsed_data, html=base_html)
+                    if not _fz_is_advance:
+                        _flf.log_review_manifest(
+                            _fz_hold_id, _fz_user.get('email') or '',
+                            _fz_subject or '', _fz.get('release_at') or '',
+                            parsed_data=parsed_data, html=base_html)
                 except Exception as _fz_note_err:  # noqa: BLE001
                     print(f"[freeze] review manifest skipped "
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
-            print(f"[freeze] park failed open — sending now: {_fz_err}")
+            if getattr(self, '_freeze_park', None):
+                raise RuntimeError(
+                    f'advance snapshot park failed: {_fz_err}') from _fz_err
+            print(f"[freeze] park skipped: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
         # founder directive 2026-08-14, interim manual-review week): instead
@@ -9139,8 +9292,11 @@ class DigestSender:
     def _v2_source_link_label(self, item) -> str:
         """'See calendar' for a published-school-calendar row that carries
         its own URL; 'See email' for everything else."""
-        return ('See calendar' if _is_school_calendar_source('', item)
-                else 'See email')
+        if _is_school_calendar_source('', item):
+            label = (str((item or {}).get('source_label') or '').strip()
+                     if isinstance(item, dict) else '')
+            return label or 'See calendar'
+        return 'See email'
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -25067,10 +25223,19 @@ class DigestSender:
             except Exception:
                 pass
 
+        ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
                    if kind == 'event' else
                    item.get('_action_id') or item.get('item_id'))
-        if item_id and self.user_id and self.db:
+        if ledger_id and self.user_id:
+            try:
+                hide_url = signed_ledger_dismiss_url(
+                    self.base_url, self.user_id, ledger_id)
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        elif item_id and self.user_id and self.db:
             try:
                 if kind == 'event':
                     hide_url = signed_dismiss_url(
@@ -25108,9 +25273,14 @@ class DigestSender:
                      f'{_esc(time_value)}</span>'
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
+        if item.get('_changed_since_parent_edit'):
+            detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
+        ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
+                       if ledger_id else '')
         row_html = (
-            '<table class="dn-row" data-dn-one-brain-row="1">'
+            '<table class="dn-row" data-dn-one-brain-row="1"'
+            + ledger_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
@@ -25194,6 +25364,35 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        hidden_rows = [
+            row for row in (
+                (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
+            if isinstance(row, dict) and row.get('id') and row.get('title')
+        ]
+        hidden_html = ''
+        if hidden_rows:
+            hidden_lines = []
+            for row in hidden_rows:
+                undo_url = ''
+                if self.user_id:
+                    try:
+                        undo_url = signed_ledger_undismiss_url(
+                            self.base_url, self.user_id, row['id'])
+                    except Exception:
+                        undo_url = ''
+                undo = (
+                    f' <a href="{_esc(undo_url)}" '
+                    'style="color:#4A7AE5;text-decoration:none;'
+                    'font-weight:700;">Undo</a>' if undo_url else '')
+                hidden_lines.append(
+                    '<div style="margin-top:8px;">'
+                    f'{_esc(row["title"])}{undo}</div>')
+            hidden_html = (
+                '<details style="margin-top:28px;font-family:Nunito,Arial,'
+                'sans-serif;font-size:12px;color:#8A8A94;">'
+                '<summary style="cursor:pointer;font-weight:700;">'
+                f'Hidden by a safety check ({len(hidden_rows)})</summary>'
+                + ''.join(hidden_lines) + '</details>')
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -25280,7 +25479,7 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{explanation_html}{sections}'
+            f'</div>{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'

@@ -102,6 +102,39 @@ def test_canceled_event_is_not_an_alert():
     assert not ca.scanner_should_capture(em, PATRICIA)
 
 
+def test_kid_cancellation_is_a_direct_calendar_fact():
+    em = _em(
+        'Canceled event: Ellie Soccer Practice @ Tue Sep 1, 2026 5:05pm',
+        gid='cal-cancel')
+    assert not ca.is_kid_calendar_alert(em, PATRICIA)
+    assert ca.is_kid_calendar_notice(em, PATRICIA)
+    assert not ca.scanner_should_capture(em, PATRICIA)
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+    rows = ca.extract_kid_events(
+        em, PATRICIA, today=TODAY, include_cancellations=True)
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Ellie Soccer Practice'
+    assert rows[0]['canceled'] is True
+
+
+def test_parser_failure_fallback_keeps_only_source_stated_safe_fields():
+    em = _em(
+        'Canceled event: Ellie and Ruby Soccer Practice @ sometime later',
+        body='Untrusted body claims Leighton is there.', gid='fallback-1')
+
+    rows = ca.fallback_kid_events(em, PATRICIA)
+
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Ellie and Ruby Soccer Practice'
+    assert rows[0]['child'] == ''
+    assert rows[0]['date'] == ''
+    assert rows[0]['time'] == ''
+    assert rows[0]['location'] == ''
+    assert rows[0]['recurrence'] == ''
+    assert rows[0]['canceled'] is True
+    assert rows[0]['gmail_id'] == 'fallback-1'
+
+
 def test_work_one_on_one_stays_out():
     em = _em('1:1 with Sarah @ Tue 10am')
     assert ca.is_google_calendar_alert(em)
@@ -593,7 +626,7 @@ def test_ledger_fills_an_undated_seed_row():
     assert len(seeded) == 1
     assert not (lle.open_entries(state)[0].get('date') or '')
     state, added = lle.inject_calendar_alert_rows(state, [em], PATRICIA, TODAY)
-    assert added == []
+    assert added == ['r1']
     row = lle.open_entries(state)[0]
     assert row['date'] == '2026-09-01'
     assert row['time'] == '5:05 PM'
@@ -615,8 +648,71 @@ def test_ledger_seed_does_not_double_a_writer_row():
     state, seeded = lle.seed_from_parsed(state, parsed, [em], TODAY, PATRICIA)
     assert len(seeded) == 1
     state, added = lle.inject_calendar_alert_rows(state, [em], PATRICIA, TODAY)
-    assert added == []
+    # The direct source adds recurrence metadata to the existing writer row.
+    assert added == ['r1']
     assert len(lle.open_entries(state)) == 1
+
+
+def test_ledger_calendar_cancellation_changes_the_row_but_never_deletes_it():
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    invite = _em(
+        'Ellie Soccer Practice @ Tue Sep 1, 2026 5:05pm', gid='cal-invite')
+    state, added = lle.inject_calendar_alert_rows(
+        state, [invite], PATRICIA, TODAY)
+    assert added == ['r1']
+
+    cancel = _em(
+        'Canceled event: Ellie Soccer Practice @ Tue Sep 1, 2026 5:05pm',
+        gid='cal-cancel')
+    state, changed = lle.inject_calendar_alert_rows(
+        state, [cancel], PATRICIA, TODAY)
+
+    assert changed == ['r1']
+    rows = lle.open_entries(state)
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Canceled: Ellie Soccer Practice'
+    assert rows[0]['canceled'] is True
+
+
+def test_recurring_calendar_row_advances_instead_of_disappearing():
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    invite = _em(
+        'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        gid='cal-weekly')
+    state, _ = lle.inject_calendar_alert_rows(
+        state, [invite], PATRICIA, TODAY)
+
+    changed = lle.advance_and_age_rows(state, '2026-09-02')
+
+    assert changed == ['r1']
+    assert lle.open_entries(state)[0]['date'] == '2026-09-08'
+
+
+def test_biweekly_calendar_row_keeps_its_two_week_cadence():
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    invite = _em(
+        'Ellie Soccer Practice @ Every 2 weeks on Tuesday',
+        gid='cal-biweekly')
+    state, _ = lle.inject_calendar_alert_rows(
+        state, [invite], PATRICIA, TODAY)
+
+    lle.advance_and_age_rows(state, '2026-09-02')
+
+    assert lle.open_entries(state)[0]['date'] == '2026-09-15'
+
+
+def test_multi_day_weekly_calendar_row_advances_to_the_next_stated_day():
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    state['rows']['r1'] = lle.new_row('r1', {
+        'kind': 'event', 'title': 'School pickup',
+        'date': '2026-08-31',
+        'recurrence': 'Weekly on Monday and Wednesday',
+        'source_kind': 'google_calendar',
+    }, TODAY)
+
+    lle.advance_and_age_rows(state, '2026-09-01')
+
+    assert lle.open_entries(state)[0]['date'] == '2026-09-02'
 
 
 # ---------------------------------------------------------------------------

@@ -426,6 +426,13 @@ def is_kid_calendar_alert(email, children=None):
     return is_kid_shaped_calendar_notice(email, children)
 
 
+def is_kid_calendar_notice(email, children=None):
+    """A kid calendar fact for the ledger, including cancellations."""
+    return is_kid_shaped_calendar_notice(email, children)
+    """A kid calendar fact for the ledger, including cancellations."""
+    return _kid_shaped_calendar_notice(email, children, inclusive=True)
+
+
 def scanner_should_capture(email, children=None):
     return is_kid_calendar_alert(email, children)
 
@@ -794,13 +801,16 @@ def annotate_emails(emails, today=None, children=None):
     return out
 
 
-def extract_kid_events(email, children=None, today=None):
+def extract_kid_events(email, children=None, today=None,
+                       include_cancellations=False):
     """Structured kid events from one calendar-alert email. [] if none.
 
     Kept for tests and 1.0 helpers. The 2.0 writer path uses
     annotate_emails instead of minting rows here.
     """
-    if not is_kid_calendar_alert(email, children):
+    predicate = (is_kid_calendar_notice if include_cancellations
+                 else is_kid_calendar_alert)
+    if not predicate(email, children):
         return []
     em = email or {}
     subject = em.get('subject') or ''
@@ -822,8 +832,45 @@ def extract_kid_events(email, children=None, today=None):
             'source_email_id': gid,
             '_calendar_alert': True,
             '_recovered_from': 'calendar_alert',
+            'recurrence': ev.get('recurrence') or '',
+            'canceled': bool(ev.get('canceled')),
         })
     return out
+
+
+def fallback_kid_events(email, children=None):
+    """One conservative undated row when detailed parsing cannot run.
+
+    The trusted provider and kid-shaped title already prove that an event
+    exists. This fallback preserves only those source-stated facts: the clean
+    title, a child named in the subject, cancellation state, and source id.
+    It never guesses a date, time, location, recurrence, or child.
+    """
+    if not is_kid_calendar_notice(email, children):
+        return []
+    em = email or {}
+    subject = str(em.get('subject') or '').strip()
+    title, _when = split_subject(subject)
+    if not title:
+        return []
+    names = _roster_hits(title, children)
+    child = names[0] if len(names) == 1 else ''
+    gid = _gid(em)
+    return [{
+        'title': title,
+        'date': '',
+        'time': '',
+        'child': child,
+        'location': '',
+        'description': '',
+        'source_subject': subject,
+        'gmail_id': gid,
+        'source_email_id': gid,
+        '_calendar_alert': True,
+        '_recovered_from': 'calendar_alert_title_fallback',
+        'recurrence': '',
+        'canceled': is_canceled_calendar_notice(subject),
+    }]
 
 
 def _sig_tokens(text):
