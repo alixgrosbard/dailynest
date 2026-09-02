@@ -322,7 +322,10 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
 
 def render_text(report: dict) -> str:
     lines = [f"Parked letters: {report['count']} "
-             f"({report['flagged_count']} with flags). Today {report['today']}.", '']
+             f"({report['flagged_count']} with flags). Today {report['today']}.",
+             "FYI only. No action needed: these letters send at their slot "
+             "either way. The flags are what the cleanup rules missed, for "
+             "fixing in the code, not by hand.", '']
     for l in report['letters']:
         lines.append(f"{l['localpart']} — releases {l['release_et']} — "
                      f"{l['row_count']} rows")
@@ -349,6 +352,9 @@ def render_html(report: dict) -> str:
         'color:#2A2A33;max-width:640px;margin:0 auto;padding:16px">',
         f'<h2 style="font-family:Fraunces,Georgia,serif;color:#E8726A;margin:0 0 4px">'
         f'{report["count"]} parked letter{"s" if report["count"] != 1 else ""}</h2>',
+        '<p style="color:#2A2A33;margin:0 0 10px"><strong>FYI only, no action '
+        'needed.</strong> These letters send at their slot either way. The flags '
+        'are what the cleanup rules missed, for fixing in the code.</p>',
         f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with flags. '
         f'Today {e(report["today"])}.</p>',
     ]
@@ -399,7 +405,7 @@ def send_report(db=None, now=None, base_url: str = BASE_URL) -> dict:
     from email_service import send_email
     to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip() \
         or 'alixgrosbard@gmail.com'
-    subject = (f"[parked letters] {report['count']} waiting, "
+    subject = (f"[FYI, no action needed] {report['count']} parked letters, "
                f"{report['flagged_count']} flagged")
     send_email(to, subject, render_html(report), text_body=render_text(report))
     return {'sent': True, 'to': to, 'count': report['count'],
