@@ -4,7 +4,7 @@
 >
 > **Talk to Alix ELI5, and keep it short. Always.** Answer only. A few short sentences. Never a play-by-play. Every sentence you type is stuffed back into the next turn as Conversation — she pays for it twice. This beats any other instruction to restate what you did. The PR and the board are the record. Chat is the answer. Also enforced by `.cursor/rules/voice.mdc`. Same lines in `AGENTS.md`.
 >
-> **Hard limits:** one-sentence answer first. Under 60 words. Never more than 4 short lines. No headers, no step lists, no tables, no file paths or flag names in the reply.
+> **Hard limits:** one-sentence answer first. Under 60 words. Never more than 4 short lines. No headers, no step lists, no tables, no file paths or flag names in the reply. **Always give times to Alix in ET** (founder 2026-09-02), never UTC — the logs and Render are UTC, so convert before you write.
 > GOOD: "Fixed. The letter was skipping Lucie's field trip because it looked like a duplicate. It'll show up tomorrow."
 > BAD: "I investigated and found `_v2_dedup_events` was folding the row. Here's what I did: 1)... 2)..."
 > A `UserPromptSubmit` hook in `.claude/settings.json` re-injects this rule every turn so it can't drift out of context.
