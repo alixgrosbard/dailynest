@@ -1386,6 +1386,24 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
+        # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
+        # each wave. 19:00 UTC ahead of the 7pm ET wave, 05:30 UTC ahead of
+        # the 7am ET wave. Empty drawer = no email. Kill switch
+        # PARKED_LETTER_REVIEW_ENABLED (unset = ON).
+        try:
+            import parked_letter_review as _plr
+            for _h, _m in _plr.REVIEW_TIMES_UTC:
+                scheduler.scheduler.add_job(
+                    func=_threaded(_plr.run_scheduled, f'parked_review_{_h:02d}{_m:02d}'),
+                    trigger=CronTrigger(hour=_h, minute=_m, timezone=pytz.utc),
+                    id=f'parked_letter_review_{_h:02d}{_m:02d}',
+                    name=f'Parked-letter review email ({_h:02d}:{_m:02d} UTC)',
+                    replace_existing=True,
+                )
+            print("[Scheduler] Parked-letter review started (daily 19:00 + 05:30 UTC)")
+        except Exception as _plr_err:  # noqa: BLE001
+            print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
+
         # ============ MORNING QA REPORT ============
         # The founder's ONE merged morning email: what the evening spot-check
         # found, what the overnight fixer handled (Production Log), and the
@@ -40628,12 +40646,19 @@ def admin_freeze_discard():
     hold_id = (request.form.get('id') or request.args.get('id') or '').strip()
     if not hold_id:
         return {'error': 'id is required'}, 400
-    db = Database()
+    return _discard_freeze_hold(Database(), hold_id, via='/admin/freeze/discard')
+
+
+def _discard_freeze_hold(db, hold_id, via=''):
+    """The one discard operation, shared by the admin-keyed route and the
+    signed one-click link in the parked-letter review email. Returns
+    (json-able payload, http status). Refuses anything that is not a
+    still-held freeze row."""
     try:
         import first_letter_freeze as _flf
         row = None
         for candidate in (db.list_held_digests(status='held', limit=200) or []):
-            if str(candidate.get('id')) == hold_id:
+            if str(candidate.get('id')) == str(hold_id):
                 row = candidate
                 break
         if not row:
@@ -40645,10 +40670,85 @@ def admin_freeze_discard():
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] discard failed for hold_id={hold_id}: {e}")
         return {'error': f'discard failed: {e}'}, 500
-    print(f"[freeze] hold_id={hold_id} DISCARDED via /admin/freeze/discard "
+    print(f"[freeze] hold_id={hold_id} DISCARDED via {via or 'signed link'} "
           f"(user={row.get('user_email')}) — will rebuild, no restart")
     return {'ok': True, 'id': hold_id, 'user': row.get('user_email'),
-            'note': 'discarded — the next tick rebuilds this letter'}
+            'note': 'discarded — the next tick rebuilds this letter'}, 200
+
+
+@app.route('/freeze/discard/<hold_id>', methods=['GET', 'POST'])
+def freeze_discard_signed(hold_id):
+    """One-click discard of a parked first letter from the parked-letter
+    review email (parked_letter_review.py). NOT an admin route: the email
+    carries no ADMIN_KEY, only an HMAC token bound to (hold_id, user_id)
+    — same idiom as /digest-gate/release. GET shows a confirm button so a
+    link prefetcher cannot discard a letter; POST does it. Constant-time
+    verify; any mismatch is a plain 404."""
+    import parked_letter_review as _plr
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not _plr.verify_discard_token(
+            hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    def _page(headline, line, form=''):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+            '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:10px">'
+            f'{headline}</div>'
+            f'<p style="font-size:15px;line-height:1.6;color:#2A2A33">{line}</p>'
+            f'{form}</div></body></html>'
+        )
+
+    from markupsafe import escape as _esc
+    who = _esc((hold.get('user_email') or '').split('@')[0])
+    if hold.get('status') != 'held':
+        return _page('Nothing to discard.',
+                     f'This letter is marked &quot;{_esc(hold.get("status") or "")}&quot; '
+                     'and is no longer parked.')
+    if request.method == 'GET':
+        return _page(
+            f"Discard {who}'s parked letter?",
+            'It will be rebuilt from scratch before their slot. '
+            'Nothing is sent by this page.',
+            f'<form method="POST" action="/freeze/discard/{_esc(hold_id)}">'
+            f'<input type="hidden" name="t" value="{_esc(token)}">'
+            '<button type="submit" style="background:#4A7AE5;color:#fff;border:0;'
+            'border-radius:100px;padding:10px 22px;font-weight:700;font-size:15px">'
+            'Yes, discard and rebuild</button></form>')
+    payload, status = _discard_freeze_hold(db, hold_id, via='/freeze/discard (signed)')
+    if status == 200:
+        return _page('Discarded.',
+                     f"{who}'s parked letter will be rebuilt before their slot.")
+    return _page('Could not discard.', _esc(payload.get('error') or 'unknown')), status
+
+
+@app.route('/admin/parked-review')
+def admin_parked_review():
+    """The parked-letter review as a page: every still-held first letter
+    with its release time, row count and flagged rows, plus the signed
+    discard link. `&send=1` emails it to NOTIFY_EMAIL now (honours the
+    kill switch). Read-only otherwise."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import parked_letter_review as _plr
+    db = Database()
+    if request.args.get('send') == '1':
+        try:
+            return jsonify(_plr.send_report(db)), 200
+        except Exception as e:  # noqa: BLE001
+            return jsonify({'sent': False, 'error': str(e)}), 500
+    report = _plr.build_report(db)
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Parked letters</title>'
+        '</head><body style="margin:0;background:#FDF8F3">'
+        + _plr.render_html(report) + '</body></html>')
 
 
 @app.route('/admin/freeze/build')
@@ -40893,13 +40993,61 @@ def _send_held_digest_snapshot(hold, recipients):
     and the signed one-click release from the founder alert email."""
     import email_service
     sent, errors = [], []
+    # A co-parent's copy of a RELEASED letter must carry the co-parent's
+    # own footer, exactly as the normal per-recipient send loop in
+    # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
+    # snapshot was rendered once for the holder, so mailing hold['html']
+    # verbatim handed every co-parent the holder's dead /unsubscribe link
+    # and the holder's Cancel link. Same helpers, imported, not copied;
+    # the holder's bytes are untouched. Fail-open: any lookup error mails
+    # the snapshot as before.
+    holder = (hold.get('user_email') or '').strip().lower()
+    recipient_id_by_email = {}
+    try:
+        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+            em = (r.get('email') or '').strip().lower()
+            if em and r.get('id'):
+                recipient_id_by_email[em] = r['id']
+    except Exception as e:  # noqa: BLE001
+        print(f"[held-send] recipient map skipped (non-fatal): {e}")
     for recipient in recipients:
+        html_to_send = hold['html']
+        text_to_send = hold.get('text_body') or None
+        extra_headers = None
+        try:
+            addr = (recipient or '').strip().lower()
+            rid = None if addr == holder else recipient_id_by_email.get(addr)
+            if rid:
+                from digest_sender import (apply_recipient_unsubscribe_footer,
+                                           strip_holder_cancel_footer)
+                base_url = 'https://dailynest.io'
+                unsub = email_service.signed_recipient_unsubscribe_url(
+                    rid, base_url)
+                if unsub:
+                    if email_service.recipient_unsubscribe_enabled():
+                        html_to_send, text_to_send = (
+                            apply_recipient_unsubscribe_footer(
+                                html_to_send, text_to_send, base_url, unsub))
+                    extra_headers = {
+                        'List-Unsubscribe': f'<{unsub}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    }
+                # Always, even with the footer flag off: a co-parent must
+                # not get the holder's Cancel link.
+                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+        except Exception as e:  # noqa: BLE001
+            print(f"[held-send] recipient footer skipped for {recipient} "
+                  f"(non-fatal): {e}")
+            html_to_send = hold['html']
+            text_to_send = hold.get('text_body') or None
+            extra_headers = None
         try:
             email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=hold['html'],
-                text_body=hold.get('text_body') or None,
+                html_body=html_to_send,
+                text_body=text_to_send,
+                extra_headers=extra_headers,
             )
             sent.append(recipient)
         except Exception as e:
@@ -43356,6 +43504,15 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
+    # a comma-separated list of accounts (the seven dead-Gmail families).
+    # 'named' = list set, only they get it; 'fleet' = unset, every eligible
+    # paused account (pre-2026-09-01 behaviour). Only matters while
+    # REAUTH_RESCUE_ENABLED is on.
+    'REAUTH_RESCUE_ACCOUNTS': (
+        'email_service', 'reauth_rescue_scope', ('fleet', 'named'), 'fleet',
+        'named = the auto reconnect email goes only to the listed accounts; '
+        'fleet = every paused account with a dead Gmail token'),
     'JUDGE_SWEEP_SCOPE': (
         'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
         'fleet = the after-send judge sweep may hide stored items for EVERY '
@@ -45924,6 +46081,16 @@ _KNOWN_FLAGS = (
     # this is the only footer, or keep as a never-rewrite kill switch.
     ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
     ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
+    # 2026-09-01: twice-daily founder email reading the first-letter freeze
+    # drawer (parked_letter_review.py) before each wave — past dates,
+    # near-duplicate rows, fragment titles, one-click discard. Unset = ON;
+    # set 0 to stop the scheduled send (/admin/parked-review still works).
+    # SUNSET: retire when the Ledger's own review replaces it.
+    ('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None),
+    # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
+    # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
+    # run two clean weeks, or keep as the named-only rollback.
+    ('REAUTH_RESCUE_ACCOUNTS', 'enum', None),
 )
 
 

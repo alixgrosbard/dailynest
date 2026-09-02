@@ -881,8 +881,9 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
     received today — the caller must then skip the send and mark the
     job 'skipped_duplicate' (unless the watchdog already closed it).
 
-    Proof is digest_recovery.history_has_letter_today (same local-day
-    clock as recovery, history row only). A success/failed job with
+    Proof is digest_recovery.history_has_letter_today (same send-slot
+    window as recovery, history row only — a letter for LAST night's
+    slot that landed after midnight does not count for tonight's). A success/failed job with
     no history is not a mailed letter. A job the watchdog already
     closed must not have its status overwritten.
 
@@ -2228,7 +2229,8 @@ def _maybe_send_reauth_email(db, user_id):
         print(f"[reauth-pause] money-protection reconnect failed "
               f"(non-fatal): {_le}")
     try:
-        from email_service import reauth_rescue_enabled, send_reauth_reconnect_email
+        from email_service import (reauth_rescue_enabled, reauth_rescue_allows,
+                                   send_reauth_reconnect_email)
     except Exception as _ie:
         print(f"[reauth-pause] email module import failed (non-fatal): {_ie}")
         return
@@ -2238,6 +2240,11 @@ def _maybe_send_reauth_email(db, user_id):
     if not user or not user.get('email'):
         return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    # REAUTH_RESCUE_ACCOUNTS (2026-09-01): named accounts only when set.
+    if not reauth_rescue_allows(user.get('email')):
+        print(f"[reauth-pause] {user.get('email')} not in "
+              f"REAUTH_RESCUE_ACCOUNTS; reconnect email skipped")
         return
     send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
     try:

@@ -47,6 +47,9 @@ from database import (
     # 2026-09-01: the watchdog's patience is a knob, not a constant, and
     # both backends must read the SAME one (measurement-parity rule).
     stale_job_minutes,
+    # 2026-09-01: the slow-job trigger list drifted (Postgres was three
+    # triggers short). One tuple, imported by name, same rule as above.
+    SLOW_DIGEST_JOB_TRIGGERS,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -3124,7 +3127,7 @@ class PostgresDatabase:
            family a second copy — so the check is now a plain
            `sent_at >= created_at` and the shape is gone from both.
         """
-        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
+        SLOW_TRIGGERS = SLOW_DIGEST_JOB_TRIGGERS
         slow_age_minutes = 90
 
         retries_to_spawn = []
