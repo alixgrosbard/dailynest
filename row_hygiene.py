@@ -437,6 +437,19 @@ def _same_source(ra, rb) -> bool:
     return bool(da and db_ and da == db_)
 
 
+def same_fact_title(title: str) -> str:
+    """Exact title identity with a/an/the and punctuation treated as
+    presentation noise. Not fuzzy: every other word must match. The same
+    key the one-brain finalizer uses (`oneshot_digest._one_brain_twin_title`,
+    imported by name when available so the two cannot drift)."""
+    try:
+        from oneshot_digest import _one_brain_twin_title
+        return _one_brain_twin_title(title)
+    except Exception:  # noqa: BLE001
+        words = re.findall(r'[a-z0-9]+', str(title or '').casefold())
+        return ' '.join(w for w in words if w not in ('a', 'an', 'the'))
+
+
 def token_overlap(a: frozenset, b: frozenset) -> float:
     if not a or not b:
         return 0.0
@@ -453,10 +466,20 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         return False
     if not _same_kid_or_blank(row_kid(ra), row_kid(rb)):
         return False
-    if not _same_source(ra, rb):
-        return False
     da, db_ = row_date(ra, kind), row_date(rb, kind)
     if da and db_ and da != db_:
+        return False
+    # One fact is one row, whatever said it (founder 2026-09-02): the
+    # same words on the same DAY are one row even from two senders (an
+    # invitation next to its reminder, a school next to the district).
+    # Exact, articles and punctuation aside; never fuzzy across sources;
+    # and never undated, because "RSVP for the open house" from two
+    # different gyms is two open houses.
+    if da and db_ and da == db_:
+        ka = same_fact_title(row_title(ra, kind))
+        if ka and ka == same_fact_title(row_title(rb, kind)):
+            return True
+    if not _same_source(ra, rb):
         return False
     orgs = list(org_names or ())
     ta = significant_tokens(row_title(ra, kind), kid_names, orgs)

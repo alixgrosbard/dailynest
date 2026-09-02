@@ -216,9 +216,12 @@ def _sig_tokens(title: str) -> set:
 
 
 def title_is_fragment(title: str) -> bool:
+    """A cut sentence, not a short one. "No School", "NYC Return" and
+    "Library visit" are whole rows; the old two-word rule called them
+    fragments (2026-09-02)."""
     t = (title or '').strip()
     words = t.split()
-    if len(words) <= 2:
+    if not words:
         return True
     first = words[0]
     low = first.lower().strip(",.:;'\"")
@@ -231,6 +234,34 @@ def title_is_fragment(title: str) -> bool:
     if re.search(r'\s(or|and|the|to|for|with|of|at|in|on)$', t, re.I):
         return True
     return False
+
+
+_GENERIC_KIDS = frozenset({'', 'family', 'unknown', 'both', 'none'})
+
+
+def same_fact(a: dict, b: dict) -> bool:
+    """The letter's own twin rule, not a fuzzy one (founder 2026-09-02,
+    after the first review email called four different schools' first
+    days and three different tests "near-duplicates"): same title with
+    articles and punctuation aside, same date label, same kid (two
+    generic labels are one audience; a named kid never folds into
+    blank). "Medical form" and "permission form" stay two rows."""
+    try:
+        from oneshot_digest import _one_brain_twin_title as _twin_title
+    except Exception:  # noqa: BLE001
+        def _twin_title(value):
+            words = re.findall(r'[a-z0-9]+', str(value or '').lower())
+            return ' '.join(w for w in words if w not in ('a', 'an', 'the'))
+    ta, tb = _twin_title(a.get('title')), _twin_title(b.get('title'))
+    if not ta or ta != tb:
+        return False
+    if (a.get('date_label') or '').strip().lower() != (b.get('date_label') or '').strip().lower():
+        return False
+    ka = (a.get('kid') or '').strip().lower()
+    kb = (b.get('kid') or '').strip().lower()
+    ka = '' if ka in _GENERIC_KIDS else ka
+    kb = '' if kb in _GENERIC_KIDS else kb
+    return ka == kb
 
 
 def flag_rows(rows: list, today: date) -> list:
@@ -250,16 +281,9 @@ def flag_rows(rows: list, today: date) -> list:
             _add(i, 'title reads as a fragment')
     for i in range(len(rows)):
         for j in range(i + 1, len(rows)):
-            a, b = rows[i], rows[j]
-            if (a.get('kid') or '') != (b.get('kid') or ''):
-                continue
-            ta, tb = _sig_tokens(a.get('title')), _sig_tokens(b.get('title'))
-            if len(ta) < 2 or len(tb) < 2:
-                continue
-            overlap = len(ta & tb) / min(len(ta), len(tb))
-            if overlap >= NEAR_DUP_OVERLAP:
-                _add(i, f"near-duplicate of row {j + 1}")
-                _add(j, f"near-duplicate of row {i + 1}")
+            if same_fact(rows[i], rows[j]):
+                _add(i, f"same row as row {j + 1}")
+                _add(j, f"same row as row {i + 1}")
     return [flagged[k] for k in sorted(flagged)]
 
 
@@ -356,11 +380,11 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
 
 def render_text(report: dict) -> str:
     lines = [f"Parked letters: {report['count']} "
-             f"({report['flagged_count']} with flags). Today {report['today']}.",
-             "These letters send at their slot either way. Hide a row or fix "
-             "a title with the links below; the letter re-renders in place, "
-             "no inbox, no model. The flags are what the cleanup rules "
-             "missed.", '']
+             f"({report['flagged_count']} with a note). Today {report['today']}.",
+             "Nothing for you to decide. These letters send at their slot. "
+             "A note below is a row the cleanup rules could not settle on "
+             "their own; it is for fixing in the code. The links work if you "
+             "ever want them, and you never have to use them.", '']
     for l in report['letters']:
         lines.append(f"{l['localpart']} — releases {l['release_et']} — "
                      f"{l['row_count']} rows")
@@ -391,11 +415,12 @@ def render_html(report: dict) -> str:
         'color:#2A2A33;max-width:640px;margin:0 auto;padding:16px">',
         f'<h2 style="font-family:Fraunces,Georgia,serif;color:#E8726A;margin:0 0 4px">'
         f'{report["count"]} parked letter{"s" if report["count"] != 1 else ""}</h2>',
-        '<p style="color:#2A2A33;margin:0 0 10px">These letters send at their slot '
-        'either way. <strong>Hide a row or fix a title</strong> with the buttons; '
-        'the letter re-renders in place, no inbox, no model. The flags are what '
-        'the cleanup rules missed.</p>',
-        f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with flags. '
+        '<p style="color:#2A2A33;margin:0 0 10px"><strong>Nothing for you to '
+        'decide.</strong> These letters send at their slot. A note below is a row '
+        'the cleanup rules could not settle on their own; it is for fixing in the '
+        'code. The buttons work if you ever want them, and you never have to use '
+        'them.</p>',
+        f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with a note. '
         f'Today {e(report["today"])}.</p>',
     ]
     for l in report['letters']:
@@ -454,8 +479,8 @@ def send_report(db=None, now=None, base_url: str = BASE_URL) -> dict:
     from email_service import send_email
     to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip() \
         or 'alixgrosbard@gmail.com'
-    subject = (f"[FYI, no action needed] {report['count']} parked letters, "
-               f"{report['flagged_count']} flagged")
+    subject = (f"[Nothing to decide] {report['count']} letters parked for "
+               f"tonight, {report['flagged_count']} with a note")
     send_email(to, subject, render_html(report), text_body=render_text(report))
     return {'sent': True, 'to': to, 'count': report['count'],
             'flagged': report['flagged_count']}
