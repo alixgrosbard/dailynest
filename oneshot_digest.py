@@ -1052,6 +1052,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     child_values = ', '.join(f"'{n}'" for n in kid_names) or "(none registered)"
 
     email = user_profile.get('email')
+    one_brain = (one_brain_two_layer_enabled_for(email)
+                 if one_brain_override is None
+                 else bool(one_brain_override))
     if extra_rules is None:
         extra_rules = _extra_prompt_rules(email)
     extra_rules = extra_rules or ''
@@ -1066,6 +1069,37 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
   ]'''
     except Exception:
         pass
+    direct_source_nums = [
+        index for index, item in enumerate(emails or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_direct_source')
+    ]
+    decision_mail_nums = [
+        index for index, item in enumerate(emails or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_requires_decision')
+        and not item.get('_ledger_direct_source')
+    ]
+    source_rule = ''
+    evidence_rule = ''
+    if one_brain and decision_mail_nums:
+        schema_extra += ''',
+  "ignored_email_nums": [int]'''
+        evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
+    {decision_mail_nums}, either use it as the source of every real kid row it
+    contains, or put its number in ignored_email_nums only when it has no
+    current or upcoming kid consequence. Never let an email disappear merely
+    because the letter already has enough rows.\n'''
+    if one_brain and direct_source_nums:
+        schema_extra += ''',
+  "ignored_source_email_nums": [int]'''
+        source_rule = f'''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
+    Account for every one of EMAIL {direct_source_nums}: either use it as the
+    source of a real row, or put its email number in
+    ignored_source_email_nums. This is your editorial decision; no later
+    checker may make it. Ignore only items with no consequence for these
+    kids, such as prospective-family tours or adult district meetings. Field
+    days, picture days and retakes, first and last days, closures,
+    conferences, performances, deadlines, forms, payments, changes, gear,
+    and supplies stay. Never omit a source fact silently.\n'''
 
     today_line, calendar_block = _calendar_context(today_iso)
     cal_rule = _calendar_writer_rule()
@@ -1185,14 +1219,12 @@ from. "source_subject" is that email's subject line. "source_quote" is \
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
+{evidence_rule}{source_rule}
 {extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
 {emails_block}"""
 
-    one_brain = (one_brain_two_layer_enabled_for(email)
-                 if one_brain_override is None
-                 else bool(one_brain_override))
     if one_brain:
         # The writer is the editorial authority. The layer is presentation,
         # not a second relevance decision. Keep the old prompt byte-identical
@@ -2576,6 +2608,26 @@ def _normalize_parsed(data, children, one_brain=False):
     }
     if one_brain:
         parsed['_one_brain_two_layer'] = True
+        ignored_mail = []
+        for raw in data.get('ignored_email_nums') or []:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0 and value not in ignored_mail:
+                ignored_mail.append(value)
+        if ignored_mail:
+            parsed['_ignored_email_nums'] = ignored_mail
+        ignored = []
+        for raw in data.get('ignored_source_email_nums') or []:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0 and value not in ignored:
+                ignored.append(value)
+        if ignored:
+            parsed['_ignored_source_email_nums'] = ignored
         return parsed
     _relabel_unique_grade_child(parsed, children)
     _stamp_implied_action_deadlines(parsed)
@@ -2754,6 +2806,7 @@ def _window_email_from_details(mid, details):
         return None
     row = {
         'gmail_id': mid,
+        'thread_id': details.get('threadId', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
         'date': details.get('date', ''),
@@ -8506,7 +8559,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        caller_prefix='oneshot_digest', check=True, as_of=None,
                        first_double_check=False, parsed=None,
                        may1_first=False, school_retry_emails=None,
-                       school_retry_may1_emails=None, strict_shadow=False):
+                       school_retry_may1_emails=None, strict_shadow=False,
+                       remember_override=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -8650,7 +8704,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
-        remember = build_remember_block(db, user_id, user_email, today_iso)
+        remember = (build_remember_block(db, user_id, user_email, today_iso)
+                    if remember_override is None else str(remember_override))
         open_actions, open_events = [], []
         try:
             open_actions = list(db.get_open_action_items(user_id, as_of=today_iso) or [])
@@ -9855,6 +9910,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
     if one_brain:
         input_tokens = 0
         output_tokens = 0
+        ignored_email_ids = []
+        ignored_source_ids = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -9862,6 +9919,12 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
+            for gid in parsed.get('_ignored_email_ids') or []:
+                if gid and gid not in ignored_email_ids:
+                    ignored_email_ids.append(gid)
+            for gid in parsed.get('_ignored_source_ids') or []:
+                if gid and gid not in ignored_source_ids:
+                    ignored_source_ids.append(gid)
             usage = parsed.get('_usage') or {}
             input_tokens += int(usage.get('input_tokens') or 0)
             output_tokens += int(usage.get('output_tokens') or 0)
@@ -9878,6 +9941,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'output_tokens': output_tokens,
             },
         }
+        if ignored_email_ids:
+            combined['_ignored_email_ids'] = ignored_email_ids
+        if ignored_source_ids:
+            combined['_ignored_source_ids'] = ignored_source_ids
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
@@ -10309,6 +10376,32 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if one_brain and parsed.get('_ignored_email_nums'):
+        ignored_email_ids = []
+        for value in parsed.get('_ignored_email_nums') or []:
+            try:
+                index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= index <= len(emails):
+                gid = (emails[index - 1].get('gmail_id') or '').strip()
+                if gid and gid not in ignored_email_ids:
+                    ignored_email_ids.append(gid)
+        if ignored_email_ids:
+            parsed['_ignored_email_ids'] = ignored_email_ids
+    if one_brain and parsed.get('_ignored_source_email_nums'):
+        ignored_source_ids = []
+        for value in parsed.get('_ignored_source_email_nums') or []:
+            try:
+                index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= index <= len(emails):
+                gid = (emails[index - 1].get('gmail_id') or '').strip()
+                if gid and gid not in ignored_source_ids:
+                    ignored_source_ids.append(gid)
+        if ignored_source_ids:
+            parsed['_ignored_source_ids'] = ignored_source_ids
     try:
         usage = getattr(resp, 'usage', None)
         if usage is not None:

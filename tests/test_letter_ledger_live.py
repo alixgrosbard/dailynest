@@ -447,7 +447,7 @@ def test_structurally_garbled_ops_do_not_consume_mail_or_save_state(
     assert 'g2' not in before['seen_gmail_ids']
 
 
-def test_structurally_valid_but_unproved_op_consumes_the_checked_mail(db):
+def test_structurally_valid_but_unproved_op_does_not_consume_mail(db):
     store, uid = db
     first_mail = _mail('MEA is October 15.', 'g1')
     live.build_letter(
@@ -460,6 +460,9 @@ def test_structurally_valid_but_unproved_op_consumes_the_checked_mail(db):
             'action_items': [],
         })
 
+    path = live.state_path(FOUNDER)
+    before = engine.load_state(FOUNDER, path=path)
+
     parsed = live.build_letter(
         store, uid, FOUNDER, day='2026-09-02',
         emails=[first_mail, _mail('Field Day is September 18.', 'g2')],
@@ -469,11 +472,8 @@ def test_structurally_valid_but_unproved_op_consumes_the_checked_mail(db):
             'quote': 'words that are not in the cited mail',
         }], {'model': 'test'}))
 
-    assert not parsed.get('error'), parsed
-    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
-    assert state['seen_gmail_ids'] == ['g1', 'g2']
-    assert [row['title'] for row in state['rows'].values()] == ['MEA']
-    assert parsed['_letter_ledger_op_log'][0]['verdict'] == 'skipped'
+    assert 'evidence decision 1 was refused' in parsed.get('error', '')
+    assert engine.load_state(FOUNDER, path=path) == before
 
 
 def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
@@ -521,6 +521,157 @@ def test_published_source_failure_does_not_overwrite_prior_state(
     assert engine.load_state(FOUNDER, path=path) == before
 
 
+def test_advance_build_refreshes_mapped_sources_before_writing(
+        db, monkeypatch):
+    import school_calendar
+
+    store, uid = db
+    order = []
+    monkeypatch.setattr(
+        school_calendar, 'refresh_for_user',
+        lambda got_db, got_uid, as_of=None: order.append(
+            ('refresh', got_db is store, got_uid, as_of)) or {
+                'refreshed': 1, 'skipped': 0, 'errors': 0,
+            })
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[],
+        full_brief=lambda: order.append(('writer',)) or {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    assert order == [
+        ('refresh', True, uid, DAY),
+        ('writer',),
+    ]
+
+
+def test_mapped_source_refresh_failure_cannot_build_a_partial_letter(
+        db, monkeypatch):
+    import school_calendar
+
+    store, uid = db
+    monkeypatch.setattr(
+        school_calendar, 'refresh_for_user',
+        lambda *_a, **_k: {
+            'refreshed': 0, 'skipped': 0, 'errors': 1,
+        })
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[],
+        full_brief=lambda: (_ for _ in ()).throw(
+            AssertionError('writer ran after a source failed')))
+
+    assert 'published source refresh failed' in parsed.get('error', '')
+    assert not __import__('pathlib').Path(live.state_path(FOUNDER)).exists()
+
+
+def test_opening_writer_is_the_only_editor_for_complete_school_source(
+        db, monkeypatch):
+    import school_calendar
+
+    store, uid = db
+    store.add_child(uid, 'Mecca', school='Eisenhower')
+    school_calendar.apply_dates(
+        store, 'Eisenhower', 'Eisenhower', [
+            {
+                'date': '2026-09-25', 'title': 'Eisenhower Field Day',
+                'kind': 'event', 'raw_uid': 'field-day',
+            },
+            {
+                'date': '2026-09-28',
+                'title': 'Prospective Family School Tour',
+                'kind': 'event', 'raw_uid': 'school-tour',
+            },
+        ], source='web', feed_url='')
+    captured = {}
+
+    def opening_writer(_db, _uid, evidence, *_args, **_kwargs):
+        captured['titles'] = [
+            item['_ledger_direct_source']['title'] for item in evidence
+            if item.get('_ledger_direct_source')]
+        return {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'Eisenhower: Field Day',
+                'date': '2026-09-25', 'source_email_num': 1,
+            }],
+            'action_items': [],
+            '_ignored_source_email_nums': [2],
+        }
+
+    monkeypatch.setattr(live, '_default_seed', opening_writer)
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[])
+
+    assert not parsed.get('error'), parsed
+    assert captured['titles'] == [
+        'Eisenhower Field Day', 'Prospective Family School Tour']
+    assert [row['title'] for row in parsed['events']] == [
+        'Eisenhower: Field Day']
+    row = parsed['events'][0]
+    assert row['source_kind'] == 'school_calendar'
+    assert row['gmail_id'] == ''
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert [item['title'] for item in state['source_decisions']] == [
+        'Prospective Family School Tour']
+
+
+def test_source_history_counts_only_direct_source_decisions():
+    evidence = [
+        _mail('Soccer practice is September 10.', 'mail-1'),
+        {
+            'gmail_id': 'direct-source:field-day',
+            '_ledger_direct_source': {
+                'title': 'Field Day', 'date': '2026-09-25',
+                'source_uid': 'school|field-day',
+            },
+        },
+    ]
+    ops = [
+        {'op': 'add', 'email': 1},
+        {'op': 'add', 'email': 2},
+    ]
+    log = [
+        {'verdict': 'applied'},
+        {'verdict': 'applied'},
+    ]
+
+    assert live._applied_direct_source_count(ops, log, evidence) == 1
+
+
+def test_partial_school_rows_do_not_suppress_source_discovery(
+        db, monkeypatch):
+    import school_calendar
+
+    store, uid = db
+    store.add_child(uid, 'Mecca', school='Eisenhower')
+    school_calendar.apply_dates(
+        store, 'Eisenhower', 'Eisenhower', [{
+            'date': '2026-09-01', 'title': 'First day',
+            'kind': 'first_last_day', 'raw_uid': 'partial-first-day',
+        }], source='web', feed_url='')
+    calls = []
+    monkeypatch.setattr(
+        school_calendar, 'refresh_for_user',
+        lambda *_a, **_k: {'refreshed': 0, 'skipped': 1, 'errors': 0})
+    monkeypatch.setattr(
+        school_calendar, 'discover_school',
+        lambda _db, school, **_kwargs: calls.append(school) or {
+            'stored': True,
+        })
+
+    result = live._refresh_published_sources(
+        store, uid, DAY, children=store.get_user_children(uid))
+
+    assert calls == ['Eisenhower']
+    assert result['discovery_attempted'] == 1
+    assert result['complete_schools'] == 1
+
+
 def test_seed_writer_never_receives_machine_roundup_mail(
         db, monkeypatch):
     store, uid = db
@@ -534,7 +685,11 @@ def test_seed_writer_never_receives_machine_roundup_mail(
         captured['ids'] = [item['gmail_id'] for item in emails]
         return {
             '_one_brain_two_layer': True,
-            'events': [], 'action_items': [],
+            'events': [{
+                'title': 'Field Day', 'date': '2026-09-18',
+                'gmail_id': 'primary',
+            }],
+            'action_items': [],
         }
 
     monkeypatch.setattr(live, '_default_seed', seed)
@@ -593,6 +748,30 @@ def test_first_ledger_build_uses_the_full_opening_lookback(db, monkeypatch):
 
     assert not parsed.get('error'), parsed
     assert calls == [('opening', uid, DAY)]
+
+
+def test_live_opening_writer_does_not_receive_legacy_stored_rows(
+        db, monkeypatch):
+    import oneshot_digest
+
+    store, uid = db
+    captured = {}
+
+    def fake_run(*_args, **kwargs):
+        captured['remember_override'] = kwargs.get('remember_override')
+        return {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+            '_empty_proven': True,
+        }
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', fake_run)
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[])
+
+    assert not parsed.get('error'), parsed
+    assert captured['remember_override'] == ''
 
 
 def test_incremental_fetch_reaches_back_to_the_last_successful_build(

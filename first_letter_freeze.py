@@ -108,6 +108,19 @@ _in_flight_lock = threading.Lock()
 _in_flight: set = set()
 
 
+def build_in_flight(user_id=None) -> bool:
+    """Whether this worker is already building an advance letter.
+
+    Read-only coordination seam for other bounded background work. Passing a
+    user id narrows the question; omitting it asks whether this worker is busy
+    with any family's advance build.
+    """
+    with _in_flight_lock:
+        if user_id is None:
+            return bool(_in_flight)
+        return user_id in _in_flight
+
+
 # ------------------------------------------------------------------ flags
 
 def _truthy(raw) -> bool:

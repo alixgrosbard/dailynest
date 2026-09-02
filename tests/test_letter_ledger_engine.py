@@ -138,6 +138,111 @@ def test_an_add_that_resembles_an_open_row_is_still_an_add():
     assert 'kept separate on purpose' in rows[1]['notes'][0]
 
 
+def test_same_thread_same_kid_same_date_retitle_updates_instead_of_duplication():
+    state = seeded([{
+        'kind': 'action', 'title': 'Register for fall soccer',
+        'child': 'Anne', 'date': '2026-09-10',
+        'source_thread_id': 'thread-soccer',
+    }])
+    source = mail(
+        'Fall soccer registration for Anne is due September 10.',
+        gmail_id='g-soccer', subject='Fall soccer registration')
+    source['thread_id'] = 'thread-soccer'
+    state, log = e.apply_ops(state, [{
+        'op': 'add', 'kind': 'action',
+        'title': 'Fall soccer registration', 'child': 'Anne',
+        'date': '2026-09-10', 'email': 1,
+        'quote': 'Fall soccer registration for Anne',
+    }], [source], DAY)
+
+    rows = e.open_entries(state)
+    assert len(rows) == 1
+    assert rows[0]['id'] == 'r1'
+    assert rows[0]['title'] == 'Fall soccer registration'
+    assert log[0]['converted_from_add'] is True
+
+
+def test_same_thread_same_date_different_kids_stay_distinct_rows():
+    state = seeded([])
+    source = mail(
+        'Submit health enrollment to Breck School for Anne, John, and Mary '
+        'by September 10.', gmail_id='g-health', subject='Health forms')
+    source['thread_id'] = 'thread-health'
+    ops = [{
+        'op': 'add', 'kind': 'action',
+        'title': 'Submit health enrollment to Breck School',
+        'child': child, 'date': '2026-09-10', 'email': 1,
+        'quote': 'health enrollment to Breck School for Anne, John, and Mary',
+    } for child in ('Anne', 'John', 'Mary')]
+
+    state, _log = e.apply_ops(state, ops, [source], DAY)
+
+    assert [row['child'] for row in e.open_entries(state)] == [
+        'Anne', 'John', 'Mary']
+
+
+def test_one_writer_can_corroborate_a_reworded_reminder_without_a_second_row():
+    state = seeded([{
+        'kind': 'event', 'title': 'Back to School Night',
+        'date': '2026-09-10', 'gmail_id': 'g-original',
+        'source_subject': 'Save the date',
+    }])
+    reminder = mail(
+        'Reminder for families: Back to School Night is September 10.',
+        gmail_id='g-reminder', subject='Back to School Night reminder')
+    reminder['thread_id'] = 'thread-school-night'
+    ops = [{
+        'op': 'corroborate', 'id': 'r1', 'email': 1,
+        'quote': 'Back to School Night is September 10',
+    }]
+
+    state, log = e.apply_ops(state, ops, [reminder], DAY)
+
+    rows = e.open_entries(state)
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Back to School Night'
+    assert rows[0]['gmail_id'] == 'g-original'
+    assert rows[0]['corroborating_sources'] == [{
+        'gmail_id': 'g-reminder',
+        'source_subject': 'Back to School Night reminder',
+        'source_thread_id': 'thread-school-night',
+    }]
+    assert log[0]['verdict'] == 'applied'
+
+
+def test_corroborate_cannot_attach_an_unrelated_email_to_a_row():
+    state = seeded([{
+        'kind': 'event', 'title': 'Back to School Night',
+        'date': '2026-09-10', 'gmail_id': 'g-original',
+    }])
+    ops = [{
+        'op': 'corroborate', 'id': 'r1', 'email': 1,
+        'quote': 'Soccer practice is Thursday',
+    }]
+
+    state, log = e.apply_ops(
+        state, ops, [mail('Soccer practice is Thursday.', gmail_id='g2')], DAY)
+
+    assert len(e.open_entries(state)) == 1
+    assert not state['rows']['r1'].get('corroborating_sources')
+    assert log[0]['verdict'] == 'skipped'
+    assert log[0]['reason'] == 'that email is not about this row'
+
+
+def test_ops_prompt_gives_reworded_same_fact_a_non_deleting_home():
+    prompt = e.build_ops_prompt(
+        [], [e.new_row('r1', {
+            'kind': 'event', 'title': 'Back to School Night',
+            'date': '2026-09-10',
+        }, DAY)], [mail(
+            'Reminder: Back to School Night is still September 10.')], DAY)
+
+    assert '"op": "corroborate"' in prompt
+    assert 'same actual fact' in prompt
+    assert __import__('re').search(
+        r'different child, date, time, or\s+location', prompt.lower())
+
+
 def test_an_op_can_never_wander_onto_a_lookalike():
     """Ops address rows by id. An unknown id is refused, not resolved by
     title onto whichever row looks closest."""
@@ -282,6 +387,29 @@ def test_new_mail_from_school_beats_her_correction_but_says_so():
     assert row['date'] == '2026-09-25'
     assert any('superseded' in n for n in row['notes'])
     assert 'date' not in row['corrected_fields']
+
+
+def test_every_later_school_change_still_says_it_changed_since_parent_edit():
+    state = seeded([{
+        'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
+        'date': '2026-09-20',
+    }])
+    state = e.parent_correct(state, 'r1', 'date', '2026-09-21', day=DAY)
+
+    for changed_day, value in (
+            ('2026-09-04', '2026-09-25'),
+            ('2026-09-05', '2026-09-26')):
+        state, log = e.apply_ops(state, [{
+            'op': 'update', 'id': 'r1', 'field': 'date', 'value': value,
+            'email': 1, 'quote': f'recital moved to {value}',
+        }], [mail(f'The recital moved to {value}.')], changed_day)
+        assert log[0]['verdict'] == 'applied'
+
+    row = state['rows']['r1']
+    assert row['date'] == '2026-09-26'
+    assert len(row['superseded_corrections']) == 2
+    parsed = e.to_parsed(state)
+    assert parsed['events'][0]['_changed_since_parent_edit'] is True
 
 
 def test_invalid_model_date_cannot_replace_a_proved_date():
@@ -467,11 +595,21 @@ def test_the_ledger_selects_the_complete_chronological_renderer():
 # State on disk
 # ---------------------------------------------------------------------------
 
-def test_an_unreadable_ledger_reads_as_a_fresh_start(tmp_path):
+def test_an_unreadable_ledger_never_reads_as_a_fresh_start(
+        tmp_path, monkeypatch):
     p = tmp_path / 'broken.json'
     p.write_text('{not json')
-    state = e.load_state('alixgrosbard@gmail.com', path=str(p))
-    assert state['rows'] == {}
+    alerts = []
+    monkeypatch.setattr(
+        'first_letter_freeze.alert_advance_failure',
+        lambda subject, body: alerts.append((subject, body)) or True)
+
+    with pytest.raises(e.LedgerStateCorrupt):
+        e.load_state('alixgrosbard@gmail.com', path=str(p))
+
+    assert not p.exists()
+    assert len(list(tmp_path.glob('broken.json.corrupt-*'))) == 1
+    assert len(alerts) == 1
 
 
 def test_state_round_trips(tmp_path):
@@ -875,6 +1013,28 @@ def test_published_school_source_uid_updates_one_row_in_place():
     assert rows[0]['source_url'] == 'https://school.example/calendar'
 
 
+def test_published_school_source_reads_the_rest_of_the_academic_year():
+    class SchoolDb:
+        asked = None
+
+        def get_school_calendar_events_for_user(self, *_args, **kwargs):
+            self.asked = kwargs
+            return [{
+                'title': 'Spring Field Day', 'date': '2027-05-21',
+                'school_key': 'eisenhower', 'school_name': 'Eisenhower',
+                'raw_uid': 'spring-field-day',
+                'source_url': 'https://school.example/calendar',
+            }]
+
+    source = SchoolDb()
+    state, added = e.inject_published_school_rows(
+        e.blank_state('parent@example.com'), source, 'u1', '2026-09-01')
+
+    assert source.asked == {'start': '2026-09-01', 'end': '2027-07-31'}
+    assert added == ['r1']
+    assert e.open_entries(state)[0]['title'] == 'Spring Field Day'
+
+
 def test_same_calendar_uid_at_two_schools_keeps_two_facts():
     class SchoolDb:
         def get_school_calendar_events_for_user(self, *_args, **_kwargs):
@@ -900,6 +1060,334 @@ def test_same_calendar_uid_at_two_schools_keeps_two_facts():
         == [('Avenues', '2026-09-18'), ('Breck', '2026-09-25')]
 
 
+def test_published_source_enters_the_same_editorial_evidence_lane_as_mail():
+    candidate = {
+        'kind': 'event', 'title': 'Field Day', 'date': '2026-09-18',
+        'location': 'Eisenhower', 'source_kind': 'school_calendar',
+        'source_label': 'Eisenhower published calendar',
+        'source_url': 'https://school.example/calendar',
+        'source_uid': 'school_calendar|eisenhower|field-day',
+        '_provenance': 'school_calendar',
+    }
+    evidence = e.source_evidence_emails(
+        e.blank_state('parent@example.com'), [candidate], DAY)
+
+    assert len(evidence) == 1
+    assert evidence[0]['_ledger_direct_source'] == candidate
+    assert 'Field Day' in evidence[0]['body']
+    assert '2026-09-18' in evidence[0]['body']
+    assert evidence[0]['gmail_id'].startswith('direct-source:')
+
+    ops = [{
+        'op': 'add', 'kind': 'event', 'title': 'Field Day',
+        'date': '2026-09-18', 'email': 1,
+        'quote': 'Field Day',
+    }]
+    state, log = e.apply_ops(
+        e.blank_state('parent@example.com'), ops, evidence, DAY)
+
+    assert log[0]['verdict'] == 'applied'
+    row = e.open_entries(state)[0]
+    assert row['source_kind'] == 'school_calendar'
+    assert row['source_url'] == 'https://school.example/calendar'
+    assert row['source_uid'] == 'school_calendar|eisenhower|field-day'
+    assert row['gmail_id'] == ''
+
+
+def test_one_writer_may_explicitly_ignore_a_non_family_source_fact():
+    candidate = {
+        'kind': 'event', 'title': "Superintendent's Listening Tour",
+        'date': '2026-09-18', 'source_kind': 'school_calendar',
+        'source_label': 'School published calendar',
+        'source_url': 'https://school.example/calendar',
+        'source_uid': 'school_calendar|district|listening-tour',
+        '_provenance': 'school_calendar',
+    }
+    evidence = e.source_evidence_emails(
+        e.blank_state('parent@example.com'), [candidate], DAY)
+    ops = [{
+        'op': 'ignore_source', 'email': 1,
+        'reason': 'adult district listening session',
+        'quote': "Superintendent's Listening Tour",
+    }]
+
+    state, log = e.apply_ops(
+        e.blank_state('parent@example.com'), ops, evidence, DAY)
+
+    assert e.open_entries(state) == []
+    assert log[0]['verdict'] == 'applied'
+    assert state['source_decisions'][0]['decision'] == 'ignore'
+    assert state['source_decisions'][0]['title'] == (
+        "Superintendent's Listening Tour")
+    assert e.source_evidence_emails(state, [candidate], DAY) == []
+
+
+def test_writer_must_account_for_every_direct_source_fact():
+    evidence = e.source_evidence_emails(
+        e.blank_state('parent@example.com'), [{
+            'kind': 'event', 'title': 'Picture Retake Day',
+            'date': '2026-10-22', 'source_kind': 'school_calendar',
+            'source_uid': 'school|picture-retake',
+        }], DAY)
+
+    with pytest.raises(RuntimeError, match='left a direct source undecided'):
+        e.validate_direct_source_coverage([], evidence)
+
+    ops = [{
+        'op': 'add', 'kind': 'event', 'title': 'Picture Retake Day',
+        'date': '2026-10-22', 'email': 1, 'quote': 'Picture Retake Day',
+    }]
+    e.validate_direct_source_coverage(ops, evidence)
+
+
+def test_writer_must_explicitly_account_for_every_new_primary_email():
+    evidence = e.require_evidence_decisions([
+        mail('Field Day is September 18.', gmail_id='field-day'),
+        mail('Quarterly tax documents are ready.', gmail_id='adult-mail'),
+    ])
+    ops = [{
+        'op': 'add', 'kind': 'event', 'title': 'Field Day',
+        'date': '2026-09-18', 'email': 1, 'quote': 'Field Day',
+    }]
+
+    with pytest.raises(RuntimeError, match='left evidence undecided: 2'):
+        e.validate_evidence_coverage(ops, evidence)
+
+    ops.append({
+        'op': 'ignore_mail', 'email': 2,
+        'reason': 'adult tax document', 'quote': 'tax documents',
+    })
+    e.validate_evidence_coverage(ops, evidence)
+
+
+def test_writer_can_explicitly_ignore_non_kid_mail_with_an_audit_record():
+    evidence = e.require_evidence_decisions([
+        mail('Quarterly tax documents are ready.', gmail_id='adult-mail'),
+    ])
+    ops = [{
+        'op': 'ignore_mail', 'email': 1,
+        'reason': 'adult tax document', 'quote': 'tax documents',
+    }]
+
+    state, log = e.apply_ops(
+        e.blank_state('parent@example.com'), ops, evidence, DAY)
+
+    assert log[0]['verdict'] == 'applied'
+    assert state['evidence_decisions'] == [{
+        'gmail_id': 'adult-mail',
+        'subject': 'From school',
+        'date': DAY,
+        'decision': 'ignore',
+        'reason': 'adult tax document',
+        'decided_at': DAY,
+    }]
+
+
+def test_one_refused_op_keeps_the_whole_evidence_decision_unread():
+    evidence = e.require_evidence_decisions([
+        mail('Field Day is September 18. Bring a water bottle.',
+             gmail_id='field-day'),
+    ])
+    ops = [
+        {
+            'op': 'add', 'kind': 'event', 'title': 'Field Day',
+            'date': '2026-09-18', 'email': 1, 'quote': 'Field Day',
+        },
+        {
+            'op': 'add', 'kind': 'action', 'title': 'Bring a water bottle',
+            'email': 1, 'quote': 'words the source never said',
+        },
+    ]
+    state, log = e.apply_ops(
+        e.blank_state('parent@example.com'), ops, evidence, DAY)
+
+    assert [item['verdict'] for item in log] == ['applied', 'skipped']
+    with pytest.raises(RuntimeError, match='evidence decision 1 was refused'):
+        e.validate_evidence_application(ops, log, evidence)
+
+
+def test_opening_writer_cannot_silently_omit_primary_mail():
+    evidence = e.require_evidence_decisions([
+        mail('Mecca starts first grade today.', gmail_id='first-day'),
+    ])
+
+    with pytest.raises(RuntimeError, match='left evidence undecided: 1'):
+        e.validate_seed_evidence_coverage({
+            'events': [], 'action_items': [],
+        }, evidence)
+
+    parsed = {
+        'events': [], 'action_items': [],
+        '_ignored_email_nums': [1],
+    }
+    e.validate_seed_evidence_coverage(parsed, evidence)
+    state, _seeded = e.seed_from_parsed(
+        e.blank_state('parent@example.com'), parsed, evidence, DAY)
+    assert state['evidence_decisions'][0]['gmail_id'] == 'first-day'
+
+
+def test_opening_writer_cannot_seed_a_row_without_source_evidence():
+    evidence = e.require_evidence_decisions([
+        mail('Quarterly tax documents are ready.', gmail_id='adult-mail'),
+    ])
+    parsed = {
+        'events': [{
+            'title': 'Invented school carnival', 'date': '2026-09-20',
+        }],
+        'action_items': [],
+        '_ignored_email_nums': [1],
+    }
+
+    e.validate_seed_evidence_coverage(parsed, evidence)
+    with pytest.raises(RuntimeError, match='opening row has no source'):
+        e.validate_seed_row_evidence(parsed, evidence)
+
+
+def test_published_source_change_updates_its_fact_without_a_fake_email_link():
+    state, _ = e.admit_source_rows(
+        e.blank_state('parent@example.com'), [{
+            'kind': 'event', 'title': 'Field Day', 'date': '2026-09-25',
+            'source_kind': 'school_calendar',
+            'source_label': 'School published calendar',
+            'source_url': 'https://school.example/calendar',
+            'source_uid': 'school|field-day',
+            '_provenance': 'school_calendar',
+        }], DAY)
+    evidence = e.source_evidence_emails(state, [{
+        'kind': 'event', 'title': 'Field Day', 'date': '2026-09-26',
+        'source_kind': 'school_calendar',
+        'source_label': 'School published calendar',
+        'source_url': 'https://school.example/calendar',
+        'source_uid': 'school|field-day',
+        '_provenance': 'school_calendar',
+    }], '2026-09-04')
+    ops = [{
+        'op': 'update', 'id': 'r1', 'field': 'date',
+        'value': '2026-09-26', 'email': 1,
+        'quote': 'Date: 2026-09-26',
+    }]
+
+    state, log = e.apply_ops(state, ops, evidence, '2026-09-04')
+
+    assert log[0]['verdict'] == 'applied'
+    row = e.open_entries(state)[0]
+    assert row['date'] == '2026-09-26'
+    assert row['source_kind'] == 'school_calendar'
+    assert row['source_url'] == 'https://school.example/calendar'
+    assert row['gmail_id'] == ''
+
+
+def test_opening_writer_accounts_for_direct_sources_without_downstream_filter():
+    evidence = e.source_evidence_emails(
+        e.blank_state('parent@example.com'), [
+            {
+                'kind': 'event', 'title': 'Field Day',
+                'date': '2026-09-25', 'source_kind': 'school_calendar',
+                'source_label': 'School published calendar',
+                'source_url': 'https://school.example/calendar',
+                'source_uid': 'school|field-day',
+                '_provenance': 'school_calendar',
+            },
+            {
+                'kind': 'event', 'title': 'Prospective Family School Tour',
+                'date': '2026-09-28', 'source_kind': 'school_calendar',
+                'source_label': 'School published calendar',
+                'source_url': 'https://school.example/calendar',
+                'source_uid': 'school|tour',
+                '_provenance': 'school_calendar',
+            },
+        ], DAY)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'School: Field Day', 'date': '2026-09-25',
+            'source_email_num': 1,
+        }],
+        'action_items': [],
+        '_ignored_source_email_nums': [2],
+    }
+
+    e.validate_seed_direct_source_coverage(parsed, evidence)
+    state, seeded_ids = e.seed_from_parsed(
+        e.blank_state('parent@example.com'), parsed, evidence, DAY)
+
+    assert seeded_ids == ['r1']
+    row = e.open_entries(state)[0]
+    assert row['source_uid'] == 'school|field-day'
+    assert row['source_url'] == 'https://school.example/calendar'
+    assert row['gmail_id'] == ''
+    assert state['source_decisions'][0]['source_uid'] == 'school|tour'
+
+
+def test_opening_writer_cannot_silently_omit_a_direct_source():
+    evidence = e.source_evidence_emails(
+        e.blank_state('parent@example.com'), [{
+            'kind': 'event', 'title': 'Picture Day',
+            'date': '2026-09-15', 'source_kind': 'school_calendar',
+            'source_uid': 'school|picture-day',
+        }], DAY)
+
+    with pytest.raises(RuntimeError, match='left a direct source undecided'):
+        e.validate_seed_direct_source_coverage({
+            'events': [], 'action_items': [],
+        }, evidence)
+
+
+def test_seed_confidence_requires_resolved_gmail_id_and_title_support():
+    emails = [mail(
+        'Field Day is September 18.', gmail_id='field-day',
+        subject='September calendar')]
+    parsed = {
+        'events': [
+            {
+                'title': 'Field Day', 'date': '2026-09-18',
+                'gmail_id': 'field-day',
+            },
+            {
+                'title': 'Picture Day', 'date': '2026-09-19',
+                'source_email_num': 1,
+            },
+        ],
+        'action_items': [],
+    }
+
+    state, _seeded = e.seed_from_parsed(
+        e.blank_state('parent@example.com'), parsed, emails, DAY)
+
+    assert state['rows']['r1']['confidence'] == e.HIGH
+    assert state['rows']['r2']['confidence'] == e.LOW
+
+
+def test_quote_verified_update_promotes_a_low_row_and_reports_it():
+    state = seeded([{
+        'kind': 'event', 'title': 'Field Day', 'date': '2026-09-18',
+    }])
+    state['rows']['r1']['confidence'] = e.LOW
+    ops = [{
+        'op': 'update', 'id': 'r1', 'field': 'date',
+        'value': '2026-09-19', 'email': 1,
+        'quote': 'Field Day moved to September 19',
+    }]
+
+    state, log = e.apply_ops(
+        state, ops,
+        [mail('Field Day moved to September 19.', gmail_id='new-date')],
+        DAY)
+
+    assert state['rows']['r1']['confidence'] == e.HIGH
+    assert log[0]['low_promoted'] is True
+
+
+def test_low_rows_are_labeled_unconfirmed_in_the_ops_prompt():
+    row = e.new_row('r1', {
+        'kind': 'event', 'title': 'Field Day', 'date': '2026-09-18',
+    }, DAY, evidence='field day is september 18', confidence=e.LOW)
+
+    prompt = e.build_ops_prompt([], [row], [], DAY)
+
+    assert 'UNCONFIRMED — re-examine' in prompt
+
+
 def test_one_off_past_event_ages_without_aging_an_overdue_task():
     state = seeded([
         {'kind': 'event', 'title': 'Yesterday field day',
@@ -922,6 +1410,49 @@ def test_the_read_receipt_list_is_bounded(monkeypatch):
     state, _ = e.apply_ops(
         state, [], [mail('x', gmail_id=f'g{i}') for i in range(20)], DAY)
     assert state['seen_gmail_ids'] == [f'g{i}' for i in range(15, 20)]
+
+
+def test_corrupt_state_is_quarantined_alerted_and_skips_the_day(
+        tmp_path, monkeypatch):
+    path = tmp_path / 'family.json'
+    previous = seeded([{
+        'kind': 'event', 'title': 'Field Day', 'date': '2026-09-18',
+    }])
+    (tmp_path / 'family.json.prev').write_text(
+        json.dumps(previous), encoding='utf-8')
+    path.write_text('{"rows":', encoding='utf-8')
+    alerts = []
+    monkeypatch.setattr(
+        'first_letter_freeze.alert_advance_failure',
+        lambda subject, body: alerts.append((subject, body)) or True)
+
+    report = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day=DAY, emails=[],
+        full_brief=lambda: (_ for _ in ()).throw(
+            AssertionError('a corrupt ledger started over')),
+        render=lambda _parsed: ('<html/>', '', 'subject'),
+        shipped_html='', path=str(path))
+
+    assert report['state_corrupt'] is True
+    assert report['ok'] is False
+    assert json.loads(path.read_text(encoding='utf-8')) == previous
+    quarantined = list(tmp_path.glob('family.json.corrupt-*'))
+    assert len(quarantined) == 1
+    assert quarantined[0].read_text(encoding='utf-8') == '{"rows":'
+    assert len(alerts) == 1
+
+
+def test_save_state_keeps_the_previous_file(tmp_path):
+    path = tmp_path / 'family.json'
+    first = seeded([{'kind': 'event', 'title': 'Field Day'}])
+    second = seeded([{'kind': 'event', 'title': 'Picture Day'}])
+
+    e.save_state(first, 'parent@example.com', path=str(path))
+    e.save_state(second, 'parent@example.com', path=str(path))
+
+    assert e.load_state('parent@example.com', path=str(path)) == second
+    assert json.loads((tmp_path / 'family.json.prev').read_text(
+        encoding='utf-8')) == first
 
 
 def test_the_report_carries_what_was_applied_not_only_what_was_refused(tmp_path):
@@ -1255,6 +1786,74 @@ def test_the_tick_runs_once_in_the_quiet_band(monkeypatch, tmp_path):
     assert spawned == [('alixgrosbard@gmail.com', '2026-09-03')]
 
 
+def test_the_tick_caps_a_large_scope_at_eight_families(monkeypatch, tmp_path):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    accounts = frozenset(f'family{i:02d}@example.com' for i in range(20))
+    monkeypatch.setattr(e, 'shadow_scope', lambda: accounts)
+    monkeypatch.setattr(e, 'load_state', lambda email: e.blank_state(email))
+    spawned = []
+    monkeypatch.setattr(
+        e, 'spawn_shadow_day',
+        lambda user_id, email, day=None, force=False:
+        spawned.append(email) or 'thread')
+
+    out = e.daily_tick(_FakeDB(), now_utc=datetime(2026, 9, 3, 2, 30))
+
+    assert len(spawned) == 8
+    assert len(out['ran']) == 8
+
+
+def test_shadow_run_refuses_while_advance_build_is_in_flight(
+        monkeypatch, tmp_path):
+    import first_letter_freeze
+
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(
+        first_letter_freeze, 'build_in_flight', lambda: True, raising=False)
+    started = []
+    monkeypatch.setattr(
+        e, 'run_shadow_day', lambda *a, **kw: started.append(a) or {'ok': True})
+
+    thread = e.spawn_shadow_day(
+        'u1', 'alixgrosbard@gmail.com', day=DAY, force=True)
+
+    assert thread is None
+    assert started == []
+
+
+def test_shadow_families_run_serially(monkeypatch, tmp_path):
+    import database
+    import threading
+    import time
+
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(database, 'Database', lambda: object())
+    gate = threading.Event()
+    first_started = threading.Event()
+    guard = threading.Lock()
+    active = {'now': 0, 'maximum': 0}
+
+    def slow_run(*args, **kwargs):
+        with guard:
+            active['now'] += 1
+            active['maximum'] = max(active['maximum'], active['now'])
+            first_started.set()
+        gate.wait(1)
+        with guard:
+            active['now'] -= 1
+        return {'ok': True, 'mode': 'quiet'}
+
+    monkeypatch.setattr(e, 'run_shadow_day', slow_run)
+    first = e.spawn_shadow_day('u1', 'one@example.com', day=DAY, force=True)
+    assert first_started.wait(1)
+    second = e.spawn_shadow_day('u2', 'two@example.com', day=DAY, force=True)
+    time.sleep(0.05)
+    assert active['maximum'] == 1
+    gate.set()
+    first.join(1)
+    second.join(1)
+
+
 def test_the_tick_does_not_run_a_second_time_the_same_day(monkeypatch, tmp_path):
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     state = e.blank_state('alixgrosbard@gmail.com')
@@ -1356,7 +1955,10 @@ def test_a_row_is_offered_to_repair_once_in_its_life(tmp_path):
     calls = {'n': 0}
     real = mod.request_ops
     mod.request_ops = lambda *a, **kw: (calls.__setitem__('n', calls['n'] + 1)
-                                        or ([], {'model': 't'}))
+                                        or ([{
+                                            'op': 'no_repair', 'id': 'r1',
+                                            'reason': 'source has no date',
+                                        }], {'model': 't'}))
     try:
         for day in ('2026-09-04', '2026-09-05', '2026-09-06'):
             e.run_shadow_day(
@@ -1368,6 +1970,44 @@ def test_a_row_is_offered_to_repair_once_in_its_life(tmp_path):
         mod.request_ops = real
     assert calls['n'] == 1
     assert e.load_state('x', path=p)['rows']['r1']['repair_tried'] == '2026-09-04'
+
+
+def test_only_rows_the_writer_mentions_spend_their_repair_attempt(
+        tmp_path, monkeypatch):
+    path = str(tmp_path / 'repair.json')
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state['initialized_at'] = '2026-09-01'
+    for index in range(1, 6):
+        row = e.new_row(
+            f'r{index}', {
+                'kind': 'event', 'title': f'Unconfirmed event {index}',
+                'date': '',
+            }, '2026-09-01', evidence=f'event {index} needs a date',
+            confidence=e.LOW)
+        state['rows'][row['id']] = row
+    e.save_state(state, 'alixgrosbard@gmail.com', path=path)
+    monkeypatch.setattr(e, 'request_ops', lambda *_a, **_k: ([
+        {
+            'op': 'repair', 'id': 'r1', 'field': 'date',
+            'value': '2026-09-10', 'quote': 'event 1 needs a date',
+        },
+        {
+            'op': 'no_repair', 'id': 'r2',
+            'reason': 'source has no date',
+        },
+    ], {'model': 'test'}))
+
+    report = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-04',
+        emails=[], render=lambda _parsed: ('<html/>', '', 'subject'),
+        shipped_html='', path=path)
+
+    assert report['ok'] is True
+    saved = e.load_state('x', path=path)
+    assert saved['rows']['r1']['repair_tried'] == '2026-09-04'
+    assert saved['rows']['r2']['repair_tried'] == '2026-09-04'
+    assert all('repair_tried' not in saved['rows'][f'r{i}']
+               for i in (3, 4, 5))
 
 
 def test_the_prompt_only_shows_evidence_for_rows_repair_can_still_act_on():
@@ -1900,3 +2540,90 @@ def test_parent_can_dismiss_and_restore_an_undated_ledger_row():
     assert e.parent_undismiss(state, 'r1', day='2026-09-02') is True
     assert e.to_parsed(state)['_letter_ledger_due_ids'] == ['r1']
     assert state['rows']['r1']['status'] == 'open'
+
+
+def test_code_floor_hidden_row_stays_hidden_until_parent_undo(monkeypatch):
+    state = seeded([{
+        'kind': 'action',
+        'title': 'Nordy Club member RSVP for A Month of Beauty',
+        'date': '',
+    }])
+    monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '1')
+
+    state, log = e.apply_render_floors(state, DAY, children=[])
+
+    row = state['rows']['r1']
+    assert row['status'] == 'floor_hidden'
+    assert row['floor_name'] == 'junk_needles_floor'
+    assert log == [{
+        'op': 'floor_hide', 'id': 'r1',
+        'floor': 'junk_needles_floor',
+        'reason': 'frozen junk needle: nordy club',
+    }]
+    assert e.open_entries(state) == []
+    assert e.repairable_rows(e.open_entries(state)) == []
+    assert e.to_parsed(state)['action_items'] == []
+
+    next_day, second_log = e.apply_render_floors(
+        state, '2026-09-04', children=[])
+    assert second_log == []
+    assert next_day['rows']['r1']['status'] == 'floor_hidden'
+
+    assert e.parent_undismiss(next_day, 'r1', day='2026-09-04') is True
+    assert next_day['rows']['r1']['status'] == 'open'
+    assert next_day['rows']['r1']['floor_name'] == ''
+    assert e.to_parsed(next_day)['action_items'][0]['task'].startswith(
+        'Nordy Club')
+
+
+def test_diff_samples_high_rows_carried_unchanged_for_three_days(monkeypatch):
+    state = e.blank_state('parent@example.com')
+    old = e.new_row(
+        'r1', {'kind': 'event', 'title': 'Field Day',
+               'date': '2026-09-20'}, '2026-09-01',
+        evidence='Field Day is September 20 on the school field.',
+        confidence=e.HIGH)
+    recent = e.new_row(
+        'r2', {'kind': 'event', 'title': 'Picture Day',
+               'date': '2026-09-21'}, '2026-09-04',
+        evidence='Picture Day is September 21.', confidence=e.HIGH)
+    low = e.new_row(
+        'r3', {'kind': 'event', 'title': 'Maybe a picnic',
+               'date': '2026-09-22'}, '2026-09-01',
+        evidence='Maybe a picnic.', confidence=e.LOW)
+    state['rows'] = {row['id']: row for row in (old, recent, low)}
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda _html: [])
+
+    report = e.compare_to_shipped(state, '<html/>', day='2026-09-05')
+
+    assert report['carried_rows_sample'] == [{
+        'id': 'r1', 'title': 'Field Day', 'child': '',
+        'date': '2026-09-20', 'carried_days': 4,
+        'evidence_excerpt': 'Field Day is September 20 on the school field.',
+    }]
+
+
+def test_run_report_counts_high_low_and_promotions(tmp_path, monkeypatch):
+    path = str(tmp_path / 'confidence.json')
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state['initialized_at'] = '2026-09-01'
+    state['rows']['r1'] = e.new_row(
+        'r1', {'kind': 'event', 'title': 'Field Day', 'date': ''},
+        '2026-09-01', evidence='Field Day is September 18.',
+        confidence=e.LOW)
+    state['rows']['r2'] = e.new_row(
+        'r2', {'kind': 'event', 'title': 'Picture Day',
+               'date': '2026-09-20'}, '2026-09-01',
+        evidence='Picture Day is September 20.', confidence=e.HIGH)
+    e.save_state(state, 'alixgrosbard@gmail.com', path=path)
+    monkeypatch.setattr(e, 'request_ops', lambda *_a, **_kw: ([{
+        'op': 'repair', 'id': 'r1', 'field': 'date',
+        'value': '2026-09-18', 'quote': 'Field Day is September 18',
+    }], {'model': 'test'}))
+
+    report = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-05',
+        emails=[], render=lambda _parsed: ('<html/>', '', 'subject'),
+        shipped_html='', path=path)
+
+    assert (report['high'], report['low'], report['low_promoted']) == (2, 0, 1)

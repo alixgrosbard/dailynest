@@ -20,7 +20,7 @@ THE SHAPE OF A DAY
             letter exception: "the ledger starts at letter two."
     day 2+  ONE ops call. The model sees the ledger's open rows and only
             the mail it has not already read, and answers with ops --
-            add / update / repair / remove / complete -- each citing an
+            add / corroborate / update / repair / remove / complete -- each citing an
             email and a verbatim quote.
 
 Never two full writes in one day. Two full writes is how we measured
@@ -81,17 +81,19 @@ THE ONE THING THAT MUST NOT BREAK
 A wrong match deletes a real row and nothing brings it back. Betty's three
 children each have a Breck health form with the same title; Alix has four
 Pre-K Whole Group days sharing a title and a kid. So THIS ENGINE NEVER
-FOLDS ROWS. There is no merge op. Ops address rows by the id the ledger
-already gave them, so an op can never wander onto a look-alike, and an
-`add` that resembles an open row is still an add -- flagged for the
-whole-list dedup floor, because a visible duplicate is recoverable and a
-silent fold is not.
+MERGES ROWS BY SEMANTIC SIMILARITY. Ops address rows by the id the ledger
+already gave them. The sole add-to-update conversion requires the same
+source thread, exact kid, and exact date (or both undated), which is source
+identity rather than editorial resemblance. Every other look-alike remains
+a visible add because a duplicate is recoverable and a silent fold is not.
 """
 
 import copy
+import hashlib
 import json
 import os
 import re
+import threading
 from datetime import datetime, timedelta
 
 import letter_ledger as ll
@@ -124,12 +126,20 @@ UPDATABLE = REPAIRABLE + ('title', 'urgency')
 # wide, so an id older than the tail can never come round again, and an
 # unbounded list is a file that only grows.
 SEEN_IDS_KEPT = 5000
+MAX_SHADOW_FAMILIES_PER_TICK = 8
+
+# One process may accept several shadow requests, but the writer must never
+# fan them out against Gmail/model memory at once. The cross-process day claim
+# still owns duplicate prevention; this lock owns per-worker serialization.
+_shadow_run_lock = threading.Lock()
 
 # Rows cited to a primary source with a verified quote FREEZE (carried
 # word-for-word). Everything else stays LOW and keeps being re-examined.
 HIGH, LOW = 'high', 'low'
 
-_ACTING_OPS = ('add', 'update', 'repair', 'remove', 'complete')
+_ACTING_OPS = (
+    'add', 'corroborate', 'ignore_mail', 'ignore_source', 'no_repair',
+    'update', 'repair', 'remove', 'complete')
 
 
 # ---------------------------------------------------------------------------
@@ -186,24 +196,77 @@ def state_path(email):
 
 def blank_state(email=''):
     return {'email': _norm_email(email), 'rows': {}, 'seen_gmail_ids': [],
-            'history': []}
+            'history': [], 'source_decisions': [],
+            'evidence_decisions': []}
+
+
+class LedgerStateCorrupt(RuntimeError):
+    """A durable ledger could not be read and must not be replaced."""
+
+
+def _alert_corrupt_state(email, path, error):
+    try:
+        from first_letter_freeze import alert_advance_failure
+        alert_advance_failure(
+            'DailyNest ledger stopped before replacing corrupt memory',
+            f'Family: {_norm_email(email)}\nPath: {path}\n'
+            f'Error: {type(error).__name__}: {error}\n'
+            'The bad file was quarantined and this family was skipped.')
+    except Exception as alert_error:
+        print(f'[letter-ledger] corrupt-state alert failed: {alert_error}')
+
+
+def _quarantine_corrupt_state(path, email, error):
+    stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%S%fZ')
+    quarantined = f'{path}.corrupt-{stamp}'
+    try:
+        os.replace(path, quarantined)
+    except OSError as rename_error:
+        _alert_corrupt_state(email, path, rename_error)
+        raise LedgerStateCorrupt(
+            'ledger state is unreadable and could not be quarantined') \
+            from error
+
+    previous = path + '.prev'
+    if os.path.exists(previous):
+        try:
+            with open(previous, encoding='utf-8') as handle:
+                restored = json.load(handle)
+            if not isinstance(restored, dict) or not isinstance(
+                    restored.get('rows'), dict):
+                raise ValueError('previous ledger is structurally invalid')
+            restore_tmp = path + '.restore-tmp'
+            with open(restore_tmp, 'w', encoding='utf-8') as handle:
+                json.dump(restored, handle, indent=1, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(restore_tmp, path)
+        except (OSError, ValueError, TypeError) as restore_error:
+            print(f'[letter-ledger] previous state restore failed: '
+                  f'{restore_error}')
+    _alert_corrupt_state(email, quarantined, error)
+    raise LedgerStateCorrupt('ledger state is unreadable and was quarantined') \
+        from error
 
 
 def load_state(email, path=None):
-    """The family's ledger, or a blank one. Never raises -- an unreadable
-    ledger reads as a fresh start, which costs one full brief and cannot
-    corrupt anything."""
+    """The family's ledger, or a blank one only when no ledger exists."""
     p = path or state_path(email)
     try:
         with open(p, encoding='utf-8') as f:
             state = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return blank_state(email)
+    except (OSError, ValueError, TypeError) as error:
+        _quarantine_corrupt_state(p, email, error)
     if not isinstance(state, dict) or not isinstance(state.get('rows'), dict):
-        return blank_state(email)
+        _quarantine_corrupt_state(
+            p, email, ValueError('ledger state is structurally invalid'))
     state.setdefault('email', _norm_email(email))
     state.setdefault('seen_gmail_ids', [])
     state.setdefault('history', [])
+    state.setdefault('source_decisions', [])
+    state.setdefault('evidence_decisions', [])
     return state
 
 
@@ -216,6 +279,17 @@ def save_state(state, email=None, path=None):
         json.dump(state, f, indent=1, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
+    if os.path.exists(p):
+        previous_tmp = p + '.prev-tmp'
+        with open(p, 'rb') as source, open(previous_tmp, 'wb') as previous:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                previous.write(chunk)
+            previous.flush()
+            os.fsync(previous.fileno())
+        os.replace(previous_tmp, p + '.prev')
     os.replace(tmp, p)
     try:
         flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
@@ -249,6 +323,10 @@ def _copy_state(state):
         cloned['seen_gmail_ids'] = []
     if not isinstance(cloned.get('history'), list):
         cloned['history'] = []
+    if not isinstance(cloned.get('source_decisions'), list):
+        cloned['source_decisions'] = []
+    if not isinstance(cloned.get('evidence_decisions'), list):
+        cloned['evidence_decisions'] = []
     return cloned
 
 
@@ -382,6 +460,7 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
         'description': _clean(data.get('description'), 400),
         'urgency': _clean(data.get('urgency'), 20) or 'medium',
         'gmail_id': _clean(data.get('gmail_id') or data.get('source_email_id'), 60),
+        'source_thread_id': _clean(data.get('source_thread_id'), 120),
         'source_subject': _clean(data.get('source_subject'), 200),
         'source_kind': _clean(data.get('source_kind'), 40),
         'source_label': _clean(data.get('source_label'), 200),
@@ -391,6 +470,8 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
             _clean(data.get('source_uid'), 240)
         ] if data.get('source_uid') else [],
         'source_history': list(data.get('source_history') or [])[-20:],
+        'corroborating_sources': list(
+            data.get('corroborating_sources') or [])[-20:],
         'recurrence': _clean(data.get('recurrence'), 160),
         'canceled': bool(data.get('canceled')),
         'visible_through': _day(data.get('visible_through')),
@@ -398,9 +479,16 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
         'confidence': confidence,
         'provenance': provenance,
         'corrected_fields': [],
+        'superseded_corrections': list(
+            data.get('superseded_corrections') or [])[-20:],
+        'floor_name': _clean(data.get('floor_name'), 80),
+        'floor_reason': _clean(data.get('floor_reason'), 200),
+        'floor_hidden_at': _day(data.get('floor_hidden_at')),
+        'floor_overrides': list(data.get('floor_overrides') or [])[-20:],
         'notes': [],
         'first_seen': day,
         'last_seen': day,
+        'content_changed_at': day,
         'status': 'open',
     }
 
@@ -408,7 +496,8 @@ def new_row(row_id, data, day, evidence='', confidence=LOW,
 def open_entries(state):
     """Ledger rows still live, oldest first so the letter is stable."""
     rows = [dict(e) for e in (state.get('rows') or {}).values()
-            if (e or {}).get('status') not in ('dismissed', 'done', 'aged')]
+            if (e or {}).get('status') not in (
+                'dismissed', 'done', 'aged', 'floor_hidden')]
     return sorted(rows, key=lambda e: (str(e.get('first_seen') or ''),
                                        str(e.get('id') or '')))
 
@@ -434,7 +523,8 @@ def repairable_rows(rows):
     money spent to be told the same thing.
     """
     return [r for r in rows
-            if row_gaps(r) and r.get('evidence') and not r.get('repair_tried')]
+            if ((row_gaps(r) or r.get('confidence') == LOW)
+                and r.get('evidence') and not r.get('repair_tried'))]
 
 
 def has_work(state, fresh_mail):
@@ -459,6 +549,10 @@ OPS_SCHEMA = '''{
      "date": "YYYY-MM-DD" | "", "time": str, "location": str,
      "description": str, "urgency": "low|medium|high",
      "email": int, "quote": str},
+    {"op": "corroborate", "id": "rN", "email": int, "quote": str},
+    {"op": "ignore_mail", "email": int, "reason": str, "quote": str},
+    {"op": "ignore_source", "email": int, "reason": str, "quote": str},
+    {"op": "no_repair", "id": "rN", "reason": str},
     {"op": "update", "id": "rN", "field": "date|time|child|location|description|title|urgency",
      "value": str, "email": int, "quote": str},
     {"op": "repair", "id": "rN", "field": "date|time|child|location|description",
@@ -508,8 +602,11 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
         # Evidence rides along only for rows repair may still act on --
         # a row that already had its one attempt is just a line.
         show = r['id'] in open_to_repair
+        confidence_label = (
+            ' UNCONFIRMED — re-examine' if r.get('confidence') == LOW else '')
         row_lines.append(
-            f"{r['id']} [{r.get('kind', 'event')}] {r.get('title', '')}"
+            f"{r['id']} [{r.get('kind', 'event')}]{confidence_label} "
+            f"{r.get('title', '')}"
             f" | child: {r.get('child') or '-'}"
             f" | date: {r.get('date') or '-'}"
             f" | time: {r.get('time') or '-'}"
@@ -525,8 +622,28 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
         mail_blocks.append(
             f"--- EMAIL {i} ---\nFrom: {em.get('sender', '')}\n"
             f"Subject: {em.get('subject', '')}\nDate: {em.get('date', '')}\n"
+            f"Thread: {em.get('thread_id') or '-'}\n"
             f"Body:\n{body}")
     mail_block = '\n\n'.join(mail_blocks) or '(no new mail today)'
+    required_mail = [
+        index for index, item in enumerate(emails or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_requires_decision')
+        and not item.get('_ledger_direct_source')
+    ]
+    decision_rule = ''
+    quiet_rule = (
+        '8. If nothing changed, answer {"ops": []}. That is a normal day and '
+        'a good answer. Do not invent work.')
+    if required_mail:
+        decision_rule = f'''\n10. Every new primary EMAIL {required_mail} must receive an explicit decision.
+   Cite it in at least one add, corroborate, update, remove, or complete op,
+   or use ignore_mail only when the email has no current or upcoming kid
+   consequence. Before citing an email as handled, extract every important
+   kid fact it contains. Never leave mail unmentioned and let code mark it
+   read.\n'''
+        quiet_rule = (
+            '8. An empty ops list is allowed only when there is no new '
+            'decision-required mail. Today there is, so account for it.')
 
     prompt = f"""You keep a running list for {parent_first}. Today is {today_iso}.
 Kids on file:
@@ -549,27 +666,41 @@ The rules, in the order they matter:
    the email you name. Not a paraphrase, not a summary. An op whose quote
    is not literally in that email is thrown away and the row is left
    alone, so a guess costs you the change.
-2. "add" is for a thing genuinely new in that mail. If it looks like a
-   row already on the list, add it anyway and say so in the description --
-   never assume two similar rows are one. Three children can each have a
-   form with the same name, and one class can meet on four different days
-   under one title. Those are separate rows and must stay separate.
-3. "update" changes a field that is already filled, and needs a NEW email
+2. "corroborate" is for a new email that restates the same actual fact as
+   one row without changing it. It gives the new source a home without
+   creating a second visible row and never deletes the existing row. Use it
+   only when the event or task is the same. A different child, date, time, or
+   location is a different fact and must be "add". If you cannot prove they
+   are the same actual fact, use "add" and keep both visible.
+3. "add" is for a genuinely new fact. Three children can each have a form
+   with the same name, and one class can meet on four different days under
+   one title. Those are separate rows and must stay separate.
+4. "ignore_source" is only for a PUBLISHED SOURCE FACT that clearly has no
+   consequence for this household, such as a prospective-family school tour
+   or an adult district meeting. It is the writer's explicit editorial
+   decision, never a later checker. Every published source fact must be cited
+   by add, corroborate, update, or ignore_source. Field days, picture days and
+   retakes, first/last days, closures, conferences, performances, deadlines,
+   forms, payments, changes, gear, and supplies are never ignored.
+5. "update" changes a field that is already filled, and needs a NEW email
    saying so -- a school moving a date, a cancellation. Not a hunch.
-4. "repair" fills a field that is EMPTY, from that row's OWN email quoted
+6. "repair" fills a field that is EMPTY, from that row's OWN email quoted
    above. It may never change a field that already has a value. If the
    row shows MISSING and its own words carry the answer, this is the op.
-5. "remove" is for a thing that was cancelled or is not this family's.
+   A LOW row is UNCONFIRMED: use a quote-backed repair or update when its
+   evidence supports one, or no_repair when you explicitly found no safe
+   correction. HIGH rows stay word-for-word unless new mail proves a change.
+7. "remove" is for a thing that was cancelled or is not this family's.
    "complete" is for a thing the mail shows is finished or paid.
-6. If nothing changed, answer {{"ops": []}}. That is a normal day and a
-   good answer. Do not invent work.
-7. Name a kid on a row only when the cited mail names them, or a stated
+{quiet_rule}
+9. Name a kid on a row only when the cited mail names them, or a stated
    grade or age fits exactly one registered kid. If you are not sure,
    leave child "". Never write Family as "I don't know." A title that
    already names the school, camp, or organization is enough. Family
    only when the mail is explicitly for every registered kid (it names
    both/all of them, or says family night / both children / the whole
    family). A school-wide event is not Family.
+{decision_rule}
 """
     try:
         import calendar_alert as _cal
@@ -655,11 +786,14 @@ def request_ops(children, rows, emails, today_iso, client=None, model=None,
 # Applying the day's ops. Deterministic. Every refusal is named.
 # ---------------------------------------------------------------------------
 
-def _record(log, op, verdict, reason='', row_id=''):
-    log.append({'op': (op or {}).get('op'), 'id': row_id or (op or {}).get('id') or '',
-                'field': (op or {}).get('field') or '',
-                'verdict': verdict, 'reason': reason,
-                'quote': _clean((op or {}).get('quote'), 120)})
+def _record(log, op, verdict, reason='', row_id='', **details):
+    item = {'op': (op or {}).get('op'),
+            'id': row_id or (op or {}).get('id') or '',
+            'field': (op or {}).get('field') or '',
+            'verdict': verdict, 'reason': reason,
+            'quote': _clean((op or {}).get('quote'), 120)}
+    item.update(details)
+    log.append(item)
 
 
 def _cited_email(op, emails):
@@ -696,6 +830,7 @@ def parent_correct(state, row_id, field, value, day=None):
     row['corrected_fields'] = sorted(corrected)
     if day:
         row['last_seen'] = day
+        row['content_changed_at'] = day
     return state
 
 
@@ -719,23 +854,92 @@ def parent_dismiss(state, row_id, day=None):
 
 
 def parent_undismiss(state, row_id, day=None):
-    """Restore only a row the parent, not mail or a model, dismissed."""
+    """Restore a parent-hidden row, including a code-floor false positive."""
     row = (state.get('rows') or {}).get(str(row_id or ''))
     if not row:
         return False
     if row.get('status') == 'open':
         return True
-    if (row.get('status') != 'dismissed'
-            or row.get('dismissed_by') != 'parent'):
+    floor_hidden = row.get('status') == 'floor_hidden'
+    parent_hidden = (row.get('status') == 'dismissed'
+                     and row.get('dismissed_by') == 'parent')
+    if not (floor_hidden or parent_hidden):
         return False
+    if floor_hidden and row.get('floor_name'):
+        overrides = list(row.get('floor_overrides') or [])
+        if row['floor_name'] not in overrides:
+            overrides.append(row['floor_name'])
+        row['floor_overrides'] = overrides[-20:]
     row['status'] = 'open'
     row['dismissed_by'] = ''
+    row['floor_name'] = ''
+    row['floor_reason'] = ''
+    row['floor_hidden_at'] = ''
     row['restored_at'] = str(day or '')[:10]
     if day:
         row['last_seen'] = str(day)[:10]
     notes = row.setdefault('notes', [])
     notes.append(f"{str(day or '')[:10]}: parent restored".strip())
     return True
+
+
+def apply_render_floors(state, day, children=None, findings=None):
+    """Persist only deterministic code-floor hides on durable row ids.
+
+    The model cannot emit ``floor_hide``. Existing code detectors operate on
+    the row's own words, school/curated guards run before mutation, and a
+    parent Undo immunizes that row from the same floor on later mornings.
+    """
+    state = _copy_state(state)
+    parsed = to_parsed(state)
+    if findings is None:
+        try:
+            import oneshot_digest as od
+            findings = []
+            findings += od.junk_needle_findings(
+                parsed, children, as_of=_day(day))
+            findings += od.adult_errand_findings(parsed, children)
+            findings += od.adult_only_findings(parsed, children)
+            findings = od.school_guard_flags(
+                findings, parsed, children, as_of=_day(day),
+                label='letter-ledger-floor')
+        except Exception as error:
+            # Optional shadow cleanup must never gain deletion authority when
+            # its protection check cannot run.
+            print(f'[letter-ledger] floor guard failed closed: {error}')
+            findings = []
+    log = []
+    for finding in findings or []:
+        if not isinstance(finding, dict) or finding.get('action') != 'hide':
+            continue
+        if finding.get('report_only') or finding.get('actionable') is False:
+            continue
+        kind = str(finding.get('kind') or '')
+        key = 'action_items' if kind == 'action' else 'events'
+        try:
+            item = (parsed.get(key) or [])[int(finding.get('idx'))]
+        except (IndexError, TypeError, ValueError):
+            continue
+        row_id = str((item or {}).get('_ledger_id') or '')
+        row = (state.get('rows') or {}).get(row_id)
+        if not row or row.get('status') != 'open':
+            continue
+        floor = _clean(finding.get('cls') or 'deterministic_floor', 80)
+        if floor in set(row.get('floor_overrides') or []):
+            continue
+        reason = _clean(finding.get('reason'), 200)
+        row['status'] = 'floor_hidden'
+        row['floor_name'] = floor
+        row['floor_reason'] = reason
+        row['floor_hidden_at'] = _day(day)
+        row['last_seen'] = _day(day)
+        row.setdefault('notes', []).append(
+            f'{_day(day)}: hidden by code floor {floor}: {reason}')
+        log.append({
+            'op': 'floor_hide', 'id': row_id,
+            'floor': floor, 'reason': reason,
+        })
+    return state, log
 
 
 def _child_proved(value, quote, title, description, children):
@@ -780,7 +984,7 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
         # Ops address rows by id, never by title, so an op can never
         # wander onto a look-alike. This is the anti-fold guarantee.
         target = None
-        if kind != 'add':
+        if kind not in ('add', 'ignore_mail', 'ignore_source'):
             target = rows.get(str(op.get('id') or ''))
             if target is None:
                 _record(log, op, 'skipped', 'no such row')
@@ -788,6 +992,11 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
             if target.get('status') in ('dismissed', 'done'):
                 _record(log, op, 'skipped', 'row already settled')
                 continue
+
+        if kind == 'no_repair':
+            _record(log, op, 'applied',
+                    _clean(op.get('reason'), 160) or 'no safe repair')
+            continue
 
         # ---- evidence. Repair reads the row's own stored email; every
         # other op reads the new email it cites.
@@ -802,7 +1011,8 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
             if source is None:
                 _record(log, op, 'skipped', 'cites no email')
                 continue
-            if not is_primary(source, self_email):
+            if (not (source or {}).get('_ledger_direct_source')
+                    and not is_primary(source, self_email)):
                 # A machine-made summary of her own mailbox can neither
                 # add, date, nor corroborate a row.
                 _record(log, op, 'skipped', 'cited a round-up, not primary mail')
@@ -811,6 +1021,27 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
 
         if not quote_verifies(op.get('quote'), evidence):
             _record(log, op, 'skipped', 'quote not found in that evidence')
+            continue
+
+        if kind == 'ignore_source':
+            direct = (source or {}).get('_ledger_direct_source')
+            if not isinstance(direct, dict):
+                _record(log, op, 'skipped',
+                        'ignore_source requires a direct source fact')
+                continue
+            _record_ignored_source(
+                state, source, op.get('reason') or '', day)
+            _record(log, op, 'applied', 'source ignored by editorial writer')
+            continue
+
+        if kind == 'ignore_mail':
+            if isinstance((source or {}).get('_ledger_direct_source'), dict):
+                _record(log, op, 'skipped',
+                        'direct source facts require ignore_source')
+                continue
+            _record_ignored_mail(
+                state, source, op.get('reason') or '', day)
+            _record(log, op, 'applied', 'mail ignored by editorial writer')
             continue
 
         # A quote proves the email says those words, never that it is
@@ -825,12 +1056,31 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
 
         # ---- the ops themselves
         if kind == 'add':
+            direct = (source or {}).get('_ledger_direct_source')
+            if (isinstance(direct, dict) and op.get('date')
+                    and _day(op.get('date')) != _day(direct.get('date'))):
+                _record(log, op, 'skipped',
+                        'direct source does not prove that date')
+                continue
             row_id = ll.next_id(rows)
             row = new_row(row_id, op, day,
                           evidence=evidence, confidence=HIGH,
                           provenance='mail')
-            row['gmail_id'] = (source or {}).get('gmail_id') or ''
-            row['source_subject'] = _clean((source or {}).get('subject'), 200)
+            if isinstance(direct, dict):
+                _apply_source_candidate(
+                    row, direct, day, children, overwrite=False)
+                row['gmail_id'] = ''
+                row['source_thread_id'] = ''
+                row['source_subject'] = _clean(
+                    direct.get('source_label'), 200)
+                row['provenance'] = (
+                    direct.get('_provenance') or 'source')
+            else:
+                row['gmail_id'] = (source or {}).get('gmail_id') or ''
+                row['source_thread_id'] = _clean(
+                    (source or {}).get('thread_id'), 120)
+                row['source_subject'] = _clean(
+                    (source or {}).get('subject'), 200)
             if not row['title']:
                 _record(log, op, 'skipped', 'no title')
                 continue
@@ -850,6 +1100,46 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
                         row_id=blocked)
                 continue
             twin = _open_lookalike(state, row)
+            identity_twin = _same_source_identity_twin(state, row, twin)
+            if identity_twin:
+                target = rows[identity_twin]
+                prior_source = {
+                    'gmail_id': target.get('gmail_id') or '',
+                    'source_subject': target.get('source_subject') or '',
+                    'source_thread_id': target.get('source_thread_id') or '',
+                    'source_kind': target.get('source_kind') or 'primary_email',
+                }
+                incoming_source = {
+                    'gmail_id': row.get('gmail_id') or '',
+                    'source_subject': row.get('source_subject') or '',
+                    'source_thread_id': row.get('source_thread_id') or '',
+                    'source_kind': row.get('source_kind') or 'primary_email',
+                }
+                if prior_source != incoming_source and (
+                        prior_source['gmail_id']
+                        or prior_source['source_subject']):
+                    history = list(target.get('source_history') or [])
+                    if prior_source not in history:
+                        history.append(prior_source)
+                    target['source_history'] = history[-20:]
+                old_title = target.get('title') or ''
+                target['title'] = row['title']
+                target['gmail_id'] = incoming_source['gmail_id']
+                target['source_subject'] = incoming_source['source_subject']
+                target['source_thread_id'] = incoming_source['source_thread_id']
+                target['source_kind'] = incoming_source['source_kind']
+                target['evidence'] = evidence
+                target['confidence'] = HIGH
+                target['last_seen'] = day
+                target['content_changed_at'] = day
+                target.setdefault('notes', []).append(
+                    f'{day}: add retitled the same source fact from '
+                    f'"{old_title}" to "{row["title"]}"')
+                _record(
+                    log, op, 'applied', 'updated same source fact',
+                    row_id=identity_twin, field='title',
+                    converted_from_add=True)
+                continue
             if twin:
                 # NOT a fold. A visible duplicate is recoverable by a
                 # human glance; a silent fold of a real row is not.
@@ -858,6 +1148,32 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
             _record(log, op, 'applied',
                     'added' + (f' (looks like {twin})' if twin else ''),
                     row_id=row_id)
+            continue
+
+        if kind == 'corroborate':
+            direct = (source or {}).get('_ledger_direct_source')
+            if isinstance(direct, dict):
+                _apply_source_candidate(
+                    target, direct, day, children, overwrite=False)
+                _record(
+                    log, op, 'applied', 'corroborated by direct source',
+                    row_id=target['id'])
+                continue
+            source_ref = {
+                'gmail_id': (source or {}).get('gmail_id') or '',
+                'source_subject': _clean(
+                    (source or {}).get('subject'), 200),
+                'source_thread_id': _clean(
+                    (source or {}).get('thread_id'), 120),
+            }
+            corroborating = list(target.get('corroborating_sources') or [])
+            if source_ref not in corroborating:
+                corroborating.append(source_ref)
+                target['corroborating_sources'] = corroborating[-20:]
+            target['last_seen'] = day
+            target.setdefault('notes', []).append(
+                f'{day}: new primary mail corroborated this fact')
+            _record(log, op, 'applied', 'corroborated', row_id=target['id'])
             continue
 
         if kind == 'complete' or kind == 'remove':
@@ -897,10 +1213,14 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
                 _record(log, op, 'skipped', 'kid not proved',
                         row_id=target['id'])
                 continue
+            was_low = target.get('confidence') == LOW
             target[field] = _day(value) if field == 'date' else value
             target['last_seen'] = day
+            target['content_changed_at'] = day
+            target['confidence'] = HIGH
             target['notes'].append(f'{day}: repaired {field} from its own email')
-            _record(log, op, 'applied', f'filled {field}', row_id=target['id'])
+            _record(log, op, 'applied', f'filled {field}', row_id=target['id'],
+                    low_promoted=was_low)
             continue
 
         # update
@@ -921,30 +1241,54 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
                     row_id=target['id'])
             continue
         was = target.get(field) or ''
-        superseded = field in set(target.get('corrected_fields') or [])
+        was_low = target.get('confidence') == LOW
+        prior_supersedes = list(target.get('superseded_corrections') or [])
+        superseded = (
+            field in set(target.get('corrected_fields') or [])
+            or any((item or {}).get('field') == field
+                   for item in prior_supersedes
+                   if isinstance(item, dict)))
         target[field] = _day(value) if field == 'date' else value
-        # The customer-visible source link must prove the current fact, not
-        # point at the older message whose value this op just replaced.
-        prior_source = {
-            'gmail_id': target.get('gmail_id') or '',
-            'source_subject': target.get('source_subject') or '',
-            'source_kind': target.get('source_kind') or 'primary_email',
-        }
-        incoming_gid = (source or {}).get('gmail_id') or ''
-        incoming_subject = _clean((source or {}).get('subject'), 200)
-        if (prior_source['gmail_id'] or prior_source['source_subject']) and (
-                prior_source['gmail_id'] != incoming_gid
-                or prior_source['source_subject'] != incoming_subject):
-            history = list(target.get('source_history') or [])
-            if prior_source not in history:
-                history.append(prior_source)
-            target['source_history'] = history[-20:]
-        target['gmail_id'] = incoming_gid
-        target['source_subject'] = incoming_subject
-        target['source_kind'] = 'primary_email'
+        direct = (source or {}).get('_ledger_direct_source')
+        if isinstance(direct, dict):
+            _apply_source_candidate(
+                target, direct, day, children, overwrite=False)
+            target['gmail_id'] = ''
+            target['source_thread_id'] = ''
+            target['source_subject'] = _clean(
+                direct.get('source_label'), 200)
+            target['source_kind'] = _clean(
+                direct.get('source_kind'), 40) or 'source'
+        else:
+            # The customer-visible source link must prove the current fact,
+            # not point at the older message whose value this op replaced.
+            prior_source = {
+                'gmail_id': target.get('gmail_id') or '',
+                'source_subject': target.get('source_subject') or '',
+                'source_thread_id': target.get('source_thread_id') or '',
+                'source_kind': target.get('source_kind') or 'primary_email',
+            }
+            incoming_gid = (source or {}).get('gmail_id') or ''
+            incoming_subject = _clean((source or {}).get('subject'), 200)
+            incoming_thread = _clean((source or {}).get('thread_id'), 120)
+            if (prior_source['gmail_id'] or prior_source['source_subject']) and (
+                    prior_source['gmail_id'] != incoming_gid
+                    or prior_source['source_subject'] != incoming_subject
+                    or prior_source['source_thread_id'] != incoming_thread):
+                history = list(target.get('source_history') or [])
+                if prior_source not in history:
+                    history.append(prior_source)
+                target['source_history'] = history[-20:]
+            target['gmail_id'] = incoming_gid
+            target['source_thread_id'] = incoming_thread
+            target['source_subject'] = incoming_subject
+            target['source_kind'] = 'primary_email'
         target['evidence'] = evidence
-        target['provenance'] = 'mail'
+        target['provenance'] = (
+            direct.get('_provenance') if isinstance(direct, dict)
+            else 'mail') or 'source'
         target['last_seen'] = day
+        target['content_changed_at'] = day
         target['confidence'] = HIGH
         if superseded:
             # New mail from the school beats her correction -- but never
@@ -954,13 +1298,20 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
             target['notes'].append(
                 f'{day}: school mail changed {field} to "{value}"; '
                 f'your earlier fix ("{was}") was superseded')
+            prior_supersedes.append({
+                'field': field,
+                'prior_value': was,
+                'source_value': target.get(field) or value,
+                'day': _day(day),
+            })
+            target['superseded_corrections'] = prior_supersedes[-20:]
             target['corrected_fields'] = [
                 f for f in target.get('corrected_fields') or [] if f != field]
         else:
             target['notes'].append(f'{day}: {field} changed to "{value}"')
         _record(log, op, 'applied',
                 ('superseded your fix on ' if superseded else 'changed ') + field,
-                row_id=target['id'])
+                row_id=target['id'], low_promoted=was_low)
 
     _mark_read(state, emails)
     return state, log
@@ -999,14 +1350,62 @@ def _settled_lookalike(state, row, day):
 
 
 def _open_lookalike(state, row):
-    """The id of an open row this add resembles, or ''. Flag only --
-    nothing in this module folds on it."""
-    for entry in (state.get('rows') or {}).values():
-        if entry.get('status') in ('dismissed', 'done'):
+    """The id of an open row this add resembles, or ''.
+
+    W2's identity matcher gets first say through ``carry_ids``. A source
+    thread can also prove a conservative retitle when kid/date agree and at
+    least two title tokens survive. This function only identifies a candidate;
+    the caller separately requires exact kid/date/thread before updating it.
+    """
+    opened = {
+        str(entry.get('id') or ''): entry
+        for entry in (state.get('rows') or {}).values()
+        if entry.get('status') not in ('dismissed', 'done', 'aged')
+        and entry.get('id')
+    }
+    if opened:
+        _ledger, assignments = ll.carry_ids(
+            opened, [row], row.get('last_seen') or row.get('first_seen') or '')
+        assigned = assignments[0] if assignments else None
+        if assigned in opened:
+            return assigned
+    incoming_thread = _clean(row.get('source_thread_id'), 120)
+    incoming_tokens = ll.significant_tokens(row.get('title'))
+    if not incoming_thread or len(incoming_tokens) < 2:
+        return ''
+    for entry in opened.values():
+        if _clean(entry.get('source_thread_id'), 120) != incoming_thread:
             continue
-        if ll.same_row(entry, row):
+        if normalize_kid_label(entry.get('child')) != normalize_kid_label(
+                row.get('child')):
+            continue
+        if _day(entry.get('date')) != _day(row.get('date')):
+            continue
+        if len(incoming_tokens & ll.significant_tokens(
+                entry.get('title'))) >= 2:
             return entry.get('id') or ''
     return ''
+
+
+def _same_source_identity_twin(state, row, twin_id):
+    """Return ``twin_id`` only for the non-judgment identity proof.
+
+    The same thread alone is never enough: newsletters contain many facts.
+    Kid, date (including both undated), and source thread must all agree.
+    """
+    twin = (state.get('rows') or {}).get(str(twin_id or ''))
+    if not twin:
+        return ''
+    incoming_thread = _clean(row.get('source_thread_id'), 120)
+    if not incoming_thread or incoming_thread != _clean(
+            twin.get('source_thread_id'), 120):
+        return ''
+    if normalize_kid_label(twin.get('child')) != normalize_kid_label(
+            row.get('child')):
+        return ''
+    if _day(twin.get('date')) != _day(row.get('date')):
+        return ''
+    return str(twin.get('id') or '')
 
 
 # ---------------------------------------------------------------------------
@@ -1118,6 +1517,15 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
         'source_url', 'source_uid', 'recurrence',
     )
     corrected = set(row.get('corrected_fields') or [])
+    prior_supersedes = list(row.get('superseded_corrections') or [])
+
+    def changed_since_parent_edit(field):
+        return (
+            field in corrected
+            or any(
+                isinstance(item, dict) and item.get('field') == field
+                for item in prior_supersedes))
+
     superseded = []
     for field in fields:
         incoming = _source_field_value(field, data.get(field))
@@ -1127,7 +1535,7 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
             continue
         if overwrite or not row.get(field):
             if row.get(field) != incoming:
-                if overwrite and field in corrected:
+                if overwrite and changed_since_parent_edit(field):
                     superseded.append((field, row.get(field)))
                     corrected.discard(field)
                 row[field] = incoming
@@ -1148,7 +1556,7 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
             data.get('description'), children):
         if overwrite or not row.get('child'):
             if row.get('child') != incoming_child:
-                if overwrite and 'child' in corrected:
+                if overwrite and changed_since_parent_edit('child'):
                     superseded.append(('child', row.get('child')))
                     corrected.discard('child')
                 row['child'] = incoming_child
@@ -1187,7 +1595,16 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
             notes.append(
                 f'{day}: source update superseded your {field} correction '
                 f'("{old_value}")')
+            prior_supersedes.append({
+                'field': field,
+                'prior_value': old_value or '',
+                'source_value': row.get(field) or '',
+                'day': _day(day),
+            })
+        if superseded:
+            row['superseded_corrections'] = prior_supersedes[-20:]
         row['last_seen'] = day
+        row['content_changed_at'] = day
         row['confidence'] = HIGH
         row['provenance'] = data.get('_provenance') or row.get(
             'provenance') or 'source'
@@ -1332,28 +1749,24 @@ def inject_calendar_alert_rows(state, emails, children, day,
     return state, changed
 
 
-def inject_published_school_rows(state, db, user_id, day, children=None,
-                                 strict=False):
-    """Admit dated facts from a school calendar already mapped to this user.
-
-    The source states the title and date. No validator assigns a kid. A stable
-    calendar uid, or the source plus title and date when no uid exists, makes a
-    repeated read idempotent. This reads current stored sources only. Source
-    discovery remains PR 277's job.
-    """
+def published_school_candidates(db, user_id, day, strict=False):
+    """Read complete dated source claims without making an editorial choice."""
     if db is None or not user_id:
-        return state, []
+        return []
     try:
         start = _day(day)
-        finish = (datetime.strptime(start, '%Y-%m-%d').date()
-                  + timedelta(days=60)).isoformat()
+        start_date = datetime.strptime(start, '%Y-%m-%d').date()
+        academic_end_year = (
+            start_date.year + 1 if start_date.month >= 8 else start_date.year)
+        finish = start_date.replace(
+            year=academic_end_year, month=7, day=31).isoformat()
         facts = db.get_school_calendar_events_for_user(
             user_id, start=start, end=finish) or []
     except Exception as err:
         if strict:
             raise
         print(f'[letter-ledger] school-calendar read skipped: {err}')
-        return state, []
+        return []
     candidates = []
     for fact in facts:
         if not isinstance(fact, dict):
@@ -1362,12 +1775,6 @@ def inject_published_school_rows(state, db, user_id, day, children=None,
         date = _day(fact.get('date'))
         if not title or not date:
             continue
-        try:
-            import school_calendar as _school
-            if _school._is_adult_service_not_school_day(title):
-                continue
-        except Exception:
-            pass
         school = _clean(fact.get('school_name'), 160)
         school_key = _clean(
             fact.get('school_key') or ll.normalize_title(school), 120)
@@ -1390,6 +1797,361 @@ def inject_published_school_rows(state, db, user_id, day, children=None,
             '_provenance': 'school_calendar',
         }
         candidates.append(data)
+    return candidates
+
+
+def _direct_source_key(data):
+    data = data or {}
+    payload = '|'.join((
+        _clean(data.get('source_uid'), 240),
+        _clean(data.get('title'), 240),
+        _day(data.get('date')),
+        _day(data.get('end_date')),
+        _clean(data.get('time'), 30),
+        _clean(data.get('location'), 120),
+    ))
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:24]
+
+
+def _source_already_current(state, data):
+    uid = _clean((data or {}).get('source_uid'), 240)
+    if not uid:
+        return False
+    for row in (state.get('rows') or {}).values():
+        if uid not in _source_uids(row):
+            continue
+        return all((
+            _clean(row.get('title'), 240) == _clean(data.get('title'), 240),
+            _day(row.get('date')) == _day(data.get('date')),
+            _day(row.get('end_date')) == _day(data.get('end_date')),
+        ))
+    return False
+
+
+def source_evidence_emails(state, candidates, day):
+    """Present non-mail source claims to the same editorial writer.
+
+    A deterministic wrapper supplies provenance and stable identity. It does
+    not decide relevance. A changed source assertion gets a new content key;
+    an unchanged row or an explicit writer ignore does not reappear daily.
+    """
+    ignored = {
+        str(item.get('source_key') or '')
+        for item in (state.get('source_decisions') or [])
+        if isinstance(item, dict) and item.get('decision') == 'ignore'
+    }
+    out = []
+    for raw in candidates or []:
+        if not isinstance(raw, dict):
+            continue
+        data = dict(raw)
+        key = _direct_source_key(data)
+        if not key or key in ignored or _source_already_current(state, data):
+            continue
+        label = _clean(data.get('source_label'), 200) or 'Published source'
+        lines = [
+            'PUBLISHED SOURCE FACT',
+            f"Title: {_clean(data.get('title'), 240)}",
+            f"Date: {_day(data.get('date'))}",
+        ]
+        if _day(data.get('end_date')):
+            lines.append(f"End date: {_day(data.get('end_date'))}")
+        if _clean(data.get('time'), 30):
+            lines.append(f"Time: {_clean(data.get('time'), 30)}")
+        if _clean(data.get('location'), 120):
+            lines.append(
+                f"Location: {_clean(data.get('location'), 120)}")
+        if _clean(data.get('source_url'), 500):
+            lines.append(f"Source: {_clean(data.get('source_url'), 500)}")
+        out.append({
+            'gmail_id': 'direct-source:' + key,
+            'thread_id': '',
+            'sender': label,
+            'subject': label,
+            'date': _day(day),
+            'body': '\n'.join(lines),
+            '_ledger_direct_source': data,
+            '_ledger_source_key': key,
+        })
+    return out
+
+
+def require_evidence_decisions(evidence):
+    """Mark the exact evidence set the one writer must account for.
+
+    The marker is private coordinator metadata. It changes neither the
+    source text nor its identity, and keeps this stricter contract off every
+    legacy writer path.
+    """
+    out = []
+    for raw in evidence or []:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        item['_ledger_requires_decision'] = True
+        out.append(item)
+    return out
+
+
+def _required_evidence_indices(evidence):
+    return {
+        index for index, item in enumerate(evidence or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_requires_decision')
+    }
+
+
+def validate_evidence_coverage(ops, evidence):
+    """Every newly read source gets an explicit one-writer decision."""
+    required = _required_evidence_indices(evidence)
+    if not required:
+        return True
+    cited = set()
+    for op in ops or []:
+        index = _evidence_index(
+            (op or {}).get('email'), len(evidence or []))
+        if index in required:
+            cited.add(index)
+    missing = sorted(required - cited)
+    if missing:
+        raise RuntimeError(
+            'letter writer left evidence undecided: ' +
+            ','.join(str(index) for index in missing))
+    return True
+
+
+def validate_evidence_application(ops, log, evidence):
+    """A refused decision cannot turn unread evidence into remembered mail."""
+    required = _required_evidence_indices(evidence)
+    for evidence_index in sorted(required):
+        applied = False
+        for op, result in zip(ops or [], log or []):
+            if (_evidence_index(
+                    (op or {}).get('email'), len(evidence or []))
+                    != evidence_index):
+                continue
+            if (result or {}).get('verdict') != 'applied':
+                raise RuntimeError(
+                    f'evidence decision {evidence_index} was refused')
+            applied = True
+        if not applied:
+            raise RuntimeError(
+                f'evidence decision {evidence_index} was refused')
+    return True
+
+
+def validate_direct_source_coverage(ops, evidence):
+    """A source assertion must receive the writer's explicit decision."""
+    direct = {
+        index for index, item in enumerate(evidence or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_direct_source')
+    }
+    if not direct:
+        return True
+    cited = set()
+    for op in ops or []:
+        try:
+            index = int((op or {}).get('email'))
+        except (TypeError, ValueError):
+            continue
+        if index in direct:
+            cited.add(index)
+    missing = sorted(direct - cited)
+    if missing:
+        raise RuntimeError(
+            'letter writer left a direct source undecided: ' +
+            ','.join(str(index) for index in missing))
+    return True
+
+
+def validate_direct_source_application(ops, log, evidence):
+    """A refused source decision leaves the whole proposed day unsaved."""
+    direct = {
+        index for index, item in enumerate(evidence or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_direct_source')
+    }
+    for source_index in sorted(direct):
+        applied = False
+        for op, result in zip(ops or [], log or []):
+            if (_evidence_index(
+                    (op or {}).get('email'), len(evidence or []))
+                    == source_index
+                    and (result or {}).get('verdict') == 'applied'):
+                applied = True
+                break
+        if not applied:
+            raise RuntimeError(
+                f'direct source decision {source_index} was refused')
+    return True
+
+
+def _evidence_index(value, total):
+    try:
+        index = int(value)
+    except (TypeError, ValueError):
+        return None
+    return index if 1 <= index <= total else None
+
+
+def validate_seed_direct_source_coverage(parsed, evidence):
+    """The opening full writer must include or explicitly ignore each fact."""
+    direct = {
+        index for index, item in enumerate(evidence or [], 1)
+        if isinstance(item, dict) and item.get('_ledger_direct_source')
+    }
+    if not direct:
+        return True
+    by_gid = {
+        str((item or {}).get('gmail_id') or ''): index
+        for index, item in enumerate(evidence or [], 1)
+        if (item or {}).get('gmail_id')
+    }
+    decided = set()
+    for key in ('events', 'action_items'):
+        for row in (parsed or {}).get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            index = _evidence_index(
+                row.get('source_email_num'), len(evidence or []))
+            if index in direct:
+                decided.add(index)
+            gid_index = by_gid.get(str(row.get('gmail_id') or ''))
+            if gid_index in direct:
+                decided.add(gid_index)
+    ignored = ((parsed or {}).get('_ignored_source_email_nums')
+               or (parsed or {}).get('ignored_source_email_nums') or [])
+    for value in ignored:
+        index = _evidence_index(value, len(evidence or []))
+        if index in direct:
+            decided.add(index)
+    for gid in (parsed or {}).get('_ignored_source_ids') or []:
+        gid_index = by_gid.get(str(gid or ''))
+        if gid_index in direct:
+            decided.add(gid_index)
+    missing = sorted(direct - decided)
+    if missing:
+        raise RuntimeError(
+            'letter writer left a direct source undecided: ' +
+            ','.join(str(index) for index in missing))
+    return True
+
+
+def validate_seed_evidence_coverage(parsed, evidence):
+    """The opening writer may not silently consume any offered evidence."""
+    required = _required_evidence_indices(evidence)
+    if not required:
+        return True
+    by_gid = {
+        str((item or {}).get('gmail_id') or ''): index
+        for index, item in enumerate(evidence or [], 1)
+        if (item or {}).get('gmail_id')
+    }
+    decided = set()
+    for key in ('events', 'action_items'):
+        for row in (parsed or {}).get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            index = _evidence_index(
+                row.get('source_email_num'), len(evidence or []))
+            if index in required:
+                decided.add(index)
+            gid_index = by_gid.get(str(row.get('gmail_id') or ''))
+            if gid_index in required:
+                decided.add(gid_index)
+    for key in ('_ignored_email_nums', 'ignored_email_nums',
+                '_ignored_source_email_nums', 'ignored_source_email_nums'):
+        for value in (parsed or {}).get(key) or []:
+            index = _evidence_index(value, len(evidence or []))
+            if index in required:
+                decided.add(index)
+    for key in ('_ignored_email_ids', '_ignored_source_ids'):
+        for gid in (parsed or {}).get(key) or []:
+            gid_index = by_gid.get(str(gid or ''))
+            if gid_index in required:
+                decided.add(gid_index)
+    missing = sorted(required - decided)
+    if missing:
+        raise RuntimeError(
+            'letter writer left evidence undecided: ' +
+            ','.join(str(index) for index in missing))
+    return True
+
+
+def validate_seed_row_evidence(parsed, evidence):
+    """Every opening fact must resolve to one source the writer read."""
+    by_gid = {
+        str((item or {}).get('gmail_id') or '')
+        for item in evidence or [] if (item or {}).get('gmail_id')
+    }
+    total = len(evidence or [])
+    for key in ('events', 'action_items'):
+        for row in (parsed or {}).get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            index = _evidence_index(row.get('source_email_num'), total)
+            gid = str(row.get('gmail_id') or '')
+            if index is not None or (gid and gid in by_gid):
+                continue
+            raise RuntimeError('opening row has no source evidence')
+    return True
+
+
+def _record_ignored_source(state, source, reason, day):
+    direct = (source or {}).get('_ledger_direct_source')
+    if not isinstance(direct, dict):
+        return False
+    decision = {
+        'source_key': (source or {}).get('_ledger_source_key')
+        or _direct_source_key(direct),
+        'source_uid': _clean(direct.get('source_uid'), 240),
+        'title': _clean(direct.get('title'), 240),
+        'date': _day(direct.get('date')),
+        'decision': 'ignore',
+        'reason': _clean(reason, 200),
+        'decided_at': _day(day),
+        'source_url': _clean(direct.get('source_url'), 500),
+    }
+    decisions = list(state.get('source_decisions') or [])
+    decisions = [
+        item for item in decisions
+        if not (isinstance(item, dict)
+                and item.get('source_key') == decision['source_key'])
+    ]
+    decisions.append(decision)
+    state['source_decisions'] = decisions[-1000:]
+    return True
+
+
+def _record_ignored_mail(state, source, reason, day):
+    decision = {
+        'gmail_id': _clean((source or {}).get('gmail_id'), 160),
+        'subject': _clean((source or {}).get('subject'), 200),
+        'date': _day((source or {}).get('date')),
+        'decision': 'ignore',
+        'reason': _clean(reason, 200),
+        'decided_at': _day(day),
+    }
+    decisions = list(state.get('evidence_decisions') or [])
+    gid = decision['gmail_id']
+    if gid:
+        decisions = [
+            item for item in decisions
+            if not (isinstance(item, dict)
+                    and item.get('gmail_id') == gid)
+        ]
+    decisions.append(decision)
+    state['evidence_decisions'] = decisions[-1000:]
+    return True
+
+
+def inject_published_school_rows(state, db, user_id, day, children=None,
+                                 strict=False):
+    """Legacy deterministic admission used by the old shadow harness.
+
+    The live architecture sends these candidates through the one editorial
+    writer. This function remains for historical shadow comparisons only.
+    """
+    candidates = published_school_candidates(
+        db, user_id, day, strict=strict)
     state, changed = admit_source_rows(
         state, candidates, day, children=children)
     if changed:
@@ -1500,6 +2262,10 @@ def seed_from_parsed(state, parsed, emails, day, children=None):
             print(f'[letter-ledger] seed blank-unsure skipped (non-fatal): {err}')
     state = _copy_state(state)
     by_gid = {(e or {}).get('gmail_id'): e for e in (emails or [])}
+    by_num = {
+        index: item for index, item in enumerate(emails or [], 1)
+        if isinstance(item, dict)
+    }
     seeded = []
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for item in ((parsed or {}).get(key) or []):
@@ -1509,17 +2275,70 @@ def seed_from_parsed(state, parsed, emails, day, children=None):
             data['kind'] = kind
             if kind == 'action':
                 data['date'] = item.get('deadline')
-            source = by_gid.get(item.get('gmail_id'))
+            source_from_gid = by_gid.get(item.get('gmail_id'))
+            source = source_from_gid
+            if source is None:
+                source = by_num.get(_evidence_index(
+                    item.get('source_email_num'), len(emails or [])))
+            direct_source = isinstance(
+                (source or {}).get('_ledger_direct_source'), dict)
+            title_probe = dict(data)
+            title_probe['gmail_id'] = ''
+            confidence = (
+                HIGH if source is not None and (
+                    direct_source
+                    or (source_from_gid is not None
+                        and email_is_about_row(title_probe, source)))
+                else LOW)
             row_id = ll.next_id(state['rows'])
             row = new_row(row_id, data, day,
                           evidence=evidence_of(source) if source else '',
-                          confidence=HIGH if source else LOW,
+                          confidence=confidence,
                           provenance='seed')
+            if source:
+                row['source_thread_id'] = _clean(
+                    source.get('thread_id'), 120)
+                direct = source.get('_ledger_direct_source')
+                if isinstance(direct, dict):
+                    _apply_source_candidate(
+                        row, direct, day, children, overwrite=False)
+                    row['gmail_id'] = ''
+                    row['source_thread_id'] = ''
+                    row['source_subject'] = _clean(
+                        direct.get('source_label'), 200)
+                    row['provenance'] = (
+                        direct.get('_provenance') or 'source')
             if not row['title']:
                 continue
             _blank_unproved_child(row, children)
             state['rows'][row_id] = row
             seeded.append(row_id)
+    ignored = (parsed.get('_ignored_source_email_nums')
+               or parsed.get('ignored_source_email_nums') or [])
+    for value in ignored:
+        index = _evidence_index(value, len(emails or []))
+        source = by_num.get(index)
+        if source:
+            _record_ignored_source(
+                state, source, 'opening writer excluded this source fact', day)
+    for gid in parsed.get('_ignored_source_ids') or []:
+        source = by_gid.get(str(gid or ''))
+        if source:
+            _record_ignored_source(
+                state, source, 'opening writer excluded this source fact', day)
+    ignored_mail = (parsed.get('_ignored_email_nums')
+                    or parsed.get('ignored_email_nums') or [])
+    for value in ignored_mail:
+        index = _evidence_index(value, len(emails or []))
+        source = by_num.get(index)
+        if source and not source.get('_ledger_direct_source'):
+            _record_ignored_mail(
+                state, source, 'opening writer excluded this mail', day)
+    for gid in parsed.get('_ignored_email_ids') or []:
+        source = by_gid.get(str(gid or ''))
+        if source and not source.get('_ledger_direct_source'):
+            _record_ignored_mail(
+                state, source, 'opening writer excluded this mail', day)
     _mark_read(state, emails)
     return state, seeded
 
@@ -1536,6 +2355,16 @@ def to_parsed(state, email_count=0):
     as it did yesterday, which is the point being tested.
     """
     events, actions = [], []
+    floor_hidden = []
+    for row in (state.get('rows') or {}).values():
+        if not isinstance(row, dict) or row.get('status') != 'floor_hidden':
+            continue
+        floor_hidden.append({
+            'id': row.get('id') or '',
+            'title': row.get('title') or '',
+            'floor_name': row.get('floor_name') or '',
+            'floor_reason': row.get('floor_reason') or '',
+        })
     due_ids = []
     for row in open_entries(state):
         due_ids.append(row.get('id'))
@@ -1552,6 +2381,8 @@ def to_parsed(state, email_count=0):
                 'source_label': row.get('source_label') or '',
                 'source_url': row.get('source_url') or '',
                 'parent_actionable': 1,
+                '_changed_since_parent_edit': bool(
+                    row.get('superseded_corrections')),
                 '_ledger_id': row.get('id'),
             })
         else:
@@ -1568,13 +2399,16 @@ def to_parsed(state, email_count=0):
                 'source_kind': row.get('source_kind') or '',
                 'source_label': row.get('source_label') or '',
                 'source_url': row.get('source_url') or '',
+                '_changed_since_parent_edit': bool(
+                    row.get('superseded_corrections')),
                 '_ledger_id': row.get('id'),
             })
     return {'summary': '', 'events': events, 'action_items': actions,
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
             '_email_count': email_count, '_from_letter_ledger': True,
             '_one_brain_two_layer': True,
-            '_letter_ledger_due_ids': due_ids}
+            '_letter_ledger_due_ids': due_ids,
+            '_letter_ledger_floor_hidden': floor_hidden}
 
 
 # ---------------------------------------------------------------------------
@@ -1669,6 +2503,30 @@ def normalize_kid_label(value):
     name; two different names are two different children."""
     v = ll.normalize_title(value)
     return '' if v in ('', 'family', 'unknown', 'both', 'everyone') else v
+
+
+def _carried_rows_sample(rows, day, limit=10):
+    """A bounded hand-grade sample of facts the ledger froze in place."""
+    sample = []
+    for row in rows:
+        if row.get('confidence') != HIGH:
+            continue
+        unchanged_since = (
+            row.get('content_changed_at') or row.get('first_seen') or '')
+        carried_days = ll._days_between(unchanged_since, day)
+        if carried_days is None or carried_days < 3:
+            continue
+        sample.append({
+            'id': row.get('id') or '',
+            'title': row.get('title') or '',
+            'child': row.get('child') or '',
+            'date': row.get('date') or '',
+            'carried_days': carried_days,
+            'evidence_excerpt': _clean(row.get('evidence'), 280),
+        })
+        if len(sample) >= max(0, int(limit)):
+            break
+    return sample
 
 
 def compare_to_shipped(state, shipped_html, day=None):
@@ -1774,6 +2632,7 @@ def compare_to_shipped(state, shipped_html, day=None):
         'only_in_ledger': only_ledger,
         'only_in_shipped': only_shipped,
         'same_words_not_matched': same_words,
+        'carried_rows_sample': _carried_rows_sample(ledger_rows, day),
     }
 
 
@@ -2025,8 +2884,14 @@ def daily_tick(db, now_utc=None):
         if not allowed:
             out['skipped'] = why
             return out
+        import first_letter_freeze
+        if first_letter_freeze.build_in_flight():
+            out['skipped'] = 'advance build in flight on this worker'
+            return out
         day = _day((now_utc or _dt.utcnow()).strftime('%Y-%m-%d'))
         for email in sorted(shadow_scope()):
+            if len(out['ran']) >= MAX_SHADOW_FAMILIES_PER_TICK:
+                break
             try:
                 if already_ran(load_state(email), day):
                     continue
@@ -2039,6 +2904,10 @@ def daily_tick(db, now_utc=None):
                 if spawn_shadow_day(user['id'], email, day=day) is None:
                     continue
                 out['ran'].append(email)
+            except LedgerStateCorrupt as error:
+                claim_day(email, day)
+                print(f'[letter-ledger] tick skipped corrupt state for '
+                      f'{email}: {error}')
             except Exception as e:
                 print(f'[letter-ledger] tick failed for {email}: {e}')
         return out
@@ -2141,9 +3010,15 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                                        self_email=_norm_email(user_email),
                                        children=children)
                 report['mode'] = 'ops'
-                # One repair attempt per row, ever: its evidence never
-                # changes, so a second ask buys the same answer.
-                for rid in offered:
+                mentioned_repairs = {
+                    str((op or {}).get('id') or '')
+                    for op in ops or []
+                    if (op or {}).get('op') in (
+                        'repair', 'update', 'no_repair')
+                }
+                # A row spends its one re-examination only when the writer
+                # actually acted on it or explicitly declined it.
+                for rid in set(offered) & mentioned_repairs:
                     if rid in state['rows']:
                         state['rows'][rid]['repair_tried'] = day
             report['model'] = meta.get('model')
@@ -2165,8 +3040,21 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 and source_added):
             report['mode'] = 'source'
 
+        state, floor_log = apply_render_floors(
+            state, day, children=children)
+        report['floor_log'] = floor_log
+        report['floor_hidden'] = len(floor_log)
+
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))
+        report['high'] = sum(
+            1 for row in open_entries(state)
+            if row.get('confidence') == HIGH)
+        report['low'] = sum(
+            1 for row in open_entries(state)
+            if row.get('confidence') != HIGH)
+        report['low_promoted'] = sum(
+            1 for item in log if item.get('low_promoted'))
 
         parsed = to_parsed(state, email_count=len(emails))
         renderer = render or (
@@ -2218,6 +3106,11 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             user_email, 'json', json.dumps(report, indent=1, default=str), day)
         if json_path:
             report['json_path'] = json_path
+        return report
+    except LedgerStateCorrupt as error:
+        report['state_corrupt'] = True
+        report['skipped'] = 'corrupt ledger quarantined'
+        report['error'] = str(error)
         return report
     except Exception as e:
         report['error'] = f'{type(e).__name__}: {e}'
@@ -2271,9 +3164,16 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
     second Gmail fetch and model call against the same ledger. Bugbot
     caught that on PR #210 too, in the fix for its own earlier finding.
     """
-    import threading
-
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    try:
+        import first_letter_freeze
+        if first_letter_freeze.build_in_flight():
+            print('[letter-ledger] shadow refused: advance build in flight')
+            return None
+    except Exception as error:
+        # Unknown worker capacity must fail closed for optional shadow work.
+        print(f'[letter-ledger] shadow capacity check failed: {error}')
+        return None
     claimed = not force
     if claimed and not claim_day(user_email, day):
         print(f'[letter-ledger] {day} already claimed for {user_email}')
@@ -2282,8 +3182,17 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
     def _run():
         report = {}
         try:
-            from database import Database
-            report = run_shadow_day(Database(), user_id, user_email, day=day)
+            with _shadow_run_lock:
+                import first_letter_freeze
+                if first_letter_freeze.build_in_flight():
+                    report = {
+                        'ok': False,
+                        'skipped': 'advance build in flight on this worker',
+                    }
+                else:
+                    from database import Database
+                    report = run_shadow_day(
+                        Database(), user_id, user_email, day=day)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
@@ -2291,7 +3200,8 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
         # the proof on one transient Gmail error. Only ever hand back a
         # claim THIS call took: a forced run releasing one it never took
         # is how a second run gets in.
-        if claimed and day and not (report or {}).get('mode'):
+        if (claimed and day and not (report or {}).get('mode')
+                and not (report or {}).get('state_corrupt')):
             release_day(user_email, day)
 
     t = threading.Thread(target=_run, name=f'letter-ledger-{user_email}',

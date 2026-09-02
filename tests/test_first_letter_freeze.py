@@ -24,6 +24,16 @@ def db(tmp_path):
     return Database(db_path=str(tmp_path / 'freeze.db'))
 
 
+@pytest.fixture(autouse=True)
+def clear_worker_build_registry():
+    """A mocked dispatcher must not leak fake worker capacity to later tests."""
+    with flf._in_flight_lock:
+        flf._in_flight.clear()
+    yield
+    with flf._in_flight_lock:
+        flf._in_flight.clear()
+
+
 def _mk_user(db, email='frozen@example.com', gid='g-frozen',
              digest_time='07:00', tz='America/New_York'):
     uid = db.create_user(email, gid, 'Frozen Parent')

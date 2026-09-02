@@ -289,6 +289,98 @@ def test_one_brain_normalization_preserves_writer_layers():
     assert parsed['action_items'][0]['_editorial_layer'] == 'must_know'
 
 
+def test_one_brain_writer_must_account_for_each_published_source_fact():
+    direct = {
+        'gmail_id': 'direct-source:field-day',
+        'sender': 'School published calendar',
+        'subject': 'School published calendar',
+        'date': '2026-09-01',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Field Day\nDate: 2026-09-25',
+        '_ledger_direct_source': {
+            'title': 'Field Day', 'date': '2026-09-25',
+            'source_kind': 'school_calendar',
+        },
+    }
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        [direct], '2026-09-01', one_brain_override=True)
+
+    assert '"ignored_source_email_nums": [int]' in prompt
+    assert 'Every PUBLISHED SOURCE FACT' in prompt
+    assert re.search(
+        r'Field\s+days, picture days and retakes', prompt)
+
+
+def test_ledger_writer_must_account_for_each_primary_email():
+    evidence = [{
+        'gmail_id': 'homecoming',
+        'sender': 'School',
+        'subject': 'Homecoming',
+        'date': '2026-09-01',
+        'body': 'Homecoming is September 26.',
+        '_ledger_requires_decision': True,
+    }]
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        evidence, '2026-09-01', one_brain_override=True)
+
+    assert '"ignored_email_nums": [int]' in prompt
+    assert 'Every EMAIL above must receive your explicit decision' in prompt
+
+
+def test_one_brain_normalization_preserves_explicit_source_decisions():
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'One source item matters.',
+        'events': [], 'action_items': [],
+        'ignored_source_email_nums': [2, '3', 0, 'bad'],
+    }, CHILDREN, one_brain=True)
+
+    assert parsed['_ignored_source_email_nums'] == [2, 3]
+
+
+def test_chunked_one_brain_keeps_source_decisions_by_stable_id(monkeypatch):
+    source_one = {
+        'gmail_id': 'direct-source:one',
+        'sender': 'Published school calendar',
+        'subject': 'Published school calendar',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Adult district meeting',
+        '_ledger_direct_source': {
+            'title': 'Adult district meeting', 'date': '2026-09-10',
+        },
+    }
+    source_two = {
+        'gmail_id': 'direct-source:two',
+        'sender': 'Published school calendar',
+        'subject': 'Published school calendar',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Prospective family tour',
+        '_ledger_direct_source': {
+            'title': 'Prospective family tour', 'date': '2026-09-11',
+        },
+    }
+    seen = []
+
+    def fake_chunk(_user, _children, chunk, *_args, **_kwargs):
+        seen.append(chunk[0]['gmail_id'])
+        return {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+            '_ignored_source_ids': [chunk[0]['gmail_id']],
+        }
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+
+    parsed = oneshot_digest._brief_gathered(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        [source_one, source_two], '2026-09-01', MagicMock(), 'model', 'u1',
+        one_brain=True, chunk_size=1, require_all=True)
+
+    assert seen == ['direct-source:one', 'direct-source:two']
+    assert parsed['_ignored_source_ids'] == [
+        'direct-source:one', 'direct-source:two']
+
+
 def test_one_brain_invalid_or_missing_layer_keeps_row_as_worth_knowing():
     """Catches malformed layer data causing deletion or top-layer inflation."""
     parsed = oneshot_digest._normalize_parsed({
@@ -1458,6 +1550,43 @@ def test_one_brain_renderer_emits_each_letter_ledger_id_once():
         for _kind, item in sender._v2_rendered_op_items
     ]
     assert emitted == ['r1', 'r2']
+
+
+def test_one_brain_renderer_shows_when_school_changed_a_parent_edit():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Recital', 'date': '2026-09-26',
+            '_changed_since_parent_edit': True,
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert 'Changed since your edit' in html
+
+
+def test_one_brain_renderer_gives_floor_hidden_rows_an_undo_link(monkeypatch):
+    sender = _one_brain_sender()
+    sender.user_id = 'u1'
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [], 'action_items': [],
+        '_letter_ledger_floor_hidden': [{
+            'id': 'r9', 'title': 'Nordy Club promotion',
+            'floor_name': 'junk_needles_floor',
+        }],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert 'Hidden by a safety check (1)' in html
+    assert 'Nordy Club promotion' in html
+    assert '/letter-ledger/r9/undismiss?' in html
+    assert '>Undo</a>' in html
 
 
 def test_advance_render_uses_the_delivery_day_not_the_build_evening():

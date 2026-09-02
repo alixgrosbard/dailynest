@@ -334,7 +334,7 @@ def _default_seed(db, user_id, emails, day, days, base_url):
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=days, emails=emails, persist=False,
         base_url=base_url, caller_prefix='letter_ledger.live.seed',
-        as_of=day, may1_first=True)
+        as_of=day, may1_first=True, remember_override='')
     if not parsed.get('error') and not parsed.get('_one_brain_two_layer'):
         return {'error': (
             'live letter ledger requires the Digest 2.0 one-brain writer')}
@@ -356,6 +356,64 @@ def _calendar_split(emails, children, strict=False):
                 'kid calendar source classification is unavailable') from err
         return [], list(emails)
     return calendar_mail, model_mail
+
+
+def _refresh_published_sources(db, user_id, day, children=None):
+    """Refresh mapped sources and try to replace partial calendars.
+
+    A calendar with rows but no source URL is not complete evidence. Search
+    the family's already-captured school mail for a real calendar link rather
+    than treating the partial row set as coverage.
+    """
+    import school_calendar
+
+    result = school_calendar.refresh_for_user(
+        db, user_id, as_of=day) or {}
+    if int(result.get('errors') or 0):
+        raise RuntimeError('published source refresh failed')
+    try:
+        mapped = db.list_school_calendars_for_user(user_id) or []
+    except Exception as err:
+        raise RuntimeError('published source inventory failed') from err
+    complete_keys = {
+        school_calendar.school_key(
+            row.get('school_key') or row.get('school_name'))
+        for row in mapped
+        if (row.get('feed_url') or '').strip()
+        and (row.get('status') or '') == 'active'
+    }
+    attempted = set()
+    for child in children or []:
+        school = str((child or {}).get('school') or '').strip()
+        key = school_calendar.school_key(school)
+        if not school or not key or key in complete_keys or key in attempted:
+            continue
+        attempted.add(key)
+        discovered = school_calendar.discover_school(
+            db, school, user_id=user_id, execute=True, as_of=day)
+        if discovered.get('stored'):
+            complete_keys.add(key)
+    result['discovery_attempted'] = len(attempted)
+    result['complete_schools'] = len(complete_keys)
+    return result
+
+
+def _applied_direct_source_count(ops, log, evidence):
+    """Count accepted direct-source decisions, not unrelated mail ops."""
+    total = 0
+    for op, result in zip(ops or [], log or []):
+        if (result or {}).get('verdict') != 'applied':
+            continue
+        try:
+            index = int((op or {}).get('email'))
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= index <= len(evidence or []):
+            continue
+        source = (evidence or [])[index - 1]
+        if isinstance(source, dict) and source.get('_ledger_direct_source'):
+            total += 1
+    return total
 
 
 def build_letter(db, user_id, user_email, day=None, emails=None,
@@ -395,6 +453,12 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             emails = list(emails or [])
             if children is None:
                 children = engine._children(db, user_id)
+            _refresh_published_sources(
+                db, user_id, day, children=children)
+            school_candidates = engine.published_school_candidates(
+                db, user_id, day, strict=True)
+            source_mail = engine.source_evidence_emails(
+                state, school_candidates, day)
             # A kid calendar notice is itself a direct fact source, even
             # though the provider generated the notification. Separate it
             # before excluding mailbox-summary roundups, then keep those
@@ -410,9 +474,12 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
 
             calendar_mail, model_mail = _calendar_split(
                 fresh, children, strict=True)
+            model_mail = engine.require_evidence_decisions(
+                model_mail + source_mail)
 
             mode = 'quiet'
             op_log = []
+            ops = []
             if first:
                 if full_brief is None:
                     parsed = _default_seed(
@@ -421,6 +488,12 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                     parsed = full_brief() or {}
                 if parsed.get('error'):
                     return {'error': str(parsed.get('error'))}
+                engine.validate_seed_evidence_coverage(
+                    parsed, model_mail)
+                engine.validate_seed_direct_source_coverage(
+                    parsed, model_mail)
+                engine.validate_seed_row_evidence(
+                    parsed, model_mail)
                 state, _seeded = engine.seed_from_parsed(
                     state, parsed, model_mail, day, children=children)
                 mode = 'seed'
@@ -437,10 +510,22 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         client=client, model=model, user_id=user_id,
                         parent_first=engine._first_name(db, user_id))
                     ops = engine.validate_ops_structure(ops)
+                    engine.validate_evidence_coverage(ops, model_mail)
+                    engine.validate_direct_source_coverage(ops, model_mail)
                     state, op_log = engine.apply_ops(
                         state, ops, model_mail, day,
                         self_email=user_email, children=children)
-                    for row_id in offered:
+                    engine.validate_direct_source_application(
+                        ops, op_log, model_mail)
+                    engine.validate_evidence_application(
+                        ops, op_log, model_mail)
+                    mentioned_repairs = {
+                        str((op or {}).get('id') or '')
+                        for op in ops or []
+                        if (op or {}).get('op') in (
+                            'repair', 'update', 'no_repair')
+                    }
+                    for row_id in set(offered) & mentioned_repairs:
                         if row_id in state.get('rows', {}):
                             state['rows'][row_id]['repair_tried'] = day
                     mode = 'ops'
@@ -450,10 +535,13 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                     state, calendar_mail, children, day,
                     return_consumed=True))
             engine._mark_read(state, calendar_consumed)
-            state, school_added = engine.inject_published_school_rows(
-                state, db, user_id, day, children=children, strict=True)
-            if mode == 'quiet' and (calendar_added or school_added):
+            source_applied = _applied_direct_source_count(
+                ops, op_log, model_mail)
+            if mode == 'quiet' and (calendar_added or source_applied):
                 mode = 'source'
+
+            state, floor_log = engine.apply_render_floors(
+                state, day, children=children)
 
             state['initialized_at'] = state.get('initialized_at') or day
             state['version'] = int(state.get('version') or 0) + 1
@@ -463,7 +551,8 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                 'rows': len(engine.open_entries(state)),
                 'ops_applied': sum(
                     1 for item in op_log if item.get('verdict') == 'applied'),
-                'source_rows_added': len(calendar_added) + len(school_added),
+                'source_rows_added': len(calendar_added) + source_applied,
+                'floor_hidden': len(floor_log),
                 'version': state['version'],
             }]
             queued_action_ids = _drain_parent_actions(
@@ -484,6 +573,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                     '\n'.join(seen_ids).encode('utf-8')).hexdigest()[:20],
             }
             parsed['_letter_ledger_op_log'] = op_log
+            parsed['_letter_ledger_floor_log'] = floor_log
             parsed['_letter_ledger_sources_checked'] = [
                 'primary_gmail', 'published_school_calendars']
             if not parsed['_letter_ledger_due_ids']:

@@ -25060,6 +25060,8 @@ class DigestSender:
                      f'{_esc(time_value)}</span>'
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
+        if item.get('_changed_since_parent_edit'):
+            detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
                        if ledger_id else '')
@@ -25149,6 +25151,35 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        hidden_rows = [
+            row for row in (
+                (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
+            if isinstance(row, dict) and row.get('id') and row.get('title')
+        ]
+        hidden_html = ''
+        if hidden_rows:
+            hidden_lines = []
+            for row in hidden_rows:
+                undo_url = ''
+                if self.user_id:
+                    try:
+                        undo_url = signed_ledger_undismiss_url(
+                            self.base_url, self.user_id, row['id'])
+                    except Exception:
+                        undo_url = ''
+                undo = (
+                    f' <a href="{_esc(undo_url)}" '
+                    'style="color:#4A7AE5;text-decoration:none;'
+                    'font-weight:700;">Undo</a>' if undo_url else '')
+                hidden_lines.append(
+                    '<div style="margin-top:8px;">'
+                    f'{_esc(row["title"])}{undo}</div>')
+            hidden_html = (
+                '<details style="margin-top:28px;font-family:Nunito,Arial,'
+                'sans-serif;font-size:12px;color:#8A8A94;">'
+                '<summary style="cursor:pointer;font-weight:700;">'
+                f'Hidden by a safety check ({len(hidden_rows)})</summary>'
+                + ''.join(hidden_lines) + '</details>')
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -25235,7 +25266,7 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{explanation_html}{sections}'
+            f'</div>{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
