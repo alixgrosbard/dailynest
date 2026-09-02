@@ -712,6 +712,133 @@ def narrow_school_start_candidates(emails, children=None, parsed=None,
     return [em for _s, _i, em in scored[:max(1, int(cap))]]
 
 
+# NO BUILD MAKES SEVENTEEN MODEL CALLS (founder 2026-09-02: "fix THAT
+# before it happens again"). Two levers on every chunk-and-union brief:
+#   1. a ceiling on chunks per brief. Past it, the gather is ranked by
+#      kid relevance (registered kid names, the school's name, school-
+#      start vocabulary, schoolish text) and only the top MAX_BRIEF_CHUNKS
+#      chunks go to the model, in their original order. The rest is logged
+#      as dropped, never silently.
+#   2. chunks run in parallel (BRIEF_CHUNK_WORKERS at a time), so the wall
+#      clock is ~2 rounds, not 12 in a row. Results keep chunk order so the
+#      union is the same as the sequential one.
+MAX_BRIEF_CHUNKS = 6
+BRIEF_CHUNK_WORKERS = 4
+
+
+def _brief_chunk_workers():
+    raw = (os.environ.get('BRIEF_CHUNK_WORKERS') or '').strip()
+    try:
+        return max(1, min(8, int(raw))) if raw else BRIEF_CHUNK_WORKERS
+    except ValueError:
+        return BRIEF_CHUNK_WORKERS
+
+
+def _max_brief_chunks():
+    raw = (os.environ.get('MAX_BRIEF_CHUNKS') or '').strip()
+    try:
+        return max(1, min(20, int(raw))) if raw else MAX_BRIEF_CHUNKS
+    except ValueError:
+        return MAX_BRIEF_CHUNKS
+
+
+def _kid_relevance_score(em, kid_names, tokens):
+    subject = (em.get('subject') or '')
+    body = (em.get('body') or em.get('snippet') or '')[:6000]
+    subj_low, body_low = subject.lower(), body.lower()
+    score = 0
+    if any(k in subj_low for k in kid_names):
+        score += 4
+    elif any(k in body_low for k in kid_names):
+        score += 3
+    if _SCHOOL_START_RE.search(subject) or _SCHOOL_START_RE.search(body):
+        score += 3
+    if any(t in subj_low for t in tokens):
+        score += 2
+    elif any(t in body_low for t in tokens):
+        score += 1
+    try:
+        import school_items_gap as _gap
+        if _gap.is_schoolish(subject + ' ' + body[:1500], tokens):
+            score += 1
+    except Exception:
+        pass
+    return score
+
+
+def cap_brief_emails(emails, children, chunk_size, caller='',
+                     max_chunks=None):
+    """At most `max_chunks * chunk_size` emails go to the model. When the
+    gather is bigger, keep the most kid-relevant ones (stable: original
+    order among the kept). Logs what was dropped."""
+    emails = list(emails or [])
+    limit = max(1, int(max_chunks or _max_brief_chunks())) * max(
+        1, int(chunk_size))
+    if len(emails) <= limit:
+        return emails
+    kid_names = {(c.get('name') or '').strip().lower()
+                 for c in (children or []) if (c.get('name') or '').strip()}
+    kid_names = {k for k in kid_names if len(k) >= 3}
+    try:
+        tokens = {t for t in (inferred_school_tokens(children, emails) or ())
+                  if t and len(t) >= 4}
+    except Exception:
+        tokens = set()
+    scored = []
+    for idx, em in enumerate(emails):
+        if not isinstance(em, dict):
+            continue
+        scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
+    scored.sort()
+    keep_idx = sorted(i for _s, i in scored[:limit])
+    kept = [emails[i] for i in keep_idx]
+    print(f'[oneshot] brief capped caller={caller} emails={len(emails)} '
+          f'kept={len(kept)} chunks={-(-len(kept) // max(1, chunk_size))} '
+          f'dropped={len(emails) - len(kept)}')
+    return kept
+
+
+def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
+    """Run `fn(key)` for every key, up to `workers` at a time, and return
+    the results IN KEY ORDER (so the union is order-stable). A failed
+    chunk is dropped with a log line unless `require_all`."""
+    keys = list(keys or [])
+    if not keys:
+        return []
+    workers = max(1, int(workers or _brief_chunk_workers()))
+    results = [None] * len(keys)
+    errors = {}
+    if workers == 1 or len(keys) == 1:
+        for pos, key in enumerate(keys):
+            try:
+                results[pos] = fn(key)
+            except Exception as err:  # noqa: BLE001
+                errors[pos] = err
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(workers, len(keys))) as pool:
+            futures = {pos: pool.submit(fn, key)
+                       for pos, key in enumerate(keys)}
+            for pos, fut in futures.items():
+                try:
+                    results[pos] = fut.result()
+                except Exception as err:  # noqa: BLE001
+                    errors[pos] = err
+    out = []
+    for pos in range(len(keys)):
+        if pos in errors:
+            if require_all:
+                raise ValueError(
+                    f'{caller} chunk {pos + 1} failed: {errors[pos]}') \
+                    from errors[pos]
+            print(f'[oneshot] {caller} chunk {pos + 1} failed '
+                  f'(keep others): {errors[pos]}')
+            continue
+        if results[pos] is not None:
+            out.append(results[pos])
+    return out
+
+
 def deep_scan_claim_key(user_id, one_brain=False):
     version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
                else DEEP_SCAN_CLAIM_VERSION)
@@ -8957,7 +9084,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 school_retry_emails=school_retry_emails,
                 school_retry_may1_emails=school_retry_may1_emails,
                 one_brain=one_brain, open_events=open_events,
-                narrow=not gathered_via_may1)
+                narrow=True)
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx)
@@ -10583,21 +10710,18 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     emails = _stamp_calendar_facts(emails, today_iso, children)
     if not emails:
         return None
-    chunks = []
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
-    for i in range(0, len(emails), n):
-        try:
-            chunks.append(_brief_chunk(
-                user, children, emails[i:i + n], today_iso, client, model,
-                user_id, caller=caller, remember_block=remember_block,
-                one_brain=one_brain))
-        except Exception as chunk_err:
-            if require_all:
-                raise ValueError(
-                    f'{caller} chunk {i // n + 1} failed: {chunk_err}') \
-                    from chunk_err
-            print(f'[oneshot] {caller} chunk {i} failed (keep others): '
-                  f'{chunk_err}')
+    emails = cap_brief_emails(emails, children, n, caller=caller)
+
+    def _one(i):
+        return _brief_chunk(
+            user, children, emails[i:i + n], today_iso, client, model,
+            user_id, caller=caller, remember_block=remember_block,
+            one_brain=one_brain)
+
+    chunks = run_brief_chunks(
+        list(range(0, len(emails), n)), _one, caller=caller,
+        require_all=require_all)
     if not chunks:
         return None
     parsed = _union_parsed(
@@ -10869,17 +10993,18 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         if client is None:
             client = _oneshot_client(model)
 
-        chunks = []
         n = max(1, int(DEEP_SCAN_CHUNK))
-        for i in range(0, len(gathered), n):
-            slice_emails = gathered[i:i + n]
-            try:
-                chunks.append(_brief_chunk(
-                    user, children, slice_emails, today_iso, client, model,
-                    user_id, caller='oneshot_digest.deep'))
-            except Exception as chunk_err:
-                print(f'[oneshot] may1 chunk {i} failed (keep others): '
-                      f'{chunk_err}')
+        gathered = cap_brief_emails(
+            gathered, children, n, caller='oneshot_digest.deep')
+
+        def _deep_one(i):
+            return _brief_chunk(
+                user, children, gathered[i:i + n], today_iso, client, model,
+                user_id, caller='oneshot_digest.deep')
+
+        chunks = run_brief_chunks(
+            list(range(0, len(gathered), n)), _deep_one,
+            caller='oneshot_digest.deep')
 
         parsed = _union_parsed(chunks) if chunks else _empty_parsed(model)
         parsed['_model'] = model
