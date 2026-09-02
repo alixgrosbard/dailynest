@@ -59,11 +59,11 @@ def _add_history(db, uid, when_local):
     conn.close()
 
 
-def test_helper_window_opens_halfway_back_to_previous_slot():
+def test_helper_window_opens_three_hours_before_the_slot():
     user = {'digest_time': '19:00', 'timezone': 'America/New_York'}
     now = _local(2026, 9, 1, 19, 0) + timedelta(seconds=5)
     got = dr.slot_window_start_utc(user, now)
-    want = _local(2026, 9, 1, 7, 0).astimezone(pytz.utc).strftime(
+    want = _local(2026, 9, 1, 16, 0).astimezone(pytz.utc).strftime(
         '%Y-%m-%d %H:%M:%S')
     assert got == want
 
@@ -122,6 +122,10 @@ def test_yesterdays_letter_never_counts_for_todays_slot(db):
     _add_history(db, user['id'], _local(2026, 8, 31, 7, 10))
     now = _local(2026, 9, 1, 7, 0) + timedelta(seconds=5)
     assert dr.history_has_letter_today(db, user, now) is False
-    # Before today's slot has opened, yesterday's letter IS the current slot's.
+    # Once today's slot window has opened (slot minus grace), yesterday's
+    # letter no longer counts: the pre-builder must be free to build today's.
     before = _local(2026, 9, 1, 5, 0)
-    assert dr.history_has_letter_today(db, user, before) is True
+    assert dr.history_has_letter_today(db, user, before) is False
+    # A hand release two hours early IS today's letter (recovery invariant).
+    _add_history(db, user['id'], _local(2026, 9, 1, 5, 0))
+    assert dr.history_has_letter_today(db, user, _local(2026, 9, 1, 7, 5)) is True

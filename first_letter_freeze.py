@@ -108,6 +108,26 @@ _in_flight: set = set()
 
 # ------------------------------------------------------------------ flags
 
+
+RECENT_LETTER_HOURS = 4
+
+
+def _letter_within_hours(db, user, now, hours):
+    """True when digest_history has a row in the last `hours`. Fails
+    closed (an unreadable read counts as a letter), like has_letter_today."""
+    from datetime import timedelta as _td
+    try:
+        rows = db.get_user_digest_history(user['id'], limit=1) or []
+    except Exception:
+        return True
+    if not rows:
+        return False
+    import digest_recovery as _dr
+    stamp = _dr._parse_stamp((rows[0] or {}).get('sent_at'))
+    if stamp is None:
+        return True
+    return (now - stamp) < _td(hours=hours)
+
 def _truthy(raw) -> bool:
     return (raw or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
@@ -356,7 +376,14 @@ def eligible(db, user, now=None):
     quiet = digest_recovery._intentionally_quiet(db, user)
     if quiet:
         return False, f'intentionally quiet ({quiet})'
-    if digest_recovery.has_letter_today(db, user, now):
+    # The pre-builder asks hours AHEAD of the slot: has the letter it is
+    # about to build already gone out (upcoming slot), not last slot's.
+    if digest_recovery.has_letter_today(db, user, now, upcoming=True):
+        return False, 'already has a letter today'
+    # A letter that went out in the last few hours (a late retry, a hand
+    # release) means nobody needs another one built right now, whichever
+    # slot it belonged to. The slot-time send still runs if it is owed.
+    if _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
         return False, 'already has a letter today'
     if open_freeze_hold(db, user.get('id')):
         return False, 'frozen letter already waiting'

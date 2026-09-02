@@ -349,7 +349,9 @@ def is_fragment_title(title: str, kid_names: Iterable[str] = (),
     if len(words) >= 2 and last in TRAILING_FRAGMENT_WORDS \
             and not t[-1] in '.!?':
         return True
-    if len(words) <= 2:
+    if len(words) <= 2 and t[0].islower():
+        # Capitalised stubs ('Family funday', 'Setup steps') stay: a wrong
+        # hide of a real row costs more than a bland one (north star).
         core = [w.strip("\"'“”‘’(),.;:!?") for w in words]
         core = [w for w in core if w]
         if not core:
@@ -594,12 +596,19 @@ _MERIDIEM_RE = re.compile(r'(?<=\d)(\s?)([AaPp])[Mm]\b')
 
 
 def fix_meridiem_case(text: str) -> str:
-    """``8:30 Am–11:30 Am`` -> ``8:30 AM–11:30 AM``. Only after a digit, so
+    """``8:30 Am–11:30 Am`` -> ``8:30 am–11:30 am``. Only after a digit, so
     the word "am" in prose ("I am") is untouched."""
     if not text:
         return text
-    return _MERIDIEM_RE.sub(lambda m: f"{m.group(1)}{m.group(2).upper()}M",
-                            text)
+    # House style is lowercase ("· 11:30 am"), so a title-cased "Am"/"Pm"
+    # (the shouting-run mangling) goes to lowercase; "AM"/"PM" and "am"/"pm"
+    # are left exactly as written.
+    def _fix(m):
+        tok = m.group(0)[len(m.group(1)):]
+        if tok in ('Am', 'Pm'):
+            return f"{m.group(1)}{tok.lower()}"
+        return m.group(0)
+    return _MERIDIEM_RE.sub(_fix, text)
 
 
 def clean_title(title: str) -> str:

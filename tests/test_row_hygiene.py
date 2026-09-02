@@ -35,7 +35,7 @@ JASPER = "Send a book to Jasper's Epic inbox to celebrate his reading progress"
 ECFS_DOUBLE = ("Ethical Culture Fieldston School: ECFS: Kindergarten "
                "Transition Day (8:30 Am–11:30 Am, No Lunch)")
 ECFS_CLEAN = ("Ethical Culture Fieldston School: Kindergarten "
-              "Transition Day (8:30 AM–11:30 AM, No Lunch)")
+              "Transition Day (8:30 am–11:30 am, No Lunch)")
 MYGYM = 'My Gym City Point <citypoint@mygym.com>'
 DANA_A = "RSVP for the My Gym Open House (free, but required to attend)"
 DANA_B = "RSVP for Jasper at My Gym City Point Back to School Open House"
@@ -243,7 +243,6 @@ class TestFragmentTitle:
 
     @pytest.mark.parametrize('title', [
         'their own invitation status, or modify your RSVP',
-        'Setup steps',
         'birthday party',
         'Pay tuition,',
         'Bring a water bottle or',
@@ -254,6 +253,7 @@ class TestFragmentTitle:
 
     @pytest.mark.parametrize('title', [
         'Soccer practice', 'Picture Day', 'Sign permission slip',
+        'Setup steps', 'Family funday',
         'In-person orientation', 'Playdate', 'Labor Day', 'No school',
         'Week 2', "Ava's birthday",
         'RSVP for the open house by Friday',
@@ -274,12 +274,11 @@ class TestFragmentTitle:
     def test_renderer_hides_fragments_recoverably(self, flag_on):
         s = _sender()
         actions, events = _bucket_titles(s, _tonight_rows())
-        assert 'Setup steps' not in actions
+        assert 'Setup steps' in actions  # capitalised stub stays (north star)
         assert 'birthday party' not in events
         assert 'their own invitation status, or modify your RSVP' not in events
         assert 'Soccer practice' in events
         assert 'Sign the field trip permission slip' in actions
-        assert ('action', 'a-setup', 'fragment_title') in s.db.marks
         assert ('event', 'e-bday', 'fragment_title') in s.db.marks
         assert ('event', 'e-frag', 'fragment_title') in s.db.marks
 
@@ -333,23 +332,24 @@ class TestSchoolNameTwice:
 
     def test_meridiem_only_after_a_digit(self):
         from row_hygiene import fix_meridiem_case
-        assert fix_meridiem_case('Pickup 3 Pm') == 'Pickup 3 PM'
+        assert fix_meridiem_case('Pickup 3 Pm') == 'Pickup 3 pm'
+        assert fix_meridiem_case('Pickup 3 PM') == 'Pickup 3 PM'
         assert fix_meridiem_case('I am bringing snacks') == 'I am bringing snacks'
 
     def test_renderer_title_site_collapses(self, flag_on):
         s = _sender()
         assert s._v2_row_hygiene_title(ECFS_DOUBLE) == ECFS_CLEAN
 
-    def test_sanitize_keeps_am_pm_upper_after_deshout(self, flag_on):
+    def test_sanitize_keeps_am_pm_lowercase_after_deshout(self, flag_on):
         out = DigestSender._v2_sanitize_title(
             'Kindergarten Transition Day (8:30 AM–11:30 AM, NO LUNCH)')
-        assert '8:30 AM–11:30 AM' in out
+        assert '8:30 am–11:30 am' in out
         assert 'Am' not in out
 
     def test_bucket_pass_expands_initialism_so_prefixer_cannot_double(self, flag_on):
         s = _sender()
         parsed = {'action_items': [], 'events': [
-            {'title': 'ECFS: Kindergarten Transition Day (8:30 AM–11:30 AM, No Lunch)',
+            {'title': 'ECFS: Kindergarten Transition Day (8:30 Am–11:30 Am, No Lunch)',
              'date': '2026-09-03', 'child': 'Jasper', 'event_id': 'e-ecfs',
              'source_sender': 'Ethical Culture Fieldston School <communications@ecfs.org>'}]}
         _, events = _bucket_titles(s, parsed)
@@ -365,7 +365,7 @@ class TestSchoolNameTwice:
         text = re.sub(r'<[^>]+>', ' ', html)
         assert text.count('Ethical Culture Fieldston School') == 1
         assert 'ECFS:' not in text
-        assert '8:30 AM' in text and '11:30 AM' in text
+        assert '8:30 am' in text and '11:30 am' in text
 
     def test_off_reproduces_am_mangling(self, flag_off):
         out = DigestSender._v2_sanitize_title(
@@ -403,9 +403,9 @@ class TestScopeAndSwitch:
         s = _sender()
         s._oneshot_read_only = True
         actions, events = _bucket_titles(s, _tonight_rows())
-        assert 'Setup steps' not in actions
+        assert 'birthday party' not in events
         assert s.db.marks == []
-        assert any(x.get('task') == 'Setup steps' for x in s._qc_hidden)
+        assert any(x.get('title') == 'birthday party' for x in s._qc_hidden)
 
     def test_runs_once_per_parsed_dict(self, flag_on):
         s = _sender()
@@ -422,7 +422,7 @@ class TestScopeAndSwitch:
         m = re.search(r'^\[row-hygiene\] hidden=(\d+) folded=(\d+) fixed=(\d+)$',
                       out, re.M)
         assert m, out
-        assert (m.group(1), m.group(2), m.group(3)) == ('4', '1', '0')
+        assert (m.group(1), m.group(2), m.group(3)) == ('3', '1', '0')
 
     def test_flag_is_registered_as_a_kill_switch(self):
         src = open(os.path.join(ROOT, 'web_server.py'), errors='ignore').read()
