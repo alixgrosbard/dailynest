@@ -137,6 +137,44 @@ _shadow_run_lock = threading.Lock()
 # word-for-word). Everything else stays LOW and keeps being re-examined.
 HIGH, LOW = 'high', 'low'
 
+# The letter shows what is DUE; memory holds everything else. A published
+# school calendar is read through the end of the academic year so the
+# ledger knows June's last day in September, but the letter only prints
+# rows inside this window -- the same 60 days Digest 2.0's Coming Up uses.
+# Rows beyond it are CARRIED (open, on the ledger, not rendered) and become
+# due as the window reaches them. Undated rows are always due. Measured
+# 2026-09-02 (founder shadow, graded D): 14 school-calendar rows through
+# June 2027 rendered in one morning letter because "due" meant "open".
+DUE_HORIZON_DAYS = 60
+
+# A deterministic floor for parent-life admin that the writer let in with a
+# verified quote: a delivery estimate, an order, a rental, onboarding swag.
+# Same founder shadow: an H&M delivery, Cocoon swag/profile tasks, a Moke
+# rental and a GOAT delivery estimate all rendered. A row that names a
+# registered kid, reads school-shaped, or carries kid vocabulary (gear,
+# uniform, cleats, camp, class...) is never floored here -- gear and
+# supplies are protected kid content, not errands.
+PARENT_LIFE_NEEDLES = (
+    'delivery estimate', 'estimated delivery', 'out for delivery',
+    'has been delivered', 'was delivered', 'will be delivered',
+    'has shipped', 'have shipped', 'your order', 'order confirmation',
+    'order #', 'order number', 'tracking number', 'track your package',
+    'your package', 'shipment', 'car rental', 'rental car',
+    'rental confirmation', 'rental reservation', 'moke rental', 'swag',
+    'complete your profile', 'update your profile', 'finish your profile',
+)
+_KID_VOCAB_RE = re.compile(
+    r"\b(?:camp|camps|school|schools|class|classes|practice|team|coach|"
+    r"teacher|lesson|lessons|tutor|tutoring|daycare|day care|preschool|"
+    r"pre-?k|kindergarten|grade|graders?|playdate|birthday|party|rsvp|"
+    r"uniform|uniforms|cleats|jersey|costume|recital|permission|field trip|"
+    r"homework|pickup|pick-?up|drop-?off|carpool|after-?school|enrichment|"
+    r"scouts?|troop|league|tournament|gear|supplies|backpack|lunchbox|"
+    r"diapers?|stroller|pediatric\w*|dentist|orthodont\w*|doctor|vaccine|"
+    r"physical|medication|sitter|nanny|babysit\w*|kids?|child|children|"
+    r"student|students|toddler|baby|infant)\b",
+    re.IGNORECASE)
+
 _ACTING_OPS = (
     'add', 'corroborate', 'ignore_mail', 'ignore_source', 'no_repair',
     'update', 'repair', 'remove', 'complete')
@@ -402,10 +440,65 @@ def email_is_about_row(row, email):
     return len(tokens & hay) >= (len(tokens) + 1) // 2
 
 
+def _text_is_own_letter(text):
+    """Does this text carry one of OUR letters? Our domain's links plus
+    our hero line, or two or more of our links (every affordance in a
+    letter is one)."""
+    low = str(text or '').lower()
+    if 'dailynest.io' not in low:
+        return False
+    if 'your daily briefing' in low:
+        return True
+    return low.count('dailynest.io/') >= 2
+
+
+def is_own_letter(email):
+    """One of OUR letters, forwarded, quoted or summarised back into the
+    mailbox. A DailyNest letter is a summary of mail we already read, so
+    it can never be evidence for a row. The window fetch skips our
+    sender, but a forward or a Google Labs round-up quoting our letter
+    carries a different outer sender and walked in: the founder's
+    2026-09-02 shadow had several HIGH carried rows whose evidence was an
+    earlier DailyNest letter. Shape, not a sender list."""
+    if not isinstance(email, dict):
+        return False
+    sender = str(email.get('sender') or email.get('from') or '').lower()
+    if 'dailynest' in sender:
+        return True
+    return _text_is_own_letter(' '.join(
+        str(email.get(k) or '') for k in ('subject', 'body', 'raw_html')))
+
+
+def demote_own_letter_evidence(state, day=None):
+    """A row whose stored evidence is one of our own letters loses that
+    excerpt and drops to LOW. The row itself stays -- this changes what
+    the ledger may CLAIM about it, never whether the parent sees it.
+    Idempotent, so it runs every morning and cleans legacy seeded state
+    the first time it sees it."""
+    changed = []
+    for row in (state.get('rows') or {}).values():
+        if not isinstance(row, dict):
+            continue
+        if not _text_is_own_letter(row.get('evidence') or ''):
+            continue
+        row['evidence'] = ''
+        row['confidence'] = LOW
+        row.setdefault('notes', []).append(
+            f'{_day(day)}: its evidence was one of our own letters; '
+            'demoted to unconfirmed')
+        changed.append(row.get('id'))
+    return changed
+
+
 def is_primary(email, self_email='', strict=False):
     """Mail that is not a machine-made summary of this parent's own
     mailbox. Shape, not a sender list -- the founder's standing objection
-    to needle lists applies to sender lists equally."""
+    to needle lists applies to sender lists equally. Our own letters are
+    the one summary the round-up detector deliberately waves through (it
+    treats our sender as primary to avoid a different loop), so they are
+    refused here first."""
+    if is_own_letter(email):
+        return False
     try:
         import roundup_source
         return not roundup_source.is_roundup(email or {}, self_email or '')
@@ -885,15 +978,120 @@ def parent_undismiss(state, row_id, day=None):
     return True
 
 
+def _row_is_kid_shaped(blob, title, children):
+    """Registered kid named, school-shaped, or kid vocabulary present."""
+    try:
+        from oneshot_digest import _title_names_roster_kid
+        if _title_names_roster_kid(title, children):
+            return True
+    except Exception:
+        # Cannot read the roster: be conservative and call it kid-shaped.
+        return True
+    try:
+        from school_items_gap import is_schoolish, school_tokens
+        toks = set()
+        for c in (children or []):
+            toks |= set(school_tokens((c or {}).get('school') or ''))
+        if is_schoolish(blob, toks or None):
+            return True
+    except Exception:
+        return True
+    return bool(_KID_VOCAB_RE.search(blob or ''))
+
+
+def parent_life_findings(parsed, children=None):
+    """Deterministic floor for a parent's own admin the writer admitted.
+
+    Same shape as the oneshot detectors so `apply_render_floors` treats
+    it like one, including the school guard. Recoverable (Hidden footer,
+    parent Undo immunizes the row). Never fires on a row that names a
+    registered kid, reads school-shaped, or carries kid vocabulary.
+    """
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict):
+                continue
+            title = (row.get(title_key) or '').strip()
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'source_subject'))
+            low = blob.lower()
+            hit = next((n for n in PARENT_LIFE_NEEDLES if n in low), None)
+            if not hit:
+                continue
+            if _row_is_kid_shaped(blob, title, children):
+                continue
+            findings.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'cls': 'parent_life', 'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'parent-life admin: %s' % hit, 'keep': None,
+            })
+    return findings
+
+
+def same_source_twins(state, day):
+    """Pairs (survivor_id, twin_id) of open due rows that are provably
+    ONE fact seen twice: the same source email, the same kid label, the
+    same date (both undated counts), the same kind, and titles that say
+    the same thing without one being a to-do about the other.
+
+    This is the one fold the engine allows itself, because every part of
+    it is an identity the ledger already recorded rather than a judgment:
+    Betty's three forms differ by kid, Alix's four Pre-K days differ by
+    date, and "RSVP for the picnic" vs "the picnic" is refused by the
+    task-vs-subject rule. The older row survives (it is the one the
+    parent has already seen); the twin goes to the Hidden footer with a
+    reason naming the survivor, and parent Undo brings it back for good.
+    Founder shadow 2026-09-02: "duplicate-like baseball pickup reminders
+    remained" -- the engine never folds, and the renderer's own fold is
+    forbidden by conservation, so the twin has to be settled here.
+    """
+    rows = due_entries(state, day)
+    pairs = []
+    taken = set()
+    for i, a in enumerate(rows):
+        for b in rows[i + 1:]:
+            if b.get('id') in taken:
+                continue
+            ga, gb = str(a.get('gmail_id') or ''), str(b.get('gmail_id') or '')
+            if not ga or ga != gb:
+                continue
+            if (a.get('kind') or 'event') != (b.get('kind') or 'event'):
+                continue
+            if normalize_kid_label(a.get('child')) != normalize_kid_label(
+                    b.get('child')):
+                continue
+            if _day(a.get('date')) != _day(b.get('date')):
+                continue
+            ta, tb = a.get('title') or '', b.get('title') or ''
+            if ll.task_vs_subject(ta, tb):
+                continue
+            if not (ll.normalize_title(ta) == ll.normalize_title(tb)
+                    or ll.titles_same_thing(ta, tb)):
+                continue
+            taken.add(b.get('id'))
+            pairs.append((a.get('id'), b.get('id')))
+    return pairs
+
+
 def apply_render_floors(state, day, children=None, findings=None):
     """Persist only deterministic code-floor hides on durable row ids.
 
     The model cannot emit ``floor_hide``. Existing code detectors operate on
     the row's own words, school/curated guards run before mutation, and a
     parent Undo immunizes that row from the same floor on later mornings.
+
+    Two floors live in this module: `parent_life_findings` (runs through
+    the same school guard as the oneshot detectors) and `same_source_twins`
+    (an identity fold, applied after the guard because it is not a junk
+    judgment and always leaves a survivor).
     """
     state = _copy_state(state)
-    parsed = to_parsed(state)
+    parsed = to_parsed(state, day=day)
     if findings is None:
         try:
             import oneshot_digest as od
@@ -902,6 +1100,7 @@ def apply_render_floors(state, day, children=None, findings=None):
                 parsed, children, as_of=_day(day))
             findings += od.adult_errand_findings(parsed, children)
             findings += od.adult_only_findings(parsed, children)
+            findings += parent_life_findings(parsed, children)
             findings = od.school_guard_flags(
                 findings, parsed, children, as_of=_day(day),
                 label='letter-ledger-floor')
@@ -911,6 +1110,26 @@ def apply_render_floors(state, day, children=None, findings=None):
             print(f'[letter-ledger] floor guard failed closed: {error}')
             findings = []
     log = []
+    for survivor_id, twin_id in same_source_twins(state, day):
+        row = (state.get('rows') or {}).get(twin_id)
+        keep = (state.get('rows') or {}).get(survivor_id) or {}
+        if not row or row.get('status') != 'open':
+            continue
+        floor = 'duplicate_same_source'
+        if floor in set(row.get('floor_overrides') or []):
+            continue
+        reason = _clean(
+            'same email, same kid, same date as %s: %s'
+            % (survivor_id, keep.get('title') or ''), 200)
+        row['status'] = 'floor_hidden'
+        row['floor_name'] = floor
+        row['floor_reason'] = reason
+        row['floor_hidden_at'] = _day(day)
+        row['last_seen'] = _day(day)
+        row.setdefault('notes', []).append(
+            f'{_day(day)}: hidden by code floor {floor}: {reason}')
+        log.append({'op': 'floor_hide', 'id': twin_id, 'floor': floor,
+                    'reason': reason, 'survivor': survivor_id})
     for finding in findings or []:
         if not isinstance(finding, dict) or finding.get('action') != 'hide':
             continue
@@ -2197,15 +2416,30 @@ def _next_weekly_occurrence(current, recurrence, today):
     return None
 
 
+def _stale_todo_grace_days():
+    """The same grace Digest 2.0's row hygiene gives an overdue to-do
+    (imported by name: measurement-parity rule)."""
+    try:
+        from row_hygiene import STALE_TODO_GRACE_DAYS
+        return int(STALE_TODO_GRACE_DAYS)
+    except Exception:
+        return 3
+
+
 def advance_and_age_rows(state, day):
     """Advance recurrence and age only facts whose end is provably past.
 
-    An overdue task remains open. A one-off event whose date or end date is
-    before today becomes `aged`, which removes it from the due set without
-    erasing its identity or provenance. Recurring calendar rows advance to the
-    next stated weekday first.
+    A one-off event whose date or end date is before today becomes `aged`,
+    which removes it from the due set without erasing its identity or
+    provenance. A to-do stays open a few days past its deadline (a form
+    due yesterday is still worth a nudge) and then ages the same way --
+    the founder's 2026-09-02 shadow still carried an OTC medication form
+    and a 20-minute reading task weeks after their dates because "an
+    overdue task remains open" had no end. Recurring calendar rows advance
+    to the next stated weekday first.
     """
     today = _day(day)
+    grace = _stale_todo_grace_days()
     changed = []
     for row in (state.get('rows') or {}).values():
         if not isinstance(row, dict):
@@ -2235,7 +2469,15 @@ def advance_and_age_rows(state, day):
         expired_cancel = bool(row.get('canceled') and visible_through
                               and visible_through < today)
         expired_event = bool(row.get('kind') == 'event' and end and end < today)
-        if expired_cancel or expired_event:
+        expired_task = False
+        if row.get('kind') == 'action' and end and not row.get('recurrence'):
+            try:
+                due = datetime.strptime(end, '%Y-%m-%d').date()
+                now = datetime.strptime(today, '%Y-%m-%d').date()
+                expired_task = (now - due).days > grace
+            except ValueError:
+                expired_task = False
+        if expired_cancel or expired_event or expired_task:
             row['status'] = 'aged'
             row['last_seen'] = today
             changed.append(row_id)
@@ -2349,13 +2591,39 @@ def seed_from_parsed(state, parsed, emails, day, children=None):
 # Rendering the ledger
 # ---------------------------------------------------------------------------
 
-def to_parsed(state, email_count=0):
+def row_is_due(row, day, horizon_days=DUE_HORIZON_DAYS):
+    """Does this open row belong in TODAY's letter? Undated rows always
+    do. A dated row is due once its date is within the horizon; a row
+    past its date is still due until aging retires it."""
+    date = _day((row or {}).get('date'))
+    if not date:
+        return True
+    try:
+        start = datetime.strptime(date, '%Y-%m-%d').date()
+        today = datetime.strptime(_day(day), '%Y-%m-%d').date()
+    except ValueError:
+        return True
+    return (start - today).days <= int(horizon_days)
+
+
+def due_entries(state, day, horizon_days=DUE_HORIZON_DAYS):
+    """Open rows inside the due window, in ledger order."""
+    return [r for r in open_entries(state)
+            if row_is_due(r, day, horizon_days)]
+
+
+def to_parsed(state, email_count=0, day=None):
     """The ledger as the parsed dict the 2.0 renderer already eats.
 
     Rows are carried word-for-word out of the ledger. Nothing here
     re-decides anything -- if a title reads oddly, it reads oddly exactly
     as it did yesterday, which is the point being tested.
+
+    Only DUE rows render (see `row_is_due`). Rows beyond the window are
+    listed in `_letter_ledger_carried_ids` so the manifest can say they
+    exist; they are not lost, they are simply not today's.
     """
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
     events, actions = [], []
     floor_hidden = []
     for row in (state.get('rows') or {}).values():
@@ -2368,7 +2636,11 @@ def to_parsed(state, email_count=0):
             'floor_reason': row.get('floor_reason') or '',
         })
     due_ids = []
+    carried_ids = []
     for row in open_entries(state):
+        if not row_is_due(row, day):
+            carried_ids.append(row.get('id'))
+            continue
         due_ids.append(row.get('id'))
         if row.get('kind') == 'action':
             actions.append({
@@ -2410,6 +2682,7 @@ def to_parsed(state, email_count=0):
             '_email_count': email_count, '_from_letter_ledger': True,
             '_one_brain_two_layer': True,
             '_letter_ledger_due_ids': due_ids,
+            '_letter_ledger_carried_ids': carried_ids,
             '_letter_ledger_floor_hidden': floor_hidden}
 
 
@@ -2562,7 +2835,11 @@ def compare_to_shipped(state, shipped_html, day=None):
         from the other end.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    ledger_rows = open_entries(state)
+    # Only DUE rows are compared: a row the window has not reached yet
+    # was never supposed to be in the letter, so counting it as "only in
+    # the ledger" would grade the design choice as a loss.
+    ledger_rows = due_entries(state, day)
+    carried = len(open_entries(state)) - len(ledger_rows)
     shipped = rows_from_shipped(shipped_html)
     pairing = ll.match_letters(ledger_rows, shipped)
 
@@ -2629,6 +2906,7 @@ def compare_to_shipped(state, shipped_html, day=None):
     return {
         'day': day,
         'ledger_rows': len(ledger_rows),
+        'carried_beyond_window': carried,
         'shipped_rows': len(shipped),
         'both': len(pairing['matched']),
         'only_in_ledger': only_ledger,
@@ -2918,15 +3196,80 @@ def daily_tick(db, now_utc=None):
         return out
 
 
+def incremental_fetch_days(state, day, minimum=7):
+    """How many days of mail a non-first run must read: every day since
+    the last saved run plus a one-day overlap, never less than `minimum`,
+    capped at 120. A two-day window on a run that skipped a night (quiet
+    window missed, restart) lost that night's mail for good -- the ledger
+    reads each message once, so the window has to cover the gap. Shared
+    by the shadow and the live build (measurement-parity rule)."""
+    prior = ''
+    for item in reversed(list((state or {}).get('history') or [])):
+        if (isinstance(item, dict) and item.get('day')
+                and item.get('mode') in ('seed', 'ops', 'quiet', 'source')):
+            prior = str(item['day'])[:10]
+            break
+    prior = prior or str((state or {}).get('initialized_at') or '')[:10]
+    try:
+        then = datetime.strptime(prior, '%Y-%m-%d').date()
+        now = datetime.strptime(str(day)[:10], '%Y-%m-%d').date()
+        needed = (now - then).days + 2
+    except (TypeError, ValueError):
+        needed = 0
+    return max(1, min(120, max(int(minimum or 7), needed)))
+
+
+def quarantine_state_for_rebuild(user_email, day, path=None):
+    """Set a family's ledger aside so the next run opens a fresh one.
+
+    The file is RENAMED, never deleted (`.rebuilt-<day>-<clock>` beside
+    it), so the old list stays readable. Returns the new name or ''.
+    Founder 2026-09-02, question 6: legacy seeded state (a two-day
+    window on 2026-08-28, evidence that included our own letters) is
+    quarantined and rebuilt rather than carried forward.
+    """
+    target = path or state_path(user_email)
+    if not os.path.exists(target):
+        return ''
+    stamp = datetime.now().strftime('%H%M%S')
+    moved = f'{target}.rebuilt-{_day(day)}-{stamp}'
+    try:
+        os.replace(target, moved)
+    except OSError as error:
+        print(f'[letter-ledger] rebuild could not set aside {target}: {error}')
+        return ''
+    print(f'[letter-ledger] set aside {target} -> {moved}')
+    return moved
+
+
+def _shadow_initial_fetch(user_id, day, days):
+    """A family's OPENING ledger reads back to May 1, the way a real first
+    letter and the live build do (`gather_may1_emails`), so the list
+    starts with the season's enrolments rather than the last two days.
+    The founder's legacy shadow ledger was seeded from a two-day window
+    and never learned Homecoming, which the live letter carried from the
+    store. Falls back to the plain window if the deep gather is not
+    available. Returns (emails, used_may1)."""
+    od = __import__('oneshot_digest')
+    try:
+        emails = od.gather_may1_emails(user_id, as_of=day)
+        return list(emails or []), True
+    except Exception as error:
+        print(f'[letter-ledger] May-1 gather unavailable ({error}); '
+              'seeding from the window instead')
+        return list(od._fetch_window_emails(user_id, days) or []), False
+
+
 def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                    children=None, client=None, model=None,
                    fetch_emails=None, full_brief=None, render=None,
-                   shipped_html=None, path=None, days=2):
+                   shipped_html=None, path=None, days=2, rebuild=False):
     """Yesterday's ledger + today's changes, rendered to disk, compared to
     the letter that actually shipped. Emails nobody. Never raises.
 
     Every seam is injectable so the tests run with no network, no model
-    and no mailbox.
+    and no mailbox. `rebuild=True` sets the saved ledger aside (renamed,
+    not deleted) and opens a fresh one with a May-1 seed.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
     report = {'day': day, 'email': _norm_email(user_email), 'ok': False}
@@ -2935,16 +3278,36 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['skipped'] = 'flag off or account not in scope'
             return report
 
+        if rebuild:
+            moved = quarantine_state_for_rebuild(user_email, day, path=path)
+            report['rebuilt_from'] = moved
         state = load_state(user_email, path=path)
         first_letter = not state.get('rows')
         advance_and_age_rows(state, day)
+        demoted = demote_own_letter_evidence(state, day)
+        if demoted:
+            report['own_letter_evidence_demoted'] = demoted
+            print(f'[letter-ledger] demoted {len(demoted)} row(s) whose '
+                  'evidence was one of our own letters')
 
+        used_may1 = False
         if emails is None:
-            fetch = fetch_emails or (
-                lambda: __import__('oneshot_digest')._fetch_window_emails(
-                    user_id, days))
-            emails = fetch()
+            if fetch_emails is not None:
+                emails = fetch_emails()
+            elif first_letter:
+                emails, used_may1 = _shadow_initial_fetch(user_id, day, days)
+            else:
+                fetch_days = incremental_fetch_days(state, day, minimum=days)
+                report['fetch_days'] = fetch_days
+                emails = __import__('oneshot_digest')._fetch_window_emails(
+                    user_id, fetch_days)
         emails = list(emails or [])
+        # Our own letters, forwarded or quoted, are not evidence. The
+        # window fetch drops our sender; this drops the rest by shape.
+        own = [em for em in emails if is_own_letter(em)]
+        if own:
+            report['own_letters_excluded'] = len(own)
+            emails = [em for em in emails if not is_own_letter(em)]
         if children is None and db is not None:
             children = _children(db, user_id)
         # Stamp once. The ops prompt and quote check must see the
@@ -2979,10 +3342,14 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             # first_double_check stays False (its default) on purpose:
             # the opening-letter deep reviewer emails the founder, and
             # this run emails nobody.
+            seed_kwargs = {}
+            if used_may1:
+                seed_kwargs = {'as_of': day, 'may1_first': True,
+                               'remember_override': ''}
             brief = full_brief or (
                 lambda: __import__('oneshot_digest').run_oneshot_digest(
                     db, user_id, days=days, emails=model_mail, persist=False,
-                    caller_prefix='letter_ledger.seed'))
+                    caller_prefix='letter_ledger.seed', **seed_kwargs))
             parsed = brief() or {}
             if parsed.get('error'):
                 report['error'] = str(parsed['error'])
@@ -3049,6 +3416,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))
+        report['due'] = len(due_entries(state, day))
+        report['carried_beyond_window'] = report['rows'] - report['due']
         report['high'] = sum(
             1 for row in open_entries(state)
             if row.get('confidence') == HIGH)
@@ -3058,7 +3427,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         report['low_promoted'] = sum(
             1 for item in log if item.get('low_promoted'))
 
-        parsed = to_parsed(state, email_count=len(emails))
+        parsed = to_parsed(state, email_count=len(emails), day=day)
         renderer = render or (
             lambda p: __import__('oneshot_digest').render_oneshot_html(
                 db, user_id, p))
@@ -3144,7 +3513,8 @@ def _first_name(db, user_id):
         return 'the parent'
 
 
-def spawn_shadow_day(user_id, user_email, day=None, force=False):
+def spawn_shadow_day(user_id, user_email, day=None, force=False,
+                     rebuild=False):
     """Fire-and-forget. Keeps the model call off the one web worker.
 
     TAKES THE DAY'S CLAIM ITSELF, and returns None when the day is
@@ -3194,7 +3564,8 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
                 else:
                     from database import Database
                     report = run_shadow_day(
-                        Database(), user_id, user_email, day=day)
+                        Database(), user_id, user_email, day=day,
+                        rebuild=rebuild)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
