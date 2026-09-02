@@ -302,6 +302,30 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
         hold = db.get_held_digest(light['id']) or light
         html = hold.get('html') or ''
         rows = extract_rows(html)
+        flags = flag_rows(rows, today)
+        # Real buttons (parked_letter_edit, 2026-09-02): a signed rows page
+        # for the letter, and a hide link on each flagged row when the
+        # saved rows can be matched to the rendered row by title.
+        rows_url, saved_rows = '', []
+        try:
+            import parked_letter_edit as _ple
+            if _ple.edit_enabled() and _ple.has_saved_rows(hold['id']):
+                rows_url = _ple.signed_rows_url(base_url, hold['id'],
+                                                hold.get('user_id'))
+                saved_rows = _ple.list_rows(_ple.load_rows(hold['id']))
+        except Exception as e:  # noqa: BLE001
+            print(f"[parked-review] edit links skipped (non-fatal): {e}")
+        for f in flags:
+            f['hide_url'] = ''
+            if not rows_url:
+                continue
+            wanted = (f['row'].get('title') or '').strip().lower()
+            matches = [s for s in saved_rows
+                       if (s.get('title') or '').strip().lower() == wanted]
+            if len(matches) == 1:
+                f['hide_url'] = _ple.signed_rows_url(
+                    base_url, hold['id'], hold.get('user_id'),
+                    hide_key=matches[0]['key'])
         letters.append({
             'hold_id': hold['id'],
             'user_id': hold.get('user_id'),
@@ -310,9 +334,10 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
             'rows': rows,
             'row_count': len(rows),
             'unreadable': bool(html) and not rows,
-            'flags': flag_rows(rows, today),
+            'flags': flags,
             'discard_url': signed_discard_url(base_url, hold['id'],
                                               hold.get('user_id')),
+            'rows_url': rows_url,
             'view_hint': f"hold #{hold['id']}",
         })
     return {'generated_at': now.isoformat(), 'today': today.isoformat(),
@@ -323,9 +348,10 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
 def render_text(report: dict) -> str:
     lines = [f"Parked letters: {report['count']} "
              f"({report['flagged_count']} with flags). Today {report['today']}.",
-             "FYI only. No action needed: these letters send at their slot "
-             "either way. The flags are what the cleanup rules missed, for "
-             "fixing in the code, not by hand.", '']
+             "These letters send at their slot either way. Hide a row or fix "
+             "a title with the links below; the letter re-renders in place, "
+             "no inbox, no model. The flags are what the cleanup rules "
+             "missed.", '']
     for l in report['letters']:
         lines.append(f"{l['localpart']} — releases {l['release_et']} — "
                      f"{l['row_count']} rows")
@@ -338,8 +364,12 @@ def render_text(report: dict) -> str:
             lines.append(f"  row {f['idx'] + 1}: {r['title']}{kid}{when}")
             for reason in f['reasons']:
                 lines.append(f"      - {reason}")
+            if f.get('hide_url'):
+                lines.append(f"      hide this row: {f['hide_url']}")
         if not l['flags'] and not l['unreadable']:
             lines.append("  nothing flagged")
+        if l.get('rows_url'):
+            lines.append(f"  fix rows (hide / rename): {l['rows_url']}")
         lines.append(f"  discard + rebuild: {l['discard_url']}")
         lines.append('')
     return '\n'.join(lines)
@@ -352,9 +382,10 @@ def render_html(report: dict) -> str:
         'color:#2A2A33;max-width:640px;margin:0 auto;padding:16px">',
         f'<h2 style="font-family:Fraunces,Georgia,serif;color:#E8726A;margin:0 0 4px">'
         f'{report["count"]} parked letter{"s" if report["count"] != 1 else ""}</h2>',
-        '<p style="color:#2A2A33;margin:0 0 10px"><strong>FYI only, no action '
-        'needed.</strong> These letters send at their slot either way. The flags '
-        'are what the cleanup rules missed, for fixing in the code.</p>',
+        '<p style="color:#2A2A33;margin:0 0 10px">These letters send at their slot '
+        'either way. <strong>Hide a row or fix a title</strong> with the buttons; '
+        'the letter re-renders in place, no inbox, no model. The flags are what '
+        'the cleanup rules missed.</p>',
         f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with flags. '
         f'Today {e(report["today"])}.</p>',
     ]
@@ -375,16 +406,25 @@ def render_html(report: dict) -> str:
                 r = f['row']
                 kid = f' <span style="color:#4A7AE5">[{e(r["kid"])}]</span>' if r.get('kid') else ''
                 when = f' <span style="color:#8a8a94">({e(r["date_label"])})</span>' if r.get('date_label') else ''
+                hide = ''
+                if f.get('hide_url'):
+                    hide = (f' <a href="{e(f["hide_url"])}" style="color:#4A7AE5;'
+                            'font-weight:700;text-decoration:none">Hide this row</a>')
                 parts.append(f'<li><b>row {f["idx"] + 1}:</b> {e(r["title"])}{kid}{when}'
                              '<div style="color:#B5443C;font-size:13px">'
-                             + '; '.join(e(x) for x in f['reasons']) + '</div></li>')
+                             + '; '.join(e(x) for x in f['reasons']) + hide + '</div></li>')
             parts.append('</ul>')
         elif not l['unreadable']:
             parts.append('<p style="color:#8a8a94;margin:10px 0">Nothing flagged.</p>')
+        if l.get('rows_url'):
+            parts.append(
+                f'<a href="{e(l["rows_url"])}" style="display:inline-block;background:#4A7AE5;'
+                'color:#fff;font-weight:700;padding:8px 16px;border-radius:100px;'
+                'text-decoration:none;margin-right:8px">Fix rows</a>')
         parts.append(
-            f'<a href="{e(l["discard_url"])}" style="display:inline-block;background:#4A7AE5;'
-            'color:#fff;font-weight:700;padding:8px 16px;border-radius:100px;'
-            'text-decoration:none">Discard and rebuild</a></div>')
+            f'<a href="{e(l["discard_url"])}" style="display:inline-block;background:#fff;'
+            'color:#4A7AE5;border:1px solid #4A7AE5;font-weight:700;padding:7px 16px;'
+            'border-radius:100px;text-decoration:none">Discard and rebuild</a></div>')
     if not report['letters']:
         parts.append('<p>The drawer is empty.</p>')
     parts.append('</div>')
