@@ -45,12 +45,17 @@ def _mk_user(db, email, gid, digest_time='07:00', tz='America/New_York',
         conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
                      "WHERE id = ?", (digest_time, tz, uid))
         # Established = has already had letters, so the first-letters
-        # window does NOT cover them.
+        # window does NOT cover them. Anchor these to the test clock rather
+        # than SQLite's wall clock so a late-night run cannot turn yesterday's
+        # fixture into a letter from the last four hours.
         for i in range(letters):
+            sent_at = (datetime(2026, 9, 1, 7, 0, tzinfo=timezone.utc)
+                       - timedelta(days=i + 1)).strftime(
+                           '%Y-%m-%d %H:%M:%S')
             conn.execute(
                 "INSERT INTO digest_history (user_id, sent_at, subject) "
-                "VALUES (?, datetime('now', ?), ?)",
-                (uid, f'-{i + 1} days', f'old letter {i}'))
+                "VALUES (?, ?, ?)",
+                (uid, sent_at, f'old letter {i}'))
     return uid
 
 
