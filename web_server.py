@@ -20808,6 +20808,80 @@ def admin_reauth_audit():
     }), 200
 
 
+@app.route('/admin/account-status')
+def admin_account_status():
+    """READ-ONLY account-cleanup lookup. For each email passed in, reports
+    whether it owns a real customer row, whether it's a recipient on
+    SOMEONE ELSE'S account (digest_recipients), and whether it's a paired
+    household partner — so "no kids on this row" doesn't get read as
+    "never finished setup" when the truth is "gets her partner's digest."
+
+    Built after karina.rousou@gmail.com was wrongly flagged as a stalled
+    signup on 2026-09-02 — she's a recipient on zrousou's account.
+
+    Usage: /admin/account-status?key=...&emails=a@x.com,b@y.com
+    Sends nothing. Changes nothing.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    emails_arg = (request.args.get('emails') or '').strip()
+    if not emails_arg:
+        return {'error': 'pass &emails=a@x.com,b@y.com'}, 400
+    emails = [e.strip() for e in emails_arg.split(',') if e.strip()]
+
+    db = Database()
+    rows = db.get_account_status_for_emails(emails)
+
+    out = []
+    for r in rows:
+        own = r.get('own_user')
+        recipient_rows = r.get('recipient_of') or []
+        household_others = r.get('own_household_other_members') or []
+
+        if recipient_rows:
+            verdict = 'recipient_on_another_account'
+            explanation = ('Gets digests as a recipient on ' +
+                            ', '.join(sorted({x['owner_email'] for x in recipient_rows})) +
+                            "'s account — not a stalled signup.")
+        elif own and household_others:
+            verdict = 'paired_household_partner'
+            explanation = ('Own account, paired with ' +
+                            ', '.join(sorted(x['email'] for x in household_others)) +
+                            ' — kids may live on the partner\'s side of the household.')
+        elif own and r['own_children_count'] > 0:
+            verdict = 'has_own_setup'
+            explanation = 'Has an account with kids on file — not stalled.'
+        elif own and r['own_total_digests_sent'] > 0:
+            verdict = 'receiving_digests_no_kids'
+            explanation = ('Getting digests but no kids entered on this row — '
+                            'a nudge to add kids, not a broken account.')
+        elif own:
+            verdict = 'genuinely_never_finished'
+            explanation = ('Has an account row, no kids, no recipient/partner '
+                            'relationship elsewhere, no digests ever sent.')
+        else:
+            verdict = 'no_account_found'
+            explanation = 'No users row for this email at all.'
+
+        out.append({
+            'email': r['email'],
+            'verdict': verdict,
+            'explanation': explanation,
+            'own_user_id': (own or {}).get('id'),
+            'own_is_active': (own or {}).get('is_active'),
+            'own_children_count': r.get('own_children_count'),
+            'own_total_digests_sent': r.get('own_total_digests_sent'),
+            'own_has_token': r.get('own_has_token'),
+            'recipient_of': recipient_rows,
+            'household_other_members': household_others,
+        })
+
+    return jsonify({'count': len(out), 'accounts': out}), 200
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.
