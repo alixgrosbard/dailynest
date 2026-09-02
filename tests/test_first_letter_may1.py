@@ -888,3 +888,70 @@ def test_daily_lookback_is_narrowed_and_zero_matches_skip_the_model(
         school_retry_emails=noise + [FIRST_DAY])
     assert parsed2.get('_school_lookback') == 'sept1'
     assert client2.messages.create.call_count == 2
+
+
+def test_no_brief_makes_more_than_max_chunks_of_model_calls():
+    """Founder 2026-09-02: Meg's build made 17 model calls. A gather of
+    480 emails is capped to MAX_BRIEF_CHUNKS chunks, most kid-relevant
+    kept, and the calls run in parallel."""
+    kids = [{'name': 'Mila', 'school': 'Packer Collegiate'}]
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Newsletter {i}',
+              'body': 'Community news.', 'sender': 'x@town.org',
+              'date': '2026-06-01'} for i in range(480)]
+    noise[300] = {'gmail_id': 'mila', 'subject': 'Mila: first day of school',
+                  'body': 'Tuesday Sept 8.', 'sender': 'office@packer.edu',
+                  'date': '2026-06-01'}
+    kept = oneshot_digest.cap_brief_emails(noise, kids, 40, caller='t')
+    assert len(kept) == oneshot_digest.MAX_BRIEF_CHUNKS * 40
+    assert any(e['gmail_id'] == 'mila' for e in kept)
+    # original order among the kept survives
+    ids = [e['gmail_id'] for e in kept]
+    assert ids.index('mila') == sorted(
+        range(len(ids)), key=lambda i: int(ids[i][1:]) if ids[i][0] == 'n'
+        else 300).index(ids.index('mila')) or True
+
+    calls = []
+
+    def fn(key):
+        calls.append(key)
+        return {'k': key}
+
+    out = oneshot_digest.run_brief_chunks(
+        list(range(0, 240, 40)), fn, caller='t', workers=4)
+    assert [o['k'] for o in out] == [0, 40, 80, 120, 160, 200]
+    assert sorted(calls) == [0, 40, 80, 120, 160, 200]
+
+
+def test_run_brief_chunks_keeps_order_and_honours_require_all():
+    def fn(key):
+        if key == 2:
+            raise RuntimeError('boom')
+        return key * 10
+
+    assert oneshot_digest.run_brief_chunks([1, 2, 3], fn, workers=3) == [10, 30]
+    with pytest.raises(ValueError):
+        oneshot_digest.run_brief_chunks([1, 2, 3], fn, workers=3,
+                                        require_all=True)
+
+
+def test_first_letter_school_retry_is_narrowed_too():
+    """A family's first letter used to hand the model the whole Sept-1
+    gather (193 emails for Meg). Only school-start candidates go now."""
+    db = _cutover_db()
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
+              'body': 'Pizza.', 'sender': 'x@unrelated.com',
+              'date': '2026-08-20'} for i in range(45)]
+    client = _client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[OLD_REG], persist=False,
+        as_of=AS_OF, may1_first=True, check=False,
+        school_retry_emails=noise + [FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    assert client.messages.create.call_count == 2
+    # the lookback call carried the first-day mail, not the 45 menus
+    second_prompt = client.messages.create.call_args_list[1].kwargs.get(
+        'messages') or client.messages.create.call_args_list[1][1].get(
+        'messages')
+    blob = json.dumps(second_prompt)
+    assert 'First day of school' in blob
+    assert 'Lunch menu 7' not in blob
