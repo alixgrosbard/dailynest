@@ -910,26 +910,34 @@ def _child_line(child: dict) -> str:
 
 
 def _calendar_writer_rule():
-    """Kid Google Calendar facts ride on rule 2, not a new numbered line."""
+    """Kid Google Calendar facts ride on rule 2, not a new numbered line.
+
+    Returns the rule with its leading space, or '' when
+    CALENDAR_ALERTS_AS_SOURCE is off, so the OFF prompt is byte-identical
+    to the pre-feature rule 2 line (no trailing space).
+    """
     try:
         import calendar_alert as _cal
-        return _cal.WRITER_RULE
+        rule = _cal.writer_rule()
+        return (' ' + rule) if rule else ''
     except Exception as e:
         print(f'[oneshot] calendar-alert prompt skipped (non-fatal): {e}')
         return ''
 
 
-def _stamp_calendar_facts(emails, today_iso):
+def _stamp_calendar_facts(emails, today_iso, children=None):
     """Stamp next-Tuesday facts onto the list the writer AND checker read.
 
     build_oneshot_prompt used to stamp a local copy. run_check still
     got the original bodies, so next Tuesday was not in source_excerpt
     and a second reader could hide or undate a real calendar row.
-    annotate_emails is idempotent via `_calendar_facts`.
+    annotate_emails is idempotent via `_calendar_facts`. `children`
+    is the roster: a registered kid / school / activity in the invite
+    title makes it kid-shaped; an adult invite is never stamped.
     """
     try:
         import calendar_alert as _cal_ann
-        return _cal_ann.annotate_emails(emails, today_iso)
+        return _cal_ann.annotate_emails(emails, today_iso, children=children)
     except Exception as e:
         print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
         return list(emails or [])
@@ -1034,7 +1042,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
-    emails = _stamp_calendar_facts(list(emails or []), today_iso)
+    emails = _stamp_calendar_facts(list(emails or []), today_iso, children)
 
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
@@ -1124,7 +1132,7 @@ Rules:
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
-   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday). {cal_rule}
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).{cal_rule}
 3. "child" must be one of the registered names ({child_values}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
@@ -2233,15 +2241,29 @@ def recover_standing_class_events(parsed, emails, children):
     return parsed
 
 
-def recover_published_school_days(parsed, children, today_iso):
+def _school_user_ctx(db, user_id):
+    """Family context for school_calendar.preset_applies (timezone plus
+    the sender domains the scanner has already seen). None on any
+    failure, which makes a generic preset NOT apply — the safe side."""
+    try:
+        import school_calendar as _sc
+        return _sc.user_context(db, user_id)
+    except Exception as e:
+        print('[oneshot] school user context skipped (non-fatal): %s' % e)
+        return None
+
+
+def recover_published_school_days(parsed, children, today_iso, user_ctx=None):
     """Put published closed days in the letter from the school name.
 
     The brief is bad at finding a calendar in email. The kids already
-    have the school on file. Fail-open if the lookup misses.
+    have the school on file. Fail-open if the lookup misses. A generic
+    preset (Eisenhower) needs `user_ctx` or it adds nothing.
     """
     try:
         import school_calendar as _sc
-        return _sc.merge_published_school_days(parsed, children, today_iso)
+        return _sc.merge_published_school_days(
+            parsed, children, today_iso, user_ctx=user_ctx)
     except Exception as e:
         print('[oneshot] published school days skipped (non-fatal): %s' % e)
         return parsed or {}
@@ -2465,6 +2487,19 @@ def _real_gmail_id(gid):
     return '' if _placeholder_gmail_id(s) else s
 
 
+SOURCE_QUOTE_MAX_CHARS = 200
+
+
+def _source_quote(value):
+    """The writer's verbatim `source_quote`, trimmed and bounded. Carried
+    through normalization so `attach_source_from_emails._proven` can try
+    it first; before 2026-09-01 the fixed key list here dropped it, so the
+    quote arm always saw None and the strongest proof never ran."""
+    if isinstance(value, (list, dict)):
+        return ''
+    return str(value or '').strip()[:SOURCE_QUOTE_MAX_CHARS]
+
+
 def _editorial_layer(value):
     """Normalize presentation only; never drop a row for a bad layer."""
     layer = str(value or '').strip().lower()
@@ -2525,6 +2560,7 @@ def _normalize_parsed(data, children, one_brain=False):
             'source_email_num': e.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 e.get('gmail_id') or e.get('source_email_id')),
+            'source_quote': _source_quote(e.get('source_quote')),
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
@@ -2551,6 +2587,7 @@ def _normalize_parsed(data, children, one_brain=False):
             'source_email_num': a.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 a.get('gmail_id') or a.get('source_email_id')),
+            'source_quote': _source_quote(a.get('source_quote')),
             'description': (
                 str(a.get('description') or '').strip() if one_brain
                 else _shorten_oneshot_line(
@@ -2700,7 +2737,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             (user or {}).get('email'))
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
-    source = _stamp_calendar_facts(source, today_iso)
+    source = _stamp_calendar_facts(source, today_iso, children)
     prompt = build_oneshot_prompt(
         user, children, source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
@@ -2869,6 +2906,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': f'user {user_id} not found'}
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
+        school_ctx = _school_user_ctx(db, user_id)
         one_brain = one_brain_two_layer_enabled_for(user.get('email'))
 
         if emails is None:
@@ -2886,7 +2924,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
         today_iso = datetime.now().strftime('%Y-%m-%d')
-        emails = _stamp_calendar_facts(emails, today_iso)
+        emails = _stamp_calendar_facts(emails, today_iso, children)
 
         if not emails:
             parsed = {
@@ -2895,7 +2933,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 '_email_count': 0, '_model': model or _config_model(),
             }
             parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                parsed, children, today_iso, user_ctx=school_ctx)
             if one_brain:
                 return finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
@@ -2924,7 +2962,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = apply_shared_school_family_floor(parsed, children)
             parsed = apply_unsure_family_blank(parsed, children)
         parsed = recover_published_school_days(
-            parsed, children, today_iso)
+            parsed, children, today_iso, user_ctx=school_ctx)
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
             parsed = finalize_one_brain_letter(
@@ -7519,11 +7557,18 @@ def _gate_source_links(parsed, emails=None):
     as a check (source_link_repair.enforce_link_support). Kill switch
     SOURCE_LINK_CONTENT_GATE=0 turns it back into a log line.
 
+    One rollback switch: SOURCE_LINK_PROOF=0 skips this gate entirely
+    (no shadow line either), so the pre-proof letter comes back byte for
+    byte. Before 2026-09-01 the gate kept acting with proof off.
+
     Fail-open: the gate only ever REMOVES a link it cannot justify, so an
     exception leaves exactly the pre-gate letter and can never cost a
     family their letter.
     """
     try:
+        if not source_link_proof_enabled():
+            print('[link-support] skipped: SOURCE_LINK_PROOF is off')
+            return parsed
         from source_link_repair import (enforce_link_support,
                                         content_gate_enabled)
         enforce_link_support(parsed, emails, act=content_gate_enabled())
@@ -8644,7 +8689,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif may1_first:
             gathered_via_may1 = True
         emails = _writer_source_emails(emails, user_email, one_brain)
-        emails = _stamp_calendar_facts(emails, today_iso)
+        emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -8741,8 +8786,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
+        school_ctx = _school_user_ctx(db, user_id)
         parsed = recover_published_school_days(
-            parsed, children, today_iso)
+            parsed, children, today_iso, user_ctx=school_ctx)
 
         if should_run_school_start_lookback(
                 gathered_via_may1, parsed, children, emails, today_iso,
@@ -8763,7 +8809,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 one_brain=one_brain, open_events=open_events)
             if not one_brain:
                 parsed = recover_published_school_days(
-                    parsed, children, today_iso)
+                    parsed, children, today_iso, user_ctx=school_ctx)
 
         # An empty letter re-searches the spring before it may claim the
         # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
@@ -10345,7 +10391,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             (user or {}).get('email'))
     emails = _writer_source_emails(
         emails, (user or {}).get('email') or '', one_brain)
-    emails = _stamp_calendar_facts(emails, today_iso)
+    emails = _stamp_calendar_facts(emails, today_iso, children)
     if not emails:
         return None
     chunks = []
@@ -10604,15 +10650,16 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
-        gathered = _stamp_calendar_facts(gathered, today_iso)
+        gathered = _stamp_calendar_facts(gathered, today_iso, children)
         model = _oneshot_model(model)
 
+        school_ctx = _school_user_ctx(db, user_id)
         if not gathered:
             parsed = _empty_parsed(model)
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
             parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                parsed, children, today_iso, user_ctx=school_ctx)
             return parsed
 
         if client is None:
@@ -10638,7 +10685,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
-        parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso, user_ctx=school_ctx)
 
         hide_flags = []
         deep_check_client, deep_check_model = None, None

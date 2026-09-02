@@ -39,14 +39,8 @@ from database import STALE_DIGEST_JOB_MINUTES, Database
 
 
 def _slow_triggers():
-    """Read the tuple out of the function that owns it, so this test cannot
-    drift from the real list by copying it."""
-    src = inspect.getsource(Database.expire_stale_digest_jobs)
-    line = [ln for ln in src.splitlines() if 'SLOW_TRIGGERS = ' in ln]
-    assert line, "SLOW_TRIGGERS assignment not found"
-    start = src.index('SLOW_TRIGGERS = ')
-    end = src.index(')', start)
-    return eval(src[start + len('SLOW_TRIGGERS = '):end + 1])  # noqa: S307
+    """The one shared tuple both backends import (2026-09-02)."""
+    return tuple(database.SLOW_DIGEST_JOB_TRIGGERS)
 
 
 def test_freeze_build_is_a_slow_trigger():

@@ -960,6 +960,17 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
 # something next to the real distribution.
 STALE_DIGEST_JOB_MINUTES = 40
 
+# Job kinds that legitimately run long (a signup backfill, a first-letter
+# build) and get the slower orphan threshold in expire_stale_digest_jobs.
+# ONE tuple for BOTH backends: database_pg imports this by name rather than
+# keeping its own copy (measurement-parity rule). On 2026-09-01 the Postgres
+# copy was three triggers short ('connect_attach', 'onboarding_no_card',
+# 'freeze_build'), so a parked first letter would have been declared an
+# orphan at 40 minutes there and retried into a second letter.
+SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
+                            'connect_attach', 'onboarding_no_card',
+                            'freeze_build')
+
 
 def stale_job_minutes() -> int:
     """How long a running digest job may take before the watchdog calls
@@ -14732,8 +14743,7 @@ class Database:
         # A longer threshold is also the safer direction here for the reason
         # the connect_attach note below gives: a spurious retry of a job that
         # is still genuinely running is how you get two letters.
-        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
-                        'connect_attach', 'onboarding_no_card', 'freeze_build')
+        SLOW_TRIGGERS = SLOW_DIGEST_JOB_TRIGGERS
         slow_age_minutes = 90
 
         retries_to_spawn = []
