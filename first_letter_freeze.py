@@ -486,10 +486,15 @@ def _freeze_jobs_today(db, user, now):
     try:
         day_start = digest_recovery.local_day_start_utc(user, now)
         with db._connection() as conn:
+            # A pre-build the duplicate guard SKIPPED never built anything
+            # and must not spend one of the two attempts — on 2026-09-02
+            # ten 7am families burned both attempts on skips inside an
+            # hour and lost their early build for the day.
             row = conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
                 "AND trigger_source = 'freeze_build' "
-                "AND created_at >= ?",
+                "AND created_at >= ? "
+                "AND COALESCE(status, '') != 'skipped_duplicate'",
                 (user.get('id'), day_start)).fetchone()
         return int(row[0]) if row else 0
     except Exception as e:  # noqa: BLE001
