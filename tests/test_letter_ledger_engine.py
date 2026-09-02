@@ -1648,8 +1648,12 @@ def test_a_title_that_only_grew_a_clock_is_not_reported_as_lost(monkeypatch):
         {'title': "Mattheo's 8th Birthday Party 12 pm", 'child': 'Jack'}])
     diff = e.compare_to_shipped(state, '<html/>', day=DAY)
     assert diff['only_in_ledger'] == []
-    assert 'numbers in the title differ' in \
-        diff['same_words_not_matched'][0]['why']
+    # Since the 2026-09-02 instrument fix the delivered side loses its
+    # display clock before matching, so this is a plain match rather
+    # than an explained refusal.
+    assert diff['only_in_shipped'] == []
+    assert diff['both'] == 1
+    assert diff['same_words_not_matched'] == []
 
 
 def test_explaining_a_difference_never_pairs_two_real_rows():
