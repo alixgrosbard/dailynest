@@ -5,12 +5,21 @@
    Search never wait here: /start GET redirects them to the kid form. #}
 <div class="container" style="max-width:520px;margin:48px auto;padding:24px;">
   {% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
+  {% if signup_v2_on %}
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;font-size:32px;line-height:1.1;letter-spacing:-0.3px;color:var(--ink);margin:0 0 12px;">
+    Every kid email. <em style="font-style:italic;color:var(--blue);">One daily briefing.</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 22px;">
+    Pop in your email and we'll send you a link to get set up. Takes about two minutes. No password.
+  </p>
+  {% else %}
   <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:34px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
     {{ copy.START_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.START_HEADLINE_EM }}</em>
   </h1>
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 26px;">
     {{ copy.START_SUB }}
   </p>
+  {% endif %}
 
   {% if error %}
   <p style="font-family:Nunito,sans-serif;font-size:15px;line-height:1.5;color:var(--coral-deep);background:var(--coral-soft);border-radius:10px;padding:12px 14px;margin:0 0 18px;">
@@ -19,6 +28,7 @@
   {% endif %}
 
   <form method="post" action="{{ url_for('signup_start') }}" style="margin:0;">
+    {% if signup_v2_on %}<input type="hidden" name="send_link" value="1">{% endif %}
     <label for="signup-email" style="display:block;font-family:Nunito,sans-serif;font-weight:800;font-size:12px;letter-spacing:2.4px;text-transform:uppercase;color:var(--coral);margin:0 0 8px;">
       Your email
     </label>
@@ -33,9 +43,14 @@
             style="width:100%;margin-top:14px;background:var(--blue);color:#fff;border:none;
                    font-family:Nunito,sans-serif;font-weight:700;font-size:16px;
                    padding:15px 28px;border-radius:999px;cursor:pointer;">
-      {{ copy.START_BUTTON }}
+      {% if signup_v2_on %}Send me the link{% else %}{{ copy.START_BUTTON }}{% endif %}
     </button>
   </form>
+  {% if signup_v2_on %}
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:12px 0 0;">
+    Read-only Gmail. We never send from your account, and you can disconnect anytime.
+  </p>
+  {% endif %}
 
   {# trial_card_experiment_on: same-promise rule as the heroes; during the
      trial_card_required test, half of these signups never meet a card. #}

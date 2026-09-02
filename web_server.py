@@ -4227,11 +4227,17 @@ def auth_callback():
             _fire_first_digest_async(_uid, source='connect_attach')
             if not result.get('onboarding_complete'):
                 flash('You\'re connected. Let\'s finish setting up.', 'success')
-                # SIGNUP_V2 in-app path: kids came over from Instagram, the
-                # mailed link was sent before time and plan were asked, so
-                # the merged last-step screen is next, not the start page.
+                # SIGNUP_V2 in-app path: the mailed link was sent from a
+                # one-screen email door, so the rest of setup happens here
+                # in Safari: kids first (if none yet), then the merged
+                # last-step screen. Never the old start page.
                 if signup_v2.active(request, session):
-                    resp = redirect(url_for('onboard_plan'))
+                    try:
+                        _has_kids = bool(Database().get_user_children(_uid))
+                    except Exception:
+                        _has_kids = False
+                    resp = redirect(url_for('onboard_plan' if _has_kids
+                                            else 'onboard_children'))
                 else:
                     resp = redirect(url_for('onboard'))
             else:
@@ -4478,7 +4484,9 @@ def _onboard_children_v2_context(db, user_id, form=None, children=None,
         pre_auth=pre_auth,
         inapp=inapp,
         form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
-        skip_url=(None if pre_auth else url_for('onboard_schedule')),
+        skip_url=(None if pre_auth else url_for(
+            'onboard_plan' if signup_v2.active(request, session)
+            else 'onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -4579,6 +4587,14 @@ def onboard_kids():
         return redirect(url_for('onboard_children'))
 
     if request.method == 'GET':
+        # SIGNUP_V2 inside Instagram / Facebook (founder 2026-09-02): one
+        # screen, her email, we mail the link. Kids, Gmail, time and plan
+        # all happen in Safari once she taps it.
+        if (signup_v2.active(request, session)
+                and not _signup_session_active()
+                and (_wants_email_first_signup()
+                     or (request.args.get('inapp') or '').strip())):
+            return redirect(url_for('signup_start', **_signup_carry_args()))
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
         return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
@@ -4692,7 +4708,11 @@ def onboard_children():
     # ONBOARD_REQUIRED_FIELDS. On = the redesigned four-field screen
     # (children_v2.html) plus server-enforced school + grade. Off = the
     # original screen and route behavior, byte for byte.
-    redesign = _onboard_required_fields_enabled()
+    # SIGNUP_V2 (founder 2026-09-02, "use this version for all"): the same
+    # redesigned screen, a first name is enough, and Continue goes to the
+    # merged last step instead of the separate schedule screen.
+    _v2 = signup_v2.active(request, session)
+    redesign = _onboard_required_fields_enabled() or _v2
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
@@ -4732,9 +4752,9 @@ def onboard_children():
             typed_a_kid = bool(school or nicknames or programs or grade is not None)
             missing = []
             if name:
-                if not school:
+                if not school and not _v2:
                     missing.append('school')
-                if grade is None:
+                if grade is None and not _v2:
                     missing.append('grade')
             elif typed_a_kid:
                 missing.append('a first name')
@@ -4774,7 +4794,14 @@ def onboard_children():
         # that replaced the "I've added all my kids" checkbox, so it stamps.
         if redesign and (request.form.get('action') or '').strip() == 'done':
             _stamp_roster_confirmed(db, user_id)
-            return redirect(url_for('onboard_schedule'))
+            if _v2 and not db.get_user_children(user_id):
+                flash("Add at least one kid's first name so we know whose "
+                      "emails to look for.", 'error')
+                return render_template(
+                    'onboard/children_v2.html',
+                    **_onboard_children_v2_context(db, user_id, request.form),
+                )
+            return redirect(url_for('onboard_plan' if _v2 else 'onboard_schedule'))
 
         return redirect(url_for('onboard_children'))
 
@@ -8910,8 +8937,13 @@ def _render_signup_start(**kw):
     kw.setdefault('copy', signup_link)
     # Escape from THIS page must reopen /start, not /auth/login. They
     # were already on the email form.
-    kw.setdefault('inapp', _inapp_login_treatment(
-        False, escape_endpoint='signup_start'))
+    inapp = _inapp_login_treatment(False, escape_endpoint='signup_start')
+    # SIGNUP_V2: this screen never mentions the app she is in (founder
+    # 2026-09-02, "they don't know any differently"). The banner stays only
+    # when the texted link is on, because that is a working way through.
+    if inapp and signup_v2.active(request, session) and not inapp.get('send_link'):
+        inapp = None
+    kw.setdefault('inapp', inapp)
     return render_template('signup/start.html', **kw)
 
 
@@ -8962,6 +8994,7 @@ def signup_start():
         # Search/web: kids first, then Gmail. In-app, or a half-finished
         # email-first session, stay on this form (the emailed-link door).
         if (not _wants_email_first_signup()
+                and not (request.args.get('inapp') or '').strip()
                 and not _signup_session_active()):
             return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
@@ -9090,7 +9123,9 @@ def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
         except Exception:
             has_kids = False
 
-    if send_link_now and has_kids and signup_v2.active(request, session):
+    # Kids are NOT required here: the in-app door asks for nothing but the
+    # address, and the kid screen comes after the attach in Safari.
+    if send_link_now and signup_v2.active(request, session):
         _mail_connect_link(user, ip, reason='inapp_v2')
         session[SIGNUP_PENDING_EMAIL_KEY] = user.get('email') or ''
         return redirect(url_for('signup_check_email'))
