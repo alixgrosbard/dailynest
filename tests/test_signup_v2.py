@@ -178,21 +178,21 @@ class TestInApp:
         assert 'name="send_link"' not in html
         assert 'inapp-escape' in html
 
-    def test_on_connect_page_leads_with_the_email_link(self, client, on, monkeypatch):
+    def test_on_instagram_is_one_email_screen(self, client, on, monkeypatch):
+        """Founder 2026-09-02: 'that should be the ONLY screen.' No kids
+        inside the app, no mention of the app, just the address."""
         monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-        self._type_kids_in_app(client, on_flag=True)
-        html = _body(client.get('/onboard/connect', headers={'User-Agent': INSTAGRAM}))
-        assert "Google won't open inside Instagram" in html
+        r = client.get('/onboard/kids', headers={'User-Agent': INSTAGRAM})
+        assert r.status_code == 302
+        assert r.headers['Location'].endswith('/start')
+        html = _body(client.get('/start', headers={'User-Agent': INSTAGRAM}))
+        assert 'Send me the link' in html
         assert 'name="send_link" value="1"' in html
-        assert 'Email me the link' in html
-        assert 'Maya' in html
-        # the way out by hand stays, quietly
-        assert 'Open in external browser' in html
-        # the texted-link banner is not stacked on top while SMS is off
-        assert 'inapp-escape-phone' not in html
-        assert 'sv2a-card' not in html
+        assert 'Instagram' not in html and 'Facebook' not in html
+        assert 'inapp-escape' not in html
+        assert 'first name' not in html.lower()
 
-    def test_on_email_sends_the_link_now_and_parks_on_check_email(self, client, on, monkeypatch):
+    def test_on_email_sends_the_link_now_no_kids_needed(self, client, on, monkeypatch):
         monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
         import email_service
         sent = {}
@@ -201,7 +201,6 @@ class TestInApp:
             sent['to'] = to_email
             sent['url'] = connect_url
         monkeypatch.setattr(email_service, 'send_connect_link_email', fake_send)
-        self._type_kids_in_app(client, on_flag=True)
         r = client.post('/start', data={'email': 'inapp-on@example.com', 'send_link': '1'},
                         headers={'User-Agent': INSTAGRAM})
         assert r.status_code == 302
@@ -211,13 +210,33 @@ class TestInApp:
         from database import Database
         db = Database()
         u = db.get_user_by_email('inapp-on@example.com')
-        assert [k['name'] for k in db.get_user_children(u['id'])] == ['Maya']
-        # time and plan are not asked inside Instagram
+        assert db.get_user_children(u['id']) == []
         assert not u.get('onboarding_complete')
         html = _body(client.get('/signup/check-email', headers={'User-Agent': INSTAGRAM}))
-        assert 'pick your time and plan there' in html
+        assert 'add your kids' in html
+        assert 'Instagram' not in html
 
-    def test_on_without_kids_send_link_falls_back_to_the_kid_form(self, client, on, monkeypatch):
+    def test_on_kids_typed_first_still_ride_along(self, client, on, monkeypatch):
+        """A kids-first session that reaches the email door (deep link,
+        or the Connect Gmail screen's own email box) keeps the kids."""
+        monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+        import email_service
+        monkeypatch.setattr(email_service, 'send_connect_link_email',
+                            lambda to_email, user_name, connect_url: None)
+        self._type_kids_in_app(client, on_flag=True)
+        html = _body(client.get('/onboard/connect', headers={'User-Agent': INSTAGRAM}))
+        assert "We'll email you a link to finish" in html
+        assert "Google won't open" not in html
+        assert 'inapp-escape-phone' not in html
+        r = client.post('/start', data={'email': 'inapp-kids@example.com', 'send_link': '1'},
+                        headers={'User-Agent': INSTAGRAM})
+        assert r.headers['Location'].endswith('/signup/check-email')
+        from database import Database
+        db = Database()
+        u = db.get_user_by_email('inapp-kids@example.com')
+        assert [k['name'] for k in db.get_user_children(u['id'])] == ['Maya']
+
+    def test_off_send_link_is_ignored(self, client, monkeypatch):
         monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
         import email_service
         monkeypatch.setattr(email_service, 'send_connect_link_email',
@@ -226,6 +245,37 @@ class TestInApp:
                         headers={'User-Agent': INSTAGRAM})
         assert r.status_code == 302
         assert r.headers['Location'].endswith('/onboard/children')
+
+    def test_on_after_the_link_kids_screen_then_last_step(self, client, on):
+        """In Safari after the attach: the kid screen she liked (name is
+        enough), then straight to the merged last step."""
+        db, uid = _make_user(email='safari@example.com', gid='g-safari')
+        _login(client, uid, 'safari@example.com')
+        html = _body(client.get('/onboard/children'))
+        assert 'Help us sort through' in html
+        assert 'Next: pick your time and plan' in html
+        assert 'name="school" placeholder="e.g., PS 234" required' not in html
+        # empty "Continue" is refused
+        r = client.post('/onboard/children', data={'name': '', 'action': 'done'})
+        assert r.status_code == 200
+        assert 'first name' in _body(r)
+        r = client.post('/onboard/children', data={'name': 'Leo', 'action': 'done'})
+        assert r.status_code == 302
+        assert r.headers['Location'].endswith('/onboard/plan')
+        assert [k['name'] for k in db.get_user_children(uid)] == ['Leo']
+
+    def test_off_logged_in_kid_screen_unchanged(self, client, monkeypatch):
+        monkeypatch.delenv('ONBOARD_REQUIRED_FIELDS', raising=False)
+        db, uid = _make_user(email='old@example.com', gid='g-old')
+        _login(client, uid, 'old@example.com')
+        html = _body(client.get('/onboard/children'))
+        assert 'Help us sort through' not in html
+        assert 'Next: pick your time and plan' not in html
+        # flag off, Continue still goes to the schedule screen
+        r = client.post('/onboard/children', data={'name': 'Leo', 'school': 'PS 1',
+                                                   'grade': '2', 'action': 'done'})
+        if r.status_code == 302:
+            assert '/onboard/plan' not in r.headers['Location']
 
     def test_preview_rides_the_mailed_link(self, client, monkeypatch):
         monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')

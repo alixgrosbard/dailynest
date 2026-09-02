@@ -135,8 +135,8 @@
             .v2i-or .inapp-escape-dots { display: inline-block; margin-right: 6px; padding: 2px 8px 5px; border-radius: 8px; border: 1px solid var(--line, #E4DCD0); background: var(--paper, #fff); color: var(--ink, #1A1A1F); font-size: 14px; font-weight: 800; letter-spacing: 1.5px; line-height: 1; vertical-align: 1px; }
             .v2i-quiet { display: block; margin: 14px 0 0; font-size: 14px; font-weight: 700; color: var(--blue, #4A7AE5); text-align: left; }
         </style>
-        <h1 class="v2i-head">Google won't open inside {{ inapp.app_name or 'this app' }}. <em>We'll email you a link.</em></h1>
-        <p class="v2i-sub">Tap it from your mail app and it opens in your browser, where Gmail connects in one tap. Your kids are already saved.</p>
+        <h1 class="v2i-head">Almost there. <em>We'll email you a link to finish.</em></h1>
+        <p class="v2i-sub">Tap it from your mail app and connect Gmail in one tap. Your kids are already saved.</p>
         {% if pending_kids %}
         <p class="v2i-kids">{% for child in pending_kids %}<strong>{{ child.name }}</strong>{% if not loop.last %}, {% endif %}{% endfor %} <a href="{{ url_for('onboard_kids') }}" style="color:var(--blue);">Edit</a></p>
         {% endif %}
