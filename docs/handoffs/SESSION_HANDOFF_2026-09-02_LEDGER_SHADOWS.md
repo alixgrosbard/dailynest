@@ -113,3 +113,35 @@ measured on three clean nights.
 Boards: Cursor Tasks has cards for #308 and #314 (Done, on the site);
 Production Log has rows for both; Roadmap has the rebuild-and-three-nights
 row.
+
+## For the next session: how to work
+
+- Talk to Alix like she is five. Answer first, a few short lines, no
+  play-by-play. No file names, flag names or code in chat. Times in ET.
+- Write code through a Sonnet subagent (Agent tool, model `sonnet`). Keep
+  the main session for reading, deciding and grading; hand the typing to
+  Sonnet with a tight brief and check its diff. This saves tokens.
+- Grade only the delivered Resend HTML, never logs or the text part.
+- Deploys are batched and never inside a send window (7am ET and 7pm ET
+  waves). Check the deploy-safety page first.
+
+## Notion pages to update and review
+
+- Cursor Tasks (what is in flight): create a card BEFORE code, move it to
+  Review when a PR exists, Ship when merged, Done and "On the site" when
+  the deploy is live. Today's cards: "Fix the five things the D-graded
+  ledger shadow got wrong" (#308) and "Fix what the rebuilt ledger shadow
+  (C+) got wrong" (#314), both Done.
+- Production Log (what landed): one row per shipped change, plain words,
+  status Verifying until a real night proves it. Today's rows: the #308
+  row and the #314 row, both Verifying with "needs verification" on.
+- Roadmap (what we intend): tick Done when something ships; add a row for
+  anything named and not done. Today's row: "Rebuild Alix's ledger shadow
+  from May 1, run three clean nights, hand-grade the frozen-wrong column"
+  (P1, This Week). Read it before starting: it also lists the
+  school-calendar fetcher review.
+- Review before touching the design: PR #294 (the architecture and the
+  four W3 reports), PR #308 and #312 comment threads (the D and C+ grades,
+  Becky and Nora results, Cursor's conclusion), and the plan doc
+  `docs/plans/2026-08-28-ledger-w3-shadow-engine.md` (bottom two sections
+  are today's findings tables).
