@@ -1387,8 +1387,10 @@ def _start_scheduler():
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
-        # each wave. 19:00 UTC ahead of the 7pm ET wave, 05:30 UTC ahead of
-        # the 7am ET wave. Empty drawer = no email. Kill switch
+        # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
+        # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
+        # ET wave (built 18:00-20:30, releases 23:00). Empty drawer = no
+        # email. Kill switch
         # PARKED_LETTER_REVIEW_ENABLED (unset = ON).
         try:
             import parked_letter_review as _plr
@@ -1400,7 +1402,9 @@ def _start_scheduler():
                     name=f'Parked-letter review email ({_h:02d}:{_m:02d} UTC)',
                     replace_existing=True,
                 )
-            print("[Scheduler] Parked-letter review started (daily 19:00 + 05:30 UTC)")
+            print("[Scheduler] Parked-letter review started (daily "
+                  + ", ".join(f"{_h:02d}:{_m:02d}" for _h, _m in _plr.REVIEW_TIMES_UTC)
+                  + " UTC)")
         except Exception as _plr_err:  # noqa: BLE001
             print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
 

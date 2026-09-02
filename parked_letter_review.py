@@ -40,7 +40,30 @@ from datetime import date, datetime, timedelta, timezone
 
 # UTC send times: 19:00 (before the 7pm ET wave at 23:00 UTC) and 05:30
 # (before the 7am ET wave at 11:00 UTC, inside the quiet window).
-REVIEW_TIMES_UTC = ((19, 0), (5, 30))
+def _review_times():
+    """When to read the drawer, UTC. Must sit AFTER the pre-builds for a
+    wave have landed and BEFORE that wave releases: the 7am ET wave is
+    built 06:00-08:30 UTC and releases at 11:00, the 7pm ET wave is built
+    18:00-20:30 UTC and releases at 23:00. 05:30/19:00 (the first cut)
+    looked at an empty drawer. Override with PARKED_LETTER_REVIEW_TIMES_UTC
+    ("HH:MM,HH:MM"); a bad value falls back to the default."""
+    raw = (os.environ.get('PARKED_LETTER_REVIEW_TIMES_UTC') or '').strip()
+    out = []
+    for part in raw.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            h, m = part.split(':')
+            h, m = int(h), int(m)
+            if 0 <= h < 24 and 0 <= m < 60:
+                out.append((h, m))
+        except ValueError:
+            return ((9, 30), (21, 30))
+    return tuple(out) or ((9, 30), (21, 30))
+
+
+REVIEW_TIMES_UTC = _review_times()
 
 NEAR_DUP_OVERLAP = 0.6
 BASE_URL = 'https://dailynest.io'
