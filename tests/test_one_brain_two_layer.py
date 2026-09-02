@@ -553,11 +553,13 @@ def test_one_brain_finalizer_merges_provable_same_source_twins():
     out = oneshot_digest.finalize_one_brain_letter(
         parsed, CHILDREN, '2026-08-29')
 
-    assert len(out['action_items']) == 2
+    # Founder 2026-09-02 (her own letter had twins of nearly everything):
+    # the same words, day and kid are ONE fact however many emails said it,
+    # so the copy from the second email folds too.
+    assert len(out['action_items']) == 1
     merged = out['action_items'][0]
     assert merged['description'] == richer['description']
     assert merged['_editorial_layer'] == 'must_know'
-    assert out['action_items'][1]['gmail_id'] == 'outdoor-ed-2'
 
 
 def test_a_recurring_subject_alone_does_not_merge_two_rows():
@@ -645,7 +647,10 @@ def test_a_named_kid_never_folds_into_a_generic_row():
 
 
 def test_one_brain_does_not_merge_placeholder_source_ids():
-    """EMAIL 1 is a writer placeholder, never proof of one source message."""
+    """EMAIL 1 is a writer placeholder, never proof of one source message.
+    The rows still fold, because the same words on the same day for the
+    same kid are one fact (founder 2026-09-02); the fold keeps the fuller
+    description."""
     first = {
         'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '',
@@ -659,7 +664,8 @@ def test_one_brain_does_not_merge_placeholder_source_ids():
         'events': [], 'action_items': [first, second],
     }, CHILDREN, '2026-08-29')
 
-    assert len(out['action_items']) == 2
+    assert len(out['action_items']) == 1
+    assert out['action_items'][0]['description'] == second['description']
 
 
 def _patch_augmenters(monkeypatch, calls, delay=0.0):
@@ -788,13 +794,13 @@ def test_one_brain_never_collapses_two_distinct_facts(a, b):
 
 
 @pytest.mark.parametrize('field,value', [
-    ('gmail_id', 'ed-2'),
     ('child', 'Lucie'),
     ('deadline', '2026-09-08'),
 ])
 def test_one_brain_twin_merge_needs_one_provable_source(field, value):
-    """Near-identical wording is not enough on its own: a different
-    source email, kid or date is a different fact."""
+    """A different kid or date is a different fact. (A different source
+    email alone is not: founder 2026-09-02, same words + day + kid is one
+    row however many emails said it.)"""
     base = {
         'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '', 'description': '',

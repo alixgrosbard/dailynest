@@ -441,7 +441,9 @@ def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
 
     assert parsed.get('_school_lookback') == 'sept1'
     titles = [e.get('title') for e in (parsed.get('events') or [])]
-    assert titles.count('Gymnastics start') == 2
+    # Founder 2026-09-02: the same title, day and kid from two passes is
+    # ONE fact; the fold keeps the fuller description, never a fuzzy match.
+    assert titles.count('Gymnastics start') == 1
     assert 'First day of school' in titles
     layers = {e['title']: e.get('_editorial_layer')
               for e in parsed['events'] if e['title'] == 'First day of school'}
