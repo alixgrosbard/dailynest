@@ -46149,6 +46149,16 @@ _KNOWN_FLAGS = (
     #   for the pre-feature letter. SUNSET: retire when the Ledger
     #   renderer owns day framing.
     ('EVENING_LETTER_TOMORROW', 'killsw', None),
+    #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
+    #   send (scheduled / catch-up / recovery, and the watchdog retries
+    #   that inherit those triggers) finishing between 21:00 and 06:00
+    #   in the family's own timezone, and not within 90 minutes after
+    #   one of their own slots, parks its final bytes and mails at 06:00
+    #   local (first-letter-freeze transport). A human send, a signup's
+    #   first digest and freeze builds are untouched. Set 0 to mail
+    #   whenever the build finishes. SUNSET: permanent product rule;
+    #   retire the switch after two clean weeks.
+    ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in
