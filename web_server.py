@@ -11200,8 +11200,14 @@ def trigger_digest():
         with app_context:
             try:
                 from main import run_digest_for_user
+                # A person's own click is a deliberate re-send and must
+                # always send (2026-09-02: the founder's afternoon click
+                # was skipped as "already has today's letter"). The
+                # double-click cases are caught above: a send in the last
+                # five minutes, or a job still running.
                 run_digest_for_user(
-                    uid, job_id=jid, _job_trigger_source='manual')
+                    uid, job_id=jid, _job_trigger_source='manual',
+                    allow_repeat=True)
             except Exception:
                 pass  # Error already logged to digest_jobs by run_digest_for_user
 
