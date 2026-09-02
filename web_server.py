@@ -776,6 +776,17 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            if _is_freeze and _flf.is_founder_test_hold(reason):
+                # A founder TEST park (2026-09-02) is for looking and
+                # editing only. At its release time it is retired, never
+                # mailed, and never sent as a partial.
+                if _flf.freeze_due(reason, now=now):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held',
+                            'superseded'):
+                        print(f"[freeze] founder TEST hold_id={row['id']} "
+                              "retired at its slot, not mailed")
+                continue
             if _is_freeze:
                 if (not _is_partial
                         and _flf.automatic_snapshot_expired(reason, now=now)):
@@ -41020,6 +41031,9 @@ def freeze_rows_signed(hold_id):
 
     rows = _ple.list_rows(saved)
     release = _esc(_plr._release_et(hold.get('reasons')))
+    import first_letter_freeze as _flf_rows
+    if _flf_rows.is_founder_test_hold(hold.get('reasons')):
+        release = f'<b>TEST letter, never mails</b> &middot; retires {release}'
     head = (f'<p style="color:#8a8a94;margin:0 0 14px">releases {release} &middot; '
             f'{len(rows)} rows &middot; subject: {_esc(hold.get("subject") or "")}</p>')
     hide_key = (request.args.get('hide') or '').strip() if request.method == 'GET' else ''
@@ -41161,21 +41175,40 @@ def admin_freeze_build():
     from datetime import datetime as _dt, timezone as _tz
     now = _dt.now(_tz.utc)
 
+    # FOUNDER TEST (2026-09-02): `&founder_test=1` builds the founder's
+    # own letter from her real inbox and parks it so she can try the
+    # review email, the rows page, Hide and Save title on a real letter.
+    # The releaser retires a test park at its slot and never mails it;
+    # it never blocks her real next letter. Her account only.
+    founder_test = (request.args.get('founder_test') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if founder_test and target != _flf.FOUNDER_TEST_EMAIL:
+        return {'error': 'founder_test is for the founder account only'}, 403
+
     refusals = []
     if not _flf.freeze_enabled():
         refusals.append('the freeze is switched off (FIRST_LETTER_FREEZE)')
-    if not _flf.within_first_letters(db, user['id']):
+    if not founder_test and not _flf.within_first_letters(db, user['id']):
         refusals.append('past their first-letters window — this would '
                         'park an ordinary daily letter')
     quiet = _dr._intentionally_quiet(db, user)
     if quiet:
         refusals.append(f'intentionally quiet ({quiet})')
-    if _dr.has_letter_today(db, user, now):
+    if not founder_test and _dr.has_letter_today(db, user, now):
         refusals.append('already has a letter today')
+    if founder_test:
+        try:
+            import letter_ledger_live as _lll
+            if _lll.enabled_for(target, user=user, db=db):
+                refusals.append('this account is on the live letter ledger; '
+                                'the test door is for the review path only')
+        except Exception:  # noqa: BLE001
+            pass
 
     existing = _flf.open_freeze_hold(db, user['id'])
     plan = {
         'user': target,
+        'founder_test': founder_test,
         'would_release_at_utc': _flf.release_at_for(user, now),
         'existing_open_hold': (existing or {}).get('id'),
         'note': ('an existing parked letter is superseded when the new '
@@ -41189,6 +41222,8 @@ def admin_freeze_build():
         return {'status': 'dry_run',
                 'note': 'add &execute=1 to build and park it', **plan}
 
+    if founder_test:
+        _flf.request_founder_test(user)
     job_id = _flf._dispatch(db, user['id'])
     print(f"[freeze] MANUAL build dispatched for {target} (job {job_id}) "
           f"via /admin/freeze/build — parks for review, sends at their slot")

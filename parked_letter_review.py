@@ -326,11 +326,20 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
                 f['hide_url'] = _ple.signed_rows_url(
                     base_url, hold['id'], hold.get('user_id'),
                     hide_key=matches[0]['key'])
+        test_park = False
+        try:
+            import first_letter_freeze as _flf_t
+            test_park = _flf_t.is_founder_test_hold(hold.get('reasons'))
+        except Exception:  # noqa: BLE001
+            test_park = False
         letters.append({
             'hold_id': hold['id'],
             'user_id': hold.get('user_id'),
-            'localpart': (hold.get('user_email') or '').split('@')[0] or '?',
-            'release_et': _release_et(hold.get('reasons')),
+            'localpart': ((hold.get('user_email') or '').split('@')[0] or '?')
+                         + (' (TEST, never mails)' if test_park else ''),
+            'test_park': test_park,
+            'release_et': ('retires ' if test_park else '')
+                          + _release_et(hold.get('reasons')),
             'rows': rows,
             'row_count': len(rows),
             'unreadable': bool(html) and not rows,

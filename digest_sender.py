@@ -5093,6 +5093,7 @@ class DigestSender:
                     + len(parsed_data.get('items_to_bring', []) or []))
                 _fz_meta = _fz_json.dumps({
                     'release_at': _fz.get('release_at'),
+                    'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
                     'items_count': _fz_items,
                     'digest_state': getattr(self, '_v2_digest_state', None),
