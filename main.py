@@ -1000,6 +1000,16 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
+        # A dead Google token is a PAUSE, not a failure to alarm on every
+        # retry (same rule the 1.0 path applies): stamp reauth_required_at,
+        # mark the job skipped_reauth, alert the founder once, queue the
+        # reconnect email. The 2.0 path used to alert hourly instead.
+        if _is_reauth_error(err):
+            try:
+                return _handle_reauth_pause(db, user_id, user, job_id,
+                                            RuntimeError(str(err)))
+            except Exception as _rp_err:
+                print(f"[reauth-pause] 2.0 handler failed (non-fatal): {_rp_err}")
         oneshot_digest.maybe_alert_failclosed(
             f"DailyNest: 2.0 digest failed closed for {user_email}",
             f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
@@ -2142,7 +2152,13 @@ def _is_reauth_error(exc) -> bool:
         return ('re-authenticate' in msg
                 or 'no oauth tokens' in msg
                 or 'invalid_grant' in msg
-                or 'expired or revoked' in msg)
+                or 'expired or revoked' in msg
+                # A token row with an access_token and NO refresh_token can
+                # never self-heal (google-auth: "The credentials do not
+                # contain the necessary fields need to refresh the access
+                # token"). alixanfang, 2026-09-02: every hourly retry raised
+                # this, was treated as a transient failure, and alarmed.
+                or 'necessary fields need to refresh' in msg)
     except Exception:
         return False
 
