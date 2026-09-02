@@ -6,12 +6,25 @@
 <div class="container" style="max-width:520px;margin:48px auto;padding:24px;">
   {% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
   {% if signup_v2_on %}
-  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;font-size:32px;line-height:1.1;letter-spacing:-0.3px;color:var(--ink);margin:0 0 12px;">
-    Every kid email. <em style="font-style:italic;color:var(--blue);">One daily briefing.</em>
-  </h1>
-  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 22px;">
-    Pop in your email and we'll send you a link to get set up. Takes about two minutes. No password.
-  </p>
+  {# The Sol-style one screen (founder 2026-09-02): the looping inbox-to-
+     briefing card carries the pitch, one line under it, the address, one
+     button. Nothing about which app she is in. #}
+  <style>
+    .st-v2-logo { display:flex; justify-content:center; margin: 0 0 18px; }
+    .st-v2-logo img { height: 30px; }
+    .st-v2-head { font-family: Fraunces, Georgia, serif; font-weight: 400; font-size: 30px; line-height: 1.1; letter-spacing: -0.3px; color: var(--ink); margin: 0 0 10px; text-align: center; }
+    .st-v2-head em { font-style: italic; color: var(--blue); }
+    .st-v2-sub { font-size: 16px; line-height: 1.5; color: var(--text-dim); margin: 0 0 18px; text-align: center; }
+    /* The card is scaled down a notch so the address box sits at the
+       fold on a phone; it is the pitch, not the whole page. */
+    .st-v2-anim { margin: 0 0 18px; zoom: 0.8; }
+    .st-v2-tiles { display: flex; gap: 8px; margin: 14px 0 0; }
+    .st-v2-tile { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px; border-radius: 12px; background: var(--paper); border: 1px solid var(--line); font-family: Nunito, sans-serif; font-size: 12.5px; font-weight: 700; color: var(--ink); text-align: center; }
+  </style>
+  <div class="st-v2-logo"><img src="/static/logo.svg" alt="DailyNest"></div>
+  <h1 class="st-v2-head">Every kid email. <em>One daily briefing.</em></h1>
+  <p class="st-v2-sub">We read the school, camp and activity emails so you don't have to.</p>
+  <div class="st-v2-anim">{% include "_signup_anim_card.html" %}</div>
   {% else %}
   <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:34px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
     {{ copy.START_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.START_HEADLINE_EM }}</em>
@@ -47,9 +60,14 @@
     </button>
   </form>
   {% if signup_v2_on %}
-  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:12px 0 0;">
-    Read-only Gmail. We never send from your account, and you can disconnect anytime.
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:12px 0 0;text-align:center;">
+    We'll email you a link to get set up. About two minutes, no password.
   </p>
+  <div class="st-v2-tiles">
+    <div class="st-v2-tile"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Read-only</span></div>
+    <div class="st-v2-tile"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z"></path><path d="M9 12l2 2 4-4"></path></svg><span>Google verified</span></div>
+    <div class="st-v2-tile"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"></path><path d="M6.3 7.3a8 8 0 1 0 11.4 0"></path></svg><span>Revoke anytime</span></div>
+  </div>
   {% endif %}
 
   {# trial_card_experiment_on: same-promise rule as the heroes; during the
