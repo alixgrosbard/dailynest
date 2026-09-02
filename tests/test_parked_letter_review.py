@@ -210,7 +210,7 @@ def test_report_sends_one_founder_email_with_flags_and_discard_links(db, monkeyp
     assert len(sends) == 1
     to, subject, html, text = sends[0]
     assert to == 'alixgrosbard@gmail.com'
-    assert '3 waiting' in subject and '3 flagged' in subject
+    assert '3 parked letters' in subject and '3 flagged' in subject
     for needle in ('felicia', 'meg', 'jordan', 'Wed Sep 2, 7:02 AM ET',
                    'Sign the media release form', 'near-duplicate',
                    'their permission slip', '/freeze/discard/'):
