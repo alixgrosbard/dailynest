@@ -35672,6 +35672,93 @@ def admin_door_kid_restamp():
     return jsonify(out), 200
 
 
+@app.route('/admin/unhide-reason')
+def admin_unhide_reason():
+    """Restore every row ONE family lost to a machine hide with a named
+    reason (default 'unproven', the AI-brownout provenance floor). Born
+    2026-09-03: Kristin Pinnell's first letter lost her son's band concert,
+    the band football game, ASVAB, the PSAT and the college fair because
+    the first-letter reviewer timed out and the fallback floor could not
+    prove them (no school vocabulary on file yet). The floor now treats
+    school-life rows as proven; this sweep gives back what it already took.
+    Recoverable direction only (unhide, never hide); refuses dismissed rows
+    (db.unhide_* already do); never touches marketing_sender or
+    family_noise hides, whatever reason is passed.
+    Usage:
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]            -> dry
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]&execute=1  -> apply
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    reason = (request.args.get('reason') or 'unproven').strip()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    if reason in ('marketing_sender', 'family_noise'):
+        return {'error': f'{reason} is not a recoverable-sweep reason'}, 400
+    try:
+        days = max(1, min(int(request.args.get('days') or 7), 60))
+    except (TypeError, ValueError):
+        days = 7
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    since = (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    import sqlite3 as _sq
+    rows = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, start_time AS dt
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('event', dict(r)) for r in cur.fetchall())
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, deadline AS dt
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('action', dict(r)) for r in cur.fetchall())
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+    out = []
+    restored = 0
+    for kind, r in rows:
+        entry = {'kind': kind, 'id': r['sid'], 'label': r['label'],
+                 'when': r['dt']}
+        if execute:
+            try:
+                ok = (db.unhide_event(uid, r['sid'], source='machine')
+                      if kind == 'event'
+                      else db.unhide_action(uid, r['sid'], source='machine'))
+            except TypeError:
+                ok = (db.unhide_event(uid, r['sid']) if kind == 'event'
+                      else db.unhide_action(uid, r['sid']))
+            except Exception as e:        # noqa: BLE001
+                ok = False
+                entry['error'] = str(e)[:120]
+            entry['restored'] = bool(ok)
+            restored += 1 if ok else 0
+        out.append(entry)
+    return {'user': email, 'reason': reason, 'days': days,
+            'mode': 'execute' if execute else 'dry',
+            'found': len(out), 'restored': restored, 'rows': out}
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a
