@@ -104,7 +104,8 @@
        new-variant digest sign-off (digest_sender.py `footer_signoff_html`),
        so the mock matches what actually ships. */
     .dnd-screen { background: var(--cream); display: flex; flex-direction: column; }
-    .dnd-screen.sv2g-digest { position: absolute; inset: 0; }
+    /* Founder 2026-09-03: white, not cream, so the last frame matches the inbox frames before it. */
+    .dnd-screen.sv2g-digest { position: absolute; inset: 0; background: #FFFFFF; }
     .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
                   justify-content: space-between; font-size: 10px; font-weight: 700;
                   color: var(--ink); flex-shrink: 0; }
@@ -841,10 +842,10 @@
         crossfades into the SAME digest mock as the static hero below.
         Pure CSS; the digest markup is the one the flag-off branch renders. -#}
     <style>
-    .sv2g-screen { position: absolute; inset: 0; background: #FFFFFF; display: flex; flex-direction: column; animation: sv2g-out 12s infinite; }
+    .sv2g-screen { position: absolute; inset: 0; background: #FFFFFF; display: flex; flex-direction: column; animation: sv2g-out 10.4s infinite; }
     .sv2g-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end; justify-content: space-between; font-size: 10px; font-weight: 700; color: var(--ink); }
     .sv2g-bar { position: relative; height: 34px; border-bottom: 1px solid #EEE; margin: 0 12px; }
-    .sv2g-hd { position: absolute; left: 0; right: 0; top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: var(--ink); opacity: 0; animation: sv2g-fade 12s infinite; }
+    .sv2g-hd { position: absolute; left: 0; right: 0; top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: var(--ink); opacity: 0; animation: sv2g-fade 10.4s infinite; }
     .sv2g-hd.h2 { animation-delay: 4s; color: var(--blue); }
     .sv2g-row { max-height: 48px; overflow: hidden; }
     .sv2g-in { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-bottom: 1px solid #F1F1F1; }
@@ -852,12 +853,12 @@
     .sv2g-txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
     .sv2g-s { font-size: 11.5px; font-weight: 800; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sv2g-j { font-size: 10.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .sv2g-pill { display: inline-flex; padding: 1px 7px; border-radius: 999px; font-size: 9px; font-weight: 800; white-space: nowrap; opacity: 0; transform: translateX(6px); animation: sv2g-pill 12s infinite; }
-    .sv2g-junk { animation: sv2g-junk 12s infinite; }
-    .sv2g-kid .sv2g-in { animation: sv2g-kidbg 12s infinite; }
-    .sv2g-digest { position: absolute; inset: 0; opacity: 0; animation: sv2g-in 12s infinite; }
+    .sv2g-pill { display: inline-flex; padding: 1px 7px; border-radius: 999px; font-size: 9px; font-weight: 800; white-space: nowrap; opacity: 0; transform: translateX(6px); animation: sv2g-pill 10.4s infinite; }
+    .sv2g-junk { animation: sv2g-junk 10.4s infinite; }
+    .sv2g-kid .sv2g-in { animation: sv2g-kidbg 10.4s infinite; }
+    .sv2g-digest { position: absolute; inset: 0; opacity: 0; animation: sv2g-in 10.4s infinite; }
     .sv2g-cap { position: relative; height: 18px; width: 280px; margin: 0 auto 10px; }
-    .sv2g-cap span { position: absolute; left: 0; right: 0; top: 0; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--text-mute); text-align: center; opacity: 0; animation: sv2g-fade 12s infinite; }
+    .sv2g-cap span { position: absolute; left: 0; right: 0; top: 0; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--text-mute); text-align: center; opacity: 0; animation: sv2g-fade 10.4s infinite; }
     .sv2g-cap span:nth-child(2) { animation-delay: 4s; } .sv2g-cap span:nth-child(3) { animation-delay: 8s; color: var(--blue); }
     @keyframes sv2g-fade { 0%,3% { opacity: 0; } 8%,30% { opacity: 1; } 33%,100% { opacity: 0; } }
     @keyframes sv2g-pill { 0%,38% { opacity: 0; transform: translateX(6px);} 46%,64% { opacity: 1; transform: none;} 70%,100% { opacity: 0; } }
