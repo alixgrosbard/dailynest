@@ -32,6 +32,13 @@ def test_empty_letter_takes_every_open_row_from_the_store():
          'child_name': 'Maya'},  # already past: stays out
         {'task': 'RSVP for curriculum night', 'deadline': None,
          'child_name': ''},  # undated open ask: comes in
+        # Founder: "I don't want junk to-dos." These never ride in.
+        {'task': 'Update Healthy Paws payment method to avoid policy cancellation',
+         'deadline': None, 'child_name': ''},
+        {'task': 'Book Dec 31 SBH noon commuter flight SXM and send e-tickets',
+         'deadline': '2026-09-20', 'child_name': ''},
+        {'task': 'Complete remaining Capital One Venture card payment',
+         'deadline': None, 'child_name': ''},
     ]
     open_events = [
         {'title': 'Soccer practice', 'start_time': '2026-09-08 16:00',
