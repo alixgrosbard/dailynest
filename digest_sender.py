@@ -17753,9 +17753,21 @@ class DigestSender:
                     # the NEW day's all-day rows against a slot that has
                     # not happened yet. Before 15:00 local nothing here
                     # fires, which is the pre-feature letter.
+                    #
+                    # A PARKED pre-build is the exception (Meg Roth's
+                    # 7pm letter, 2026-09-02: built at 1:30pm local for
+                    # the 7pm slot, it said "Today: assessment today" at
+                    # 8pm). The clock that matters for a parked letter is
+                    # the hour it MAILS, which the park already knows.
+                    clock_hour = self._v2_now_local().hour
+                    _park = getattr(self, '_freeze_park', None) or {}
+                    if _park.get('release_at'):
+                        _rel = _el.release_local_hour(
+                            _park.get('release_at'), user_obj)
+                        if _rel is not None:
+                            clock_hour = _rel
                     active = (_el.is_evening_hour(hour)
-                              and _el.is_evening_hour(
-                                  self._v2_now_local().hour))
+                              and _el.is_evening_hour(clock_hour))
         except Exception as e:
             print(f"[evening-letter] active check skipped (non-fatal): {e}")
             active = False

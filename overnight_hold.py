@@ -181,6 +181,22 @@ def maybe_park(sender, db, user, job_id=None, trigger_source=None,
             return False
         if not should_hold(user, trigger_source, now=now):
             return False
+        # A family's FIRST letter is never held (Kristin Pinnell,
+        # 2026-09-02: signed up at 2:32pm for a 7:30pm letter, the inbox
+        # read ran long, and the letter that finally finished at 9:29pm
+        # was parked until 6am). She was promised a letter tonight; a
+        # late first letter beats a morning one. Fail-open to hold.
+        try:
+            import first_letter_freeze as _flf
+            _n = (_flf.letters_sent(db, user['id'])
+                  if db and (user or {}).get('id') else None)
+            if _n is not None and int(_n) == 0:
+                print(f"[overnight-hold] {(user or {}).get('email') or ''} "
+                      f"first letter ever: sending now, not holding")
+                return False
+        except Exception as _fl_err:  # noqa: BLE001
+            print(f"[overnight-hold] first-letter check skipped "
+                  f"(non-fatal): {_fl_err}")
         release_at = morning_release_at(user, now=now)
         sender._freeze_park = {
             'release_at': release_at,
