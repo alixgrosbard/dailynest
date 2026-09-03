@@ -169,6 +169,29 @@ def test_waverly_park_and_eisenhower_presets_match_roster():
     assert by_date['2027-06-09']['kind'] == 'first_last_day'
 
 
+def test_cobb_county_presets_match_kristins_roster():
+    """Kristin Pinnell 2026-09-03: Harrison High (generic word, needs
+    proof) and Lost Mountain Middle (distinctive) share the district
+    year; only the middle school carries conference week."""
+    h = sc.preset_for_school(
+        'Harrison High School',
+        user_ctx={'email': 'krissi85de@gmail.com'})
+    assert h is sc.PRESETS['cobb-harrison-high-2026-27']
+    assert sc.preset_for_school('Harrison High School', user_ctx={}) is None
+    h2 = sc.preset_for_school(
+        'Harrison High School', user_ctx={'sender_domains': {'cobbk12.org'}})
+    assert h2 is h
+    m = sc.preset_for_school('Lost Mountain Middle School')
+    assert m is sc.PRESETS['cobb-lost-mountain-middle-2026-27']
+    by_date = {d['date']: d for d in m['dates']}
+    assert by_date['2026-09-21']['end_date'] == '2026-09-25'
+    assert by_date['2026-10-13']['kind'] == 'conference'
+    assert '2026-10-13' not in {d['date'] for d in h['dates']}
+    assert by_date['2027-05-19']['kind'] == 'first_last_day' or any(
+        d['date'] == '2027-05-19' and d['kind'] == 'first_last_day'
+        for d in m['dates'])
+
+
 def test_seed_merges_rest_of_year_onto_a_thin_avenues_calendar(tmp_path):
     """Grace already had first day + two conference windows. The rest of
     the year from her screenshot still has to land."""
