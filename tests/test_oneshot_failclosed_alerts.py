@@ -191,6 +191,13 @@ def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna',
         display_name='Jenna')
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
     with db._connection() as conn:
@@ -218,6 +225,13 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna2',
         display_name='Jenna')
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
     with db._connection() as conn:

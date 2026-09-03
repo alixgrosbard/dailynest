@@ -1224,6 +1224,10 @@ def test_expire_stale_digest_jobs_auto_retry_once(db):
     """Step 2: no matching digest_history row, retry_count == 0 -> mark
     failed (deploy-orphan message), spawn exactly one retry entry."""
     user_id = _make_user(db)
+    # established family: two letters weeks ago (a family inside their
+    # first two letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     job_id = db.create_digest_job(user_id, trigger_source="scheduled")
     _set_digest_job_created_at(
         db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
@@ -1245,6 +1249,10 @@ def test_expire_stale_digest_jobs_skips_retry_when_newer_job_running(db):
     a second CampLinkReader onto the live one. Mark the dead row failed
     and do not spawn."""
     user_id = _make_user(db)
+    # established family: two letters weeks ago (a family inside their
+    # first two letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     dead = db.create_digest_job(user_id, trigger_source="admin")
     live = db.create_digest_job(user_id, trigger_source="admin")
     _set_digest_job_created_at(
@@ -1266,6 +1274,10 @@ def test_expire_stale_digest_jobs_skips_retry_when_newer_job_running(db):
 def test_expire_stale_digest_jobs_two_stale_spawn_one_retry(db):
     """Two dead running rows for one family must not become two gathers."""
     user_id = _make_user(db)
+    # established family: two letters weeks ago (a family inside their
+    # first two letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     older = db.create_digest_job(user_id, trigger_source="catch_up")
     newer = db.create_digest_job(user_id, trigger_source="catch_up")
     _set_digest_job_created_at(
@@ -1300,6 +1312,10 @@ def test_expire_stale_digest_jobs_give_up_and_alert(db):
     """Step 3: retry_count already >= 1 and still stuck -> mark failed
     with the give-up message, no further retry spawned for this job."""
     user_id = _make_user(db)
+    # established family: two letters weeks ago (a family inside their
+    # first two letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     job_id = db.create_digest_job(user_id, trigger_source="scheduled", retry_count=1)
     _set_digest_job_created_at(
         db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
@@ -1403,6 +1419,8 @@ def test_get_latest_digest_job_expires_past_default_cutoff(db):
     dashboard poll should still mark it failed (no retry spawn from
     this path — the watchdog sweep is the retry caller)."""
     user_id = _make_user(db)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     job_id = db.create_digest_job(user_id, trigger_source="scheduled")
     _set_digest_job_created_at(
         db, job_id, datetime.now(timezone.utc) - timedelta(minutes=50))

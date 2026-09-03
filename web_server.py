@@ -801,6 +801,13 @@ def _release_expired_review_holds():
                     continue
                 if _is_partial:
                     pass
+                elif _flf.first_letters_hold_due_now(
+                        db, row.get('user_id'), reason):
+                    # One of the family's first two letters, parked by the
+                    # overnight rule: sends now (2026-09-02, Kristin).
+                    print(f"[freeze] hold_id={row['id']} is one of the "
+                          "family's first two letters; releasing now "
+                          "instead of at the morning")
                 elif not _flf.freeze_due(reason, now=now):
                     continue
                 try:
