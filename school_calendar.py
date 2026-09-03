@@ -263,9 +263,72 @@ FWISD_WAVERLY_PARK_2026_27 = (
 #   place_words — words that make a typed name the FULL name of THIS
 #                 school ("Eisenhower Elementary Hopkins"), accepted only
 #                 together with a matching timezone.
+# Cobb County School District (GA) 2026-27, read 2026-09-03 off the two PDFs
+# Kristin Pinnell's district publishes for Harrison High School and Lost
+# Mountain Middle School (cobbk12.org/harrison/calendars and
+# cobbk12.org/lostmountain/calendars). District-wide closures; the
+# elementary/middle conference week is on the middle-school preset only.
+_COBB_COUNTY_2026_27_COMMON = (
+    {'date': '2026-09-07', 'title': 'Labor Day - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-09-21', 'end_date': '2026-09-25',
+     'title': 'Fall Break - school closed', 'kind': 'no_school'},
+    {'date': '2026-10-12', 'title': 'Digital Learning Day', 'kind': 'pd_day'},
+    {'date': '2026-11-03', 'title': 'Election Day - student holiday',
+     'kind': 'no_school'},
+    {'date': '2026-11-23', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving Holidays - school closed', 'kind': 'no_school'},
+    {'date': '2026-12-01', 'title': 'Digital Learning Day', 'kind': 'pd_day'},
+    {'date': '2026-12-17', 'end_date': '2026-12-18',
+     'title': 'Early Release - all levels', 'kind': 'half_day'},
+    {'date': '2026-12-21', 'end_date': '2027-01-04',
+     'title': 'Winter Holidays - school closed', 'kind': 'no_school'},
+    {'date': '2027-01-18', 'title': 'MLK, Jr. Day - school closed',
+     'kind': 'no_school'},
+    {'date': '2027-02-15', 'end_date': '2027-02-19',
+     'title': 'Winter Break - school closed', 'kind': 'no_school'},
+    {'date': '2027-03-01', 'title': 'Digital Learning Day', 'kind': 'pd_day'},
+    {'date': '2027-04-05', 'end_date': '2027-04-09',
+     'title': 'Spring Break - school closed', 'kind': 'no_school'},
+    {'date': '2027-05-17', 'end_date': '2027-05-19',
+     'title': 'Early Release - all levels', 'kind': 'half_day'},
+    {'date': '2027-05-19', 'title': 'Last Day of School',
+     'kind': 'first_last_day'},
+    {'date': '2027-05-31', 'title': 'Memorial Day - school closed',
+     'kind': 'no_school'},
+)
+COBB_HARRISON_HIGH_2026_27 = _COBB_COUNTY_2026_27_COMMON
+COBB_LOST_MOUNTAIN_MIDDLE_2026_27 = _COBB_COUNTY_2026_27_COMMON + (
+    {'date': '2026-10-13', 'end_date': '2026-10-16',
+     'title': 'Elementary/Middle School Conference Week',
+     'kind': 'conference'},
+)
+
 # Distinctive names (ECFS, Avenues, Breck, Riverdale ...) are not generic
 # and keep today's behaviour: the name alone is enough.
 PRESETS = {
+    # Cobb County, GA (2026-09-03). "Harrison" alone is a generic name
+    # (Harrison NY, Harrison NJ...), so it needs proof: the pinned family,
+    # district mail in the inbox, or the full typed name in the district's
+    # timezone. "Lost Mountain" is distinctive.
+    'cobb-harrison-high-2026-27': {
+        'school_key': 'harrison',
+        'school_name': 'Harrison High School',
+        'generic': True,
+        'families': ('krissi85de@gmail.com',),
+        'domains': ('cobbk12.org',),
+        'timezone': 'America/New_York',
+        'place_words': ('cobb', 'cobbk12', 'kennesaw', 'harrison high'),
+        'dates': COBB_HARRISON_HIGH_2026_27,
+    },
+    'cobb-lost-mountain-middle-2026-27': {
+        'school_key': 'lost-mountain',
+        'school_name': 'Lost Mountain Middle School',
+        'domains': ('cobbk12.org',),
+        'timezone': 'America/New_York',
+        'dates': COBB_LOST_MOUNTAIN_MIDDLE_2026_27,
+    },
+
     'ecfs-2026-27': {
         'school_key': 'ecfs.org',
         'school_name': 'Ethical Culture Fieldston School',
