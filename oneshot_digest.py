@@ -420,6 +420,18 @@ SHADOW_ALLOWLIST = frozenset({
     'francesmfontaine@gmail.com',
     'andrea.mana2@gmail.com',
     'bettyojones@gmail.com',
+    # 2026-09-03: the families whose Sept 2 letters graded C- or worse off
+    # delivered Resend HTML, so a founder-only shadow of the widened
+    # one-brain engine can be fired on them tonight and read from the
+    # founder's inbox before the 7am wave. Shadow = emails the founder,
+    # persists nothing, sends the family nothing.
+    'norafmurphy@gmail.com',
+    'meg.r.roth@gmail.com',
+    'm.deitch34@gmail.com',
+    'matt.a.rosenberg@gmail.com',
+    'savannahdboyd@gmail.com',
+    'grace.b.ormond@gmail.com',
+    'jkorver79@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
