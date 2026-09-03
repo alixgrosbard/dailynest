@@ -91,6 +91,26 @@ def slot_hour_minute(user_obj: Optional[dict], explicit_hour=None,
     return max(slots)
 
 
+def release_local_hour(release_at_iso, user_obj: Optional[dict]):
+    """The local hour a PARKED letter will mail, read off the park's
+    release stamp in the family's own timezone. None when unreadable.
+
+    Meg Roth 2026-09-02: her 7pm letter was pre-built at 1:30pm local,
+    so the render clock said afternoon and the evening rule stayed off;
+    the letter said "Today: assessment today" at 8pm. For a parked
+    letter the clock that matters is the hour it mails."""
+    try:
+        from datetime import datetime, timezone
+        import pytz
+        dt = datetime.fromisoformat(str(release_at_iso or '').replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        tz_name = ((user_obj or {}).get('timezone') or 'America/New_York').strip()
+        return dt.astimezone(pytz.timezone(tz_name)).hour
+    except Exception:  # noqa: BLE001
+        return None
+
+
 _TIME_RE = re.compile(r'^(\d{1,2}):(\d{2})')
 
 
