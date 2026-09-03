@@ -89,7 +89,7 @@ def test_first_letter_ever_is_sent_now_not_held(db, monkeypatch):
     uid = db.create_user('kristin@example.com', 'g-k', 'Kristin')
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
-    now = pytz.utc.localize(datetime(2026, 9, 3, 1, 25))   # 9:25pm ET
+    now = pytz.utc.localize(datetime(2026, 9, 3, 2, 25))   # 10:25pm ET, inside the 10pm-6am hold window
     assert onh.should_hold(user, 'scheduled', now=now) is True
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-1', trigger_source='scheduled', now=now) is False
@@ -110,6 +110,6 @@ def test_unreadable_letter_count_still_holds(db, monkeypatch):
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
     monkeypatch.setattr(flf, 'letters_sent', lambda *a, **k: None)
-    now = pytz.utc.localize(datetime(2026, 9, 3, 1, 25))
+    now = pytz.utc.localize(datetime(2026, 9, 3, 2, 25))
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-3', trigger_source='scheduled', now=now) is True
