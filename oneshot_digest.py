@@ -9278,6 +9278,26 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = stamp_stored_school_days(
             db, user_id, user_email, parsed, today_iso)
 
+        # AN EMPTY LETTER IS A SEARCH FAILURE, NOT A FACT (founder
+        # 2026-09-03). After the spring look-back, a one-brain letter with
+        # zero rows takes the published school days, then every open row
+        # the family already has, and if it is STILL empty it is held
+        # (fail-closed, retried, founder told) instead of mailed blank.
+        if one_brain and not letter_has_any_row(parsed):
+            try:
+                parsed = recover_published_school_days(
+                    parsed, children, today_iso, user_ctx=school_ctx)
+            except Exception as _rp_e:
+                print(f'[oneshot] empty-letter school days skipped: {_rp_e}')
+            parsed = fill_empty_letter_from_store(
+                parsed, open_actions, open_events, children=children,
+                today_iso=today_iso)
+            parsed = hold_if_still_empty(parsed, user_email=user_email)
+            if parsed.get('error'):
+                parsed['_email_count'] = len(emails or [])
+                parsed['_model'] = model
+                return parsed
+
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
@@ -10954,6 +10974,112 @@ EMPTY_AFTER_LOOKBACK_SUMMARY = (
 EMPTY_LETTER_RESCUE_ERROR = (
     'The empty-letter recovery could not verify the inbox. Retry instead '
     'of sending an unverified blank briefing.')
+
+
+EMPTY_LETTER_HOLD_ERROR = (
+    'Empty letter held: no rows after the spring look-back, the family\'s '
+    'saved rows and the school calendar. A blank briefing is never mailed; '
+    'this build is retried, and the founder is told.')
+
+
+def fill_empty_letter_from_store(parsed, open_actions, open_events,
+                                 children=None, today_iso=None):
+    """An EMPTY letter takes every open row the family already has.
+
+    Founder 2026-09-03, after skreismann's 5pm letter mailed with zero
+    rows ("Your daily briefing", 456 emails read): "It shouldn't be the
+    customer gets no letter, it means we must find something. With
+    school starting it's impossible any user has nothing." The daily
+    conserve net is deliberately narrow (homework-shaped to-dos, enrolled
+    programs) so a full letter is not padded; a letter with NOTHING in it
+    is the one case where every saved open to-do and every upcoming
+    saved event belongs in it. Rows are tagged `_empty_fill` and carry
+    the store's own wording, kid and source. Nothing is invented. Only
+    runs when the letter is empty; a letter with one row is untouched."""
+    parsed = parsed or {}
+    if letter_has_any_row(parsed):
+        return parsed
+    as_of = today_iso or datetime.now().strftime('%Y-%m-%d')
+    actions = []
+    for row in (open_actions or []):
+        if not isinstance(row, dict):
+            continue
+        task = str(row.get('task') or '').strip()
+        if not task:
+            continue
+        deadline = _normalize_date(row.get('deadline')) if row.get('deadline') else None
+        if deadline and deadline < as_of:
+            continue
+        pa = row.get('parent_actionable')
+        if str(pa).strip() not in ('0', '1'):
+            pa = 1
+        actions.append({
+            'task': _todo_title_for_letter(task),
+            'deadline': deadline,
+            'child': (row.get('child_name') or row.get('child') or 'Unknown'),
+            'urgency': 'medium',
+            'source_subject': str(row.get('source_subject') or '').strip(),
+            'source_sender': str(row.get('source_sender') or '').strip(),
+            'gmail_id': str(row.get('source_email_id') or row.get('gmail_id')
+                            or '').strip(),
+            'parent_actionable': int(str(pa).strip()),
+            '_empty_fill': True,
+            '_store_title': task,
+        })
+    events = []
+    for row in (open_events or []):
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get('title') or '').strip()
+        if not title:
+            continue
+        stitched = _day_and_clock(row.get('start_time') or row.get('date'),
+                                  row.get('time'))
+        if not stitched:
+            continue
+        day = stitched[:10]
+        if day < as_of:
+            continue
+        clock = stitched[11:16] if len(stitched) > 10 else ''
+        events.append({
+            'title': title,
+            'date': day,
+            'time': clock,
+            'child': (row.get('child_name') or row.get('child') or 'Unknown'),
+            'location': str(row.get('location') or '').strip(),
+            'description': str(row.get('description') or '').strip(),
+            'source_subject': str(row.get('source_subject') or '').strip(),
+            'source_sender': str(row.get('source_sender') or '').strip(),
+            'gmail_id': str(row.get('source_email_id') or row.get('gmail_id')
+                            or '').strip(),
+            '_empty_fill': True,
+            '_store_title': title,
+        })
+    if actions or events:
+        parsed['action_items'] = list(parsed.get('action_items') or []) + actions
+        parsed['events'] = list(parsed.get('events') or []) + events
+        parsed['_empty_fill'] = {'actions': len(actions), 'events': len(events)}
+        print(f'[oneshot] empty letter filled from the store: '
+              f'{len(events)} event(s), {len(actions)} to-do(s)')
+    return parsed
+
+
+def hold_if_still_empty(parsed, user_email=None):
+    """The last word on an empty letter: it does not mail.
+
+    After the spring look-back, the saved rows and the school calendar a
+    letter with zero rows is a build that failed to find anything, not a
+    fact about the family. Stamp `error` so the live path fails closed
+    (the job is retried and the founder is alerted by the caller's
+    existing fail-closed path); never fall through to a blank send."""
+    parsed = parsed or {}
+    if letter_has_any_row(parsed):
+        return parsed
+    parsed['_empty_hold'] = True
+    parsed['error'] = EMPTY_LETTER_HOLD_ERROR
+    print(f'[oneshot] empty letter HELD for {user_email or "?"}: nothing '
+          f'found in the inbox, the store or the school calendar; not mailed')
+    return parsed
 
 
 def letter_has_any_row(parsed):
