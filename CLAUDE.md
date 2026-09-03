@@ -532,11 +532,13 @@ https://dailynest.io/health` returns the deployed commit SHA — check it
 against `git rev-parse origin/main`. Prod running hours behind `main`
 is the policy working, until someone ships the pile.
 
-One thing not yet established: whether saving an env var in the Render
-dashboard (which restarts the service) redeploys the running commit or
-picks up the branch tip. If you flip a flag, re-check `/health`
-afterward rather than assuming. Prefer flipping flags in the same
-batched deploy as the code that reads them.
+**Established 2026-09-03: saving an env var DEPLOYS THE BRANCH TIP, not the
+running commit.** Setting `SIGNUP_V2=1` via the Render API at 03:03 UTC
+started a fresh build of `main` (`cd3ba9c`), two commits ahead of what was
+live. So a flag flip is a deploy of everything merged since the last one;
+treat it exactly like a manual deploy (check `/deploy-safety`, stay out of
+the send windows). Prefer flipping flags in the same batched deploy as the
+code that reads them, and re-check `/health` afterward.
 
 Cron services rebuild on their next scheduled run when auto-deploy is
 on for that cron. Cron rebuilds do **not** take dailynest.io down. The
