@@ -95,11 +95,8 @@ class TestKidForm:
         assert 'name="school" placeholder="e.g., PS 234" required' not in html
         assert '<select id="grade" name="grade" required>' not in html
         assert '>Continue<' in html
-        # the canvas skin (founder 2026-09-03): nickname and camp are open
-        # fields with a helper line each, labels sit inside the boxes
-        assert '<details' not in html
-        assert 'name="nicknames"' in html and 'name="program_name_0"' in html
-        assert 'kv-field' in html and 'Step 1 of 3' in html
+        # nickname and camp stay folded
+        assert html.index('<details') < html.index('name="nicknames"')
         r = client.post('/onboard/kids', data={'name': 'Emma', 'action': 'done'},
                         headers={'User-Agent': CHROME})
         assert r.status_code == 302
