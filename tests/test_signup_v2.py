@@ -102,6 +102,16 @@ class TestKidForm:
         assert r.status_code == 302
         assert r.headers['Location'].endswith('/onboard/connect')
 
+    def test_on_second_kid_school_is_offered_not_typed_in(self, client, on):
+        """Founder 2026-09-03: the school box opened with the last kid's
+        school already typed in ("ss"). Now it is a one-tap suggestion."""
+        client.post('/onboard/kids', data={'name': 'Emma', 'school': 'PS 234',
+                                           'grade': '2', 'action': 'add'},
+                    headers={'User-Agent': CHROME})
+        html = _body(client.get('/onboard/kids', headers={'User-Agent': CHROME}))
+        assert 'value="PS 234"' not in html
+        assert 'Same school as Emma?' in html and 'Use PS 234' in html
+
     def test_preview_param_turns_it_on_for_the_session(self, client):
         html = _body(client.get('/onboard/kids?signup_v2=1', headers={'User-Agent': CHROME}))
         assert 'Help us sort through' in html
