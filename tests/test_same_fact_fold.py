@@ -43,10 +43,15 @@ def test_same_words_on_two_days_or_two_kids_stay_two_rows():
     assert not rh.are_duplicates(c, d, 'event')
 
 
-def test_fuzzy_overlap_across_senders_is_still_not_a_fold():
+def test_same_fact_two_wordings_across_senders_now_folds():
+    # Founder 2026-09-03: the same fact in two wordings is one row
+    # (seven of eight delivered letters repeated a fact this way). A
+    # wording that only ADDS words on the same day for the same kid is
+    # the same fact; see tests/test_same_fact_paraphrase.py for the
+    # pairs that must stay two rows.
     a = _ev('Soccer practice at Riverside Park', sender='a@x.org', sid='s1')
     b = _ev('Soccer practice Riverside Park Tuesday', sender='b@y.org', sid='s2')
-    assert not rh.are_duplicates(a, b, 'event')
+    assert rh.are_duplicates(a, b, 'event')
     # Same source keeps the old fuzzy fold.
     c = _ev('Soccer practice Riverside Park Tuesday', sender='a@x.org', sid='s1')
     assert rh.are_duplicates(a, c, 'event')

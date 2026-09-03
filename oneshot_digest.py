@@ -8556,6 +8556,87 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     return existing
 
 
+def _one_brain_merge_twin(survivor, twin):
+    """Fold ``twin`` into ``survivor``: the fuller description, the higher
+    layer, any field the survivor left empty — and the named kid, because
+    the more specific title is often the one the writer left unlabelled
+    (Kristin: "Marching Band Football Game at North Paulding High School"
+    tagged Charlie next to "Harrison Bands: away game at North Paulding"
+    tagged nobody)."""
+    _merge_one_brain_provable_twins(survivor, twin)
+    if (_one_brain_twin_audience(survivor.get('child')) == 'family'
+            and _one_brain_twin_audience(twin.get('child')) != 'family'):
+        survivor['child'] = twin.get('child')
+    return survivor
+
+
+def _one_brain_fold_paraphrase_twins(parsed, children):
+    """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
+
+    The exact-title fold above cannot see "Pay Charlie's $2.50 Harrison
+    High cafeteria balance" next to "Pay Charlie's HHS cafeteria balance
+    ($2.50)", or the same OT call at 11:00 written three ways. The one-brain
+    renderer never runs the row-hygiene pass (it has its own chronological
+    HTML), so the fold lives here, on the shared comparator
+    `row_hygiene.are_duplicates`, imported by name so the 2.0 hygiene path
+    and this finalizer cannot drift on what one fact is. Then an event
+    that is its own to-do (same day, same words, a be-there verb) renders
+    once, as the to-do. Curated rows are never the twin. Fail-open: any
+    error leaves the letter exactly as it was."""
+    try:
+        import row_hygiene as _rh
+    except Exception as e:  # noqa: BLE001
+        print(f"[one-brain] paraphrase fold unavailable (non-fatal): {e}")
+        return parsed
+    try:
+        kid_names = []
+        org_names = []
+        for child in (children or []):
+            if not isinstance(child, dict):
+                continue
+            name = str(child.get('name') or '').strip()
+            if name:
+                kid_names.append(name)
+            school = str(child.get('school') or '').strip()
+            if school and school not in org_names:
+                org_names.append(school)
+        folded_total = 0
+        for kind, key in (('event', 'events'), ('action', 'action_items')):
+            rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
+            kept, folded = _rh.fold_duplicates(rows, kind, kid_names, org_names)
+            for twin, survivor in folded:
+                _one_brain_merge_twin(survivor, twin)
+                print(f"[one-brain] same fact, two wordings ({kind}): "
+                      f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
+                      f" into {str(survivor.get('title') or survivor.get('task') or '')[:80]!r}")
+            if folded:
+                parsed[key] = kept
+                folded_total += len(folded)
+        ev_kept, cross = _rh.fold_events_into_todos(
+            parsed.get('events') or [], parsed.get('action_items') or [],
+            kid_names, org_names)
+        for ev, act in cross:
+            for field in ('time', 'location', 'gmail_id', 'source_subject',
+                          'source_sender'):
+                if not act.get(field) and ev.get(field):
+                    act[field] = ev.get(field)
+            if not str(act.get('description') or '').strip():
+                act['description'] = ev.get('description')
+            if ev.get('_editorial_layer') == 'must_know':
+                act['_editorial_layer'] = 'must_know'
+            print(f"[one-brain] event is its own to-do: folded "
+                  f"{str(ev.get('title') or '')[:80]!r} into "
+                  f"{str(act.get('task') or '')[:80]!r}")
+        if cross:
+            parsed['events'] = ev_kept
+            folded_total += len(cross)
+        if folded_total:
+            print(f"[one-brain] paraphrase fold: {folded_total} row(s) folded")
+    except Exception as e:  # noqa: BLE001
+        print(f"[one-brain] paraphrase fold skipped (non-fatal): {e}")
+    return parsed
+
+
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
@@ -8640,6 +8721,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                 facts[fact] = row
             kept.append(row)
         parsed[key] = kept
+
+    _one_brain_fold_paraphrase_twins(parsed, children)
 
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
