@@ -301,20 +301,20 @@ def test_flag_is_registered():
 
 def test_the_three_tuesdays_are_the_agreed_ones():
     assert lifecycle.ANNOUNCE_SCHEDULE == {
-        date(2026, 9, 1): 'upload_schedule',
-        date(2026, 9, 8): 'texting',
-        date(2026, 9, 15): 'checkup',
+        date(2026, 9, 8): 'upload_schedule',
+        date(2026, 9, 15): 'texting',
+        date(2026, 9, 22): 'recipient',
     }
     for d in lifecycle.ANNOUNCE_SCHEDULE:
         assert d.weekday() == 1, f'{d} is not a Tuesday'
 
 
 @pytest.mark.parametrize('when,expected', [
-    (datetime(2026, 9, 1, 14, 0), 'upload_schedule'),   # 10am ET Sep 1
-    (datetime(2026, 9, 8, 17, 0), 'texting'),           # 10am PT Sep 8
-    (datetime(2026, 9, 15, 14, 0), 'checkup'),
+    (datetime(2026, 9, 8, 14, 0), 'upload_schedule'),   # 10am ET Sep 8
+    (datetime(2026, 9, 15, 17, 0), 'texting'),          # 10am PT Sep 15
+    (datetime(2026, 9, 22, 14, 0), 'recipient'),
     (datetime(2026, 9, 3, 14, 0), None),                # a Thursday
-    (datetime(2026, 9, 22, 14, 0), None),               # after the run
+    (datetime(2026, 9, 29, 14, 0), None),               # after the run
 ])
 def test_only_the_scheduled_days_have_a_letter(when, expected):
     assert lifecycle.scheduled_variant_for(when) == expected
@@ -324,7 +324,7 @@ def test_nothing_sends_while_the_flag_is_off(db, schedule_off):
     _customer(db)
     sender = Recorder()
     out = lifecycle.process_announcement_schedule(
-        db=db, now=datetime(2026, 9, 1, 14, 0), sender=sender)
+        db=db, now=datetime(2026, 9, 8, 14, 0), sender=sender)
     assert out['skipped_disabled'] is True
     assert sender.calls == []
 
@@ -333,7 +333,7 @@ def test_sends_at_ten_local_on_the_scheduled_day(db, schedule_on):
     _customer(db, email='ny@example.com')
     sender = Recorder()
     out = lifecycle.process_announcement_schedule(
-        db=db, now=datetime(2026, 9, 1, 14, 0), sender=sender)   # 10am ET
+        db=db, now=datetime(2026, 9, 8, 14, 0), sender=sender)   # 10am ET
     assert out['counts'] == {'sent': 1}
     assert sender.recipients == ['ny@example.com']
 
@@ -344,10 +344,10 @@ def test_waits_for_the_customers_own_morning(db, schedule_on):
     sender = Recorder()
     # 10am in New York is 7am in Los Angeles: too early for them.
     early = lifecycle.process_announcement_schedule(
-        db=db, now=datetime(2026, 9, 1, 14, 0), sender=sender)
+        db=db, now=datetime(2026, 9, 8, 14, 0), sender=sender)
     assert early['counts'] == {}
     later = lifecycle.process_announcement_schedule(
-        db=db, now=datetime(2026, 9, 1, 17, 0), sender=sender)   # 10am PT
+        db=db, now=datetime(2026, 9, 8, 17, 0), sender=sender)   # 10am PT
     assert later['counts'] == {'sent': 1}
 
 
@@ -356,36 +356,40 @@ def test_an_hourly_re_run_on_the_same_day_does_not_resend(db, schedule_on):
     sender = Recorder()
     for hour in (14, 15):
         lifecycle.process_announcement_schedule(
-            db=db, now=datetime(2026, 9, 1, hour, 0), sender=sender)
+            db=db, now=datetime(2026, 9, 8, hour, 0), sender=sender)
     assert len(sender.calls) == 1
 
 
 def test_each_tuesday_sends_its_own_letter(db, schedule_on):
     _customer(db)
     sender = Recorder()
-    for day in (1, 8, 15):
+    for day in (8, 15, 22):
         lifecycle.process_announcement_schedule(
             db=db, now=datetime(2026, 9, day, 14, 0), sender=sender)
     assert [c['subject'] for c in sender.calls] == [
         'Upload the schedule once',
         'Text us the class WhatsApp thread',
-        'A 60-second checkup before the school year',
+        'Add someone to your briefing',
     ]
 
 
-def test_the_checkup_reads_the_real_roster(db, schedule_on):
+def test_the_recipient_letter_skips_a_household_that_already_shares(db):
     user = _customer(db)
-    db.add_child(user['id'], 'Hazel', school='PS 87')
-    sender = Recorder()
-    lifecycle.process_announcement_schedule(
-        db=db, now=datetime(2026, 9, 15, 14, 0), sender=sender)
-    assert 'Hazel' in sender.calls[0]['html_body']
+    db.add_recipient(user['id'], 'dad@example.com', name='Mike')
+    out = lifecycle.process_feature_announcement(db=db, variant='recipient')
+    assert out['eligible'] == 0
 
 
-def test_a_customer_who_got_onboarding_email_5_skips_the_checkup(db):
+def test_the_recipient_letter_goes_to_a_solo_household(db):
+    _customer(db)
+    out = lifecycle.process_feature_announcement(db=db, variant='recipient')
+    assert out['eligible'] == 1
+
+
+def test_a_customer_who_just_got_share_the_load_is_skipped(db):
     user = _customer(db)
-    lifecycle.record_send(db, user, 'onboarding', 'onboard_5',
+    lifecycle.record_send(db, user, 'onboarding', 'onboard_4',
                           episode_id=lifecycle.ONBOARD_EPISODE,
                           trigger='test', send_status='sent')
-    out = lifecycle.process_feature_announcement(db=db, variant='checkup')
+    out = lifecycle.process_feature_announcement(db=db, variant='recipient')
     assert out['eligible'] == 0

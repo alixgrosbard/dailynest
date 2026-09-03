@@ -1639,7 +1639,7 @@ UPLOAD_URL = 'https://dailynest.io/upload'
 
 # variant -> (step key, builder). The step key is half the idempotency key,
 # so changing it re-sends to everyone. Don't.
-ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'checkup')
+ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient')
 
 # The Tuesday run (Alix, 2026-08-31). One letter a week, 10:00-11:59 in the
 # customer's own timezone, three weeks, then done. A date that is missed —
@@ -1647,9 +1647,9 @@ ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'checkup')
 # announcement, not a queue, and a late "before the school year" letter is
 # worse than none. Dates are the schedule; the claim is what stops a repeat.
 ANNOUNCE_SCHEDULE = {
-    date(2026, 9, 1): 'upload_schedule',
-    date(2026, 9, 8): 'texting',
-    date(2026, 9, 15): 'checkup',
+    date(2026, 9, 8): 'upload_schedule',
+    date(2026, 9, 15): 'texting',
+    date(2026, 9, 22): 'recipient',
 }
 ANNOUNCE_SEND_HOURS = (10, 11)
 
@@ -1716,9 +1716,28 @@ def build_upload_schedule_announcement_email(first_name: str) -> dict:
     }
 
 
+def build_recipient_announcement_email(first_name: str) -> dict:
+    """For a household where the briefing goes to one person only."""
+    paras = [
+        "Right now your briefing goes to you and nobody else.",
+        "It can go to a partner, a sitter, a grandparent, anyone who does "
+        "pickup or needs to know about picture day. They get the same email "
+        "at the same time, and they don't need a DailyNest account.",
+        "Less \u201cI thought you saw that email.\u201d",
+    ]
+    return {
+        'subject': 'Add someone to your briefing',
+        'html_body': _shell_html(first_name, paras, 'Add someone',
+                                 DASHBOARD_URL),
+        'text_body': _shell_text(first_name, paras, 'Add someone',
+                                 DASHBOARD_URL),
+    }
+
+
 ANNOUNCE_BUILDERS = {
     'texting': build_texting_announcement_email,
     'upload_schedule': build_upload_schedule_announcement_email,
+    'recipient': build_recipient_announcement_email,
 }
 
 
@@ -1778,7 +1797,13 @@ def announcement_recipients(db, variant: str, now: datetime = None,
         # The texting letter is deliberately NOT twinned with Email 3: that
         # one was a sign-up pitch, this one is a how-to for the fall, and
         # Alix wants it in front of people who already text us too.
-        _twin = {'checkup': 'onboard_5'}.get(variant)
+        if variant == 'recipient':
+            try:
+                if db.get_user_recipients(user['id']):
+                    continue        # somebody already gets it
+            except Exception:
+                continue            # unreadable = assume shared, stay quiet
+        _twin = {'checkup': 'onboard_5', 'recipient': 'onboard_4'}.get(variant)
         if _twin and already_sent(db, user['id'], 'onboarding', _twin,
                                   ONBOARD_EPISODE):
             continue
