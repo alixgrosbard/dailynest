@@ -420,6 +420,18 @@ SHADOW_ALLOWLIST = frozenset({
     'francesmfontaine@gmail.com',
     'andrea.mana2@gmail.com',
     'bettyojones@gmail.com',
+    # 2026-09-03: the families whose Sept 2 letters graded C- or worse off
+    # delivered Resend HTML, so a founder-only shadow of the widened
+    # one-brain engine can be fired on them tonight and read from the
+    # founder's inbox before the 7am wave. Shadow = emails the founder,
+    # persists nothing, sends the family nothing.
+    'norafmurphy@gmail.com',
+    'meg.r.roth@gmail.com',
+    'm.deitch34@gmail.com',
+    'matt.a.rosenberg@gmail.com',
+    'savannahdboyd@gmail.com',
+    'grace.b.ormond@gmail.com',
+    'jkorver79@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
@@ -558,22 +570,48 @@ def _norm_email(email):
     return (email or '').strip().lower()
 
 
-# ONE BRAIN, TWO LAYERS (2026-08-29). Default OFF and founder-only while
-# the new editorial contract is proved. The environment list may narrow the
-# hardcoded boundary, never widen it.
+# ONE BRAIN, TWO LAYERS (2026-08-29). Default OFF. Founder-only from
+# 2026-08-29 to 2026-09-02; widened 2026-09-03 to every family on the 2.0
+# live path after the Sept 2 letters were graded off delivered Resend
+# HTML: the founder's letter was the only one without twins and junk, and
+# the difference was this engine, not her inbox. Every call site already
+# sits inside the 2.0 engine, so a 1.0 family is untouched by this.
+#
+# ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS is now the NARROWING list for the
+# whole fleet: set it to the founder's address alone and this is the
+# 2026-09-02 founder-only ship again, byte for byte. Unset = everyone on
+# 2.0. ONE_BRAIN_TWO_LAYER_ALLOWLIST is kept as the STRICT boundary used
+# by main._one_brain_dual_trial_must_fail_closed: a brand-new family's
+# first letter still falls back to 1.0 when the trial errors, because a
+# new signup with no letter is worse than a new signup with a 1.0 letter.
 ONE_BRAIN_TWO_LAYER_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
 })
 
 
 def one_brain_two_layer_enabled_for(email):
-    """True only for the default-off founder rollout boundary."""
+    """Flag on = every 2.0 family, unless the env list names who."""
     if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
         return False
-    allowed = _narrow_allowlist(
-        ONE_BRAIN_TWO_LAYER_ALLOWLIST,
-        'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS')
-    return _norm_email(email) in allowed
+    addr = _norm_email(email)
+    if not addr:
+        return False
+    raw = (os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS') or '').strip()
+    if raw:
+        wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+        return addr in wanted
+    return True
+
+
+def one_brain_strict_for(email):
+    """The hardcoded founder boundary, for the places that FAIL CLOSED.
+
+    The widened engine may run for everyone; the rule that a failed
+    one-brain trial must never become a 1.0 send stays founder-only so a
+    new customer's first morning always produces a letter."""
+    if not one_brain_two_layer_enabled_for(email):
+        return False
+    return _norm_email(email) in ONE_BRAIN_TWO_LAYER_ALLOWLIST
 
 
 def _one_brain_enabled_for_run(email, caller_prefix, strict_shadow=False):
