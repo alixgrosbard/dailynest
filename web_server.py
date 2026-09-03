@@ -46668,6 +46668,12 @@ _KNOWN_FLAGS = (
     #   whenever the build finishes. SUNSET: permanent product rule;
     #   retire the switch after two clean weeks.
     ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
+    #     overnight hold and release the moment they are built (the
+    #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
+    #     every letter is parked and checked before it mails) = first
+    #     letters follow the same park-and-review rules as everyone.
+    ('FIRST_LETTERS_SEND_NOW', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in

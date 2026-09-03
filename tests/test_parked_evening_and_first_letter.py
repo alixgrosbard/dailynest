@@ -84,19 +84,21 @@ class _Sender:
     pass
 
 
-def test_first_letter_ever_is_sent_now_not_held(db):
+def test_first_letter_ever_is_sent_now_not_held(db, monkeypatch):
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')   # the exemption is opt-in since 2026-09-03
     uid = db.create_user('kristin@example.com', 'g-k', 'Kristin')
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
-    now = pytz.utc.localize(datetime(2026, 9, 3, 1, 25))   # 9:25pm ET
+    now = pytz.utc.localize(datetime(2026, 9, 3, 2, 25))   # 10:25pm ET, inside the 10pm-6am hold window
     assert onh.should_hold(user, 'scheduled', now=now) is True
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-1', trigger_source='scheduled', now=now) is False
     assert not hasattr(s, '_freeze_park')
-    # Once she has a letter, the same hour holds as before.
+    # Once she is past her first two letters, the same hour holds as before.
     with db._connection() as conn:
-        conn.execute("INSERT INTO digest_history (user_id, email_count, items_extracted, "
-                     "digest_content) VALUES (?, 1, 1, 'x')", (uid,))
+        for _ in range(2):
+            conn.execute("INSERT INTO digest_history (user_id, email_count, items_extracted, "
+                         "digest_content) VALUES (?, 1, 1, 'x')", (uid,))
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-2', trigger_source='scheduled', now=now) is True
     assert s._freeze_park['overnight_hold'] is True
@@ -104,10 +106,11 @@ def test_first_letter_ever_is_sent_now_not_held(db):
 
 def test_unreadable_letter_count_still_holds(db, monkeypatch):
     import first_letter_freeze as flf
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')
     uid = db.create_user('k2@example.com', 'g-k2', 'K')
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
     monkeypatch.setattr(flf, 'letters_sent', lambda *a, **k: None)
-    now = pytz.utc.localize(datetime(2026, 9, 3, 1, 25))
+    now = pytz.utc.localize(datetime(2026, 9, 3, 2, 25))
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-3', trigger_source='scheduled', now=now) is True

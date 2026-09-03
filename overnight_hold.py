@@ -180,12 +180,32 @@ def abandon_for_morning_slot(db, user, job_id=None, trigger_source=None,
 FIRST_LETTERS = 2   # founder 2026-09-02: "first 2 letters must be perfect"
 
 
+def first_letters_send_now_enabled() -> bool:
+    """FIRST_LETTERS_SEND_NOW (default OFF, read at call time). ON = a
+    family inside their first two letters is exempt from the overnight
+    hold and the morning-slot skip, and a parked first letter releases
+    the moment the releaser sees it (the 2026-09-02 Kristin rule). OFF =
+    a first letter follows the same park-and-review rules as every other
+    letter. Founder 2026-09-03, an hour after the rule shipped: "need to
+    fix the new rule that a digest sends right away! That'll mess up all
+    our tests" — every letter is built early, parked and checked before
+    it mails, first letters included. SUNSET: delete once the parked
+    review has run two clean weeks on new families; keep the code path
+    only if a promised-time first letter needs the exemption back."""
+    v = (os.environ.get('FIRST_LETTERS_SEND_NOW') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def never_had_a_letter(db, user) -> bool:
-    """True while this family is inside their first FIRST_LETTERS letters.
-    Those are the ones we promised a time for; holding one until morning
-    is the wrong kind of quiet. Unknown (no db, read error) = False, so
-    the rule stays on for everyone else."""
+    """True while this family is inside their first FIRST_LETTERS letters
+    AND the send-now exemption is switched on. Those are the ones we
+    promised a time for; holding one until morning is the wrong kind of
+    quiet. Unknown (no db, read error) = False, so the rule stays on for
+    everyone else. With FIRST_LETTERS_SEND_NOW off (the default since
+    2026-09-03) this is always False and first letters park like the rest."""
     try:
+        if not first_letters_send_now_enabled():
+            return False
         if db is None:
             return False
         from first_letter_freeze import letters_sent

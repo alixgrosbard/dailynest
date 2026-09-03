@@ -187,10 +187,11 @@ class _DBWithLetters:
         pass
 
 
-def test_first_two_letters_are_never_held(flag_on):
-    """A family inside their first two letters gets them the moment they
-    are done, even at 1am (founder: "first 2 letters must be perfect all
-    around"). From letter three on, the 6am rule applies."""
+def test_first_two_letters_are_never_held(flag_on, monkeypatch):
+    """With the send-now switch ON, a family inside their first two
+    letters gets them the moment they are done, even at 1am. From letter
+    three on, the 6am rule applies."""
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')
     kristin = dict(MEG, id='u-kristin')
     for sent in (0, 1):
         sender = SimpleNamespace()
@@ -203,7 +204,8 @@ def test_first_two_letters_are_never_held(flag_on):
     assert sender2._freeze_park.get('overnight_hold') is True
 
 
-def test_first_letter_ever_is_never_skipped_for_morning_slot(flag_on):
+def test_first_letter_ever_is_never_skipped_for_morning_slot(flag_on, monkeypatch):
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')
     user = dict(MEG, id='u-new', digest_time='07:00')
     assert oh.abandon_for_morning_slot(_DBWithLetters(0), user, 'j9',
                                        'catch_up', now=_at(22, 30)) is False
@@ -211,9 +213,10 @@ def test_first_letter_ever_is_never_skipped_for_morning_slot(flag_on):
                                        'catch_up', now=_at(22, 30)) is True
 
 
-def test_overnight_held_first_letter_is_due_the_moment_the_releaser_looks():
-    """Kristin's parked copy (hold 347, release 6:01am) must go out as soon
-    as this ships, not at 6am. A freeze pre-build is untouched."""
+def test_overnight_held_first_letter_is_due_the_moment_the_releaser_looks(monkeypatch):
+    """With the send-now switch ON, a parked first letter goes out as soon
+    as the releaser looks, not at 6am. A freeze pre-build is untouched."""
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')
     import json
     import first_letter_freeze as flf
     held = flf.REASON_PREFIX + '|' + json.dumps(
@@ -225,6 +228,27 @@ def test_overnight_held_first_letter_is_due_the_moment_the_releaser_looks():
         {'release_at': '2026-09-03T23:31:00+00:00'})
     assert flf.first_letters_hold_due_now(_DBWithLetters(0), 'u-k', slot) is False
     assert flf.first_letters_hold_due_now(None, 'u-k', held) is False
+
+
+def test_first_letters_park_like_everyone_when_send_now_is_off(monkeypatch, flag_on):
+    """Founder 2026-09-03: every letter is parked and checked before it
+    mails, first letters included. Default OFF = the first-letter
+    exemption does not exist: the overnight hold parks it, the morning
+    slot skip applies, and a parked first letter waits for its release."""
+    import json
+    import first_letter_freeze as flf
+    monkeypatch.delenv('FIRST_LETTERS_SEND_NOW', raising=False)
+    kristin = dict(MEG, id='u-kristin')
+    sender = SimpleNamespace()
+    assert oh.maybe_park(sender, _DBWithLetters(0), kristin, 'j1',
+                         'scheduled', now=_at(1)) is True
+    assert sender._freeze_park.get('overnight_hold') is True
+    user = dict(MEG, id='u-new', digest_time='07:00')
+    assert oh.abandon_for_morning_slot(_DBWithLetters(0), user, 'j9',
+                                       'catch_up', now=_at(22, 30)) is True
+    held = flf.REASON_PREFIX + '|' + json.dumps(
+        {'release_at': '2026-09-03T10:01:00+00:00', 'overnight_hold': True})
+    assert flf.first_letters_hold_due_now(_DBWithLetters(0), 'u-k', held) is False
 
 
 def test_releaser_and_catch_up_are_wired():
