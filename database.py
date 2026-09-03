@@ -1006,7 +1006,22 @@ SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
 # builds that night: 84 and 115 minutes. One constant, imported by name
 # into database_pg (measurement-parity rule).
 FIRST_LETTERS_COUNT = 2
-FIRST_LETTERS_JOB_MINUTES = 180
+
+
+def _first_letters_job_minutes() -> int:
+    """FIRST_LETTERS_JOB_MINUTES env (default 180, clamped 30-240). Read
+    at import so both backends share one number. Founder 2026-09-03,
+    Kristin Pinnell: her first-letter build was killed by four restarts
+    and nothing retried it for three hours; the watchdog needs a way to
+    be told the box restarted under a job without a code change."""
+    try:
+        n = int((os.environ.get('FIRST_LETTERS_JOB_MINUTES') or '').strip() or 180)
+    except (TypeError, ValueError):
+        n = 180
+    return max(30, min(240, n))
+
+
+FIRST_LETTERS_JOB_MINUTES = _first_letters_job_minutes()
 
 
 def _inside_first_letters(cursor, user_id, placeholder='?') -> bool:
