@@ -84,7 +84,8 @@ class _Sender:
     pass
 
 
-def test_first_letter_ever_is_sent_now_not_held(db):
+def test_first_letter_ever_is_sent_now_not_held(db, monkeypatch):
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')   # the exemption is opt-in since 2026-09-03
     uid = db.create_user('kristin@example.com', 'g-k', 'Kristin')
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
@@ -104,6 +105,7 @@ def test_first_letter_ever_is_sent_now_not_held(db):
 
 def test_unreadable_letter_count_still_holds(db, monkeypatch):
     import first_letter_freeze as flf
+    monkeypatch.setenv('FIRST_LETTERS_SEND_NOW', '1')
     uid = db.create_user('k2@example.com', 'g-k2', 'K')
     db.update_user(uid, digest_time='19:30', timezone='America/New_York')
     user = db.get_user(uid)
