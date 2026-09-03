@@ -154,6 +154,82 @@ _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’]*")
 _PAREN_RE = re.compile(r'\([^)]*\)|\[[^\]]*\]')
 _EMAIL_DOMAIN_RE = re.compile(r'@([A-Za-z0-9.-]+\.[A-Za-z]{2,})')
 
+# ---------------------------------------------------------------------------
+# ONE FACT, ONE ROW — the paraphrase fold (founder 2026-09-03).
+#
+# Graded off the letters DELIVERED 2026-09-03 (Resend HTML): seven of eight
+# said the same fact in two wordings. Kristin's "Pay Charlie's $2.50
+# Harrison High cafeteria balance" / "Pay Charlie's HHS cafeteria balance
+# ($2.50)" / "Pay Charlie's $2.50 cafeteria balance"; Marisa's OT call three
+# times at 11:00 on Sep 9; "GYFL Flag Football: season start" next to
+# "GYFL Flag Football season starts"; "LMMS: Rally for Childhood Cancer
+# Week" next to "LMMS Rally Week". An exact-title fold cannot see any of
+# those. The rule below folds two rows that agree on the DAY (and the clock
+# time when both carry one), the KID, and most of their meaningful words —
+# and refuses when anything says they are two facts: two dates, two clock
+# times, two named kids, two different organisations in front of the colon
+# (LMMS vs Harrison), or a status word on one side only (a CANCELED 7th
+# grade concert is not the 8th grade concert that still happens).
+# ---------------------------------------------------------------------------
+
+# A row that says the event changed is never the same fact as the row that
+# says it happens. One side carrying any of these and the other none is
+# proof of two facts.
+STATUS_WORDS = frozenset({
+    'cancel', 'canceled', 'cancelled', 'cancellation', 'postpone',
+    'postponed', 'reschedule', 'rescheduled', 'moved', 'delayed', 'delay',
+    'makeup', 'retake', 'retakes', 'rain', 'rainout',
+})
+
+# Verbs that mean "be there / carry it there": a to-do opening with one of
+# these next to an event with the same words on the same day IS that
+# event (Kristin: "Band glove pick-up at Spirit Shack · 6:00 PM" next to
+# "Pick up band gloves at the Spirit Shack after practice"). A to-do that
+# opens with an ask (RSVP, register, pay, sign, confirm...) is a different
+# thing to do than attending, and stays its own row.
+DOING_VERBS = frozenset({
+    'pick', 'pickup', 'bring', 'attend', 'go', 'drop', 'dropoff', 'take',
+    'wear', 'arrive', 'come', 'meet', 'watch',
+})
+
+# Overlap floors (share of the SMALLER title's significant words).
+SAME_DAY_SAME_TIME_OVERLAP = 0.5   # day + clock agree: one kid cannot be in
+                                   # two places at 11:00, so the words confirm
+SAME_DAY_OVERLAP = 0.6             # day agrees and one title's words are a
+                                   # subset of the other's (an elaboration)
+SUBSTITUTION_OVERLAP = 0.75        # day agrees but each side has a word the
+                                   # other lacks: a swap, so the bar is higher
+                                   # and the swapped word may not be a fact noun
+UNDATED_OVERLAP = 0.8              # no day to agree on: words must nearly match
+
+# A swapped word from this set makes two facts, not two wordings:
+# "medical form" / "permission form", "OT call" / "OT meeting" on two
+# different days, "field trip" / "lunch money". ACTIVITY_NOUNS plus the
+# paperwork and money nouns a same-day swap most often turns on.
+FACT_NOUNS = frozenset({
+    'medical', 'dental', 'health', 'consent', 'immunization', 'immunizations',
+    'deposit', 'fee', 'fees', 'invoice', 'bill', 'balance', 'refund',
+    'meeting', 'call', 'breakfast', 'dinner', 'party', 'picnic', 'bus',
+    'carpool', 'money', 'ticket', 'tickets', 'waiver', 'registration',
+    'application', 'essay', 'contract', 'survey', 'photo', 'photos',
+    'cleats', 'cleat', 'shirt', 'jersey', 'uniform',
+})
+
+# The nouns whose swap makes two facts. "form" is deliberately NOT one:
+# "Register for Pier 40 camp" / "Complete Pier 40 camp registration form"
+# is one fact with the paperwork named on one side; the swapped noun that
+# matters there would be the camp, not the form.
+SWAP_VETO_NOUNS = frozenset(
+    (FACT_NOUNS | ACTIVITY_NOUNS) - {'form', 'forms', 'slip'})
+CROSS_KIND_OVERLAP = 0.8           # an event folding into its own to-do
+UNDATED_MIN_TOKENS = 3
+CROSS_KIND_MIN_TOKENS = 3
+
+_ORG_PREFIX_RE = re.compile(r'^\s*([^:]{2,60}?)\s*:\s+\S')
+_CLOCK_RE = re.compile(
+    r'(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?', re.IGNORECASE)
+_CLOCK24_RE = re.compile(r'^(\d{1,2}):(\d{2})$')
+
 
 # ---------------------------------------------------------------------------
 # Row accessors (shape-tolerant; every 2.0 row is a dict)
@@ -412,6 +488,9 @@ def significant_tokens(title: str, kid_names: Iterable[str] = (),
     for n in org_names or ():
         for w in _WORD_RE.findall((n or '').lower()):
             drop.add(w.strip("'’"))
+        # The school's initials are the school ("HHS" for Harrison High
+        # School): presentation, not a fact.
+        drop.update(initialisms(n or ''))
     out = set()
     for w in _WORD_RE.findall(t.lower()):
         w = w.split("'")[0].split('’')[0]
@@ -456,37 +535,264 @@ def token_overlap(a: frozenset, b: frozenset) -> float:
     return len(a & b) / float(min(len(a), len(b)))
 
 
+def row_clock(row) -> str:
+    """The row's clock time as HH:MM (24h), or '' when it has none or the
+    text cannot be read as a clock. "3:45 PM", "3:45 p.m.", "15:45" and
+    "3pm" all read as the same minute; anything else is ''."""
+    if not isinstance(row, dict):
+        return ''
+    raw = str(row.get('time') or '').strip()
+    if not raw:
+        for k in ('start_time', 'date'):
+            v = str(row.get(k) or '')
+            m = re.search(r'[T ](\d{1,2}):(\d{2})', v)
+            if m:
+                return f"{int(m.group(1)):02d}:{m.group(2)}"
+        return ''
+    m = _CLOCK_RE.search(raw)
+    if m:
+        h = int(m.group(1)) % 12
+        if m.group(3).lower() == 'p':
+            h += 12
+        return f"{h:02d}:{m.group(2) or '00'}"
+    m = _CLOCK24_RE.match(raw)
+    if m:
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+    return ''
+
+
+def org_prefix(title: str) -> str:
+    """The organisation in front of the colon ("LMMS Band: fall concert"
+    -> "lmms band"), lowercased, or '' when the title has none."""
+    m = _ORG_PREFIX_RE.match(title or '')
+    if not m:
+        return ''
+    return m.group(1).strip().lower()
+
+
+def strip_org_prefix(title: str) -> str:
+    """The title without its "Org: " prefix; unchanged when it has none."""
+    m = _ORG_PREFIX_RE.match(title or '')
+    if not m:
+        return title or ''
+    return (title or '')[m.end(1):].lstrip(' :').strip()
+
+
+def _prefix_words(prefix: str) -> List[str]:
+    return [w.split("'")[0].split('’')[0]
+            for w in _WORD_RE.findall((prefix or '').lower())]
+
+
+def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
+    """True when BOTH titles name an organisation before the colon and
+    those organisations are different ones. "LMMS Band" vs "Harrison HS
+    Band" conflict; "Harrison HS Band" vs "Harrison High School Band" do
+    not (same first word); "St. Paul's Day School" vs "SPDS" do not (one
+    is the other's initials). A title with no prefix never conflicts —
+    the words decide."""
+    pa, pb = org_prefix(title_a), org_prefix(title_b)
+    if not pa or not pb or pa == pb:
+        return False
+    wa, wb = _prefix_words(pa), _prefix_words(pb)
+    if not wa or not wb:
+        return False
+    if wa[0] == wb[0]:
+        return False
+    ia = ''.join(w[0] for w in wa)
+    ib = ''.join(w[0] for w in wb)
+    if len(wb) == 1 and wb[0] == ia:
+        return False
+    if len(wa) == 1 and wa[0] == ib:
+        return False
+    return True
+
+
+def status_conflict(title_a: str, title_b: str) -> bool:
+    """One side says canceled / postponed / moved and the other does not:
+    two facts, never one."""
+    sa = {w for w in _WORD_RE.findall((title_a or '').lower())} & STATUS_WORDS
+    sb = {w for w in _WORD_RE.findall((title_b or '').lower())} & STATUS_WORDS
+    return bool(sa) != bool(sb)
+
+
+def effective_kid(row, kind: str, kid_names: Iterable[str] = ()) -> frozenset:
+    """The kid a row is about: the pill when it names one, else a
+    registered kid named in the title itself ("Pay Charlie's cafeteria
+    balance" with a blank pill is Charlie's row). Empty for a generic
+    row."""
+    ks = kid_set(row_kid(row))
+    if ks:
+        return ks
+    words = {w.split("'")[0].split('’')[0]
+             for w in _WORD_RE.findall(row_title(row, kind).lower())}
+    found = set()
+    for n in kid_names or ():
+        first = str(n or '').strip().lower().split()
+        if first and first[0] in words:
+            found.add(first[0])
+    return frozenset(found)
+
+
+def _kids_compatible(ka: frozenset, kb: frozenset) -> bool:
+    if not ka or not kb:
+        return True
+    return ka == kb
+
+
+def leading_verb(title: str) -> str:
+    words = _WORD_RE.findall((title or '').lower())
+    return words[0].split("'")[0] if words else ''
+
+
 def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
                    org_names: Iterable[str] = (),
                    threshold: float = DUPLICATE_OVERLAP) -> bool:
-    """Same kid (or one blank), same source email OR sender domain, and
-    >= threshold of significant tokens shared. Two rows carrying two
-    DIFFERENT dates are two occurrences, never a duplicate."""
+    """One fact, one row. True when two rows of one kind are the same
+    fact said once or twice over.
+
+    Never a fold: two different dates; two different clock times; two
+    different named kids (a named kid may fold with a blank one); two
+    different organisations in front of the colon; a status word
+    (canceled, postponed, moved) on one side only.
+
+    Then, by how much the rows agree on WHEN:
+      same day AND same clock  -> >= 50% of the smaller title's words
+      same day                 -> >= 60%
+      no day on either side, or a day on only one -> >= 80%, at least three
+        words each, AND a named kid both rows share or one source email /
+        sender domain — "RSVP for the open house" from two gyms stays two
+        open houses.
+    The same source email or sender domain keeps its older, looser 60%
+    fold whatever the dates say. Exact same-fact titles on the same day
+    fold as before."""
     if not isinstance(ra, dict) or not isinstance(rb, dict):
         return False
-    if not _same_kid_or_blank(row_kid(ra), row_kid(rb)):
+    ta_raw, tb_raw = row_title(ra, kind), row_title(rb, kind)
+    if not ta_raw or not tb_raw:
+        return False
+    ka, kb = effective_kid(ra, kind, kid_names), effective_kid(rb, kind, kid_names)
+    if not _kids_compatible(ka, kb):
         return False
     da, db_ = row_date(ra, kind), row_date(rb, kind)
     if da and db_ and da != db_:
         return False
+    ca, cb = row_clock(ra), row_clock(rb)
+    if ca and cb and ca != cb:
+        # Two clock times on one day are two occurrences (a 9am and a
+        # 5pm mini-camp), the same rule the one-brain exact fold keeps.
+        return False
     # One fact is one row, whatever said it (founder 2026-09-02): the
     # same words on the same DAY are one row even from two senders (an
     # invitation next to its reminder, a school next to the district).
-    # Exact, articles and punctuation aside; never fuzzy across sources;
-    # and never undated, because "RSVP for the open house" from two
-    # different gyms is two open houses.
     if da and db_ and da == db_:
-        ka = same_fact_title(row_title(ra, kind))
-        if ka and ka == same_fact_title(row_title(rb, kind)):
+        k1 = same_fact_title(ta_raw)
+        if k1 and k1 == same_fact_title(tb_raw):
             return True
-    if not _same_source(ra, rb):
+    if status_conflict(ta_raw, tb_raw):
+        return False
+    if org_prefixes_conflict(ta_raw, tb_raw):
         return False
     orgs = list(org_names or ())
-    ta = significant_tokens(row_title(ra, kind), kid_names, orgs)
-    tb = significant_tokens(row_title(rb, kind), kid_names, orgs)
+    # When BOTH titles name the organisation before the colon and it is
+    # the same one ("St. Paul's Day School:" / "SPDS:"), the prefix is
+    # presentation and the words after it are the fact. With a prefix on
+    # one side only, every word counts.
+    if org_prefix(ta_raw) and org_prefix(tb_raw):
+        ta_raw, tb_raw = strip_org_prefix(ta_raw), strip_org_prefix(tb_raw)
+    ta = significant_tokens(ta_raw, kid_names, orgs)
+    tb = significant_tokens(tb_raw, kid_names, orgs)
     if min(len(ta), len(tb)) < 2:
         return False
-    return token_overlap(ta, tb) >= threshold
+    overlap = token_overlap(ta, tb)
+    same_source = _same_source(ra, rb)
+    only_a, only_b = ta - tb, tb - ta
+    swapped = bool(only_a) and bool(only_b)
+    swapped_fact = swapped and bool((only_a | only_b) & SWAP_VETO_NOUNS)
+    if da and db_ and ca and cb:
+        # Same day, same clock, same kid or blank: one kid cannot be in
+        # two places at once, so half the words is proof.
+        return overlap >= SAME_DAY_SAME_TIME_OVERLAP
+    if swapped_fact:
+        # "Bring soccer cleats" / "Bring soccer shirt", "Return picture
+        # day form" / "Return field trip form": one email listing two
+        # real things stays two rows, whatever else matches. Dropping a
+        # real item is the cardinal sin; a duplicate is only a nuisance.
+        return False
+    if same_source:
+        return overlap >= (SUBSTITUTION_OVERLAP if swapped else threshold)
+    if da and db_:
+        return overlap >= (SUBSTITUTION_OVERLAP if swapped else SAME_DAY_OVERLAP)
+    # Undated on at least one side: the words have to carry the whole
+    # proof, and something has to tie the two rows to one family fact.
+    if min(len(ta), len(tb)) < UNDATED_MIN_TOKENS:
+        return False
+    if not ((ka and kb and ka == kb) or same_source):
+        return False
+    if swapped_fact:
+        return False
+    return overlap >= UNDATED_OVERLAP
+
+
+def event_is_its_own_todo(event, action, kid_names: Iterable[str] = (),
+                          org_names: Iterable[str] = ()) -> bool:
+    """An EVENT and a TO-DO that are the same fact: same day, same kid or
+    one blank, the to-do opens with a be-there verb (pick up, bring,
+    attend, drop off, wear...), and nearly every meaningful word matches.
+    "Band glove pick-up at Spirit Shack" + "Pick up band gloves at the
+    Spirit Shack after practice" is one row. "ASVAB career assessment" +
+    "Sign up for the ASVAB" is two: signing up is not attending."""
+    if not isinstance(event, dict) or not isinstance(action, dict):
+        return False
+    te, ta_ = row_title(event, 'event'), row_title(action, 'action')
+    if not te or not ta_:
+        return False
+    if leading_verb(ta_) not in DOING_VERBS:
+        return False
+    de, da = row_date(event, 'event'), row_date(action, 'action')
+    if not de or not da or de != da:
+        return False
+    if not _kids_compatible(effective_kid(event, 'event', kid_names),
+                            effective_kid(action, 'action', kid_names)):
+        return False
+    if status_conflict(te, ta_) or org_prefixes_conflict(te, ta_):
+        return False
+    ce, ca = row_clock(event), row_clock(action)
+    if ce and ca and ce != ca:
+        return False
+    orgs = list(org_names or ())
+    se = significant_tokens(te, kid_names, orgs)
+    sa = significant_tokens(ta_, kid_names, orgs)
+    if min(len(se), len(sa)) < CROSS_KIND_MIN_TOKENS:
+        return False
+    return token_overlap(se, sa) >= CROSS_KIND_OVERLAP
+
+
+def fold_events_into_todos(events: List[dict], actions: List[dict],
+                           kid_names: Iterable[str] = (),
+                           org_names: Iterable[str] = ()):
+    """Return (events_kept, folded) where folded is a list of
+    (event, action) pairs: the event was that to-do's own row and the
+    to-do survives. A curated event is never folded. The to-do gains the
+    event's clock time and place when it has none (the caller merges)."""
+    kept: List[dict] = []
+    folded: List[Tuple[dict, dict]] = []
+    kid_names = list(kid_names or ())
+    org_names = list(org_names or ())
+    for ev in events or []:
+        if not isinstance(ev, dict) or is_curated(ev):
+            kept.append(ev)
+            continue
+        twin = None
+        for act in actions or []:
+            if isinstance(act, dict) and event_is_its_own_todo(
+                    ev, act, kid_names, org_names):
+                twin = act
+                break
+        if twin is None:
+            kept.append(ev)
+        else:
+            folded.append((ev, twin))
+    return kept, folded
 
 
 def _specificity(row, kind: str, kid_names, org_names) -> Tuple[int, int]:
@@ -506,20 +812,29 @@ def fold_duplicates(rows: List[dict], kind: str,
     """
     kept: List[dict] = []
     folded: List[Tuple[dict, dict]] = []
+    # Every row already folded into kept[i], so a third wording that
+    # matches the twin but not the survivor still finds the group
+    # (Marisa's OT call: "with Julia Schiavone" / "OT-Kids: meeting" /
+    # "OT-Kids: call" — the middle one matches only the third).
+    members: List[List[dict]] = []
     kid_names = list(kid_names or ())
     org_names = list(org_names or ())
     for row in rows or []:
         if not isinstance(row, dict):
             kept.append(row)
+            members.append([])
             continue
         matched = None
         for i, k in enumerate(kept):
-            if isinstance(k, dict) and are_duplicates(
-                    k, row, kind, kid_names, org_names):
+            if not isinstance(k, dict):
+                continue
+            if any(are_duplicates(m, row, kind, kid_names, org_names)
+                   for m in [k] + members[i]):
                 matched = i
                 break
         if matched is None:
             kept.append(row)
+            members.append([])
             continue
         other = kept[matched]
         # Choose the survivor. Curated beats everything; then specificity.
@@ -534,6 +849,7 @@ def fold_duplicates(rows: List[dict], kind: str,
             else:
                 survivor, twin = other, row
         kept[matched] = survivor
+        members[matched].append(twin)
         folded.append((twin, survivor))
     return kept, folded
 
@@ -809,6 +1125,28 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
 
     res.actions = _screen(actions, 'action')
     res.events = _screen(events, 'event')
+    # An event that is its own to-do (same day, same words, a be-there
+    # verb) renders once, as the to-do. The to-do keeps the event's clock
+    # time and place when it had none.
+    try:
+        all_orgs = list(org_names)
+        if sender_org_of is not None:
+            for r in list(res.events) + list(res.actions):
+                if isinstance(r, dict):
+                    for o in _row_orgs(r):
+                        if o not in all_orgs:
+                            all_orgs.append(o)
+        ev_kept, cross = fold_events_into_todos(
+            res.events, res.actions, kid_names, all_orgs)
+        if cross:
+            res.events = ev_kept
+            for ev, act in cross:
+                for key in ('time', 'location'):
+                    if not act.get(key) and ev.get(key):
+                        act[key] = ev.get(key)
+                res.folded.append(('event', ev, act))
+    except Exception:  # noqa: BLE001 — never let a fold break a render
+        pass
     # Computed on the SURVIVING, already-shortened rows: that is the text
     # the renderer will strip the kid's name out of.
     res.keep_kid_titles = titles_needing_kid(
