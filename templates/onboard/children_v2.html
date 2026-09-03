@@ -91,10 +91,23 @@
 
         <div class="form-group">
             <label for="school">School</label>
-            <input type="text" id="school" name="school" placeholder="e.g., PS 234"{% if not signup_v2_on %} required{% endif %}
+            {#- SIGNUP_V2 (founder 2026-09-03: "school has 'ss' autopopulated
+                when opened"): the last kid's school is OFFERED, never typed
+                into the box for her. A one-tap suggestion cannot carry a
+                typo or a test value into the next kid. -#}
+            {% if signup_v2_on %}
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234"
+                   value="{{ form_values.school or '' }}">
+            {% if prefill_school and prefill_school_from and not form_values.school %}
+            <small class="text-muted">Same school as {{ prefill_school_from }}? <a href="#" class="school-suggest" data-school="{{ prefill_school }}">Use {{ prefill_school }}</a></small>
+            <script>(function(){var a=document.querySelector('.school-suggest');if(!a){return;}a.addEventListener('click',function(e){e.preventDefault();var i=document.getElementById('school');if(i){i.value=a.getAttribute('data-school')||'';i.focus();}});})();</script>
+            {% endif %}
+            {% else %}
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234" required
                    value="{{ form_values.school or prefill_school or '' }}">
             {% if prefill_school and prefill_school_from and not form_values.school %}
             <small class="text-muted">Same school as {{ prefill_school_from }}. Change it if it's different.</small>
+            {% endif %}
             {% endif %}
         </div>
 
