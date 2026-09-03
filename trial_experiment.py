@@ -57,6 +57,16 @@ ARM_CARD = 'card'
 ARM_NO_CARD = 'no_card'
 
 
+def _is_vip(email) -> bool:
+    """vip_signups.is_vip, fail-open to False. A listed address is never a
+    subject of this experiment (2026-09-02, see vip_signups.py)."""
+    try:
+        import vip_signups
+        return vip_signups.is_vip(email)
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
 def experiment_enabled() -> bool:
     """TRIAL_CARD_EXPERIMENT_ENABLED — default OFF, read at call time.
 
@@ -152,6 +162,8 @@ def will_skip_card(user, db=None) -> bool:
     # grandfathered account will never be assigned, so predict nothing.
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return False
+    if _is_vip(user.get('email')):
+        return False
     try:
         if db is not None:
             sync_force_quota(db)
@@ -189,6 +201,11 @@ def assign_on_gmail_connect(db, user_id):
         if not experiment_enabled():
             return None
         if user.get('grandfathered') or user.get('stripe_customer_id'):
+            return None
+        if _is_vip(user.get('email')):
+            # A VIP signup (vip_signups.py) is not a subject: she must meet
+            # checkout at signup so her promo code has somewhere to land.
+            print(f"[TrialExperiment] user={user_id} is a VIP signup; not assigned")
             return None
         sync_force_quota(db)
         hashed = arm_for_user_id(user_id)

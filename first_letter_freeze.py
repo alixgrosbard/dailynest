@@ -308,6 +308,26 @@ def freeze_due(reason, now=None) -> bool:
     return now >= release_at
 
 
+def first_letters_hold_due_now(db, user_id, reason) -> bool:
+    """An OVERNIGHT-HELD row (overnight_hold.maybe_park) for a family inside
+    their first two letters is due the moment the releaser sees it. The
+    rule that parked it no longer applies to those letters (founder
+    2026-09-02, Kristin Pinnell: promised 7:30pm, parked until 6am), and
+    a row parked before that rule shipped must not sit until morning
+    either. A freeze pre-build (release at the slot) and an advance
+    snapshot are untouched. Fail-closed to False (waits as before)."""
+    try:
+        meta = freeze_meta(reason)
+        if not meta.get('overnight_hold'):
+            return False
+        if str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
+            return False
+        import overnight_hold
+        return overnight_hold.never_had_a_letter(db, {'id': user_id})
+    except Exception:
+        return False
+
+
 def automatic_snapshot_expired(reason, now=None) -> bool:
     """Fail closed when an automatic snapshot missed its delivery day.
 
@@ -700,6 +720,42 @@ def freeze_tick(db, now=None):
 
 # --------------------------------------------------- pipeline integration
 
+FOUNDER_TEST_EMAIL = 'alixgrosbard@gmail.com'
+_founder_test_users = set()
+_founder_test_lock = threading.Lock()
+
+
+def request_founder_test(user):
+    """Mark the founder's NEXT freeze build as a test park (2026-09-02):
+    the letter is built from her real inbox and parked with every normal
+    review surface, but the releaser NEVER mails it; at release time it
+    is superseded. Only the founder's own account may be marked. The
+    marker lives in this process, so a watchdog retry of a killed test
+    build has no marker and fails closed (no early send)."""
+    if (user or {}).get('email', '').strip().lower() != FOUNDER_TEST_EMAIL:
+        return False
+    with _founder_test_lock:
+        _founder_test_users.add(user['id'])
+    return True
+
+
+def _take_founder_test(user) -> bool:
+    if (user or {}).get('email', '').strip().lower() != FOUNDER_TEST_EMAIL:
+        return False
+    with _founder_test_lock:
+        if user.get('id') in _founder_test_users:
+            _founder_test_users.discard(user['id'])
+            return True
+    return False
+
+
+def is_founder_test_hold(reason) -> bool:
+    """A parked letter that exists to be looked at and edited, never
+    mailed. Reviewable in every surface; the releaser supersedes it."""
+    return (is_reviewable_freeze_hold(reason)
+            and bool(freeze_meta(reason).get('founder_test')))
+
+
 def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
     """Called where main builds the DigestSender. When this run was
     dispatched as a freeze build (job trigger_source='freeze_build') and
@@ -718,6 +774,15 @@ def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
             trigger = str(trigger_source or '').strip()
         if trigger != 'freeze_build':
             return False
+        if _take_founder_test(user):
+            sender._freeze_park = {
+                'release_at': release_at_for(user),
+                'user_email': user.get('email') or '',
+                'founder_test': True,
+            }
+            print(f"[freeze] founder TEST park armed for job {job_id}: "
+                  "parks for review, never mails")
+            return True
         if (not within_first_letters(db, user.get('id'))
                 and not in_cohort(user)):
             # Raced past the window (e.g. a manual send landed between
@@ -828,6 +893,10 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
         reason = hold.get('reasons') or ''
         if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
             return True
+        if is_founder_test_hold(reason):
+            # A test park never mails, so it must never stop the real
+            # letter from being built.
+            return False
         return freeze_enabled() and is_reviewable_freeze_hold(reason)
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] open-hold check failed open: {e}")

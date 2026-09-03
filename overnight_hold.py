@@ -6,7 +6,9 @@ middle of the night is not good, hold it for 6 am or 7 am."
 
 Rule: an AUTOMATIC send (scheduled slot, catch-up, recovery, and the
 watchdog retries that inherit those triggers) that would go out between
-21:00 and 06:00 in the family's own timezone, and is NOT within 90
+22:00 and 06:00 in the family's own timezone (founder 2026-09-02, moved
+from 21:00 the same night Kristin Pinnell's 7:30pm first letter finished
+at 9:25pm and was parked until morning), and is NOT within 90
 minutes after one of the family's own send slots, is parked instead and
 released at 06:00 local. It reuses the first-letter freeze's exact-byte
 transport: main stamps `sender._freeze_park` with a morning release_at,
@@ -16,9 +18,12 @@ rewritten in the morning; a rebuild is suppressed while the row is
 parked (first_letter_freeze.skip_for_open_freeze).
 
 Who is NOT held: a human pressing send (direct / manual / admin), a
-first digest right after signup (onboarding / billing / connect), the
-freeze builds that already park, and any trigger this module does not
-recognise. A 9pm-slot family still gets their 9pm letter (within the
+first digest right after signup (onboarding / billing / connect), a
+family inside their first two letters (those send the moment they are
+done, whatever the clock says: Kristin was promised 7:30pm and the rule
+sat on her first letter until 6am; founder: "first 2 letters must be
+perfect all around"), the freeze builds that
+already park, and any trigger this module does not recognise. A 9pm-slot family still gets their 9pm letter (within the
 slot grace). Fail-open: any error sends as before.
 
 Kill switch OVERNIGHT_HOLD_ENABLED, unset = ON; `0` restores the old
@@ -33,7 +38,7 @@ from datetime import datetime, timedelta, timezone
 
 FLAG = 'OVERNIGHT_HOLD_ENABLED'
 
-QUIET_START_HOUR = 21     # 9pm local: nothing automatic mails after this
+QUIET_START_HOUR = 22     # 10pm local: nothing automatic mails after this
 MORNING_HOUR = 6          # 6am local: the held letter releases here
 SLOT_GRACE_MINUTES = 90   # a send this soon after its own slot is on time
 RELEASE_DELAY_SECONDS = 60
@@ -152,6 +157,8 @@ def abandon_for_morning_slot(db, user, job_id=None, trigger_source=None,
     try:
         if not should_skip(user, trigger_source, now=now):
             return False
+        if never_had_a_letter(db, user):
+            return False
         email = (user or {}).get('email') or (user or {}).get('id') or ''
         print(f"[overnight-hold] {email} trigger={trigger_source}: "
               f"skipping the overnight build, their morning slot is "
@@ -170,6 +177,44 @@ def abandon_for_morning_slot(db, user, job_id=None, trigger_source=None,
         return False
 
 
+FIRST_LETTERS = 2   # founder 2026-09-02: "first 2 letters must be perfect"
+
+
+def first_letters_send_now_enabled() -> bool:
+    """FIRST_LETTERS_SEND_NOW (default OFF, read at call time). ON = a
+    family inside their first two letters is exempt from the overnight
+    hold and the morning-slot skip, and a parked first letter releases
+    the moment the releaser sees it (the 2026-09-02 Kristin rule). OFF =
+    a first letter follows the same park-and-review rules as every other
+    letter. Founder 2026-09-03, an hour after the rule shipped: "need to
+    fix the new rule that a digest sends right away! That'll mess up all
+    our tests" — every letter is built early, parked and checked before
+    it mails, first letters included. SUNSET: delete once the parked
+    review has run two clean weeks on new families; keep the code path
+    only if a promised-time first letter needs the exemption back."""
+    v = (os.environ.get('FIRST_LETTERS_SEND_NOW') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def never_had_a_letter(db, user) -> bool:
+    """True while this family is inside their first FIRST_LETTERS letters
+    AND the send-now exemption is switched on. Those are the ones we
+    promised a time for; holding one until morning is the wrong kind of
+    quiet. Unknown (no db, read error) = False, so the rule stays on for
+    everyone else. With FIRST_LETTERS_SEND_NOW off (the default since
+    2026-09-03) this is always False and first letters park like the rest."""
+    try:
+        if not first_letters_send_now_enabled():
+            return False
+        if db is None:
+            return False
+        from first_letter_freeze import letters_sent
+        n = letters_sent(db, (user or {}).get('id'))
+        return n is not None and n < FIRST_LETTERS
+    except Exception:
+        return False
+
+
 def maybe_park(sender, db, user, job_id=None, trigger_source=None,
                now=None) -> bool:
     """Called where main builds the DigestSender, AFTER the freeze arm.
@@ -180,6 +225,11 @@ def maybe_park(sender, db, user, job_id=None, trigger_source=None,
         if getattr(sender, '_freeze_park', None):
             return False
         if not should_hold(user, trigger_source, now=now):
+            return False
+        if never_had_a_letter(db, user):
+            print(f"[overnight-hold] {(user or {}).get('email') or ''} "
+                  f"trigger={trigger_source}: one of the first two letters, sends now "
+                  f"instead of waiting for the morning (job {job_id})")
             return False
         release_at = morning_release_at(user, now=now)
         sender._freeze_park = {

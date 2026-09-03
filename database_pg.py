@@ -50,6 +50,12 @@ from database import (
     # 2026-09-01: the slow-job trigger list drifted (Postgres was three
     # triggers short). One tuple, imported by name, same rule as above.
     SLOW_DIGEST_JOB_TRIGGERS,
+    # 2026-09-02: a family's first two letters get FIRST_LETTERS_JOB_MINUTES
+    # of patience whatever the trigger. Same helper, same constant, both
+    # backends (Kristin Pinnell).
+    FIRST_LETTERS_JOB_MINUTES,
+    _inside_first_letters,
+    _job_age_minutes,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -3004,6 +3010,35 @@ class PostgresDatabase:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
+    def update_pending_event_title(self, user_id: str, event_id: str,
+                                   title: str) -> bool:
+        """Rename one stored event (parked-letter row edit). Mirrors
+        database.update_pending_event_title. Never touches a dismissed row."""
+        title = (title or '').strip()
+        if not title:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE pending_events SET title = %s "
+                "WHERE event_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (title, event_id, user_id))
+            return cur.rowcount > 0
+
+    def update_action_item_task(self, user_id: str, item_id: str,
+                                task: str) -> bool:
+        """Action-side counterpart of update_pending_event_title."""
+        task = (task or '').strip()
+        if not task:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE action_items SET task = %s "
+                "WHERE item_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (task, item_id, user_id))
+            return cur.rowcount > 0
+
     def unhide_action(self, user_id: str, item_id: str,
                       source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an action item. Same `source` provenance
@@ -3167,6 +3202,7 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.
                 cursor.execute(
@@ -3191,6 +3227,19 @@ class PostgresDatabase:
                         print(
                             f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
                         )
+                    continue
+
+                # Step 1b (after the success check, so an already-sent
+                # job still resolves; 2026-09-02): a family's first two
+                # letters are never called orphaned before
+                # FIRST_LETTERS_JOB_MINUTES.
+                _age = _job_age_minutes(created_at)
+                if (_age is not None and _age < FIRST_LETTERS_JOB_MINUTES
+                        and _inside_first_letters(cursor, user_id, '%s')):
+                    print(f"[Watchdog] Job {job_id} left running: one of "
+                          f"the family's first two letters, {_age:.0f} min "
+                          f"in, patience is {FIRST_LETTERS_JOB_MINUTES} "
+                          f"(user={email or user_id})")
                     continue
 
                 # Step 2: respawn. Same predicate the SQLite backend

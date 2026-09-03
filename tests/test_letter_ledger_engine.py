@@ -66,6 +66,13 @@ def test_env_may_only_narrow_never_widen(monkeypatch):
     assert not e.shadow_enabled_for('someone.else@gmail.com')
 
 
+def test_explicitly_approved_households_can_run_no_send_shadows(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_SHADOW_ACCOUNTS', raising=False)
+    assert e.shadow_enabled_for('beckykatzdavis@gmail.com')
+    assert e.shadow_enabled_for('NoraFMurphy@gmail.com')
+    assert not e.shadow_enabled_for('someone.else@gmail.com')
+
+
 def test_nobody_else_is_in_scope():
     assert e.shadow_scope() == e.SHADOW_ALLOWLIST
     assert not e.shadow_enabled_for('bettyojones@gmail.com')
@@ -1648,8 +1655,12 @@ def test_a_title_that_only_grew_a_clock_is_not_reported_as_lost(monkeypatch):
         {'title': "Mattheo's 8th Birthday Party 12 pm", 'child': 'Jack'}])
     diff = e.compare_to_shipped(state, '<html/>', day=DAY)
     assert diff['only_in_ledger'] == []
-    assert 'numbers in the title differ' in \
-        diff['same_words_not_matched'][0]['why']
+    # Since the 2026-09-02 instrument fix the delivered side loses its
+    # display clock before matching, so this is a plain match rather
+    # than an explained refusal.
+    assert diff['only_in_shipped'] == []
+    assert diff['both'] == 1
+    assert diff['same_words_not_matched'] == []
 
 
 def test_explaining_a_difference_never_pairs_two_real_rows():
@@ -1778,6 +1789,8 @@ def _spawn_stub(spawned):
 
 
 def test_the_tick_runs_once_in_the_quiet_band(monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS',
+                       'alixgrosbard@gmail.com')
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     spawned = []
     monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
@@ -1855,6 +1868,8 @@ def test_shadow_families_run_serially(monkeypatch, tmp_path):
 
 
 def test_the_tick_does_not_run_a_second_time_the_same_day(monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS',
+                       'alixgrosbard@gmail.com')
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     state = e.blank_state('alixgrosbard@gmail.com')
     state['history'] = [{'day': '2026-09-03', 'mode': 'ops'}]
@@ -2056,6 +2071,8 @@ def test_two_watchdog_processes_ticking_at_once_produce_one_run(monkeypatch,
     minutes and the in-process scheduler every 5. Checking the history
     and then spawning is a read-then-write across processes, so both can
     pass and both spend a model call."""
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS',
+                       'alixgrosbard@gmail.com')
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     spawned = []
     monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
@@ -2200,7 +2217,8 @@ def test_the_page_reads_with_no_ledger_yet(admin):
     assert b'Nothing yet' in r.data
     # The scope is never empty, so the account still gets a line -- it
     # just says the list has not started.
-    assert b'0 open rows, 0 emails read, last days: none' in r.data
+    assert (b'0 open rows (0 due in the next 60 days), 0 emails read, '
+            b'last days: none') in r.data
 
 
 def test_the_page_shows_where_the_list_stands_and_flags_a_bad_morning(admin):

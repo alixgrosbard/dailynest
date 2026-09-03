@@ -216,9 +216,12 @@ def _sig_tokens(title: str) -> set:
 
 
 def title_is_fragment(title: str) -> bool:
+    """A cut sentence, not a short one. "No School", "NYC Return" and
+    "Library visit" are whole rows; the old two-word rule called them
+    fragments (2026-09-02)."""
     t = (title or '').strip()
     words = t.split()
-    if len(words) <= 2:
+    if not words:
         return True
     first = words[0]
     low = first.lower().strip(",.:;'\"")
@@ -231,6 +234,34 @@ def title_is_fragment(title: str) -> bool:
     if re.search(r'\s(or|and|the|to|for|with|of|at|in|on)$', t, re.I):
         return True
     return False
+
+
+_GENERIC_KIDS = frozenset({'', 'family', 'unknown', 'both', 'none'})
+
+
+def same_fact(a: dict, b: dict) -> bool:
+    """The letter's own twin rule, not a fuzzy one (founder 2026-09-02,
+    after the first review email called four different schools' first
+    days and three different tests "near-duplicates"): same title with
+    articles and punctuation aside, same date label, same kid (two
+    generic labels are one audience; a named kid never folds into
+    blank). "Medical form" and "permission form" stay two rows."""
+    try:
+        from oneshot_digest import _one_brain_twin_title as _twin_title
+    except Exception:  # noqa: BLE001
+        def _twin_title(value):
+            words = re.findall(r'[a-z0-9]+', str(value or '').lower())
+            return ' '.join(w for w in words if w not in ('a', 'an', 'the'))
+    ta, tb = _twin_title(a.get('title')), _twin_title(b.get('title'))
+    if not ta or ta != tb:
+        return False
+    if (a.get('date_label') or '').strip().lower() != (b.get('date_label') or '').strip().lower():
+        return False
+    ka = (a.get('kid') or '').strip().lower()
+    kb = (b.get('kid') or '').strip().lower()
+    ka = '' if ka in _GENERIC_KIDS else ka
+    kb = '' if kb in _GENERIC_KIDS else kb
+    return ka == kb
 
 
 def flag_rows(rows: list, today: date) -> list:
@@ -250,16 +281,9 @@ def flag_rows(rows: list, today: date) -> list:
             _add(i, 'title reads as a fragment')
     for i in range(len(rows)):
         for j in range(i + 1, len(rows)):
-            a, b = rows[i], rows[j]
-            if (a.get('kid') or '') != (b.get('kid') or ''):
-                continue
-            ta, tb = _sig_tokens(a.get('title')), _sig_tokens(b.get('title'))
-            if len(ta) < 2 or len(tb) < 2:
-                continue
-            overlap = len(ta & tb) / min(len(ta), len(tb))
-            if overlap >= NEAR_DUP_OVERLAP:
-                _add(i, f"near-duplicate of row {j + 1}")
-                _add(j, f"near-duplicate of row {i + 1}")
+            if same_fact(rows[i], rows[j]):
+                _add(i, f"same row as row {j + 1}")
+                _add(j, f"same row as row {i + 1}")
     return [flagged[k] for k in sorted(flagged)]
 
 
@@ -302,17 +326,51 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
         hold = db.get_held_digest(light['id']) or light
         html = hold.get('html') or ''
         rows = extract_rows(html)
+        flags = flag_rows(rows, today)
+        # Real buttons (parked_letter_edit, 2026-09-02): a signed rows page
+        # for the letter, and a hide link on each flagged row when the
+        # saved rows can be matched to the rendered row by title.
+        rows_url, saved_rows = '', []
+        try:
+            import parked_letter_edit as _ple
+            if _ple.edit_enabled() and _ple.has_saved_rows(hold['id']):
+                rows_url = _ple.signed_rows_url(base_url, hold['id'],
+                                                hold.get('user_id'))
+                saved_rows = _ple.list_rows(_ple.load_rows(hold['id']))
+        except Exception as e:  # noqa: BLE001
+            print(f"[parked-review] edit links skipped (non-fatal): {e}")
+        for f in flags:
+            f['hide_url'] = ''
+            if not rows_url:
+                continue
+            wanted = (f['row'].get('title') or '').strip().lower()
+            matches = [s for s in saved_rows
+                       if (s.get('title') or '').strip().lower() == wanted]
+            if len(matches) == 1:
+                f['hide_url'] = _ple.signed_rows_url(
+                    base_url, hold['id'], hold.get('user_id'),
+                    hide_key=matches[0]['key'])
+        test_park = False
+        try:
+            import first_letter_freeze as _flf_t
+            test_park = _flf_t.is_founder_test_hold(hold.get('reasons'))
+        except Exception:  # noqa: BLE001
+            test_park = False
         letters.append({
             'hold_id': hold['id'],
             'user_id': hold.get('user_id'),
-            'localpart': (hold.get('user_email') or '').split('@')[0] or '?',
-            'release_et': _release_et(hold.get('reasons')),
+            'localpart': ((hold.get('user_email') or '').split('@')[0] or '?')
+                         + (' (TEST, never mails)' if test_park else ''),
+            'test_park': test_park,
+            'release_et': ('retires ' if test_park else '')
+                          + _release_et(hold.get('reasons')),
             'rows': rows,
             'row_count': len(rows),
             'unreadable': bool(html) and not rows,
-            'flags': flag_rows(rows, today),
+            'flags': flags,
             'discard_url': signed_discard_url(base_url, hold['id'],
                                               hold.get('user_id')),
+            'rows_url': rows_url,
             'view_hint': f"hold #{hold['id']}",
         })
     return {'generated_at': now.isoformat(), 'today': today.isoformat(),
@@ -322,10 +380,11 @@ def build_report(db, now=None, base_url: str = BASE_URL) -> dict:
 
 def render_text(report: dict) -> str:
     lines = [f"Parked letters: {report['count']} "
-             f"({report['flagged_count']} with flags). Today {report['today']}.",
-             "FYI only. No action needed: these letters send at their slot "
-             "either way. The flags are what the cleanup rules missed, for "
-             "fixing in the code, not by hand.", '']
+             f"({report['flagged_count']} with a note). Today {report['today']}.",
+             "Nothing for you to decide. These letters send at their slot. "
+             "A note below is a row the cleanup rules could not settle on "
+             "their own; it is for fixing in the code. The links work if you "
+             "ever want them, and you never have to use them.", '']
     for l in report['letters']:
         lines.append(f"{l['localpart']} — releases {l['release_et']} — "
                      f"{l['row_count']} rows")
@@ -338,8 +397,12 @@ def render_text(report: dict) -> str:
             lines.append(f"  row {f['idx'] + 1}: {r['title']}{kid}{when}")
             for reason in f['reasons']:
                 lines.append(f"      - {reason}")
+            if f.get('hide_url'):
+                lines.append(f"      hide this row: {f['hide_url']}")
         if not l['flags'] and not l['unreadable']:
             lines.append("  nothing flagged")
+        if l.get('rows_url'):
+            lines.append(f"  fix rows (hide / rename): {l['rows_url']}")
         lines.append(f"  discard + rebuild: {l['discard_url']}")
         lines.append('')
     return '\n'.join(lines)
@@ -352,10 +415,12 @@ def render_html(report: dict) -> str:
         'color:#2A2A33;max-width:640px;margin:0 auto;padding:16px">',
         f'<h2 style="font-family:Fraunces,Georgia,serif;color:#E8726A;margin:0 0 4px">'
         f'{report["count"]} parked letter{"s" if report["count"] != 1 else ""}</h2>',
-        '<p style="color:#2A2A33;margin:0 0 10px"><strong>FYI only, no action '
-        'needed.</strong> These letters send at their slot either way. The flags '
-        'are what the cleanup rules missed, for fixing in the code.</p>',
-        f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with flags. '
+        '<p style="color:#2A2A33;margin:0 0 10px"><strong>Nothing for you to '
+        'decide.</strong> These letters send at their slot. A note below is a row '
+        'the cleanup rules could not settle on their own; it is for fixing in the '
+        'code. The buttons work if you ever want them, and you never have to use '
+        'them.</p>',
+        f'<p style="color:#8a8a94;margin:0 0 16px">{report["flagged_count"]} with a note. '
         f'Today {e(report["today"])}.</p>',
     ]
     for l in report['letters']:
@@ -375,16 +440,25 @@ def render_html(report: dict) -> str:
                 r = f['row']
                 kid = f' <span style="color:#4A7AE5">[{e(r["kid"])}]</span>' if r.get('kid') else ''
                 when = f' <span style="color:#8a8a94">({e(r["date_label"])})</span>' if r.get('date_label') else ''
+                hide = ''
+                if f.get('hide_url'):
+                    hide = (f' <a href="{e(f["hide_url"])}" style="color:#4A7AE5;'
+                            'font-weight:700;text-decoration:none">Hide this row</a>')
                 parts.append(f'<li><b>row {f["idx"] + 1}:</b> {e(r["title"])}{kid}{when}'
                              '<div style="color:#B5443C;font-size:13px">'
-                             + '; '.join(e(x) for x in f['reasons']) + '</div></li>')
+                             + '; '.join(e(x) for x in f['reasons']) + hide + '</div></li>')
             parts.append('</ul>')
         elif not l['unreadable']:
             parts.append('<p style="color:#8a8a94;margin:10px 0">Nothing flagged.</p>')
+        if l.get('rows_url'):
+            parts.append(
+                f'<a href="{e(l["rows_url"])}" style="display:inline-block;background:#4A7AE5;'
+                'color:#fff;font-weight:700;padding:8px 16px;border-radius:100px;'
+                'text-decoration:none;margin-right:8px">Fix rows</a>')
         parts.append(
-            f'<a href="{e(l["discard_url"])}" style="display:inline-block;background:#4A7AE5;'
-            'color:#fff;font-weight:700;padding:8px 16px;border-radius:100px;'
-            'text-decoration:none">Discard and rebuild</a></div>')
+            f'<a href="{e(l["discard_url"])}" style="display:inline-block;background:#fff;'
+            'color:#4A7AE5;border:1px solid #4A7AE5;font-weight:700;padding:7px 16px;'
+            'border-radius:100px;text-decoration:none">Discard and rebuild</a></div>')
     if not report['letters']:
         parts.append('<p>The drawer is empty.</p>')
     parts.append('</div>')
@@ -405,8 +479,8 @@ def send_report(db=None, now=None, base_url: str = BASE_URL) -> dict:
     from email_service import send_email
     to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip() \
         or 'alixgrosbard@gmail.com'
-    subject = (f"[FYI, no action needed] {report['count']} parked letters, "
-               f"{report['flagged_count']} flagged")
+    subject = (f"[Nothing to decide] {report['count']} letters parked for "
+               f"tonight, {report['flagged_count']} with a note")
     send_email(to, subject, render_html(report), text_body=render_text(report))
     return {'sent': True, 'to': to, 'count': report['count'],
             'flagged': report['flagged_count']}

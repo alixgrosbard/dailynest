@@ -66,7 +66,41 @@ _WORD_RE = re.compile(r'[a-z0-9]+')
 
 # Institutional sender TLD shapes that are proof on their own: .edu and the
 # k12 state pattern (lincoln.k12.ca.us).
-_EDU_DOMAIN_RE = re.compile(r'(?:^|\.)edu$|\.k12\.[a-z]{2}\.us$')
+_EDU_DOMAIN_RE = re.compile(
+    r'(?:^|\.)edu$|\.k12\.[a-z]{2}\.us$'
+    # 2026-09-03 (Kristin Pinnell's first letter): Georgia districts mail from
+    # cobbk12.org-style domains, not name.k12.ga.us, and the floor hid ASVAB /
+    # band / picture day rows from the district's own sender. A domain label
+    # carrying k12 is a school district.
+    r'|(?:^|\.)[a-z0-9-]*k12[a-z0-9-]*\.'
+)
+
+# 2026-09-03: rows that are school life by their own words. The floor exists to
+# stop a U-Haul quote, a salary article and a tech newsletter from rendering as
+# kid events during an AI brownout; it was never meant to hide a band concert,
+# picture day or the PSAT from a high-schooler's first letter, which is what it
+# did to Kristin Pinnell on 2026-09-02 when her kids had no school vocabulary
+# on file yet. Deliberately NOT the generic words (school, camp, kids, class),
+# which marketing uses too. Founder 2026-08-29: school rows never vanish unless
+# not relevant or wrong.
+SCHOOL_LIFE_RE = re.compile(
+    r'(?i)\b(?:'
+    r'marching\s+band|band\s+(?:concert|camp|football|game|director|booster|drive|glove|uniform)|'
+    r'(?:first|spring|winter|fall|holiday)\s+(?:band|choir|chorus|orchestra)\s+concert|'
+    r'picture\s*(?:day|retake)|yearbook|field[\s-]?trip|permission\s+slip|'
+    r'psat|sat\s+(?:registration|test|prep)|act\s+(?:registration|test)|asvab|ap\s+exam|'
+    r'college\s+fair|dual\s+enrollment|financial\s+aid\s+night|fafsa|'
+    r'homecoming|prom|graduation|senior\s+(?:treat|pictures|night|class)|class\s+of\s+20\d\d|'
+    r'report\s+card|progress\s+report|curriculum\s+night|open\s+house|meet\s+the\s+teacher|'
+    r'parent[\s-]teacher|early\s+(?:release|dismissal)|no\s+school|'
+    r'schools?\s+closed|first\s+day\s+of\s+school|last\s+day\s+of\s+school|'
+    r'cafeteria|lunch\s+(?:account|money|balance)|mypaymentsplus|'
+    r'pta|pto|ptso|ptsa|principal|school\s+counselor|homeroom|'
+    r'spirit\s+(?:day|night|week|wear)|intramurals?|tryouts?|varsity|'
+    r'kindergarten|pre-?k\b|elementary\s+school|middle\s+school|high\s+school'
+    r')\b'
+)
+
 
 # Same convention as digest_sender._is_user_submitted /
 # judge_consumer._is_user_submitted: rows minted from a texted photo/note
@@ -226,7 +260,7 @@ def item_provenance(item, vocab):
     """Why this item belongs in this family's digest, or None (= unproven).
 
     Returns one of 'kid_name', 'family_vocabulary', 'known_sender',
-    'user_submitted'. Pure text/regex. Deliberately IGNORES item['child'] —
+    'user_submitted', 'school_life'. Pure text/regex. Deliberately IGNORES item['child'] —
     stored attribution was the corrupted signal during the brownout, so a
     kid pill alone proves nothing."""
     if not isinstance(item, dict):
@@ -260,6 +294,9 @@ def item_provenance(item, vocab):
     # (d) the parent deliberately texted/forwarded this content.
     if is_user_submitted(item):
         return 'user_submitted'
+    # (e) school life by its own words (2026-09-03, see SCHOOL_LIFE_RE).
+    if SCHOOL_LIFE_RE.search(text):
+        return 'school_life'
     return None
 
 

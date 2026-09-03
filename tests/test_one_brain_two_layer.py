@@ -88,19 +88,45 @@ def _prompt(email):
         '2026-08-29')
 
 
-def test_one_brain_flag_is_default_off_and_founder_only(monkeypatch):
-    """Catches an unset or broad rollout exposing an unproved send path."""
+def test_one_brain_flag_is_default_off_and_fleet_wide_when_on(monkeypatch):
+    """Flag off = nobody. Flag on = every 2.0 family (widened 2026-09-03
+    after the Sept 2 letters were graded off delivered mail). The env
+    list is the narrowing rollback: name the founder alone and this is
+    the founder-only ship again."""
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
 
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is True
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
+    assert oneshot_digest.one_brain_two_layer_enabled_for('') is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(None) is False
+
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', FOUNDER)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is True
     assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
 
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', OUTSIDER)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
-    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
+
+
+def test_one_brain_fail_closed_boundary_stays_founder_only(monkeypatch):
+    """A widened engine must not turn a new family's failed trial into
+    no letter at all. The strict boundary is the hardcoded founder set."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    assert oneshot_digest.one_brain_strict_for(FOUNDER) is True
+    assert oneshot_digest.one_brain_strict_for(OUTSIDER) is False
+
+    import main as main_mod
+    assert main_mod._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
+    assert main_mod._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
+
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    assert oneshot_digest.one_brain_strict_for(FOUNDER) is False
 
 
 def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
@@ -197,12 +223,16 @@ def test_one_brain_prompt_cannot_be_replaced_by_legacy_slim_variant(
     assert 'caregiver schedules and trials' in prompt
 
 
-def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
-    """Catches the feature flag leaking beyond the founder boundary."""
+def test_env_list_narrows_the_prompt_back_to_the_founder(monkeypatch):
+    """The rollback: naming the founder alone leaves every other family
+    on the pre-widening prompt, byte for byte."""
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
     expected = _prompt(OUTSIDER)
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', FOUNDER)
     assert _prompt(OUTSIDER) == expected
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    assert '"layer"' in _prompt(OUTSIDER)
 
 
 def test_policy_gate_shadow_never_uses_customer_architecture(monkeypatch):

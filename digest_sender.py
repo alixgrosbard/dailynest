@@ -4596,6 +4596,9 @@ class DigestSender:
         """Use the writer-owned subject unchanged in one-brain mode."""
         if (parsed_data or {}).get('_one_brain_two_layer'):
             return subject
+        # A parked-letter re-render (parked_letter_edit) makes no model call.
+        if getattr(self, '_no_model_render', False):
+            return subject
         return self._review_subject_headline(subject, html, parsed_data)
 
     def _post_render_autofix(self, html, parsed_data):
@@ -4712,6 +4715,19 @@ class DigestSender:
             to_emails = [to_emails]
 
         self._anchor_live_ledger_render_clock(parsed_data)
+
+        # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
+        # a JSON-safe copy of the rows it was handed, taken BEFORE the
+        # render mutates titles in place, so an edit can replay exactly
+        # this input through exactly this renderer. Fail-open.
+        self._freeze_rows_snapshot = None
+        try:
+            if getattr(self, '_freeze_park', None) and not dry_run:
+                import parked_letter_edit as _ple
+                if _ple.edit_enabled():
+                    self._freeze_rows_snapshot = _ple.snapshot_parsed(parsed_data)
+        except Exception as _snap_err:  # noqa: BLE001
+            print(f"[parked-edit] row snapshot skipped (non-fatal): {_snap_err}")
 
         # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
         # show/hide/relabel for this digest, in a daemon thread, without touching
@@ -5077,6 +5093,7 @@ class DigestSender:
                     + len(parsed_data.get('items_to_bring', []) or []))
                 _fz_meta = _fz_json.dumps({
                     'release_at': _fz.get('release_at'),
+                    'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
                     'items_count': _fz_items,
                     'digest_state': getattr(self, '_v2_digest_state', None),
@@ -5109,6 +5126,20 @@ class DigestSender:
                 )
                 if not _fz_hold_id:
                     raise RuntimeError('snapshot store returned no id')
+                # Save the rows next to the parked bytes so a person can
+                # hide a row or fix a title before it mails
+                # (parked_letter_edit). Reviewable holds only; an advance
+                # ledger snapshot is never hand-edited. Fail-open.
+                try:
+                    _snap = getattr(self, '_freeze_rows_snapshot', None)
+                    if _snap is not None and not _fz_is_advance:
+                        import parked_letter_edit as _ple
+                        _ple.save_rows(
+                            _fz_hold_id, _snap, email_count, list(to_emails),
+                            now_local=self._v2_now_local().isoformat())
+                except Exception as _ple_err:  # noqa: BLE001
+                    print(f"[parked-edit] row save skipped "
+                          f"(non-fatal): {_ple_err}")
                 # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
                 # caller finalizes this job on a True return, and a plain
                 # success row makes digest_recovery.has_letter_today read
@@ -8512,6 +8543,23 @@ class DigestSender:
         self._roster_prefix_list = out
         return out
 
+    def _v2_kid_name_is_load_bearing(self, title: str) -> bool:
+        """True when this title must KEEP the kid's possessive name.
+
+        Row hygiene reads the whole letter and marks the titles where two
+        siblings' rows would read as the same sentence once each name was
+        stripped (Becky, parked letter 2026-09-02: a camp tipping to-do
+        for Millie and one for Oliver, both rendered "Tip camp staff via
+        the Grazzee app"). Fail-open to False = strip as before."""
+        try:
+            protected = getattr(self, '_v2_keep_kid_titles', None)
+            if not protected:
+                return False
+            from row_hygiene import _norm
+            return _norm(title) in protected
+        except Exception:
+            return False
+
     def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
         """Strip a redundant leading kid-name prefix from an event title.
 
@@ -8595,7 +8643,7 @@ class DigestSender:
         # local to the renderer because it's display-only (an action
         # item's task field shouldn't change in storage just because
         # the renderer wants the kid name out of the sentence).
-        if not is_generic:
+        if not is_generic and not self._v2_kid_name_is_load_bearing(result):
             for candidate in (kid, kid.split()[0]):
                 esc = _re.escape(candidate)
                 # \b<name>['’]s\s+  — possessive form followed by whitespace.
@@ -17705,9 +17753,21 @@ class DigestSender:
                     # the NEW day's all-day rows against a slot that has
                     # not happened yet. Before 15:00 local nothing here
                     # fires, which is the pre-feature letter.
+                    #
+                    # A PARKED pre-build is the exception (Meg Roth's
+                    # 7pm letter, 2026-09-02: built at 1:30pm local for
+                    # the 7pm slot, it said "Today: assessment today" at
+                    # 8pm). The clock that matters for a parked letter is
+                    # the hour it MAILS, which the park already knows.
+                    clock_hour = self._v2_now_local().hour
+                    _park = getattr(self, '_freeze_park', None) or {}
+                    if _park.get('release_at'):
+                        _rel = _el.release_local_hour(
+                            _park.get('release_at'), user_obj)
+                        if _rel is not None:
+                            clock_hour = _rel
                     active = (_el.is_evening_hour(hour)
-                              and _el.is_evening_hour(
-                                  self._v2_now_local().hour))
+                              and _el.is_evening_hour(clock_hour))
         except Exception as e:
             print(f"[evening-letter] active check skipped (non-fatal): {e}")
             active = False
@@ -17820,6 +17880,10 @@ class DigestSender:
             if res.hidden or res.folded or res.fixed:
                 parsed_data['action_items'] = res.actions
                 parsed_data['events'] = res.events
+            # Titles the possessive strip must leave alone: two siblings'
+            # rows that would otherwise read as the same sentence twice
+            # (Becky's two camp tipping to-dos, parked letter 2026-09-02).
+            self._v2_keep_kid_titles = res.keep_kid_titles
             for kind, row, reason in res.hidden:
                 self._v2_row_hygiene_hide(kind, row, reason)
             for kind, twin, survivor in res.folded:
@@ -22005,7 +22069,8 @@ class DigestSender:
         corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
-        if getattr(self, '_strict_shadow_render', False):
+        if (getattr(self, '_strict_shadow_render', False)
+                or getattr(self, '_no_model_render', False)):
             return ''
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
@@ -24001,7 +24066,8 @@ class DigestSender:
             return self._saturday_closing_cache
 
         import llm_client as _llmk
-        _have_model = (False if getattr(self, '_strict_shadow_render', False)
+        _have_model = (False if (getattr(self, '_strict_shadow_render', False)
+                                 or getattr(self, '_no_model_render', False))
                        else _llmk.active_vendor_key_present())
         if not _have_model:
             import hashlib as _hashlib
@@ -25874,7 +25940,8 @@ class DigestSender:
             import qc_quality_review as _editor
             _ed_mode = _editor.editor_mode(self._cached_user_email or '')
             if (_ed_mode != 'off'
-                    and not getattr(self, '_strict_shadow_render', False)):
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_no_model_render', False)):
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
                 if self._is_oneshot_render():

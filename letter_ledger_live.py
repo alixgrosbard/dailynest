@@ -299,21 +299,9 @@ def _default_initial_fetch(user_id, day):
 
 
 def _incremental_fetch_days(state, day, minimum=7):
-    """Cover every day since the last saved build, plus one-day overlap."""
-    prior = ''
-    for item in reversed(list((state or {}).get('history') or [])):
-        if (isinstance(item, dict) and item.get('day')
-                and item.get('mode') in ('seed', 'ops', 'quiet', 'source')):
-            prior = str(item['day'])[:10]
-            break
-    prior = prior or str((state or {}).get('initialized_at') or '')[:10]
-    try:
-        then = datetime.strptime(prior, '%Y-%m-%d').date()
-        now = datetime.strptime(str(day)[:10], '%Y-%m-%d').date()
-        needed = (now - then).days + 2
-    except (TypeError, ValueError):
-        needed = 0
-    return max(1, min(120, max(int(minimum or 7), needed)))
+    """Cover every day since the last saved build, plus one-day overlap.
+    One rule for shadow and live (measurement-parity)."""
+    return engine.incremental_fetch_days(state, day, minimum=minimum)
 
 
 def _scheduled_letter_day(db, user_id, now=None):
@@ -329,12 +317,12 @@ def _scheduled_letter_day(db, user_id, now=None):
     return slot.strftime('%Y-%m-%d')
 
 
-def _default_seed(db, user_id, emails, day, days, base_url):
+def _default_seed(db, user_id, emails, day, days, base_url, may1_first=True):
     import oneshot_digest
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=days, emails=emails, persist=False,
         base_url=base_url, caller_prefix='letter_ledger.live.seed',
-        as_of=day, may1_first=True, remember_override='')
+        as_of=day, may1_first=bool(may1_first), remember_override='')
     if not parsed.get('error') and not parsed.get('_one_brain_two_layer'):
         return {'error': (
             'live letter ledger requires the Digest 2.0 one-brain writer')}
@@ -439,12 +427,20 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             state = _load_live_state(user_email, target)
             first = not state.get('initialized_at')
             engine.advance_and_age_rows(state, day)
+            engine.demote_own_letter_evidence(state, day)
 
+            store = engine.store_rows(db, user_id, day) if first else []
+            opening = (engine.opening_plan(db, user_id, day, store=store)
+                       if first else '')
             if emails is None:
                 if fetch_emails is not None:
                     fetch = fetch_emails
-                elif first:
+                elif first and opening == 'may1':
                     fetch = lambda: _default_initial_fetch(user_id, day)
+                elif first:
+                    fetch = lambda: _default_fetch(
+                        user_id, engine.OPENING_WINDOW_DAYS,
+                        user_email=user_email)
                 else:
                     fetch = lambda: _default_fetch(
                         user_id, _incremental_fetch_days(state, day, days),
@@ -483,7 +479,9 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             if first:
                 if full_brief is None:
                     parsed = _default_seed(
-                        db, user_id, model_mail, day, days, base_url)
+                        db, user_id, model_mail, day,
+                        days if opening == 'may1' else engine.OPENING_WINDOW_DAYS,
+                        base_url, may1_first=(opening == 'may1'))
                 else:
                     parsed = full_brief() or {}
                 if parsed.get('error'):
@@ -496,6 +494,8 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                     parsed, model_mail)
                 state, _seeded = engine.seed_from_parsed(
                     state, parsed, model_mail, day, children=children)
+                state, _from_store = engine.seed_from_store(
+                    state, db, user_id, day, children=children, rows=store)
                 mode = 'seed'
             else:
                 engine.scrub_unsure_kids(state, children)
@@ -540,6 +540,9 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             if mode == 'quiet' and (calendar_added or source_applied):
                 mode = 'source'
 
+            # Age after seeding and admission, so a row that arrived already
+            # past its date does not escape the rule (same as the shadow).
+            engine.advance_and_age_rows(state, day)
             state, floor_log = engine.apply_render_floors(
                 state, day, children=children)
 
@@ -560,7 +563,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
             engine.save_state(state, user_email, path=target)
             _ack_parent_actions(user_email, queued_action_ids, target)
 
-            parsed = engine.to_parsed(state, email_count=len(emails))
+            parsed = engine.to_parsed(state, email_count=len(emails), day=day)
             parsed['_letter_ledger_live'] = True
             parsed['_letter_ledger_day'] = day
             parsed['_letter_ledger_mode'] = mode

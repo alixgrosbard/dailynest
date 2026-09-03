@@ -437,6 +437,19 @@ def _same_source(ra, rb) -> bool:
     return bool(da and db_ and da == db_)
 
 
+def same_fact_title(title: str) -> str:
+    """Exact title identity with a/an/the and punctuation treated as
+    presentation noise. Not fuzzy: every other word must match. The same
+    key the one-brain finalizer uses (`oneshot_digest._one_brain_twin_title`,
+    imported by name when available so the two cannot drift)."""
+    try:
+        from oneshot_digest import _one_brain_twin_title
+        return _one_brain_twin_title(title)
+    except Exception:  # noqa: BLE001
+        words = re.findall(r'[a-z0-9]+', str(title or '').casefold())
+        return ' '.join(w for w in words if w not in ('a', 'an', 'the'))
+
+
 def token_overlap(a: frozenset, b: frozenset) -> float:
     if not a or not b:
         return 0.0
@@ -453,10 +466,20 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         return False
     if not _same_kid_or_blank(row_kid(ra), row_kid(rb)):
         return False
-    if not _same_source(ra, rb):
-        return False
     da, db_ = row_date(ra, kind), row_date(rb, kind)
     if da and db_ and da != db_:
+        return False
+    # One fact is one row, whatever said it (founder 2026-09-02): the
+    # same words on the same DAY are one row even from two senders (an
+    # invitation next to its reminder, a school next to the district).
+    # Exact, articles and punctuation aside; never fuzzy across sources;
+    # and never undated, because "RSVP for the open house" from two
+    # different gyms is two open houses.
+    if da and db_ and da == db_:
+        ka = same_fact_title(row_title(ra, kind))
+        if ka and ka == same_fact_title(row_title(rb, kind)):
+            return True
+    if not _same_source(ra, rb):
         return False
     orgs = list(org_names or ())
     ta = significant_tokens(row_title(ra, kind), kid_names, orgs)
@@ -620,6 +643,80 @@ def clean_title(title: str) -> str:
 # The pass
 # ---------------------------------------------------------------------------
 
+# FIX 6 (Becky, parked letter 2026-09-02, read before it sent): two camp
+# tipping to-dos, one per kid, each a paragraph of bunk names and dollar
+# amounts. The title is the row; a title that runs past a line stops
+# being one. Cut at the first clean boundary and let the detail line
+# carry the rest. Never mid-word, never an ellipsis, never below
+# TITLE_MIN_KEEP, and a title with no clean boundary is left alone.
+TITLE_SOFT_LIMIT = 110
+TITLE_MIN_KEEP = 28
+
+
+def shorten_runaway_title(title: str) -> str:
+    """A title longer than TITLE_SOFT_LIMIT, cut at its first clean
+    boundary: an opening parenthesis, then a sentence end, then a
+    semicolon or colon. Returns the title unchanged when no boundary
+    leaves a sensible head."""
+    text = ' '.join(str(title or '').split())
+    if len(text) <= TITLE_SOFT_LIMIT:
+        return text
+    cuts = []
+    paren = text.find(' (')
+    if paren > 0:
+        cuts.append(paren)
+    for m in re.finditer(r'[.;:]\s', text):
+        cuts.append(m.start())
+    for cut in sorted(c for c in cuts if c >= TITLE_MIN_KEEP):
+        head = text[:cut].rstrip(' ,;:.-')
+        if TITLE_MIN_KEEP <= len(head) <= TITLE_SOFT_LIMIT:
+            return head
+    return text
+
+
+def _possessive_stripped(title: str, kid: str) -> str:
+    """The title as the RENDERER will show it once the kid pill carries
+    the name: "Tip Millie's camp staff" -> "Tip camp staff"."""
+    name = (kid or '').strip()
+    if not name or name.lower() in GENERIC_KID_LABELS:
+        return _norm(title)
+    out = str(title or '')
+    for candidate in (name, name.split()[0]):
+        pattern = r'\b' + re.escape(candidate) + r"['’]s\s+"
+        stripped = re.sub(pattern, '', out, count=1, flags=re.IGNORECASE)
+        if stripped != out:
+            out = stripped
+            break
+    return _norm(out)
+
+
+def titles_needing_kid(rows_by_kind) -> frozenset:
+    """Titles the renderer must leave the kid's name in.
+
+    `rows_by_kind` is an iterable of (rows, kind). A row keeps its name
+    when another row for a DIFFERENT kid, on the same day, would read
+    identically once both names were stripped. Becky 2026-09-02: two
+    camp tipping to-dos, Millie's and Oliver's, correctly kept as two
+    rows and then rendered as the same sentence twice."""
+    groups = {}
+    for rows, kind in rows_by_kind:
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            title = row_title(row, kind)
+            kid = row_kid(row)
+            if not title or not kid or kid.strip().lower() in GENERIC_KID_LABELS:
+                continue
+            key = (_possessive_stripped(title, kid), row_date(row, kind))
+            groups.setdefault(key, []).append((kid.strip().lower(), title))
+    out = set()
+    for entries in groups.values():
+        if len({kid for kid, _t in entries}) > 1:
+            for _kid, title in entries:
+                out.add(_norm(title))
+    return frozenset(out)
+
+
 class HygieneResult:
     """What one pass decided. ``hidden``: list of (kind, row, reason).
     ``folded``: list of (kind, twin, survivor). ``fixed``: count of title
@@ -631,6 +728,9 @@ class HygieneResult:
         self.hidden: List[Tuple[str, dict, str]] = []
         self.folded: List[Tuple[str, dict, dict]] = []
         self.fixed: int = 0
+        # Normalized titles the RENDERER must not strip the kid's name
+        # out of, because two siblings' rows would then read the same.
+        self.keep_kid_titles: frozenset = frozenset()
 
     @property
     def hidden_count(self) -> int:
@@ -670,7 +770,8 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
         old = str(row.get(key) or '')
         if not old:
             return row
-        new = expand_leading_initialism(clean_title(old), _row_orgs(row))
+        new = shorten_runaway_title(
+            expand_leading_initialism(clean_title(old), _row_orgs(row)))
         if new != old and new.strip():
             row = dict(row)
             row[key] = new
@@ -708,4 +809,8 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
 
     res.actions = _screen(actions, 'action')
     res.events = _screen(events, 'event')
+    # Computed on the SURVIVING, already-shortened rows: that is the text
+    # the renderer will strip the kid's name out of.
+    res.keep_kid_titles = titles_needing_kid(
+        ((res.actions, 'action'), (res.events, 'event')))
     return res

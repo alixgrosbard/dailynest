@@ -24,6 +24,7 @@ import partner_deals
 import inapp_browser
 import signup_link
 import kids_first
+import signup_v2
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -776,6 +777,17 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            if _is_freeze and _flf.is_founder_test_hold(reason):
+                # A founder TEST park (2026-09-02) is for looking and
+                # editing only. At its release time it is retired, never
+                # mailed, and never sent as a partial.
+                if _flf.freeze_due(reason, now=now):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held',
+                            'superseded'):
+                        print(f"[freeze] founder TEST hold_id={row['id']} "
+                              "retired at its slot, not mailed")
+                continue
             if _is_freeze:
                 if (not _is_partial
                         and _flf.automatic_snapshot_expired(reason, now=now)):
@@ -789,6 +801,13 @@ def _release_expired_review_holds():
                     continue
                 if _is_partial:
                     pass
+                elif _flf.first_letters_hold_due_now(
+                        db, row.get('user_id'), reason):
+                    # One of the family's first two letters, parked by the
+                    # overnight rule: sends now (2026-09-02, Kristin).
+                    print(f"[freeze] hold_id={row['id']} is one of the "
+                          "family's first two letters; releasing now "
+                          "instead of at the morning")
                 elif not _flf.freeze_due(reason, now=now):
                     continue
                 try:
@@ -2824,6 +2843,28 @@ def _inject_trial_card_experiment():
         return {'trial_card_experiment_on': False}
 
 
+@app.context_processor
+def _inject_signup_v2():
+    """Softer signup (SIGNUP_V2, founder 2026-09-02). Every template branch
+    reads this one value; OFF renders the pre-existing markup byte for
+    byte. Fleet switch, or a per-session ?signup_v2=1 preview. Fail-closed."""
+    try:
+        return {'signup_v2_on': signup_v2.active(request, session)}
+    except Exception:
+        return {'signup_v2_on': False}
+
+
+def _post_signup_landing():
+    """Where a finished signup lands: the welcome walkthrough under
+    SIGNUP_V2, the dashboard with the first_digest card otherwise."""
+    try:
+        if signup_v2.active(request, session):
+            return url_for('welcome')
+    except Exception:
+        pass
+    return url_for('dashboard', first_digest='1')
+
+
 # Query keys a signup hop may carry so a ?plan=monthly click on the
 # homepage still lands on the same cadence after a /start ↔ /auth/google
 # bounce. Attribution keys are already captured into the session on the
@@ -4193,7 +4234,19 @@ def auth_callback():
             _fire_first_digest_async(_uid, source='connect_attach')
             if not result.get('onboarding_complete'):
                 flash('You\'re connected. Let\'s finish setting up.', 'success')
-                resp = redirect(url_for('onboard'))
+                # SIGNUP_V2 in-app path: the mailed link was sent from a
+                # one-screen email door, so the rest of setup happens here
+                # in Safari: kids first (if none yet), then the merged
+                # last-step screen. Never the old start page.
+                if signup_v2.active(request, session):
+                    try:
+                        _has_kids = bool(Database().get_user_children(_uid))
+                    except Exception:
+                        _has_kids = False
+                    resp = redirect(url_for('onboard_plan' if _has_kids
+                                            else 'onboard_children'))
+                else:
+                    resp = redirect(url_for('onboard'))
             else:
                 # trial_card_required experiment: for a no_card-arm account
                 # that already finished onboarding (email-first flow: kids +
@@ -4216,7 +4269,7 @@ def auth_callback():
                         _uid, source='onboarding_no_card')
                     flash('You\'re in. Your first digest is on its way.',
                           'success')
-                    resp = redirect(url_for('dashboard', first_digest='1'))
+                    resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
         elif result['is_new_user']:
@@ -4238,7 +4291,12 @@ def auth_callback():
             # she does not retype. Schedule is still next. Purchase
             # conversion still waits for Stripe success — this is Lead.
             if kids_already_told:
-                resp = redirect(url_for('onboard_schedule'))
+                # SIGNUP_V2: the schedule screen is folded into the plan
+                # screen, so the next stop after Google is the last step.
+                if signup_v2.active(request, session):
+                    resp = redirect(url_for('onboard_plan'))
+                else:
+                    resp = redirect(url_for('onboard_schedule'))
             else:
                 resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
@@ -4433,7 +4491,9 @@ def _onboard_children_v2_context(db, user_id, form=None, children=None,
         pre_auth=pre_auth,
         inapp=inapp,
         form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
-        skip_url=(None if pre_auth else url_for('onboard_schedule')),
+        skip_url=(None if pre_auth else url_for(
+            'onboard_plan' if signup_v2.active(request, session)
+            else 'onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -4472,7 +4532,13 @@ def _kid_from_onboard_form(form) -> dict:
     }
 
 
-def _pending_kid_missing_fields(kid) -> list:
+def _pending_kid_missing_fields(kid, relaxed=False) -> list:
+    """What the public kid form still needs before it can save this kid.
+
+    relaxed=True is the SIGNUP_V2 door (founder 2026-09-02): a first name is
+    enough. School and grade stay on the form, optional, and the digest
+    routes without them; the dashboard asks again later.
+    """
     missing = []
     name = (kid.get('name') or '').strip()
     school = (kid.get('school') or '').strip()
@@ -4481,10 +4547,11 @@ def _pending_kid_missing_fields(kid) -> list:
     grade = kid.get('grade')
     typed = bool(school or nicknames or programs or grade is not None)
     if name:
-        if not school:
-            missing.append('school')
-        if grade is None:
-            missing.append('grade')
+        if not relaxed:
+            if not school:
+                missing.append('school')
+            if grade is None:
+                missing.append('grade')
     elif typed:
         missing.append('a first name')
     return missing
@@ -4527,6 +4594,14 @@ def onboard_kids():
         return redirect(url_for('onboard_children'))
 
     if request.method == 'GET':
+        # SIGNUP_V2 inside Instagram / Facebook (founder 2026-09-02): one
+        # screen, her email, we mail the link. Kids, Gmail, time and plan
+        # all happen in Safari once she taps it.
+        if (signup_v2.active(request, session)
+                and not _signup_session_active()
+                and (_wants_email_first_signup()
+                     or (request.args.get('inapp') or '').strip())):
+            return redirect(url_for('signup_start', **_signup_carry_args()))
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
         return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
@@ -4546,7 +4621,8 @@ def onboard_kids():
         return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     kid = _kid_from_onboard_form(request.form)
-    missing = _pending_kid_missing_fields(kid)
+    missing = _pending_kid_missing_fields(
+        kid, relaxed=signup_v2.active(request, session))
     leftover_prefill = (
         action == 'done'
         and kids_first.is_leftover_school_prefill(kid, session)
@@ -4639,7 +4715,11 @@ def onboard_children():
     # ONBOARD_REQUIRED_FIELDS. On = the redesigned four-field screen
     # (children_v2.html) plus server-enforced school + grade. Off = the
     # original screen and route behavior, byte for byte.
-    redesign = _onboard_required_fields_enabled()
+    # SIGNUP_V2 (founder 2026-09-02, "use this version for all"): the same
+    # redesigned screen, a first name is enough, and Continue goes to the
+    # merged last step instead of the separate schedule screen.
+    _v2 = signup_v2.active(request, session)
+    redesign = _onboard_required_fields_enabled() or _v2
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
@@ -4679,9 +4759,9 @@ def onboard_children():
             typed_a_kid = bool(school or nicknames or programs or grade is not None)
             missing = []
             if name:
-                if not school:
+                if not school and not _v2:
                     missing.append('school')
-                if grade is None:
+                if grade is None and not _v2:
                     missing.append('grade')
             elif typed_a_kid:
                 missing.append('a first name')
@@ -4721,7 +4801,14 @@ def onboard_children():
         # that replaced the "I've added all my kids" checkbox, so it stamps.
         if redesign and (request.form.get('action') or '').strip() == 'done':
             _stamp_roster_confirmed(db, user_id)
-            return redirect(url_for('onboard_schedule'))
+            if _v2 and not db.get_user_children(user_id):
+                flash("Add at least one kid's first name so we know whose "
+                      "emails to look for.", 'error')
+                return render_template(
+                    'onboard/children_v2.html',
+                    **_onboard_children_v2_context(db, user_id, request.form),
+                )
+            return redirect(url_for('onboard_plan' if _v2 else 'onboard_schedule'))
 
         return redirect(url_for('onboard_children'))
 
@@ -5385,6 +5472,16 @@ def onboard_plan():
     user_id = session['user_id']
 
     if request.method == 'POST':
+        # SIGNUP_V2: this screen also carries the schedule (the separate
+        # schedule screen is skipped). Same normalisation as onboard_schedule;
+        # daily only here, weekdays/weekly live on the settings page.
+        if signup_v2.active(request, session) and request.form.get('digest_time'):
+            _v2_tz = normalize_timezone(request.form.get('timezone'))
+            _v2_time = normalize_digest_time(request.form.get('digest_time'),
+                                             half_hour=True)
+            db.update_user(user_id, digest_time=_v2_time, timezone=_v2_tz,
+                           digest_frequency='daily', digest_days='everyday')
+
         updated = db.update_user(user_id, onboarding_complete=1)
         if not updated:
             # User row not found (stale session). Force re-login.
@@ -5521,7 +5618,7 @@ def onboard_plan():
                 if trial_experiment.record_trial_started(db, user):
                     _queue_gads_event('purchase')
                 flash('You\'re in. Your first digest is on its way.', 'success')
-                return redirect(url_for('dashboard', first_digest='1'))
+                return redirect(_post_signup_landing())
 
             _plan = session.get('signup_plan')
             # _resolve_price_id keys individual-monthly off plan=='monthly',
@@ -5578,14 +5675,81 @@ def onboard_plan():
     from billing import card_free_trial_enabled as _cfe
     import trial_experiment as _texp
     _no_card_render = _cfe() or _texp.will_skip_card(user, db)
+    # SIGNUP_V2 (folded schedule): the spread default for THIS user, the
+    # three chips, and the kid names for the receipt row.
+    _v2_default = signup_v2.default_digest_time(user_id)
+    try:
+        _v2_kids = ', '.join(
+            (k.get('name') or '').strip()
+            for k in (db.get_user_children(user_id) or [])
+            if (k.get('name') or '').strip())
+    except Exception:
+        _v2_kids = ''
     return render_template(
         'onboard/plan.html', user=user,
+        v2_default_time=_v2_default,
+        v2_time_label=signup_v2.time_label(_v2_default),
+        v2_time_options=list(signup_v2.TIME_SPREAD),
+        v2_kid_names=_v2_kids,
+        sms_channel_live=_sms_channel_live(),
         card_free_on=_no_card_render,
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
         price_monthly=('$28' if _is_household else '$24'),
         price_annual_monthly=('$25' if _is_household else '$20'),
+    )
+
+
+@app.route('/welcome')
+@login_required
+def welcome():
+    """SIGNUP_V2: the page after payment (or the no-card finish).
+
+    A dashboard walkthrough with real data (her kids, her time, her
+    recipients) and the texting opt-in, then a link to the dashboard that
+    keeps first_digest=1 so the co-parent card there still fires. Never
+    shows fake briefing rows (founder 2026-09-02). Reachable only when the
+    switch is on; otherwise it just forwards to the dashboard.
+    """
+    if not signup_v2.active(request, session):
+        return redirect(url_for('dashboard', first_digest='1'))
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id) or {}
+    try:
+        kids = db.get_user_children(user_id) or []
+    except Exception:
+        kids = []
+    children = []
+    for k in kids:
+        g = k.get('grade')
+        children.append({
+            'name': k.get('name') or '',
+            'school': k.get('school') or '',
+            'grade_label': GRADE_LABEL_BY_INT.get(g) if g is not None else None,
+        })
+    try:
+        recipient_count = len(db.get_user_recipients(user_id) or [])
+    except Exception:
+        recipient_count = 0
+    digest_time = (user.get('digest_time') or '07:00').split(',')[0]
+    first = (user.get('display_name') or user.get('email') or 'there').split(' ')[0].split('@')[0]
+    try:
+        import pytz as _pytz
+        _now = datetime.now(_pytz.timezone(user.get('timezone') or 'America/New_York'))
+        _h = _now.hour
+    except Exception:
+        _h = 12
+    greeting_word = 'Good morning' if _h < 12 else ('Good afternoon' if _h < 17 else 'Good evening')
+    return render_template(
+        'welcome.html', user=user, children=children,
+        recipient_count=recipient_count,
+        digest_time_label=signup_v2.time_label(digest_time),
+        first_send_label='Tomorrow at ' + signup_v2.time_label(digest_time),
+        greeting_word=greeting_word, greeting_name=first,
+        sms_channel_live=_sms_channel_live(),
+        sms_phone_prefill=session.pop('sms_phone_prefill', None),
     )
 
 
@@ -7242,6 +7406,14 @@ def settings_sms():
     user_id = session['user_id']
 
     import sms_service
+    # SIGNUP_V2 welcome page posts here too; send her onward to the
+    # dashboard on success and back to the welcome page on a miss, never
+    # to the settings page she has not seen yet.
+    _from_welcome = request.form.get('from_welcome') == '1'
+    _back = (url_for('welcome') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
+    _done = (url_for('dashboard', first_digest='1') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
     consent = request.form.get('sms_consent') in ('1', 'true', 'yes', 'on')
     raw_phone = request.form.get('phone', '')
     phone = sms_service.normalize_us_phone(raw_phone)
@@ -7263,19 +7435,18 @@ def settings_sms():
             session['sms_phone_prefill'] = raw_phone
             flash('Check the box below to turn on texting, then save.',
                   'error')
-            return redirect(
-                url_for('settings_account', sms_preview=1) + '#sms-optin')
+            return redirect(_back + ('' if _from_welcome else '#sms-optin'))
         # A genuine decline / unsubscribe: she was opted in (or entered
         # nothing at all) and submitted with the box unchecked. Keep the
         # number off; drop the stamp.
         db.clear_user_sms_optin(user_id)
         flash('Text reminders are off.', 'success')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_done)
 
     if not phone:
         flash('Please enter a valid US mobile number (e.g. (555) 123-4567).',
               'error')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_back)
 
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
@@ -7293,7 +7464,7 @@ def settings_sms():
                              db=db, force=True)
 
     flash("You're set. We'll text you time-sensitive reminders.", 'success')
-    return redirect(url_for('settings_account', sms_preview=1))
+    return redirect(_done)
 
 
 _VCARD_PHOTO_B64 = None
@@ -8748,10 +8919,17 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
     try:
         from email_service import send_connect_link_email
         raw = Database().mint_connect_token(user['id'])
+        # A ?signup_v2=1 preview session lives in THIS browser only; the
+        # link opens in Safari. Carry the preview so the Safari side renders
+        # the same flow. With the env flag on this adds nothing.
+        _link_kw = {}
+        if signup_v2.active(request, session) and not signup_v2.enabled():
+            _link_kw['signup_v2'] = '1'
         send_connect_link_email(
             to_email=user['email'],
             user_name=user.get('display_name') or '',
-            connect_url=url_for('connect_landing', token=raw, _external=True),
+            connect_url=url_for('connect_landing', token=raw, _external=True,
+                                **_link_kw),
         )
         print(f"[Signup] connect link sent ({reason}) user={user['id']}")
         return True
@@ -8766,8 +8944,13 @@ def _render_signup_start(**kw):
     kw.setdefault('copy', signup_link)
     # Escape from THIS page must reopen /start, not /auth/login. They
     # were already on the email form.
-    kw.setdefault('inapp', _inapp_login_treatment(
-        False, escape_endpoint='signup_start'))
+    inapp = _inapp_login_treatment(False, escape_endpoint='signup_start')
+    # SIGNUP_V2: this screen never mentions the app she is in (founder
+    # 2026-09-02, "they don't know any differently"). The banner stays only
+    # when the texted link is on, because that is a working way through.
+    if inapp and signup_v2.active(request, session) and not inapp.get('send_link'):
+        inapp = None
+    kw.setdefault('inapp', inapp)
     return render_template('signup/start.html', **kw)
 
 
@@ -8818,6 +9001,7 @@ def signup_start():
         # Search/web: kids first, then Gmail. In-app, or a half-finished
         # email-first session, stay on this form (the emailed-link door).
         if (not _wants_email_first_signup()
+                and not (request.args.get('inapp') or '').strip()
                 and not _signup_session_active()):
             return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
@@ -8841,11 +9025,16 @@ def signup_start():
     db = Database()
     existing = db.get_user_by_email(email)
 
+    # The in-app Connect Gmail hero (SIGNUP_V2): she typed her kids, Google
+    # cannot open inside Instagram, so this form mails the link NOW and the
+    # rest of setup (time, plan, card) happens in Safari after the attach.
+    send_link_now = (request.form.get('send_link') or '').strip() == '1'
+
     if existing and not auth_user_is_claimed(existing):
         # (b) Unclaimed. Reuse the row; never create a second.
         if session.get('user_id') == existing['id'] and _signup_session_active():
             _begin_signup_session(existing['id'], email)
-            return redirect(url_for('onboard_children'))
+            return _signup_after_account(db, existing, ip, send_link_now)
         # Any half-finished signup in this browser was for a DIFFERENT
         # address, and leaving it in place would name one address on the next
         # screen while the resend button mailed another.
@@ -8907,6 +9096,51 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
+                                 ip, send_link_now)
+
+
+def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
+    """Where /start goes once the typed-email account exists.
+
+    Kids she typed on the public kid form BEFORE tapping "Email me a link"
+    used to be dropped here (2026-09-02, walked on a real in-app session:
+    Maya typed at /onboard/kids, gone at /onboard/children, retyped on the
+    heavier logged-in form). They are written onto the account now, and a
+    family that already has kids skips the second kid form.
+
+    send_link_now (SIGNUP_V2 in-app hero): mail the connect link immediately
+    and park her on check-your-email. Time and plan wait for Safari, where
+    the attach lands her on the merged last-step screen. Without kids on the
+    account there is nothing to carry, so it falls back to the ordinary
+    screens rather than mailing a link for an empty family.
+    """
+    user_id = user['id']
+    try:
+        carried = kids_first.commit_pending_kids(db, user_id, session)
+    except Exception as e:
+        print(f"[Signup] kid carry failed for {user_id}: {e!r}")
+        carried = 0
+    if carried:
+        print(f"[Signup] carried {carried} pending kid(s) onto {user_id}")
+    has_kids = bool(carried)
+    if not has_kids:
+        try:
+            has_kids = bool(db.get_user_children(user_id))
+        except Exception:
+            has_kids = False
+
+    # Kids are NOT required here: the in-app door asks for nothing but the
+    # address, and the kid screen comes after the attach in Safari.
+    if send_link_now and signup_v2.active(request, session):
+        _mail_connect_link(user, ip, reason='inapp_v2')
+        session[SIGNUP_PENDING_EMAIL_KEY] = user.get('email') or ''
+        return redirect(url_for('signup_check_email'))
+
+    if has_kids:
+        if signup_v2.active(request, session):
+            return redirect(url_for('onboard_plan'))
+        return redirect(url_for('onboard_schedule'))
     return redirect(url_for('onboard_children'))
 
 
@@ -10608,7 +10842,7 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
-    return redirect(url_for('dashboard', first_digest='1'))
+    return redirect(_post_signup_landing())
 
 
 @app.route('/billing')
@@ -11069,8 +11303,14 @@ def trigger_digest():
         with app_context:
             try:
                 from main import run_digest_for_user
+                # A person's own click is a deliberate re-send and must
+                # always send (2026-09-02: the founder's afternoon click
+                # was skipped as "already has today's letter"). The
+                # double-click cases are caught above: a send in the last
+                # five minutes, or a job still running.
                 run_digest_for_user(
-                    uid, job_id=jid, _job_trigger_source='manual')
+                    uid, job_id=jid, _job_trigger_source='manual',
+                    allow_repeat=True)
             except Exception:
                 pass  # Error already logged to digest_jobs by run_digest_for_user
 
@@ -24266,11 +24506,14 @@ def admin_letter_ledger():
     flag = 'on' if lle.shadow_enabled() else 'off'
     state_rows = []
     db = Database()
+    _today_iso = datetime.now().strftime('%Y-%m-%d')
     for em in scope:
         st = lle.load_state(em)
         recent = (st.get('history') or [])[-3:]
         state_rows.append(
-            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows, '
+            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows '
+            f'({len(lle.due_entries(st, _today_iso))} due in the next '
+            f'{lle.DUE_HORIZON_DAYS} days), '
             f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
             + (html.escape(', '.join(
                 f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
@@ -24352,14 +24595,21 @@ def admin_letter_ledger_run():
     user = db.get_user_by_email(raw)
     if not user:
         return {'error': 'no such user', 'user': raw}, 400
+    rebuild = request.args.get('rebuild', '') == '1'
     if request.args.get('execute', '') != '1':
         return {'dry_run': True, 'user': raw, 'user_id': user['id'],
-                'would': 'take yesterday\'s ledger, apply today\'s changes, '
-                         'render to disk, and diff against the shipped letter',
+                'would': ('set the saved ledger aside (renamed, not '
+                          'deleted) and open a fresh one from a May-1 '
+                          'seed, then render and diff' if rebuild else
+                          'take yesterday\'s ledger, apply today\'s '
+                          'changes, render to disk, and diff against the '
+                          'shipped letter'),
+                'rebuild': rebuild,
                 'sends_email': False, 'writes_customer_tables': False}
     force = request.args.get('force', '') == '1'
     started = lle.spawn_shadow_day(
-        user['id'], raw, day=request.args.get('day'), force=force)
+        user['id'], raw, day=request.args.get('day'), force=force,
+        rebuild=rebuild)
     if started is None:
         # One run per family per day, and the button is not exempt: a
         # second click would buy a second Gmail fetch and a second model
@@ -35424,6 +35674,93 @@ def admin_door_kid_restamp():
     return jsonify(out), 200
 
 
+@app.route('/admin/unhide-reason')
+def admin_unhide_reason():
+    """Restore every row ONE family lost to a machine hide with a named
+    reason (default 'unproven', the AI-brownout provenance floor). Born
+    2026-09-03: Kristin Pinnell's first letter lost her son's band concert,
+    the band football game, ASVAB, the PSAT and the college fair because
+    the first-letter reviewer timed out and the fallback floor could not
+    prove them (no school vocabulary on file yet). The floor now treats
+    school-life rows as proven; this sweep gives back what it already took.
+    Recoverable direction only (unhide, never hide); refuses dismissed rows
+    (db.unhide_* already do); never touches marketing_sender or
+    family_noise hides, whatever reason is passed.
+    Usage:
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]            -> dry
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]&execute=1  -> apply
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    reason = (request.args.get('reason') or 'unproven').strip()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    if reason in ('marketing_sender', 'family_noise'):
+        return {'error': f'{reason} is not a recoverable-sweep reason'}, 400
+    try:
+        days = max(1, min(int(request.args.get('days') or 7), 60))
+    except (TypeError, ValueError):
+        days = 7
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    since = (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    import sqlite3 as _sq
+    rows = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, start_time AS dt
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('event', dict(r)) for r in cur.fetchall())
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, deadline AS dt
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('action', dict(r)) for r in cur.fetchall())
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+    out = []
+    restored = 0
+    for kind, r in rows:
+        entry = {'kind': kind, 'id': r['sid'], 'label': r['label'],
+                 'when': r['dt']}
+        if execute:
+            try:
+                ok = (db.unhide_event(uid, r['sid'], source='machine')
+                      if kind == 'event'
+                      else db.unhide_action(uid, r['sid'], source='machine'))
+            except TypeError:
+                ok = (db.unhide_event(uid, r['sid']) if kind == 'event'
+                      else db.unhide_action(uid, r['sid']))
+            except Exception as e:        # noqa: BLE001
+                ok = False
+                entry['error'] = str(e)[:120]
+            entry['restored'] = bool(ok)
+            restored += 1 if ok else 0
+        out.append(entry)
+    return {'user': email, 'reason': reason, 'days': days,
+            'mode': 'execute' if execute else 'dry',
+            'found': len(out), 'restored': restored, 'rows': out}
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a
@@ -40939,6 +41276,140 @@ def freeze_discard_signed(hold_id):
     return _page('Could not discard.', _esc(payload.get('error') or 'unknown')), status
 
 
+@app.route('/freeze/rows/<hold_id>', methods=['GET', 'POST'])
+def freeze_rows_signed(hold_id):
+    """Fix a parked letter's rows before it mails (parked_letter_edit,
+    2026-09-02). Every row the parent will see, with Hide and a title
+    box. Each POST re-renders the letter from the saved rows, no inbox
+    and no model, and stores the new bytes on the same hold. Signed like
+    /freeze/discard: an HMAC bound to (hold_id, user_id), no ADMIN_KEY in
+    the email. GET only shows; POST acts. Any mismatch is a plain 404."""
+    import parked_letter_edit as _ple
+    import parked_letter_review as _plr
+    from markupsafe import escape as _esc
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not _ple.verify_rows_token(hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    who = _esc((hold.get('user_email') or '').split('@')[0])
+    self_url = f"/freeze/rows/{_esc(hold_id)}?t={_esc(token)}"
+
+    def _page(headline, body):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,-apple-system,'
+            'Helvetica,Arial,sans-serif;color:#2A2A33">'
+            '<div style="max-width:640px;margin:40px auto;padding:0 20px">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;'
+            f'margin-bottom:6px">{headline}</div>'
+            f'{body}</div></body></html>')
+
+    _btn = ('style="background:#4A7AE5;color:#fff;border:0;border-radius:100px;'
+            'padding:7px 16px;font-weight:700;font-size:14px;cursor:pointer"')
+    _ghost = ('style="background:#fff;color:#4A7AE5;border:1px solid #4A7AE5;'
+              'border-radius:100px;padding:6px 14px;font-weight:700;font-size:13px;'
+              'cursor:pointer"')
+
+    if not _ple.edit_enabled():
+        return _page('Row editing is switched off.',
+                     '<p>Nothing was changed. Discard and rebuild is still available '
+                     'from the review email.</p>')
+
+    notice = ''
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        key = (request.form.get('k') or '').strip()
+        title = request.form.get('title')
+        try:
+            result = _ple.apply_edit(db, hold_id, action, key, title=title,
+                                     base_url=_ple.BASE_URL)
+            notice = (f'<p style="background:#E7F5EC;color:#1E6B3A;padding:10px 14px;'
+                      f'border-radius:10px">Done: {_esc(result["what"])}. '
+                      f'The letter was re-rendered ({result["row_count"]} rows).'
+                      + ('' if result.get('store_updated') else
+                         ' The saved copy of this row could not be updated, so '
+                         'tomorrow may show the old version.')
+                      + '</p>')
+        except Exception as e:  # noqa: BLE001
+            print(f"[parked-edit] edit failed hold_id={hold_id}: {e}")
+            notice = (f'<p style="background:#FBE9E7;color:#B5443C;padding:10px 14px;'
+                      f'border-radius:10px">Could not do that: {_esc(str(e))}. '
+                      'Nothing was changed.</p>')
+
+    hold, saved, why = _ple.editable(db, hold_id)
+    if not saved:
+        discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id,
+                                          (hold or {}).get('user_id'))
+        extra = (f'<p><a href="{_esc(discard)}" {_btn}>Discard and rebuild</a></p>'
+                 if discard and (hold or {}).get('status') == 'held' else '')
+        return _page(f"{who}'s parked letter", notice + f'<p>{_esc(why)}.</p>' + extra)
+
+    rows = _ple.list_rows(saved)
+    release = _esc(_plr._release_et(hold.get('reasons')))
+    import first_letter_freeze as _flf_rows
+    if _flf_rows.is_founder_test_hold(hold.get('reasons')):
+        release = f'<b>TEST letter, never mails</b> &middot; retires {release}'
+    head = (f'<p style="color:#8a8a94;margin:0 0 14px">releases {release} &middot; '
+            f'{len(rows)} rows &middot; subject: {_esc(hold.get("subject") or "")}</p>')
+    hide_key = (request.args.get('hide') or '').strip() if request.method == 'GET' else ''
+    if hide_key:
+        found = [r for r in rows if r['key'] == hide_key]
+        if not found:
+            body = (notice + head + '<p>That row is not in the letter any more '
+                    '(maybe you already hid it).</p>'
+                    f'<p><a href="{self_url}">See every row</a></p>')
+            return _page(f"{who}'s parked letter", body)
+        r = found[0]
+        kid = f' <span style="color:#4A7AE5">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        body = (notice + head +
+                f'<p style="font-size:17px">Hide this {_esc(r["label"])}?</p>'
+                f'<p style="font-family:Fraunces,Georgia,serif;font-size:18px">'
+                f'{_esc(r["title"])}{kid}'
+                f'<span style="color:#8a8a94;font-size:13px"> {_esc(r["date"])}</span></p>'
+                '<p>It moves to the Hidden footer with one tap back, and stays '
+                'hidden tomorrow.</p>'
+                f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}">'
+                f'<input type="hidden" name="t" value="{_esc(token)}">'
+                f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+                '<input type="hidden" name="action" value="hide">'
+                f'<button type="submit" {_btn}>Yes, hide it</button> '
+                f'<a href="{self_url}" style="margin-left:10px;color:#4A7AE5">'
+                'See every row instead</a></form>')
+        return _page(f"{who}'s parked letter", body)
+
+    items = []
+    for r in rows:
+        kid = f' <span style="color:#4A7AE5;font-size:13px">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        when = f' <span style="color:#8a8a94;font-size:13px">{_esc(r["date"])}</span>' if r['date'] else ''
+        items.append(
+            '<div style="background:#fff;border:1px solid #E4DCD0;border-radius:12px;'
+            'padding:12px 14px;margin:0 0 10px">'
+            f'<div style="color:#8a8a94;font-size:11px;font-weight:800;letter-spacing:1.6px;'
+            f'text-transform:uppercase">{_esc(r["label"])}</div>'
+            f'<div style="font-family:Fraunces,Georgia,serif;font-size:17px;margin:2px 0 8px">'
+            f'{_esc(r["title"])}{kid}{when}</div>'
+            f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}" '
+            'style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0">'
+            f'<input type="hidden" name="t" value="{_esc(token)}">'
+            f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+            f'<input type="text" name="title" value="{_esc(r["title"])}" maxlength="160" '
+            'style="flex:1;min-width:220px;padding:6px 10px;border:1px solid #E4DCD0;'
+            'border-radius:8px;font-family:inherit;font-size:14px">'
+            f'<button type="submit" name="action" value="title" {_ghost}>Save title</button>'
+            f'<button type="submit" name="action" value="hide" {_ghost}>Hide</button>'
+            '</form></div>')
+    discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id, hold.get('user_id'))
+    body = (notice + head + ''.join(items)
+            + '<p style="color:#8a8a94;font-size:13px;margin-top:18px">Each change '
+              're-renders the letter from these rows and replaces the parked copy. '
+              f'<a href="{_esc(discard)}" style="color:#4A7AE5">Discard and rebuild</a> '
+              'instead if the whole letter is wrong.</p>')
+    return _page(f"{who}'s parked letter", body)
+
+
 @app.route('/admin/parked-review')
 def admin_parked_review():
     """The parked-letter review as a page: every still-held first letter
@@ -41022,21 +41493,40 @@ def admin_freeze_build():
     from datetime import datetime as _dt, timezone as _tz
     now = _dt.now(_tz.utc)
 
+    # FOUNDER TEST (2026-09-02): `&founder_test=1` builds the founder's
+    # own letter from her real inbox and parks it so she can try the
+    # review email, the rows page, Hide and Save title on a real letter.
+    # The releaser retires a test park at its slot and never mails it;
+    # it never blocks her real next letter. Her account only.
+    founder_test = (request.args.get('founder_test') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if founder_test and target != _flf.FOUNDER_TEST_EMAIL:
+        return {'error': 'founder_test is for the founder account only'}, 403
+
     refusals = []
     if not _flf.freeze_enabled():
         refusals.append('the freeze is switched off (FIRST_LETTER_FREEZE)')
-    if not _flf.within_first_letters(db, user['id']):
+    if not founder_test and not _flf.within_first_letters(db, user['id']):
         refusals.append('past their first-letters window — this would '
                         'park an ordinary daily letter')
     quiet = _dr._intentionally_quiet(db, user)
     if quiet:
         refusals.append(f'intentionally quiet ({quiet})')
-    if _dr.has_letter_today(db, user, now):
+    if not founder_test and _dr.has_letter_today(db, user, now):
         refusals.append('already has a letter today')
+    if founder_test:
+        try:
+            import letter_ledger_live as _lll
+            if _lll.enabled_for(target, user=user, db=db):
+                refusals.append('this account is on the live letter ledger; '
+                                'the test door is for the review path only')
+        except Exception:  # noqa: BLE001
+            pass
 
     existing = _flf.open_freeze_hold(db, user['id'])
     plan = {
         'user': target,
+        'founder_test': founder_test,
         'would_release_at_utc': _flf.release_at_for(user, now),
         'existing_open_hold': (existing or {}).get('id'),
         'note': ('an existing parked letter is superseded when the new '
@@ -41050,6 +41540,8 @@ def admin_freeze_build():
         return {'status': 'dry_run',
                 'note': 'add &execute=1 to build and park it', **plan}
 
+    if founder_test:
+        _flf.request_founder_test(user)
     job_id = _flf._dispatch(db, user['id'])
     print(f"[freeze] MANUAL build dispatched for {target} (job {job_id}) "
           f"via /admin/freeze/build — parks for review, sends at their slot")
@@ -44002,6 +44494,16 @@ _ENUM_FLAGS = {
         'email_service', 'reauth_rescue_scope', ('fleet', 'named'), 'fleet',
         'named = the auto reconnect email goes only to the listed accounts; '
         'fleet = every paused account with a dead Gmail token'),
+    # 2026-09-02: VIP_SIGNUP_EMAILS names signups that skip the trial-card
+    # coin flip and get VIP_PROMO_CODE applied at checkout (vip_signups.py).
+    'VIP_SIGNUP_EMAILS': (
+        'vip_signups', 'vip_scope', ('off', 'named'), 'off',
+        'named = the listed addresses always see checkout at signup with the '
+        'VIP promo code applied; off = nobody is special'),
+    'VIP_PROMO_CODE': (
+        'vip_signups', 'vip_promo_scope', ('unset', 'set'), 'unset',
+        'set = this Stripe promotion code is applied at checkout for '
+        'VIP_SIGNUP_EMAILS; unset = they get the promo-code box instead'),
     'JUDGE_SWEEP_SCOPE': (
         'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
         'fleet = the after-send judge sweep may hide stored items for EVERY '
@@ -44403,6 +44905,13 @@ _KNOWN_FLAGS = (
     # retire (make unconditional, delete the flag) once ON two clean weeks
     # with no rise in duplicate-to-do reports.
     ('DEDUP_SCOPE_ASYMMETRY_GUARD', 'bool', None),
+    # SIGNUP_V2 (2026-09-02, default OFF, signup_v2.active): the softer
+    # signup. Name-only kid form, animated Connect Gmail, schedule folded
+    # into the plan screen with the 6:30/7:00/7:30 spread, /welcome after
+    # payment, animated homepage phone. ?signup_v2=1 previews per session.
+    # SUNSET: retire once ON two clean weeks with the pre-account funnel
+    # counts holding at the kid form and the Gmail page.
+    ('SIGNUP_V2', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -46161,6 +46670,12 @@ _KNOWN_FLAGS = (
     #   whenever the build finishes. SUNSET: permanent product rule;
     #   retire the switch after two clean weeks.
     ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
+    #     overnight hold and release the moment they are built (the
+    #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
+    #     every letter is parked and checked before it mails) = first
+    #     letters follow the same park-and-review rules as everyone.
+    ('FIRST_LETTERS_SEND_NOW', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in
@@ -46622,10 +47137,24 @@ _KNOWN_FLAGS = (
     # set 0 to stop the scheduled send (/admin/parked-review still works).
     # SUNSET: retire when the Ledger's own review replaces it.
     ('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None),
+    # 2026-09-02: fix a parked letter's rows before it mails
+    # (parked_letter_edit.py): rows saved next to the parked bytes, Hide /
+    # Save title buttons in the review email and on a signed page, each
+    # edit re-renders in place with no inbox and no model. Unset = ON; a
+    # family's letter only changes when a person clicks. Set 0 to stop
+    # saving rows and hide the buttons. SUNSET: retire when the Ledger's
+    # own review replaces it.
+    ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
     ('REAUTH_RESCUE_ACCOUNTS', 'enum', None),
+    # 2026-09-02: named VIP signups (see _ENUM_FLAGS). VIP_PROMO_CODE is the
+    # Stripe promotion code string applied for them. SUNSET: remove the
+    # address once she is a customer; keep or delete the drawer with the
+    # sale + experiment.
+    ('VIP_SIGNUP_EMAILS', 'enum', None),
+    ('VIP_PROMO_CODE', 'enum', None),
 )
 
 

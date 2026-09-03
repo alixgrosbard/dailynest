@@ -77,6 +77,13 @@ def test_a_freeze_build_survives_past_the_default_cutoff(
         tmp_path, minutes_ago, should_expire):
     db = Database(db_path=str(tmp_path / "slow.db"))
     uid = db.create_user("mimi@example.com", "g-mimi", "Mimi")
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job = db.create_digest_job(uid, trigger_source='freeze_build')
     with db._connection() as conn:
         conn.execute(
@@ -95,6 +102,13 @@ def test_a_scheduled_job_is_still_expired_at_the_default(tmp_path):
     ordinary sends."""
     db = Database(db_path=str(tmp_path / "fast.db"))
     uid = db.create_user("mom@example.com", "g-mom", "Mom")
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job = db.create_digest_job(uid, trigger_source='scheduled')
     with db._connection() as conn:
         conn.execute(

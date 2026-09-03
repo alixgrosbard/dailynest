@@ -96,6 +96,14 @@ class TestTheKnobIsHonoured:
         uid = db.create_user('becky@x.com', 'g3', 'Becky')
         job_id = db.create_digest_job(uid, trigger_source='catch_up')
         with db._connection() as conn:
+            # Becky is an established family (two letters weeks ago);
+            # a family inside their first two letters gets 180 minutes.
+            for days in (30, 15):
+                conn.execute(
+                    "INSERT INTO digest_history (user_id, email_count, "
+                    "items_extracted, digest_content, sent_at) "
+                    f"VALUES (?, 1, 1, 'x', datetime('now', '-{days} days'))",
+                    (uid,))
             conn.execute(
                 "UPDATE digest_jobs SET created_at = "
                 "datetime('now', '-45 minutes') WHERE id = ?", (job_id,))

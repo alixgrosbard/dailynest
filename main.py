@@ -956,9 +956,13 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
 
 
 def _one_brain_dual_trial_must_fail_closed(user_email):
-    """A one-brain trial may fail, but it may never become a 1.0 send."""
+    """A one-brain trial may fail, but it may never become a 1.0 send.
+
+    Founder-only on purpose (oneshot_digest.one_brain_strict_for), even
+    now that the engine runs for every 2.0 family: a brand-new customer
+    whose trial errors must still get a 1.0 first letter, not nothing."""
     import oneshot_digest
-    return oneshot_digest.one_brain_two_layer_enabled_for(user_email)
+    return oneshot_digest.one_brain_strict_for(user_email)
 
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,

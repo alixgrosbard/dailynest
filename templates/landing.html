@@ -104,6 +104,8 @@
        new-variant digest sign-off (digest_sender.py `footer_signoff_html`),
        so the mock matches what actually ships. */
     .dnd-screen { background: var(--cream); display: flex; flex-direction: column; }
+    /* Founder 2026-09-03: white, not cream, so the last frame matches the inbox frames before it. */
+    .dnd-screen.sv2g-digest { position: absolute; inset: 0; background: #FFFFFF; }
     .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
                   justify-content: space-between; font-size: 10px; font-weight: 700;
                   color: var(--ink); flex-shrink: 0; }
@@ -834,6 +836,124 @@
         </div>
     </div>
 
+    {%- if signup_v2_on %}
+    {#- Softer signup (SIGNUP_V2): the phone moves. A real-looking inbox,
+        the junk collapses and the four kid emails light up, then it
+        crossfades into the SAME digest mock as the static hero below.
+        Pure CSS; the digest markup is the one the flag-off branch renders. -#}
+    <style>
+    .sv2g-screen { position: absolute; inset: 0; background: #FFFFFF; display: flex; flex-direction: column; animation: sv2g-out 10.4s infinite; }
+    .sv2g-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end; justify-content: space-between; font-size: 10px; font-weight: 700; color: var(--ink); }
+    .sv2g-bar { position: relative; height: 34px; border-bottom: 1px solid #EEE; margin: 0 12px; }
+    .sv2g-hd { position: absolute; left: 0; right: 0; top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: var(--ink); opacity: 0; animation: sv2g-fade 10.4s infinite; }
+    .sv2g-hd.h2 { animation-delay: 4s; color: var(--blue); }
+    .sv2g-row { max-height: 48px; overflow: hidden; }
+    .sv2g-in { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-bottom: 1px solid #F1F1F1; }
+    .sv2g-av { flex: none; width: 24px; height: 24px; border-radius: 50%; font-size: 10px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+    .sv2g-txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+    .sv2g-s { font-size: 11.5px; font-weight: 800; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sv2g-j { font-size: 10.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sv2g-pill { display: inline-flex; padding: 1px 7px; border-radius: 999px; font-size: 9px; font-weight: 800; white-space: nowrap; opacity: 0; transform: translateX(6px); animation: sv2g-pill 10.4s infinite; }
+    .sv2g-junk { animation: sv2g-junk 10.4s infinite; }
+    .sv2g-kid .sv2g-in { animation: sv2g-kidbg 10.4s infinite; }
+    .sv2g-digest { position: absolute; inset: 0; opacity: 0; animation: sv2g-in 10.4s infinite; }
+    .sv2g-cap { position: relative; height: 18px; width: 280px; margin: 0 auto 10px; }
+    .sv2g-cap span { position: absolute; left: 0; right: 0; top: 0; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--text-mute); text-align: center; opacity: 0; animation: sv2g-fade 10.4s infinite; }
+    .sv2g-cap span:nth-child(2) { animation-delay: 4s; } .sv2g-cap span:nth-child(3) { animation-delay: 8s; color: var(--blue); }
+    @keyframes sv2g-fade { 0%,3% { opacity: 0; } 8%,30% { opacity: 1; } 33%,100% { opacity: 0; } }
+    @keyframes sv2g-pill { 0%,38% { opacity: 0; transform: translateX(6px);} 46%,64% { opacity: 1; transform: none;} 70%,100% { opacity: 0; } }
+    @keyframes sv2g-junk { 0%,30% { max-height: 48px; opacity: 1; } 38% { opacity: 0; max-height: 48px; } 44%,96% { max-height: 0; opacity: 0; } 100% { max-height: 48px; opacity: 1; } }
+    @keyframes sv2g-kidbg { 0%,38% { background: #FFFFFF; } 46%,64% { background: #F4F7FE; } 70%,100% { background: #FFFFFF; } }
+    @keyframes sv2g-out { 0%,62% { opacity: 1; transform: none; } 68%,96% { opacity: 0; transform: translateY(-10px); } 100% { opacity: 1; transform: none; } }
+    @keyframes sv2g-in { 0%,62% { opacity: 0; transform: translateY(14px); } 68%,96% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(14px); } }
+    @media (prefers-reduced-motion: reduce) {
+      .sv2g-screen, .sv2g-hd, .sv2g-pill, .sv2g-junk, .sv2g-kid .sv2g-in, .sv2g-digest, .sv2g-cap span { animation: none !important; }
+      .sv2g-screen { opacity: 0; } .sv2g-digest { opacity: 1; } .sv2g-cap span:nth-child(3) { opacity: 1; }
+    }
+    </style>
+    <div class="lp-phone-wrap" style="flex-direction: column; align-items: center;">
+        <div class="sv2g-cap" aria-hidden="true"><span>Your inbox, 7:00 AM</span><span>We find the kid emails</span><span>Your DailyNest briefing</span></div>
+        <div class="lp-phone">
+            <div class="lp-screen">
+                <div class="sv2g-screen" aria-hidden="true">
+                    <div class="sv2g-status"><span>6:58</span><span style="font-size: 9px; color: var(--text-dim);">100%</span></div>
+                    <div class="sv2g-bar">
+                        <div class="sv2g-hd h1"><span>Inbox <span style="font-weight: 600; color: var(--text-mute);">231</span></span><span style="font-size: 10px; font-weight: 800; color: #EA4335;">M</span></div>
+                        <div class="sv2g-hd h2"><span>4 for your kids</span><span style="font-size: 10px; color: var(--text-mute); font-weight: 700;">227 left alone</span></div>
+                    </div>
+                    <div>
+                        <div class="sv2g-row sv2g-junk"><div class="sv2g-in"><span class="sv2g-av" style="background:#DCE7FB;color:#3565C7;">in</span><div class="sv2g-txt"><div class="sv2g-s">LinkedIn</div><div class="sv2g-j">You appeared in 12 searches this week</div></div></div></div>
+                        <div class="sv2g-row sv2g-kid"><div class="sv2g-in"><span class="sv2g-av" style="background:#DCE7FB;color:#3565C7;">PS</span><div class="sv2g-txt"><div class="sv2g-s">PS 234 Nurse</div><div class="sv2g-j">Health forms due Friday</div></div><span class="sv2g-pill" style="background:#E6F1ED;color:#2D6A4F;">Ethan</span></div></div>
+                        <div class="sv2g-row sv2g-junk"><div class="sv2g-in"><span class="sv2g-av" style="background:#F4E6EE;color:#8B4A6B;">U</span><div class="sv2g-txt"><div class="sv2g-s">Uber Eats</div><div class="sv2g-j">$10 off your next order</div></div></div></div>
+                        <div class="sv2g-row sv2g-kid"><div class="sv2g-in"><span class="sv2g-av" style="background:#FBE6E1;color:#C0392B;">MD</span><div class="sv2g-txt"><div class="sv2g-s">Miss Dana's Dance</div><div class="sv2g-j">Fall ballet starts tomorrow, 3:15</div></div><span class="sv2g-pill" style="background:#FBE6E1;color:#D55A53;">Lily</span></div></div>
+                        <div class="sv2g-row sv2g-junk"><div class="sv2g-in"><span class="sv2g-av" style="background:#F4EFDA;color:#8A6914;">A</span><div class="sv2g-txt"><div class="sv2g-s">Amazon</div><div class="sv2g-j">Your order has shipped</div></div></div></div>
+                        <div class="sv2g-row sv2g-kid"><div class="sv2g-in"><span class="sv2g-av" style="background:#E6F1ED;color:#2D6A4F;">C</span><div class="sv2g-txt"><div class="sv2g-s">Coach Mike</div><div class="sv2g-j">Sat practice moved to 11:00</div></div><span class="sv2g-pill" style="background:#E6F1ED;color:#2D6A4F;">Ethan</span></div></div>
+                        <div class="sv2g-row sv2g-junk"><div class="sv2g-in"><span class="sv2g-av" style="background:#E5EBEF;color:#465B6A;">S</span><div class="sv2g-txt"><div class="sv2g-s">Spotify</div><div class="sv2g-j">Your mid-year wrapped is here</div></div></div></div>
+                        <div class="sv2g-row sv2g-kid"><div class="sv2g-in"><span class="sv2g-av" style="background:#FBE6E1;color:#C0392B;">PK</span><div class="sv2g-txt"><div class="sv2g-s">Pre-K Office</div><div class="sv2g-j">Phase-in begins Thu, pick up 11:30</div></div><span class="sv2g-pill" style="background:#FBE6E1;color:#D55A53;">Lily</span></div></div>
+                        <div class="sv2g-row sv2g-junk"><div class="sv2g-in"><span class="sv2g-av" style="background:#F4E1E1;color:#8A4848;">SO</span><div class="sv2g-txt"><div class="sv2g-s">Sneaker Outlet</div><div class="sv2g-j">40% off everything this weekend</div></div></div></div>
+                    </div>
+                </div>
+                <div class="dnd-screen sv2g-digest">
+                    <div class="dnd-status">
+                    <span>7:00</span>
+                    <span class="dnd-status-r">100%</span>
+                </div>
+                <div class="dnd-mailbar">
+                    <span class="dnd-back">&lsaquo; Inbox</span>
+                    <span></span>
+                </div>
+                <div class="dnd-email">
+                    <div class="dnd-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
+                    <h2 class="dnd-headline">This week ahead, Sarah.</h2>
+                    <div class="dnd-divider"><i></i><i></i><i></i></div>
+
+                    <p class="dnd-eyebrow">Today</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <p class="dnd-title">School health forms due</p>
+                            <span class="dnd-kid dnd-kid-a">Ethan</span>
+                        </div>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                    </div>
+
+                    <p class="dnd-eyebrow">Tomorrow</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <p class="dnd-title">Fall ballet class starts <span class="dnd-time">&middot; 3:15 pm</span></p>
+                            <span class="dnd-kid dnd-kid-b">Lily</span>
+                        </div>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                    </div>
+
+                    <p class="dnd-eyebrow">Next week</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <span class="dnd-date">Thu, Sep 3</span>
+                            <span class="dnd-kid dnd-kid-b">Lily</span>
+                        </div>
+                        <p class="dnd-title">Pre-K Phase Begins</p>
+                        <p class="dnd-meta">Pick up at 11:30 am</p>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                    </div>
+
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <span class="dnd-date">Sat, Sep 5</span>
+                            <span class="dnd-kid dnd-kid-a">Ethan</span>
+                        </div>
+                        <p class="dnd-title">Soccer practice <span class="dnd-time">&middot; 11:00 am</span></p>
+                        <p class="dnd-meta">Time changed, was 9:00 am</p>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                    </div>
+
+                    <div class="dnd-foot">You're on top of it. Enjoy your day.</div>
+                </div>
+                    <div class="lp-fade"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {%- else %}
     <div class="lp-phone-wrap">
         <div class="lp-phone">
             <div class="lp-screen dnd-screen">
@@ -895,6 +1015,7 @@
             </div>
         </div>
     </div>
+    {%- endif %}
 </section>
 
 {% include "_trusted_companies.html" %}
