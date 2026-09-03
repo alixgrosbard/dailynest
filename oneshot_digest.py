@@ -11010,6 +11010,21 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
         deadline = _normalize_date(row.get('deadline')) if row.get('deadline') else None
         if deadline and deadline < as_of:
             continue
+        kid = str(row.get('child_name') or row.get('child') or '')
+        # Founder 2026-09-03: "I don't want junk to-dos. It should find
+        # real events." A saved to-do rides in only when it looks like real
+        # homework (a form, an RSVP, a payment, a reply), the same test the
+        # daily letter applies, and never when the junk floor would hide it
+        # on sight (a flight, a card bill, pet insurance, a delivery).
+        if not _action_in_conserve_horizon(
+                deadline, as_of, 60, task=task, children=children,
+                child_name=kid):
+            continue
+        if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
+            continue
+        if junk_floor_blocks_conserve(
+                '%s %s' % (task, row.get('source_subject') or '')):
+            continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
             pa = 1
@@ -11039,6 +11054,9 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
             continue
         day = stitched[:10]
         if day < as_of:
+            continue
+        if junk_floor_blocks_conserve(
+                '%s %s' % (title, row.get('source_subject') or '')):
             continue
         clock = stitched[11:16] if len(stitched) > 10 else ''
         events.append({
