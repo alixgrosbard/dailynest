@@ -308,6 +308,26 @@ def freeze_due(reason, now=None) -> bool:
     return now >= release_at
 
 
+def first_letters_hold_due_now(db, user_id, reason) -> bool:
+    """An OVERNIGHT-HELD row (overnight_hold.maybe_park) for a family inside
+    their first two letters is due the moment the releaser sees it. The
+    rule that parked it no longer applies to those letters (founder
+    2026-09-02, Kristin Pinnell: promised 7:30pm, parked until 6am), and
+    a row parked before that rule shipped must not sit until morning
+    either. A freeze pre-build (release at the slot) and an advance
+    snapshot are untouched. Fail-closed to False (waits as before)."""
+    try:
+        meta = freeze_meta(reason)
+        if not meta.get('overnight_hold'):
+            return False
+        if str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
+            return False
+        import overnight_hold
+        return overnight_hold.never_had_a_letter(db, {'id': user_id})
+    except Exception:
+        return False
+
+
 def automatic_snapshot_expired(reason, now=None) -> bool:
     """Fail closed when an automatic snapshot missed its delivery day.
 

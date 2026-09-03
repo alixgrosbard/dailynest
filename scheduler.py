@@ -439,6 +439,20 @@ class MultiUserScheduler:
                 # uses max_instances=1 by default, and a synchronous catch-up
                 # here previously wedged the entire interval reload (along
                 # with every other interval job behind it).
+                # ONE BUILD PER FAMILY AT A TIME (2026-09-02). Kristin's
+                # 7:30pm first letter was still being written at 00:00 UTC
+                # when this loop judged her "missed" and started a second
+                # build of the same letter beside it; the watchdog then
+                # added a third. A running job is not a missed digest.
+                try:
+                    if self.db.has_running_digest_job(primary_uid):
+                        print(f"[Scheduler] no catch-up for household "
+                              f"{hh_id} ({email_for_log}): a letter is "
+                              f"already being written")
+                        continue
+                except Exception as _run_err:  # noqa: BLE001
+                    print(f"[Scheduler] running-job guard failed open "
+                          f"for household {hh_id}: {_run_err}")
                 print(f"[Scheduler] Catching up missed digest for household {hh_id} ({email_for_log})")
                 job_id = self.db.create_digest_job(primary_uid, trigger_source='catch_up')
                 from main import run_digest_for_household

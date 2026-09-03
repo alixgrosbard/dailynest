@@ -11,7 +11,7 @@ import sqlite3
 import json
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Optional
 
@@ -995,6 +995,52 @@ STALE_DIGEST_JOB_MINUTES = 40
 SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
                             'connect_attach', 'onboarding_no_card',
                             'freeze_build')
+
+# A family's FIRST TWO letters get the longest patience of all, whatever
+# the trigger. Kristin Pinnell, 2026-09-02: her 7:30pm first letter (a
+# May-1 read of 479 emails plus two school look-backs plus the checker)
+# took 1h55m. The watchdog called the plain `scheduled` job an orphan at
+# 44 minutes and a pre-build and a catch-up were already running the same
+# letter, so one family had three builds and two parked copies. Founder:
+# "first 2 letters must be perfect all around." Measured first-letter
+# builds that night: 84 and 115 minutes. One constant, imported by name
+# into database_pg (measurement-parity rule).
+FIRST_LETTERS_COUNT = 2
+FIRST_LETTERS_JOB_MINUTES = 180
+
+
+def _inside_first_letters(cursor, user_id, placeholder='?') -> bool:
+    """True when this family has fewer than FIRST_LETTERS_COUNT delivered
+    letters. Shared by both backends; `placeholder` is '?' for SQLite and
+    '%s' for Postgres. Unknown (any error) = False, so the ordinary
+    patience applies."""
+    try:
+        cursor.execute(
+            f"SELECT COUNT(*) FROM digest_history WHERE user_id = {placeholder}",
+            (user_id,))
+        row = cursor.fetchone()
+        n = int(row[0]) if row else 0
+        return n < FIRST_LETTERS_COUNT
+    except Exception:
+        return False
+
+
+def _job_age_minutes(created_at, now=None):
+    """Minutes since a digest_jobs.created_at (SQLite text or a datetime).
+    None when unreadable."""
+    try:
+        if isinstance(created_at, datetime):
+            created = created_at
+        else:
+            created = datetime.fromisoformat(str(created_at)[:19])
+        if created.tzinfo is not None:
+            created = created.astimezone(timezone.utc).replace(tzinfo=None)
+        now = now or datetime.utcnow()
+        if now.tzinfo is not None:
+            now = now.astimezone(timezone.utc).replace(tzinfo=None)
+        return (now - created).total_seconds() / 60.0
+    except Exception:
+        return None
 
 
 def stale_job_minutes() -> int:
@@ -14888,6 +14934,7 @@ class Database:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+
                 # Step 1: Success-check. The digest may have actually
                 # completed and called Resend, but the row update was
                 # killed by the deploy. If digest_history shows a send
@@ -14914,6 +14961,20 @@ class Database:
                         print(
                             f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
                         )
+                    continue
+
+                # Step 1b (after the success check, so an already-sent
+                # job still resolves): a family's first two letters are
+                # never called orphaned before FIRST_LETTERS_JOB_MINUTES,
+                # whatever the trigger (Kristin, 2026-09-02). Leave the
+                # row running.
+                _age = _job_age_minutes(created_at)
+                if (_age is not None and _age < FIRST_LETTERS_JOB_MINUTES
+                        and _inside_first_letters(cursor, user_id, '?')):
+                    print(f"[Watchdog] Job {job_id} left running: one of "
+                          f"the family's first two letters, {_age:.0f} min "
+                          f"in, patience is {FIRST_LETTERS_JOB_MINUTES} "
+                          f"(user={email or user_id})")
                     continue
 
                 # Step 2: Respawn. retry_count == 0 is the original

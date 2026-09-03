@@ -40,12 +40,23 @@ def db(tmp_path):
     return Database(db_path=str(tmp_path / 'wd.db'))
 
 
-def _user(db, email='lcfreeman@gmail.com'):
+def _new_family(db, email='lcfreeman@gmail.com'):
     uid = 'u-' + email.split('@')[0]
     with db._connection() as conn:
         conn.execute(
             "INSERT INTO users (id, google_id, email, is_active) "
             "VALUES (?, ?, ?, 1)", (uid, 'g-' + uid, email))
+    return uid
+
+
+def _user(db, email='lcfreeman@gmail.com'):
+    """An ESTABLISHED family (Lauren, Becky): two letters delivered weeks
+    ago, so the ordinary watchdog patience applies. A family inside their
+    first two letters gets FIRST_LETTERS_JOB_MINUTES instead (2026-09-02,
+    Kristin) — those tests use _new_family."""
+    uid = _new_family(db, email)
+    _log_send(db, uid, 60 * 24 * 30)
+    _log_send(db, uid, 60 * 24 * 15)
     return uid
 
 
@@ -231,3 +242,56 @@ def test_watchdog_spawn_checks_for_a_live_job():
     body = text.split('def run_watchdog_sweep', 1)[1]
     body = body.split('\n    def ', 1)[0] if '\n    def ' in body else body.split('\n@app.route', 1)[0]
     assert 'has_running_digest_job' in body
+
+
+# ------------------------------------------ Kristin's first letter (2026-09-02)
+
+def test_a_first_letter_is_left_running_for_three_hours(db):
+    """A family inside their first two letters: a plain `scheduled` job
+    100 minutes in is NOT an orphan. Kristin's took 115."""
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    retries = db.expire_stale_digest_jobs()
+    assert retries == []
+    assert _status(db, job) == 'running'
+
+
+def test_a_first_letter_dead_for_four_hours_is_still_retried(db):
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 200)
+    retries = db.expire_stale_digest_jobs()
+    assert [r['user_id'] for r in retries] == [uid]
+    assert _status(db, job) == 'failed'
+
+
+def test_an_established_family_keeps_the_ordinary_patience(db):
+    """Two letters already delivered (long before this job): the 40-minute
+    rule applies as before."""
+    uid = _user(db, 'lcfreeman@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    retries = db.expire_stale_digest_jobs()
+    assert [r['user_id'] for r in retries] == [uid]
+
+
+def test_first_letter_patience_is_in_both_backends():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert '_inside_first_letters(cursor, user_id' in src, name
+        assert 'FIRST_LETTERS_JOB_MINUTES' in src, name
+
+
+def test_a_first_letter_that_already_sent_still_resolves(db):
+    """The success check runs BEFORE the first-letters patience, so a
+    new family's job that mailed at minute 50 is marked success, not
+    left running for three hours."""
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    _log_send(db, uid, 50)
+    retries = db.expire_stale_digest_jobs()
+    assert retries == []
+    assert _status(db, job) == 'success'

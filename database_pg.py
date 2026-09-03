@@ -50,6 +50,12 @@ from database import (
     # 2026-09-01: the slow-job trigger list drifted (Postgres was three
     # triggers short). One tuple, imported by name, same rule as above.
     SLOW_DIGEST_JOB_TRIGGERS,
+    # 2026-09-02: a family's first two letters get FIRST_LETTERS_JOB_MINUTES
+    # of patience whatever the trigger. Same helper, same constant, both
+    # backends (Kristin Pinnell).
+    FIRST_LETTERS_JOB_MINUTES,
+    _inside_first_letters,
+    _job_age_minutes,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -3196,6 +3202,7 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.
                 cursor.execute(
@@ -3220,6 +3227,19 @@ class PostgresDatabase:
                         print(
                             f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
                         )
+                    continue
+
+                # Step 1b (after the success check, so an already-sent
+                # job still resolves; 2026-09-02): a family's first two
+                # letters are never called orphaned before
+                # FIRST_LETTERS_JOB_MINUTES.
+                _age = _job_age_minutes(created_at)
+                if (_age is not None and _age < FIRST_LETTERS_JOB_MINUTES
+                        and _inside_first_letters(cursor, user_id, '%s')):
+                    print(f"[Watchdog] Job {job_id} left running: one of "
+                          f"the family's first two letters, {_age:.0f} min "
+                          f"in, patience is {FIRST_LETTERS_JOB_MINUTES} "
+                          f"(user={email or user_id})")
                     continue
 
                 # Step 2: respawn. Same predicate the SQLite backend

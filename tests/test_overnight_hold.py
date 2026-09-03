@@ -209,3 +209,27 @@ def test_first_letter_ever_is_never_skipped_for_morning_slot(flag_on):
                                        'catch_up', now=_at(22, 30)) is False
     assert oh.abandon_for_morning_slot(_DBWithLetters(2), user, 'j9',
                                        'catch_up', now=_at(22, 30)) is True
+
+
+def test_overnight_held_first_letter_is_due_the_moment_the_releaser_looks():
+    """Kristin's parked copy (hold 347, release 6:01am) must go out as soon
+    as this ships, not at 6am. A freeze pre-build is untouched."""
+    import json
+    import first_letter_freeze as flf
+    held = flf.REASON_PREFIX + '|' + json.dumps(
+        {'release_at': '2026-09-03T10:01:00+00:00', 'overnight_hold': True})
+    assert flf.first_letters_hold_due_now(_DBWithLetters(0), 'u-k', held) is True
+    assert flf.first_letters_hold_due_now(_DBWithLetters(1), 'u-k', held) is True
+    assert flf.first_letters_hold_due_now(_DBWithLetters(2), 'u-k', held) is False
+    slot = flf.REASON_PREFIX + '|' + json.dumps(
+        {'release_at': '2026-09-03T23:31:00+00:00'})
+    assert flf.first_letters_hold_due_now(_DBWithLetters(0), 'u-k', slot) is False
+    assert flf.first_letters_hold_due_now(None, 'u-k', held) is False
+
+
+def test_releaser_and_catch_up_are_wired():
+    root = os.path.join(os.path.dirname(__file__), '..')
+    ws = open(os.path.join(root, 'web_server.py')).read()
+    assert '_flf.first_letters_hold_due_now(' in ws
+    sched = open(os.path.join(root, 'scheduler.py')).read()
+    assert 'self.db.has_running_digest_job(primary_uid)' in sched
