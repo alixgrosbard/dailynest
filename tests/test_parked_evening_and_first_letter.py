@@ -94,10 +94,11 @@ def test_first_letter_ever_is_sent_now_not_held(db, monkeypatch):
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-1', trigger_source='scheduled', now=now) is False
     assert not hasattr(s, '_freeze_park')
-    # Once she has a letter, the same hour holds as before.
+    # Once she is past her first two letters, the same hour holds as before.
     with db._connection() as conn:
-        conn.execute("INSERT INTO digest_history (user_id, email_count, items_extracted, "
-                     "digest_content) VALUES (?, 1, 1, 'x')", (uid,))
+        for _ in range(2):
+            conn.execute("INSERT INTO digest_history (user_id, email_count, items_extracted, "
+                         "digest_content) VALUES (?, 1, 1, 'x')", (uid,))
     s = _Sender()
     assert onh.maybe_park(s, db, user, 'job-2', trigger_source='scheduled', now=now) is True
     assert s._freeze_park['overnight_hold'] is True
