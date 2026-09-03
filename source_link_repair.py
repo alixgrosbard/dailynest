@@ -405,10 +405,17 @@ def link_support(row, email):
     if len(tokens) < MIN_DISTINCTIVE:
         return ('insufficient', {'distinctive': tokens, 'found': []})
 
+    # The sender is part of the email. Jodi's Gym's "Classes Start Next
+    # Week" never says "Jodi" in its body -- the name is in the From
+    # header -- and on the second live morning (2026-09-03) that link
+    # was dropped for it. An email FROM the org a row names is evidence
+    # the row came from it, as good as the body saying the name.
+    em = email or {}
     hay_words = re.findall(
         r"[a-z0-9']+",
-        ('%s %s' % ((email or {}).get('subject') or '',
-                    (email or {}).get('body') or '')).lower())
+        ('%s %s %s' % (em.get('subject') or '',
+                       em.get('sender') or em.get('from') or '',
+                       em.get('body') or '')).lower())
     hay_words = [w[:-2] if w.endswith("'s") else w for w in hay_words]
     haystack = ' %s ' % ' '.join(w.strip("'") for w in hay_words)
     def _in(t):
@@ -617,8 +624,9 @@ VERDICT_CONTENT_UNLINK = 'unlink'
 
 def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
     """Decide, for stored rows, which links the linked email does not
-    support. `body_for(gmail_id) -> (subject, body) or None`. Same
-    action shape as plan_repairs so apply_repairs writes both."""
+    support. `body_for(gmail_id) -> (subject, body) or
+    (subject, body, sender) or None`. Same action shape as plan_repairs
+    so apply_repairs writes both."""
     rows = [r for r in (rows or []) if isinstance(r, dict)]
     ids = _distinct_ids(rows)[:max_ids]
     in_scope = set(ids)
@@ -649,11 +657,12 @@ def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
         if not got:
             stats['unreadable'] += 1
             continue
-        subject, body = got
+        subject, body = got[0], got[1]
+        sender = got[2] if len(got) > 2 else ''
         stats['checked'] += 1
         verdict, detail = link_support(
             {'title': row.get('label') or ''},
-            {'subject': subject, 'body': body})
+            {'subject': subject, 'body': body, 'sender': sender})
         stats[verdict] += 1
         if verdict != 'unsupported':
             continue

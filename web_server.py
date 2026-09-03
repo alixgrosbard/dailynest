@@ -33900,7 +33900,7 @@ def admin_source_links():
 
 
 def _gmail_message_text(msg):
-    """Subject + plain-text body from a messages.get(format='full')
+    """(subject, plain-text body, From header) from a messages.get(format='full')
     payload. text/plain parts only, recursively; falls back to the
     snippet. Deliberately lighter than GmailClient._get_email_details
     (no PDF / OCR / attachment work) -- this runs across every stored
@@ -33910,6 +33910,8 @@ def _gmail_message_text(msg):
     headers = payload.get('headers') or []
     subject = next((h.get('value') for h in headers
                     if (h.get('name') or '').lower() == 'subject'), '') or ''
+    sender = next((h.get('value') for h in headers
+                   if (h.get('name') or '').lower() == 'from'), '') or ''
     chunks = []
 
     def _walk(part):
@@ -33931,7 +33933,7 @@ def _gmail_message_text(msg):
     if '<' in body and '>' in body:
         import re as _re
         body = _re.sub(r'<[^>]+>', ' ', body)
-    return subject, body
+    return subject, body, sender
 
 
 def _run_source_link_repair(_slr, db, user_id, rows, max_ids,

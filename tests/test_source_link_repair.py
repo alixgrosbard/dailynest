@@ -497,9 +497,55 @@ def test_a_row_with_nothing_distinctive_gets_no_opinion():
 # writer's imperative verb is framing, not evidence; a possessive is the
 # same word; one missing word on a short title is paraphrase.
 
-def _sup(title, subject, body):
+def _sup(title, subject, body, sender=''):
     return slr.link_support({'title': title},
-                            {'subject': subject, 'body': body})[0]
+                            {'subject': subject, 'body': body,
+                             'sender': sender})[0]
+
+
+def test_the_senders_own_name_is_evidence():
+    # Second live morning (2026-09-03): Jodi's Gym's "Classes Start Next
+    # Week" never says "Jodi" in its body, and the link was dropped.
+    assert _sup("Register for Jodi's Gym Fall 2026-2027 classes",
+                "Classes Start Next Week - Don't Miss Out!",
+                'Fall session begins Monday. See you at the gym!') == 'unsupported'
+    assert _sup("Register for Jodi's Gym Fall 2026-2027 classes",
+                "Classes Start Next Week - Don't Miss Out!",
+                'Fall session begins Monday. See you at the gym!',
+                sender="Jodi's Gym <hello@jodisgym.com>") == 'supported'
+    assert _sup('Jumping Jax: Wednesday mornings at Brownstone',
+                'Schedule for the fall', 'Here is our fall schedule.',
+                sender='Jumping Jax <info@jumpingjax.com>') == 'supported'
+
+
+def test_the_sender_does_not_rescue_a_strangers_row():
+    # Lauren's party row pinned to the enrichment newsletter: the org
+    # is not in the title, so its From header proves nothing.
+    assert _sup("Maddie's Squishy Dumpling Birthday Party",
+                'Fall Enrichment Classes',
+                'Enrichment registration opens Monday.',
+                sender='Wildwood Afterschool Enrichment <ase@wildwood.org>'
+                ) == 'unsupported'
+
+
+def test_a_same_org_email_about_something_else_is_still_caught():
+    assert _sup("Register Cameron for O'Leary's Gymnastics fall 2026-2027 classes",
+                'Holiday hours', 'The gym is closed Monday for Labor Day.',
+                sender="O'Leary's Gymnastics <hi@olearysgym.com>"
+                ) == 'unsupported'
+
+
+def test_store_cleanup_reads_the_sender_when_given_one():
+    rows = [{'kind': 'action', 'id': 1, 'user_id': 7,
+             'label': "Register for Jodi's Gym Fall 2026-2027 classes",
+             'source_email_id': 'g1'}]
+    two = lambda gid: ("Classes Start Next Week", 'Fall session begins.')
+    three = lambda gid: ("Classes Start Next Week", 'Fall session begins.',
+                         "Jodi's Gym <hello@jodisgym.com>")
+    a2, s2 = slr.plan_content_repairs(rows, two)
+    a3, s3 = slr.plan_content_repairs(rows, three)
+    assert s2['unsupported'] == 1 and len(a2) == 1
+    assert s3['supported'] == 1 and a3 == []
 
 
 def test_the_schools_own_mail_never_names_the_school():
