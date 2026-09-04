@@ -311,6 +311,8 @@ def apply_repairs(db, user_id, actions, execute=False):
 _STOPWORDS = frozenset("""
 a an and are as at be by for from has have if in into is it its of on or
 that the this to was were will with your you our we all any can may not
+about when them then than there here through especially already nothing
+some more most other each both also just only very even back
 """.split())
 
 # Words true of half a kid digest, so they prove nothing about WHICH
@@ -337,7 +339,8 @@ _IMPERATIVE = frozenset("""
 add check confirm follow purchase pack send read verify watch gather reply
 contact call text fill upload download print arrange schedule book order
 review update renew make bring bring pay buy note remember respond attend
-prepare finish look visit drop pick provide share
+prepare finish look visit drop pick provide share speak reserve request
+enroll keep resolve view monitor turn take
 """.split())
 
 
@@ -379,7 +382,15 @@ def link_support(row, email):
       insufficient  the row says nothing distinctive; no opinion
     """
     title = (row.get('title') or row.get('task') or '')
-    all_tokens = list(dict.fromkeys(distinctive_tokens(title)))
+    # The kid pill is attribution, not evidence: a class-wide "First Day
+    # of School Reminders" never says "Reid", the writer put the name in.
+    # Third live morning (2026-09-04): that row and "Register Isabelle
+    # for Girl Scouts troop 32605" (troop number found in the email)
+    # were both dropped because the kid's name counted as a missing word.
+    kid = set(distinctive_tokens(
+        str(row.get('child') or row.get('child_name') or '')))
+    all_tokens = [t for t in dict.fromkeys(distinctive_tokens(title))
+                  if t not in kid]
     # "East Side Elementary: Yom Kippur -- schools closed". The school's
     # own mail never names the school, so the words before a short "Org:"
     # prefix are the renderer's framing, not evidence. Measured on the
@@ -393,7 +404,8 @@ def link_support(row, email):
     head, sep, tail = title.partition(': ')
     tail_tokens = []
     if sep and tail.strip() and len(head.split()) <= 5:
-        tail_tokens = list(dict.fromkeys(distinctive_tokens(tail)))
+        tail_tokens = [t for t in dict.fromkeys(distinctive_tokens(tail))
+                       if t not in kid]
     if sep and tail.strip() and len(head.split()) <= 5 and not tail_tokens:
         # "East Side Elementary: first day of school" -- nothing after the
         # prefix survives the boilerplate filter, so the only distinctive
@@ -661,7 +673,8 @@ def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
         sender = got[2] if len(got) > 2 else ''
         stats['checked'] += 1
         verdict, detail = link_support(
-            {'title': row.get('label') or ''},
+            {'title': row.get('label') or '',
+             'child': row.get('child_name') or row.get('child') or ''},
             {'subject': subject, 'body': body, 'sender': sender})
         stats[verdict] += 1
         if verdict != 'unsupported':

@@ -503,6 +503,45 @@ def _sup(title, subject, body, sender=''):
                              'sender': sender})[0]
 
 
+def test_the_kid_pill_is_attribution_not_evidence():
+    # Third live morning (2026-09-04): a class-wide reminder never names
+    # the kid; the writer put the name in. Counting it as a missing word
+    # dropped the right link twice.
+    row = {'title': 'Send Reid with name tag, backpack, and extra clothes',
+           'child': 'Reid'}
+    em = {'subject': 'First Day of School Reminders',
+          'body': 'Please send your child with a name tag and a backpack.'}
+    assert slr.link_support(row, em)[0] == 'supported'
+    assert slr.link_support({'title': row['title']}, em)[0] == 'unsupported'
+    troop = {'title': 'Register Isabelle for Girl Scouts troop 32605',
+             'child': 'Isabelle'}
+    assert slr.link_support(troop, {
+        'subject': 'Fwd: GS planning meeting recap',
+        'body': 'Troop 32605 meets Thursdays; registration is open.'})[0] == 'supported'
+    # The kid's name cannot carry a row the email does not support.
+    assert slr.link_support(
+        {'title': "Confirm Simon's NYC Schools Account (NYCSA) is active",
+         'child': 'Simon'},
+        {'subject': 'Welcome to Pre-K-Group B',
+         'body': 'We are so excited to welcome Simon to Group B!'}
+    )[0] == 'unsupported'
+
+
+def test_framing_words_are_not_evidence():
+    # "Speak with Eddie's physician about the NYS meningococcal
+    # requirement" was dropped from "Meningococcal Vaccine is due":
+    # speak / about / the kid were the missing words.
+    assert slr.link_support(
+        {'title': "Speak with Eddie's physician about the NYS "
+                  "meningococcal requirement", 'child': 'Eddie'},
+        {'subject': 'Meningococcal Vaccine is due',
+         'body': 'New York State requires the meningococcal vaccine for '
+                 '7th grade. Please have your doctor complete the form.'}
+    )[0] == 'supported'
+    assert 'when' in slr._STOPWORDS and 'about' in slr._STOPWORDS
+    assert 'speak' in slr._IMPERATIVE and 'enroll' in slr._IMPERATIVE
+
+
 def test_the_senders_own_name_is_evidence():
     # Second live morning (2026-09-03): Jodi's Gym's "Classes Start Next
     # Week" never says "Jodi" in its body, and the link was dropped.

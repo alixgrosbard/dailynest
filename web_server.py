@@ -34042,14 +34042,14 @@ def admin_source_links():
         conn.row_factory = _sqlite3.Row
         cur = conn.cursor()
         cur.execute(
-            """SELECT event_id AS id, title AS label, source_email_id,
+            """SELECT event_id AS id, title AS label, child_name, source_email_id,
                       source_subject
                FROM pending_events
                WHERE user_id = ? AND created_at >= datetime('now', ?)""",
             (user_id, cutoff))
         rows += [dict(r, kind='event') for r in cur.fetchall()]
         cur.execute(
-            """SELECT item_id AS id, task AS label, source_email_id,
+            """SELECT item_id AS id, task AS label, child_name, source_email_id,
                       source_subject
                FROM action_items
                WHERE user_id = ? AND created_at >= datetime('now', ?)""",
