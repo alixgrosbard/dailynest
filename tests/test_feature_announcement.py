@@ -304,6 +304,7 @@ def test_the_three_tuesdays_are_the_agreed_ones():
         date(2026, 9, 8): 'upload_schedule',
         date(2026, 9, 15): 'texting',
         date(2026, 9, 22): 'recipient',
+        date(2026, 9, 29): 'dashboard',
     }
     for d in lifecycle.ANNOUNCE_SCHEDULE:
         assert d.weekday() == 1, f'{d} is not a Tuesday'
@@ -314,7 +315,8 @@ def test_the_three_tuesdays_are_the_agreed_ones():
     (datetime(2026, 9, 15, 17, 0), 'texting'),          # 10am PT Sep 15
     (datetime(2026, 9, 22, 14, 0), 'recipient'),
     (datetime(2026, 9, 3, 14, 0), None),                # a Thursday
-    (datetime(2026, 9, 29, 14, 0), None),               # after the run
+    (datetime(2026, 9, 29, 14, 0), 'dashboard'),
+    (datetime(2026, 10, 6, 14, 0), None),               # after the run
 ])
 def test_only_the_scheduled_days_have_a_letter(when, expected):
     assert lifecycle.scheduled_variant_for(when) == expected
@@ -363,14 +365,23 @@ def test_an_hourly_re_run_on_the_same_day_does_not_resend(db, schedule_on):
 def test_each_tuesday_sends_its_own_letter(db, schedule_on):
     _customer(db)
     sender = Recorder()
-    for day in (8, 15, 22):
+    for day in (8, 15, 22, 29):
         lifecycle.process_announcement_schedule(
             db=db, now=datetime(2026, 9, day, 14, 0), sender=sender)
     assert [c['subject'] for c in sender.calls] == [
         'Upload the schedule once',
         'Text us the class WhatsApp thread',
         'Add someone to your briefing',
+        'Where to change anything',
     ]
+
+
+def test_dashboard_letter_lists_the_real_dashboard_rows_and_escapes():
+    built = lifecycle.build_dashboard_announcement_email('Sarah')
+    for thing in lifecycle.DASHBOARD_THINGS:
+        assert thing in built['text_body']
+    assert 'Pause it while you&#x27;re away' in built['html_body']
+    assert 'dailynest.io/dashboard' in built['html_body']
 
 
 def test_the_recipient_letter_skips_a_household_that_already_shares(db):

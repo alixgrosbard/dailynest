@@ -1639,7 +1639,7 @@ UPLOAD_URL = 'https://dailynest.io/upload'
 
 # variant -> (step key, builder). The step key is half the idempotency key,
 # so changing it re-sends to everyone. Don't.
-ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient')
+ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient', 'dashboard')
 
 # The Tuesday run (Alix, 2026-08-31). One letter a week, 10:00-11:59 in the
 # customer's own timezone, three weeks, then done. A date that is missed —
@@ -1650,6 +1650,7 @@ ANNOUNCE_SCHEDULE = {
     date(2026, 9, 8): 'upload_schedule',
     date(2026, 9, 15): 'texting',
     date(2026, 9, 22): 'recipient',
+    date(2026, 9, 29): 'dashboard',
 }
 ANNOUNCE_SEND_HOURS = (10, 11)
 
@@ -1734,10 +1735,43 @@ def build_recipient_announcement_email(first_name: str) -> dict:
     }
 
 
+DASHBOARD_THINGS = [
+    "Add a kid, or fix a name, school or grade",
+    "Change what time your briefing arrives",
+    "Add someone else to receive it",
+    "Pause it while you're away",
+    "Tell us a sender to watch, or one to ignore",
+    "See anything we hid, and put it back",
+    "Upload a school schedule",
+    "Change or cancel your plan",
+]
+
+
+def build_dashboard_announcement_email(first_name: str) -> dict:
+    """Everyone. Where to change anything, for people who have never
+    opened the dashboard since the day they signed up. The list is the
+    live home page's own rows, in the order a parent would look for them."""
+    html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in DASHBOARD_THINGS)
+    text_list = '\n'.join(f"- {t}" for t in DASHBOARD_THINGS)
+    lead = ("Everything about your account lives in one place: your "
+            "dashboard. Sign in with the Google account you connected.")
+    tail = "There's also a link to it at the bottom of every briefing."
+    return {
+        'subject': 'Where to change anything',
+        'html_body': _shell_html(first_name,
+                                 [lead, "From there you can:<br>" + html_list, tail],
+                                 'Open my dashboard', DASHBOARD_URL),
+        'text_body': _shell_text(first_name,
+                                 [lead, "From there you can:\n" + text_list, tail],
+                                 'Open my dashboard', DASHBOARD_URL),
+    }
+
+
 ANNOUNCE_BUILDERS = {
     'texting': build_texting_announcement_email,
     'upload_schedule': build_upload_schedule_announcement_email,
     'recipient': build_recipient_announcement_email,
+    'dashboard': build_dashboard_announcement_email,
 }
 
 
