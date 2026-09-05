@@ -578,8 +578,14 @@ def test_store_cleanup_reads_the_sender_when_given_one():
     rows = [{'kind': 'action', 'id': 1, 'user_id': 7,
              'label': "Register for Jodi's Gym Fall 2026-2027 classes",
              'source_email_id': 'g1'}]
-    two = lambda gid: ("Classes Start Next Week", 'Fall session begins.')
-    three = lambda gid: ("Classes Start Next Week", 'Fall session begins.',
+    # A real body, not a stub: this test is about the SENDER arm, and a
+    # body too thin to disagree with is excused before that arm is
+    # reached (body_is_a_stub).
+    body = ('Our fall session begins next week and we are excited to see '
+            'everyone back in the gym. Please arrive ten minutes early '
+            'for the first class.')
+    two = lambda gid: ("Classes Start Next Week", body)
+    three = lambda gid: ("Classes Start Next Week", body,
                          "Jodi's Gym <hello@jodisgym.com>")
     a2, s2 = slr.plan_content_repairs(rows, two)
     a3, s3 = slr.plan_content_repairs(rows, three)
@@ -778,3 +784,64 @@ def test_content_repair_never_touches_an_unreadable_or_uncertain_row():
         if g == WILDWOOD else None)
     assert actions == []
     assert stats['insufficient'] == 1 and stats['unreadable'] == 1
+
+
+# --- an email we cannot read is not an email that disagrees -------------
+# Found in the first fleet cleanup report (2026-09-05): two rows that
+# plainly belong to their email were queued to be cleared, because the
+# email's substance lives in a file the light reader does not open.
+# Scoped to the STORE cleanup, whose bodies come from that light reader.
+# link_support itself is untouched -- at send time the bodies are the
+# full ones the writer read and there is no stub class to protect.
+
+def test_a_link_and_attachment_stub_cannot_prove_a_link_wrong():
+    rows = [{'kind': 'event', 'id': 1, 'source_email_id': 'g1',
+             'source_subject': 'Kindergarten 2026 Transition Schedule',
+             'label': 'Kindergarten Transition Day (8:30am-11:30am, No Lunch)'}]
+
+    def body_for(gid):
+        return ('Kindergarten 2026 Transition Schedule',
+                'The schedule is attached. https://example.org/sched.pdf',
+                'Lower School <head@school.org>')
+
+    actions, stats = slr.plan_content_repairs(rows, body_for)
+    assert actions == []
+    assert stats['thin_evidence'] == 1
+    assert stats['unsupported'] == 0
+
+
+def test_a_real_email_that_disagrees_is_still_cleared():
+    rows = [{'kind': 'event', 'id': 2, 'source_email_id': 'g2',
+             'source_subject': 'Wildwood Afterschool Enrichment',
+             'label': "Maddie's Squishy Dumpling Birthday Party"}]
+
+    def body_for(gid):
+        return ('Wildwood Afterschool Enrichment Newsletter',
+                'Welcome back to another year of afterschool enrichment '
+                'at Wildwood. Registration for the fall session opens on '
+                'Monday and closes at the end of the month. Classes meet '
+                'in the gym on Tuesdays and in the art room on Thursdays.',
+                'Wildwood ASE <ase@wildwood.org>')
+
+    actions, stats = slr.plan_content_repairs(rows, body_for)
+    assert len(actions) == 1
+    assert actions[0]['verdict'] == slr.VERDICT_CONTENT_UNLINK
+    assert stats.get('thin_evidence', 0) == 0
+
+
+def test_a_short_human_email_can_still_prove_a_link_wrong():
+    # 25 real words is the floor, and a genuinely short human note that
+    # clears it must still count as evidence.
+    rows = [{'kind': 'event', 'id': 3, 'source_email_id': 'g3',
+             'source_subject': 'Practice tonight',
+             'label': 'Emerald Bay Halloween All-Scout Weekend'}]
+
+    def body_for(gid):
+        return ('Practice tonight',
+                'Reminder that practice is cancelled tonight because of '
+                'the weather. We will make it up on Thursday at the usual '
+                'time, same field, bring your own water bottle please.',
+                'Coach <coach@team.org>')
+
+    actions, _ = slr.plan_content_repairs(rows, body_for)
+    assert len(actions) == 1

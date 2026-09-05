@@ -58,8 +58,18 @@ def _row(row_id, label, gid, kind='event', child=''):
             'kind': kind}
 
 
-def _mail(subject, body, sender=''):
-    return (subject, body, sender)
+# A real email has a body long enough to disagree with. Under
+# source_link_repair.STUB_BODY_WORDS real words, the cleanup declines to
+# judge (a "schedule attached" stub proves nothing), so these fixtures --
+# which are about scheduling, budget and flags, not body length -- carry
+# a neutral tail that mentions none of the row words in this file.
+_PROSE = (' Thank you for reading, and please reach out with any '
+          'questions at all. We appreciate your patience during a busy '
+          'season and look forward to seeing everyone soon.')
+
+
+def _mail(subject, body, sender='', stub=False):
+    return (subject, body if stub else body + _PROSE, sender)
 
 
 def _reader(mailbox, log=None):
@@ -387,3 +397,56 @@ def test_nothing_in_a_send_path_imports_the_cleanup():
                  'scheduler.py', 'email_service.py'):
         with open(os.path.join(here, name), encoding='utf-8') as f:
             assert 'source_link_cleanup' not in f.read(), name
+
+
+def test_an_attachment_stub_is_never_cleared_end_to_end():
+    """The false-drop class read out of the first live report (2026-09-05):
+    an email whose substance is in an attached file has almost no text,
+    and the light reader cannot see it. Silence like that is not
+    disagreement, so the link stands."""
+    db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
+                {'u1': [_row(1, 'Kindergarten Transition Day '
+                             '(8:30am-11:30am, No Lunch)', 'g1')]})
+    mailbox = {'g1': _mail('Kindergarten 2026 Transition Schedule',
+                           'The schedule is attached.', stub=True)}
+    out = slc.run_cleanup(db, _reader(mailbox), save_cursor=False)
+    assert sum(f['cleared'] for f in out['families']) == 0
+
+
+def test_a_report_only_pass_does_not_count_as_done_for_a_real_one(tmp_path):
+    """A dry run fixes nothing, so the families it walked must be walked
+    again once the sweep is allowed to act. Otherwise flipping execute on
+    skips everyone the report already covered and their wrong links
+    survive forever."""
+    slc.write_cursor({'done': ['u1', 'u2'], 'completed_at': '',
+                      'executed': False})
+    assert slc.read_cursor(executing=False)['done'] == ['u1', 'u2']
+    assert slc.read_cursor(executing=True)['done'] == []
+
+
+def test_an_executed_pass_stays_done(tmp_path):
+    slc.write_cursor({'done': ['u1'], 'completed_at': '', 'executed': True})
+    assert slc.read_cursor(executing=True)['done'] == ['u1']
+    assert slc.read_cursor(executing=False)['done'] == ['u1']
+
+
+def test_a_run_that_acts_stamps_the_cursor(monkeypatch):
+    monkeypatch.setattr(slr, 'apply_repairs',
+                        lambda db, uid, actions, execute: None)
+    db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
+                {'u1': [_row(1, 'Squishy Dumpling Birthday Party', 'g1')]})
+    slc.run_cleanup(db, _reader({'g1': _mail('Yearbook Presale',
+                                             'Order today')}), execute=True)
+    assert slc.read_cursor()['executed'] is True
+
+
+def test_it_stops_before_the_morning_backup_whatever_the_budget_says():
+    """quiet_window_state is a start check with no deadline. A run that
+    begins late in the band must not walk into the 07:15 SQLite backup
+    and the 7am ET wave, so the budget carries the deadline itself."""
+    from datetime import datetime as _dt
+    b = slc.Budget(clock=lambda: _dt(2026, 9, 5, 7, 2))
+    assert b.can_spend() is False
+    assert 'quiet window' in b.stopped_by
+    early = slc.Budget(clock=lambda: _dt(2026, 9, 5, 3, 2))
+    assert early.can_spend() is True

@@ -79,8 +79,19 @@ import os
 import time
 from datetime import datetime
 
-DEFAULT_MAX_GMAIL_CALLS = 600
-DEFAULT_MAX_SECONDS = 1200
+# Measured on the first live pass (2026-09-05): 600 reads covered 8
+# families of 89, which is eleven nights of drip. Founder the same night:
+# "i dont want to review it. i want you to fix it." So the nightly budget
+# is sized to finish the fleet in a night or two, not a fortnight. Still
+# one family at a time, still one thread, still a hard stop.
+DEFAULT_MAX_GMAIL_CALLS = 2000
+DEFAULT_MAX_SECONDS = 2400
+
+# And never past this hour, whatever the budget says. quiet_window_state
+# is a START check with no deadline, so a run that begins late in the band
+# could otherwise walk into the 07:15 SQLite backup and the 7am ET wave.
+# This is the deadline that check does not have.
+HARD_STOP_UTC_HOUR = 7
 DEFAULT_MAX_IDS_PER_USER = 200
 
 # `created_at` is when a row was first STORED and conserve carries a row
@@ -208,20 +219,32 @@ def claim_today(now_utc=None) -> bool:
     return True
 
 
-def read_cursor():
-    """{'done': [user_id, ...], 'completed_at': iso or ''}"""
+def read_cursor(executing=False):
+    """{'done': [user_id, ...], 'completed_at': iso, 'executed': bool}
+
+    `executing` is what THIS run is allowed to do. A family read by a
+    report-only pass has had nothing fixed, so it must not count as done
+    for a pass that can act -- otherwise flipping EXECUTE on skips
+    everyone the dry run already walked and they keep their wrong links
+    forever. Turning execute on therefore starts the pass over; turning
+    it back off does not (an executed family really is finished).
+    """
     try:
         with open(_cursor_path(), encoding='utf-8') as f:
             data = json.load(f)
         if isinstance(data, dict):
             done = data.get('done')
+            was_executed = bool(data.get('executed'))
+            if executing and not was_executed:
+                return {'done': [], 'completed_at': '', 'executed': False}
             return {
                 'done': [str(u) for u in done] if isinstance(done, list) else [],
                 'completed_at': str(data.get('completed_at') or ''),
+                'executed': was_executed,
             }
     except Exception:
         pass
-    return {'done': [], 'completed_at': ''}
+    return {'done': [], 'completed_at': '', 'executed': False}
 
 
 def write_cursor(cursor) -> bool:
@@ -235,7 +258,7 @@ def write_cursor(cursor) -> bool:
 
 def reset_cursor() -> bool:
     """Start a fresh pass over the fleet."""
-    return write_cursor({'done': [], 'completed_at': ''})
+    return write_cursor({'done': [], 'completed_at': '', 'executed': False})
 
 
 # ---------------------------------------------------------------------------
@@ -245,15 +268,19 @@ def reset_cursor() -> bool:
 class Budget:
     """Gmail-call and wall-clock ceiling for one night's run."""
 
-    def __init__(self, max_calls=None, max_seconds=None, now=None):
+    def __init__(self, max_calls=None, max_seconds=None, now=None,
+                 clock=None):
         self.max_calls = _env_int('SOURCE_LINK_CLEANUP_MAX_GMAIL_CALLS',
                                   max_calls or DEFAULT_MAX_GMAIL_CALLS,
-                                  1, 3000)
+                                  1, 6000)
         self.max_seconds = _env_int('SOURCE_LINK_CLEANUP_MAX_SECONDS',
                                     max_seconds or DEFAULT_MAX_SECONDS,
-                                    10, 3600)
+                                    10, 5400)
         self.calls = 0
         self.started = now if now is not None else time.monotonic()
+        # Wall clock, separate from the monotonic one, only so the hard
+        # stop can be tested without waiting for 7am.
+        self.clock = clock or (lambda: datetime.utcnow())
         self.stopped_by = ''
 
     def _elapsed(self):
@@ -266,6 +293,12 @@ class Budget:
         if self._elapsed() >= self.max_seconds:
             self.stopped_by = f'time limit ({self.max_seconds}s) reached'
             return False
+        try:
+            if self.clock().hour >= HARD_STOP_UTC_HOUR:
+                self.stopped_by = 'the quiet window is ending'
+                return False
+        except Exception:
+            pass
         return True
 
     def spend(self, n=1):
@@ -463,7 +496,10 @@ def run_cleanup(db, body_reader, execute=None, accounts=None,
     """
     execute = execute_enabled() if execute is None else bool(execute)
     budget = budget if budget is not None else Budget()
-    cursor = cursor if cursor is not None else read_cursor()
+    cursor = cursor if cursor is not None else read_cursor(executing=execute)
+    # Stamped so the NEXT run can tell a report-only pass from one that
+    # actually fixed the links it found.
+    cursor['executed'] = bool(cursor.get('executed')) or execute
 
     targets = next_targets(db, cursor=cursor, accounts=accounts)
     result = {
@@ -524,25 +560,28 @@ def build_report(result):
     clearing = sum(f.get('cleared', 0) for f in fams)
     executed = result.get('executed')
 
-    verb = 'Cleared' if executed else 'Would clear'
-    subject = ('Old digest links: %s %d of %d checked' %
-               (verb.lower(), clearing, read))
-    if not executed:
+    # A receipt, not a decision. Founder 2026-09-05, on the first
+    # report-only run: "i dont want to review it. i want you to fix it."
+    # So the mail says what was fixed and never asks for a verdict.
+    if executed:
+        subject = ('Old digest links: fixed %d of %d checked'
+                   % (clearing, read))
+    else:
         subject = ('Old digest links: %d of %d would be cleared (nothing '
                    'changed yet)' % (clearing, read))
 
     lines = []
     if executed:
-        lines.append('We checked %d old "See email" links and cleared %d '
-                     'that opened the wrong message.' % (read, clearing))
+        lines.append('We checked %d old "See email" links and fixed the %d '
+                     'that were opening the wrong message. Nothing needs '
+                     'you.' % (read, clearing))
     else:
         lines.append('We checked %d old "See email" links. %d of them open '
                      'a message that does not mention what the row says.'
                      % (read, clearing))
-        lines.append('Nothing was changed. This is the read to look at '
-                     'before we let it fix them.')
+        lines.append('Nothing was changed yet.')
     lines.append('')
-    lines.append('A cleared link is not a deleted row. The row stays exactly '
+    lines.append('A fixed link is not a deleted row. The row stays exactly '
                  'as it is and its button becomes a search for the subject, '
                  'which is where it pointed before we started guessing.')
     lines.append('')
@@ -550,7 +589,7 @@ def build_report(result):
     for f in fams:
         head = '%s: %d checked, %d %s' % (
             f.get('email', '?'), f.get('checked', 0), f.get('cleared', 0),
-            'cleared' if executed else 'would clear')
+            'fixed' if executed else 'would clear')
         if f.get('skipped'):
             head += ' (stopped: %s)' % f['skipped']
         if f.get('left_for_next_time'):
@@ -559,6 +598,9 @@ def build_report(result):
         for ex in f.get('examples') or []:
             lines.append('    "%s" was opening "%s"' %
                          (ex.get('row', ''), ex.get('opened', '')))
+    lines.append('')
+    lines.append('Examples only, so you can see the shape of it. There is '
+                 'nothing here to approve.')
     lines.append('')
 
     if result.get('fleet_complete'):
@@ -646,7 +688,7 @@ def maybe_run(db, body_reader, now_utc=None, send_fn=None):
     if not token and not claim_today(now_utc):
         return {'ran': False, 'reason': 'already ran tonight'}
 
-    cursor = read_cursor()
+    cursor = read_cursor(executing=execute_enabled())
     if not next_targets(db, cursor=cursor):
         return {'ran': False, 'reason': 'every family has been read'}
 

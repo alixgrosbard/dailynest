@@ -371,6 +371,22 @@ def distinctive_tokens(text):
 MIN_DISTINCTIVE = 3
 SUPPORT_THRESHOLD = 0.5
 MIN_MISSING = 2
+# Real words (URLs excluded) an email must carry before its silence about
+# a row counts as disagreement. See body_is_a_stub.
+#
+# MEASURED, not picked. The first try at 25 broke the case this whole
+# feature exists for: the Wildwood enrichment mail that was serving
+# Maddie's birthday party is 22 real words ("...is pleased to offer Junior
+# Mystery Adventures on Thursdays 3:00-4:00 PM through November 19...").
+# A substantive school email can be that short, so the floor has to sit
+# well under it. The stubs it must catch are far shorter -- "The schedule
+# is attached." plus a URL is four. 12 clears every real email in the
+# fixtures with room and still refuses the link-and-attachment stub.
+#
+# The bias is deliberate: a wrong CLEAR costs a subject search instead of
+# a direct open, while a blocked clear leaves a stranger's email opening.
+# When in doubt, clear.
+STUB_BODY_WORDS = 12
 
 
 def link_support(row, email):
@@ -634,6 +650,35 @@ def enforce_link_support(parsed, emails=None, act=True):
 VERDICT_CONTENT_UNLINK = 'unlink'
 
 
+def body_is_a_stub(body):
+    """True when an email's readable text is too thin to disagree with a
+    row -- its substance is in an attachment, an image, or a linked deck.
+
+    The store cleanup reads Gmail with a deliberately light reader (text
+    parts only, no PDF or OCR work), so a "schedule attached" mail comes
+    back as one sentence and a URL. Against that, "the email never says
+    these words" is true of every row and proves nothing. Found in the
+    first fleet cleanup report (2026-09-05): a real "Kindergarten
+    Transition Day (8:30am-11:30am, No Lunch)" was queued to be cleared
+    off "Kindergarten 2026 Transition Schedule", and "Pay Ayden's $65
+    3rd-grade class fee" off "Back to School Night Slides" -- both
+    plainly the right email, both with the detail in a file we do not
+    open.
+
+    Words, not characters, and URLs do not count as words: a genuinely
+    short human email ("Practice is cancelled tonight, see you
+    Thursday") is real evidence and must still be able to prove a link
+    wrong. Only the link-and-attachment stub is excused.
+
+    This lives here and not in link_support on purpose. At send time the
+    bodies are the full ones the writer read, so there is no stub class
+    to protect against, and a floor there would quietly weaken the gate
+    that is working.
+    """
+    text = re.sub(r'https?://\S+', ' ', str(body or ''))
+    return len(re.findall(r"[A-Za-z][A-Za-z'-]+", text)) < STUB_BODY_WORDS
+
+
 def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
     """Decide, for stored rows, which links the linked email does not
     support. `body_for(gmail_id) -> (subject, body) or
@@ -657,7 +702,7 @@ def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
     actions = []
     stats = {'rows': len(rows), 'checked': 0, 'supported': 0,
              'unsupported': 0, 'insufficient': 0, 'unreadable': 0,
-             'out_of_scope': 0, 'ids_read': 0}
+             'thin_evidence': 0, 'out_of_scope': 0, 'ids_read': 0}
     for row in rows:
         gid = (row.get('source_email_id') or '').strip()
         if not gid:
@@ -677,6 +722,12 @@ def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
              'child': row.get('child_name') or row.get('child') or ''},
             {'subject': subject, 'body': body, 'sender': sender})
         stats[verdict] += 1
+        if verdict == 'unsupported' and body_is_a_stub(body):
+            # Too little readable text to disagree with. No opinion; the
+            # link stands. Counted apart so the rate is visible.
+            stats['unsupported'] -= 1
+            stats['thin_evidence'] = stats.get('thin_evidence', 0) + 1
+            continue
         if verdict != 'unsupported':
             continue
         actions.append({
