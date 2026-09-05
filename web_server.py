@@ -551,6 +551,25 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] digest policy gate error (non-fatal): {e}")
             out['digest_policy_gate'] = {'error': str(e)}
+
+        # "See email" link cleanup (2026-09-05). The content gate stops a
+        # wrong link at SEND time, but 49% of linked rows are carried from
+        # the store with their email outside the window, so the gate never
+        # sees them and an id minted in August still opens the wrong mail.
+        # The per-family repair endpoint fixes that and needs the admin key
+        # clicked once per family; this walks the fleet instead. Quiet
+        # window only, one family at a time, a read cap and a clock bound
+        # checked before every fetch, one run per night, and a cursor so a
+        # run that stops on budget resumes tomorrow. Default OFF, and
+        # report-only until its own execute flag is set. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import source_link_cleanup as _slc
+            out['source_link_cleanup'] = _slc.maybe_run(
+                db, _gmail_body_reader)
+        except Exception as e:
+            print(f"[Watchdog] source-link cleanup error (non-fatal): {e}")
+            out['source_link_cleanup'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -34186,6 +34205,35 @@ def _gmail_message_text(msg):
     return subject, body, sender
 
 
+def _gmail_body_reader(user_id):
+    """`body_for(gmail_id) -> (subject, body, sender)` for one family, or
+    None when their Gmail cannot be opened.
+
+    The fleet-wide link cleanup runs from the watchdog sweep and must not
+    import Flask or Google plumbing to be tested, so it takes this
+    factory. None (a dead or missing token) is a SKIP for that family,
+    never a failure that stops the pass -- a family who needs to
+    reconnect is already being told so by the reconnect episode.
+    """
+    try:
+        creds = get_user_credentials(user_id)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[source-link-cleanup] credentials failed for {user_id}: {e}')
+        return None
+    if not creds:
+        return None
+
+    from googleapiclient.discovery import build as gbuild
+    service = gbuild('gmail', 'v1', credentials=creds)
+
+    def body_for(gid):
+        msg = service.users().messages().get(
+            userId='me', id=gid, format='full').execute()
+        return _gmail_message_text(msg)
+
+    return body_for
+
+
 def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
                             max_searches, execute, content=False):
     """Gmail I/O for the repair. The decisions live in
@@ -46440,6 +46488,39 @@ _KNOWN_FLAGS = (
     #     weeks with non-camp activities clearing when their mail
     #     arrives, delete the flag and the camp-shape-only branch.
     ('COVERAGE_ACTIVITY_MATCH_FIX', 'bool', None),
+    #   SOURCE_LINK_CLEANUP_ENABLED — the fleet-wide cleanup of "See
+    #     email" links minted before the content gate
+    #     (source_link_cleanup.py, 2026-09-05). The gate only checks a
+    #     link against an email in the window the letter read, and 49%
+    #     of linked rows are carried from the store with their email
+    #     outside it (measured 2026-09-04), so a wrong id minted in
+    #     August still opens the wrong mail every morning. The
+    #     per-family repair endpoint already fixes that and needs the
+    #     admin key clicked once per family; this walks the fleet from
+    #     the watchdog sweep instead. Same decisions
+    #     (source_link_repair.plan_content_repairs) — this adds a
+    #     schedule, a budget and a cursor, no new judgement. Quiet
+    #     window only, one family at a time and never a fan-out, a read
+    #     cap and a wall-clock bound checked before every fetch, one run
+    #     per night, and a disk cursor so a run that stops on budget
+    #     resumes tomorrow instead of starting over. A refusal does not
+    #     spend SOURCE_LINK_CLEANUP_RUN_NOW. SOURCE_LINK_CLEANUP_ACCOUNTS
+    #     may only narrow. Default OFF. SUNSET: remediation, not a
+    #     standing job — it stops itself once every family has been read;
+    #     delete the module and both flags after that pass with one
+    #     morning's letters graded clean off delivered HTML.
+    ('SOURCE_LINK_CLEANUP_ENABLED', 'bool', None),
+    #   SOURCE_LINK_CLEANUP_EXECUTE — the cleanup may actually CLEAR a
+    #     link. Default OFF = it reads every linked email and reports
+    #     every link it would clear, changing nothing; that is the
+    #     report to read first. A cleared link is never a deleted row:
+    #     the row and its words stay and the button degrades to a Gmail
+    #     subject search, where it pointed before we started guessing.
+    #     Deliberately NOT chained to SOURCE_LINK_CLEANUP_ENABLED — the
+    #     manual endpoint keeps its own execute switch, so chaining
+    #     would have this page report effective:false for a run that can
+    #     still act. SUNSET: dies with SOURCE_LINK_CLEANUP_ENABLED.
+    ('SOURCE_LINK_CLEANUP_EXECUTE', 'bool', None),
     #   COVERAGE_SWEEP_ENABLED — the scheduled run of the coverage sweep
     #     (coverage_sweep.py, 2026-08-26), which establishes the TRUTH
     #     behind "we may be missing that provider's mail": for each

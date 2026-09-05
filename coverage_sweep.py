@@ -887,10 +887,15 @@ def send_coverage_sweep(db, send_fn=None, **kwargs):
 
     if send_fn is None:
         def send_fn(subj, body):
-            from email_service import sendgrid_send
+            # send_email, not sendgrid_send: that alias does not exist in
+            # email_service, so this default sender raised ImportError and
+            # the send is fail-open -- a report that never arrived read
+            # exactly like a clean night. Same class as the two QA
+            # reporting holes this file's own guard rails came from.
+            from email_service import send_email
             to = (os.environ.get('NOTIFY_EMAIL')
                   or 'alixgrosbard@gmail.com')
-            sendgrid_send(to, subj, _render_html(body), body)
+            send_email(to, subj, _render_html(body), body)
 
     try:
         send_fn(subject, text)
