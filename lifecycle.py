@@ -1596,10 +1596,10 @@ ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient', 'dashboard')
 # announcement, not a queue, and a late "before the school year" letter is
 # worse than none. Dates are the schedule; the claim is what stops a repeat.
 ANNOUNCE_SCHEDULE = {
-    date(2026, 9, 8): 'dashboard',          # the map: texting, upload, the rest
-    date(2026, 9, 15): 'upload_schedule',   # then one how-to a week
-    date(2026, 9, 22): 'texting',
-    date(2026, 9, 29): 'recipient',
+    date(2026, 9, 8): 'dashboard',          # the tour: everything, in one place
+    date(2026, 9, 15): 'texting',           # then one how-to a week, strongest
+    date(2026, 9, 22): 'recipient',         # first, since the tour listed all
+    date(2026, 9, 29): 'upload_schedule',   # three as bullets already
 }
 ANNOUNCE_SEND_HOURS = (10, 11)
 

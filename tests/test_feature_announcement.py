@@ -301,9 +301,9 @@ def test_flag_is_registered():
 def test_the_three_tuesdays_are_the_agreed_ones():
     assert lifecycle.ANNOUNCE_SCHEDULE == {
         date(2026, 9, 8): 'dashboard',
-        date(2026, 9, 15): 'upload_schedule',
-        date(2026, 9, 22): 'texting',
-        date(2026, 9, 29): 'recipient',
+        date(2026, 9, 15): 'texting',
+        date(2026, 9, 22): 'recipient',
+        date(2026, 9, 29): 'upload_schedule',
     }
     for d in lifecycle.ANNOUNCE_SCHEDULE:
         assert d.weekday() == 1, f'{d} is not a Tuesday'
@@ -311,10 +311,10 @@ def test_the_three_tuesdays_are_the_agreed_ones():
 
 @pytest.mark.parametrize('when,expected', [
     (datetime(2026, 9, 8, 14, 0), 'dashboard'),         # 10am ET Sep 8
-    (datetime(2026, 9, 15, 17, 0), 'upload_schedule'),  # 10am PT Sep 15
-    (datetime(2026, 9, 22, 14, 0), 'texting'),
+    (datetime(2026, 9, 15, 17, 0), 'texting'),          # 10am PT Sep 15
+    (datetime(2026, 9, 22, 14, 0), 'recipient'),
     (datetime(2026, 9, 3, 14, 0), None),                # a Thursday
-    (datetime(2026, 9, 29, 14, 0), 'recipient'),
+    (datetime(2026, 9, 29, 14, 0), 'upload_schedule'),
     (datetime(2026, 10, 6, 14, 0), None),               # after the run
 ])
 def test_only_the_scheduled_days_have_a_letter(when, expected):
@@ -369,9 +369,9 @@ def test_each_tuesday_sends_its_own_letter(db, schedule_on):
             db=db, now=datetime(2026, 9, day, 14, 0), sender=sender)
     assert [c['subject'] for c in sender.calls] == [
         'DailyNest Tour',
-        'Upload the schedule once',
         'Text us the class WhatsApp thread',
         'Add someone to your briefing',
+        'Upload the schedule once',
     ]
 
 
