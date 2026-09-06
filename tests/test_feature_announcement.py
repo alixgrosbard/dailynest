@@ -301,21 +301,21 @@ def test_flag_is_registered():
 
 def test_the_three_tuesdays_are_the_agreed_ones():
     assert lifecycle.ANNOUNCE_SCHEDULE == {
-        date(2026, 9, 8): 'upload_schedule',
-        date(2026, 9, 15): 'texting',
-        date(2026, 9, 22): 'recipient',
-        date(2026, 9, 29): 'dashboard',
+        date(2026, 9, 8): 'dashboard',
+        date(2026, 9, 15): 'upload_schedule',
+        date(2026, 9, 22): 'texting',
+        date(2026, 9, 29): 'recipient',
     }
     for d in lifecycle.ANNOUNCE_SCHEDULE:
         assert d.weekday() == 1, f'{d} is not a Tuesday'
 
 
 @pytest.mark.parametrize('when,expected', [
-    (datetime(2026, 9, 8, 14, 0), 'upload_schedule'),   # 10am ET Sep 8
-    (datetime(2026, 9, 15, 17, 0), 'texting'),          # 10am PT Sep 15
-    (datetime(2026, 9, 22, 14, 0), 'recipient'),
+    (datetime(2026, 9, 8, 14, 0), 'dashboard'),         # 10am ET Sep 8
+    (datetime(2026, 9, 15, 17, 0), 'upload_schedule'),  # 10am PT Sep 15
+    (datetime(2026, 9, 22, 14, 0), 'texting'),
     (datetime(2026, 9, 3, 14, 0), None),                # a Thursday
-    (datetime(2026, 9, 29, 14, 0), 'dashboard'),
+    (datetime(2026, 9, 29, 14, 0), 'recipient'),
     (datetime(2026, 10, 6, 14, 0), None),               # after the run
 ])
 def test_only_the_scheduled_days_have_a_letter(when, expected):
@@ -369,10 +369,10 @@ def test_each_tuesday_sends_its_own_letter(db, schedule_on):
         lifecycle.process_announcement_schedule(
             db=db, now=datetime(2026, 9, day, 14, 0), sender=sender)
     assert [c['subject'] for c in sender.calls] == [
+        'What DailyNest can do for you this fall',
         'Upload the schedule once',
         'Text us the class WhatsApp thread',
         'Add someone to your briefing',
-        'Where to change anything',
     ]
 
 
@@ -380,8 +380,23 @@ def test_dashboard_letter_lists_the_real_dashboard_rows_and_escapes():
     built = lifecycle.build_dashboard_announcement_email('Sarah')
     for thing in lifecycle.DASHBOARD_THINGS:
         assert thing in built['text_body']
-    assert 'Pause it while you&#x27;re away' in built['html_body']
+    assert 'Pausing it while you&#x27;re away' in built['html_body']
     assert 'dailynest.io/dashboard' in built['html_body']
+    # The Tuesday version does not carry the new-customer buttons line.
+    assert 'three buttons' not in built['text_body']
+
+
+def test_email_2_for_new_customers_is_the_map_letter_plus_buttons():
+    built = lifecycle.build_first_briefing_email('Sarah')
+    assert built['subject'] == 'What DailyNest can do for you'
+    assert built['text_body'].startswith('Hi Sarah,\n\nYour first briefing has landed')
+    assert 'You can text us' in built['text_body']
+    assert 'You can upload a schedule' in built['text_body']
+    assert 'See email' in built['text_body'] and 'Hide' in built['text_body']
+    # Leads with the two features, then the map.
+    body = built['text_body']
+    assert body.index('You can text us') < body.index('You can upload a schedule')
+    assert body.index('You can upload a schedule') < body.index('lives in your dashboard')
 
 
 def test_the_recipient_letter_skips_a_household_that_already_shares(db):

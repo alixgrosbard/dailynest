@@ -220,8 +220,7 @@ def test_email2_no_longer_waits_a_day(db, monkeypatch):
             ((now - timedelta(hours=3)).isoformat(), user['id']))
         conn.commit()
     lifecycle.process_onboarding_tips(db, now=now, sender=rec)
-    assert rec.subjects == [
-        'A few things you can do with your DailyNest briefing']
+    assert rec.subjects == ['What DailyNest can do for you']
 
 
 def test_unsubscribed_is_skipped(db, monkeypatch):

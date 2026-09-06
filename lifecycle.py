@@ -1070,25 +1070,17 @@ def build_welcome_email(first_name: str) -> dict:
 
 
 def build_first_briefing_email(first_name: str) -> dict:
-    paras = [
-        "Now that you’ve received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
-        "<strong>See email</strong><br>Need more context? Open the source email directly from the item in your Digest.",
-        "<strong>+ Calendar</strong><br>Tap “+ Calendar” to add an event from your Digest to your calendar.",
-        "<strong>Hide</strong><br>Tap “Hide” when something isn’t useful so it stops appearing in your Digest.",
-        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
-    ]
-    text = [
-        "Now that you've received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
-        "See email\nNeed more context? Open the source email directly from the item in your Digest.",
-        "+ Calendar\nTap \"+ Calendar\" to add an event from your Digest to your calendar.",
-        "Hide\nTap \"Hide\" when something isn't useful so it stops appearing in your Digest.",
-        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
-    ]
-    return {
-        'subject': 'A few things you can do with your DailyNest briefing',
-        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
-    }
+    """Email 2, two hours after the first briefing. Since 2026-09-06 this
+    is the map letter with a new-customer opener and the buttons line;
+    the buttons-only version it replaces taught three buttons and nothing
+    else about the product."""
+    built = build_dashboard_announcement_email(
+        first_name,
+        opener="Your first briefing has landed, so here are a few things "
+               "worth knowing.",
+        buttons_line=True)
+    built['subject'] = 'What DailyNest can do for you'
+    return built
 
 
 def build_texting_email(first_name: str) -> dict:
@@ -1647,10 +1639,10 @@ ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient', 'dashboard')
 # announcement, not a queue, and a late "before the school year" letter is
 # worse than none. Dates are the schedule; the claim is what stops a repeat.
 ANNOUNCE_SCHEDULE = {
-    date(2026, 9, 8): 'upload_schedule',
-    date(2026, 9, 15): 'texting',
-    date(2026, 9, 22): 'recipient',
-    date(2026, 9, 29): 'dashboard',
+    date(2026, 9, 8): 'dashboard',          # the map: texting, upload, the rest
+    date(2026, 9, 15): 'upload_schedule',   # then one how-to a week
+    date(2026, 9, 22): 'texting',
+    date(2026, 9, 29): 'recipient',
 }
 ANNOUNCE_SEND_HOURS = (10, 11)
 
@@ -1736,34 +1728,61 @@ def build_recipient_announcement_email(first_name: str) -> dict:
 
 
 DASHBOARD_THINGS = [
-    "Add a kid, or fix a name, school or grade",
-    "Change what time your briefing arrives",
-    "Add someone else to receive it",
-    "Pause it while you're away",
-    "Tell us a sender to watch, or one to ignore",
-    "See anything we hid, and put it back",
-    "Upload a school schedule",
-    "Change or cancel your plan",
+    "Your kids, their schools and grades",
+    "What time your briefing arrives",
+    "Who else receives it",
+    "Pausing it while you're away",
+    "Which senders we watch, and which we ignore",
+    "Anything we hid, and putting it back",
+    "Your plan",
 ]
 
 
-def build_dashboard_announcement_email(first_name: str) -> dict:
-    """Everyone. Where to change anything, for people who have never
-    opened the dashboard since the day they signed up. The list is the
-    live home page's own rows, in the order a parent would look for them."""
+def build_dashboard_announcement_email(first_name: str,
+                                       opener: str = None,
+                                       buttons_line: bool = False) -> dict:
+    """The map. Leads with the two things most people don't know DailyNest
+    does, then says where everything else lives.
+
+    Two audiences, one letter (Alix, 2026-09-06): first in the Tuesday run
+    for long-time customers, and Email 2 of the new-signup sequence two
+    hours after their first briefing. Only the opener differs, and the new
+    customer also gets the one-line tour of the buttons under each item.
+    """
     html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in DASHBOARD_THINGS)
     text_list = '\n'.join(f"- {t}" for t in DASHBOARD_THINGS)
-    lead = ("Everything about your account lives in one place: your "
-            "dashboard. Sign in with the Google account you connected.")
-    tail = "There's also a link to it at the bottom of every briefing."
+    p1 = opener or "A few things worth knowing as school gets going."
+    p2 = ("<strong>You can text us.</strong> Snap a photo of a flyer, screenshot "
+          "the class WhatsApp thread, or type something you want to remember, "
+          "and text it to DailyNest. It lands in your briefing with everything "
+          "else.")
+    p2_text = ("You can text us. Snap a photo of a flyer, screenshot the class "
+               "WhatsApp thread, or type something you want to remember, and "
+               "text it to DailyNest. It lands in your briefing with everything "
+               "else.")
+    p3 = ("<strong>You can upload a schedule.</strong> The school calendar, the "
+          "soccer season, the dance recital dates. Upload the PDF or a "
+          "screenshot once and we pull out every date.")
+    p3_text = ("You can upload a schedule. The school calendar, the soccer "
+               "season, the dance recital dates. Upload the PDF or a screenshot "
+               "once and we pull out every date.")
+    p4 = ("And everything about your account lives in your dashboard. Sign in "
+          "with the Google account you connected. There's a link at the bottom "
+          "of every briefing.")
+    paras_html = [p1, p2, p3, p4, html_list]
+    paras_text = [p1, p2_text, p3_text, p4, text_list]
+    if buttons_line:
+        b = ("One more: under every item in your briefing are three buttons. "
+             "See email opens the original. + Calendar adds it to your "
+             "calendar. Hide keeps it out of your briefing from now on.")
+        paras_html.append(b)
+        paras_text.append(b)
     return {
-        'subject': 'Where to change anything',
-        'html_body': _shell_html(first_name,
-                                 [lead, "From there you can:<br>" + html_list, tail],
-                                 'Open my dashboard', DASHBOARD_URL),
-        'text_body': _shell_text(first_name,
-                                 [lead, "From there you can:\n" + text_list, tail],
-                                 'Open my dashboard', DASHBOARD_URL),
+        'subject': 'What DailyNest can do for you this fall',
+        'html_body': _shell_html(first_name, paras_html,
+                                 'Open my Dashboard', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, paras_text,
+                                 'Open my Dashboard', DASHBOARD_URL),
     }
 
 

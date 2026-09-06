@@ -143,10 +143,11 @@ def test_first_briefing_waits_two_hours(db, flag_on):
                                       sender=rec)
     assert rec.calls == []
     lifecycle.process_onboarding_tips(db, now=now, sender=rec)
-    assert rec.subjects == [
-        'A few things you can do with your DailyNest briefing']
+    assert rec.subjects == ['What DailyNest can do for you']
+    # The buttons tour survives as one line inside the map letter.
     assert 'See email' in rec.calls[0]['html_body']
     assert '+ Calendar' in rec.calls[0]['html_body']
+    assert 'You can text us' in rec.calls[0]['html_body']
     assert 'Open my Dashboard' in rec.calls[0]['html_body']
 
 
