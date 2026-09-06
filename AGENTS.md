@@ -51,10 +51,12 @@ Write the row **when the thing happens**, not at the end. Search first; update t
 |---|---|---|---|
 | Starting work | Create or claim the card **before code**. Column `In progress`. Plan on the card. | — | If it is a Roadmap item, Status `Building` |
 | PR exists | Put the PR in `Link` | — | — |
-| Merged to `main` (not on the site yet — deploys are batched) | `Where it is` = `Merged — waiting to ship`, Column `Ship` | Write the row **the same day** | — |
-| Live (`/health` SHA matches) | `Where it is` = `On the site`, Column `Done`, Status `Done` | Status `Verified` | Tick `Done`, Status `Shipped`, set Date Shipped |
+| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship` | Write the row **the same day**, Status `Shipped` | Tick `Done`, Status `Shipped`, set Date Shipped |
+| Live (`/health` SHA matches) | **A sweep, not a watch.** Whoever ships next flips every `Merged — waiting to ship` card to `On the site` in one pass | Flip those rows to `Verified` | — |
 | Named a to-do and did not do it | — | — | Add a row with Priority and a Notes line on the next step |
 | Blocked on Alix | Say so **on the card**, not only in chat | — | — |
+
+Nobody waits around for a deploy. Sessions get archived; a card must never depend on the session that made it still being alive. The deployer sweeps.
 
 Plain English on every board: words Alix would say to a friend. No flag names. No file paths as titles.
 

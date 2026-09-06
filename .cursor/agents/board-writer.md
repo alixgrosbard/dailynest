@@ -40,8 +40,8 @@ Create before code if none exists.
 |---|---|---|---|
 | Start of work | `In progress` | `In progress` | `Not merged — not tested` |
 | PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Ship` | `In progress` | `Merged — waiting to ship` |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` |
+| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass |
 
 Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 

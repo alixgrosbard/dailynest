@@ -584,8 +584,8 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 
 **When to write / flip:**
 - Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
-- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship`.
-- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`.
+- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`. **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy).
+- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`. **This is a sweep by whoever ships**: after any deploy, flip every `Merged — waiting to ship` card to `On the site` and the matching Production Log rows to `Verified`, in one pass.
 
 **Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Link` (PR URL). `Column` options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked` (the old `… please` names and the `Please do` field are gone; fetch the data source before writing). Plain-English `Name`. A short body with the why is fine.
 
