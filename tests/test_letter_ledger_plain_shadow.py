@@ -18,6 +18,7 @@ import os
 import pytest
 
 import letter_ledger_engine as e
+import oneshot_digest
 
 
 DAY = '2026-09-03'
@@ -75,7 +76,7 @@ def test_plain_first_run_seeds_from_the_writer_alone(tmp_path):
     assert out['flavor'] == 'plain'
     assert out['plain_skipped'] == [
         'store_seed', 'calendar_injection', 'published_injection',
-        'render_floors']
+        'render_floors', 'kid_scrub']
     assert out['seeded_from_store'] == 0
     assert out['opening'] == 'window'
 
@@ -215,3 +216,179 @@ def test_plain_and_gated_spawns_do_not_collide_the_same_day(monkeypatch):
     # A third spawn of either kind the same day is refused -- the claim held.
     assert e.spawn_shadow_day('u1', ALIX, day=DAY) is None
     assert e.spawn_shadow_day('u1', ALIX, day=DAY, plain=True) is None
+
+
+# ---------------------------------------------------------------------------
+# 5. Review fix: the plain seed skips the second-reader checker
+# ---------------------------------------------------------------------------
+
+def test_plain_seed_skips_the_checker_gated_seed_does_not(tmp_path, monkeypatch):
+    """The 2.0 writer's own finalizer runs as it does in every letter;
+    the second-reader checker does not, so the opening list plain mode
+    measures is the writer's word alone, at the cost of one model call."""
+    calls = []
+
+    def fake_run_oneshot_digest(db, user_id, **kwargs):
+        calls.append(kwargs)
+        return {'events': [], 'action_items': []}
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest', fake_run_oneshot_digest)
+
+    e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day=DAY, emails=[], children=[],
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=str(tmp_path / 'checker_plain.json'),
+        plain=True)
+    e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day=DAY, emails=[], children=[],
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=str(tmp_path / 'checker_gated.json'),
+        plain=False)
+
+    assert len(calls) == 2
+    plain_kwargs, gated_kwargs = calls
+    assert plain_kwargs.get('check') is False
+    assert 'check' not in gated_kwargs
+
+
+# ---------------------------------------------------------------------------
+# 6. Review fix: a published fact is offered once, not forever
+# ---------------------------------------------------------------------------
+
+def test_plain_offers_a_published_fact_once_not_forever(tmp_path, monkeypatch):
+    path = str(tmp_path / 'p_once.json')
+    state = e.blank_state(ALIX)
+    state['rows']['r1'] = e.new_row(
+        'r1', {'kind': 'event', 'title': 'Existing row', 'date': '2026-09-08'},
+        '2026-09-01')
+    e.save_state(state, ALIX, path=path)
+
+    candidate = {
+        'kind': 'event', 'title': 'Yom Kippur - schools closed',
+        'date': '2026-09-21', 'source_label': 'ECFS published calendar',
+        'source_uid': 'school_calendar|ecfs|yk-2026'}
+    monkeypatch.setattr(
+        e, 'published_school_candidates',
+        lambda db, uid, day: [candidate])
+
+    calls = []
+    def fake_request_ops(children, rows, mail_arg, today_iso, **kw):
+        calls.append(len(mail_arg))
+        return [], {'model': 'test'}
+    monkeypatch.setattr(e, 'request_ops', fake_request_ops)
+
+    day1 = e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day='2026-09-03', emails=[], children=[],
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=path, plain=True)
+    assert day1['ok'] is True
+    assert day1['mode'] == 'ops'
+    assert len(calls) == 1
+
+    day2 = e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day='2026-09-04', emails=[], children=[],
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=path, plain=True)
+    assert day2['ok'] is True
+    # No new mail, the same published candidate, nothing left to ask --
+    # the second run must not spend another model call on it.
+    assert day2['mode'] == 'quiet'
+    assert len(calls) == 1
+
+    expected_key = e._direct_source_key(candidate)
+    state_after = e.load_state(ALIX, path=path)
+    assert expected_key in (state_after.get('source_offered') or {})
+
+
+# ---------------------------------------------------------------------------
+# 7. Review fix: plain mode does not scrub kid tags
+# ---------------------------------------------------------------------------
+
+def test_plain_run_does_not_scrub_kid_tags_gated_does(tmp_path):
+    children = [{'name': 'Lucie'}, {'name': 'Jack'}]
+
+    def seeded_state():
+        state = e.blank_state(ALIX)
+        state['rows']['r1'] = e.new_row(
+            'r1', {'kind': 'event', 'title': 'Field trip',
+                   'child': 'Lucie', 'date': '2026-09-10'}, '2026-09-01')
+        return state
+
+    plain_path = str(tmp_path / 'kidscrub_plain.json')
+    e.save_state(seeded_state(), ALIX, path=plain_path)
+    out = e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day=DAY, emails=[], children=children,
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=plain_path, plain=True)
+    assert out['ok'] is True
+    assert 'kid_scrub' in out['plain_skipped']
+    assert e.load_state(ALIX, path=plain_path)['rows']['r1']['child'] == 'Lucie'
+
+    gated_path = str(tmp_path / 'kidscrub_gated.json')
+    e.save_state(seeded_state(), ALIX, path=gated_path)
+    out_gated = e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day=DAY, emails=[], children=children,
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=gated_path, plain=False)
+    assert out_gated['ok'] is True
+    assert e.load_state(ALIX, path=gated_path)['rows']['r1']['child'] == ''
+
+
+# ---------------------------------------------------------------------------
+# 8. Review fix: the admin page survives a corrupt plain file
+# ---------------------------------------------------------------------------
+
+def test_admin_page_survives_a_corrupt_plain_file(client, monkeypatch, tmp_path):
+    key = 'k' * 40
+    monkeypatch.setenv('ADMIN_KEY', key)
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path / 'll'))
+    monkeypatch.setattr(
+        'first_letter_freeze.alert_advance_failure',
+        lambda subject, body: True)
+
+    plain_path = e.plain_state_path(ALIX)
+    os.makedirs(os.path.dirname(plain_path), exist_ok=True)
+    with open(plain_path, 'w', encoding='utf-8') as f:
+        f.write('{"rows":')
+
+    r = client.get(f'/admin/letter-ledger?key={key}')
+    assert r.status_code == 200
+    assert f'{ALIX} (plain): ledger quarantined'.encode() in r.data
+    quarantined = [p for p in os.listdir(os.path.dirname(plain_path))
+                   if '.corrupt-' in p]
+    assert len(quarantined) == 1
+
+
+# ---------------------------------------------------------------------------
+# 9. Review fix: a direct-source pseudo id never enters the read receipts
+# ---------------------------------------------------------------------------
+
+def test_plain_ops_run_never_marks_a_direct_source_id_as_seen(tmp_path, monkeypatch):
+    path = str(tmp_path / 'p_seen.json')
+    state = e.blank_state(ALIX)
+    state['rows']['r1'] = e.new_row(
+        'r1', {'kind': 'event', 'title': 'Existing row', 'date': '2026-09-08'},
+        '2026-09-01')
+    e.save_state(state, ALIX, path=path)
+
+    monkeypatch.setattr(
+        e, 'published_school_candidates', lambda db, uid, day: [{
+            'kind': 'event', 'title': 'Yom Kippur - schools closed',
+            'date': '2026-09-21', 'source_label': 'ECFS published calendar',
+            'source_uid': 'school_calendar|ecfs|yk-2026'}])
+
+    def fake_request_ops(children, rows, mail_arg, today_iso, **kw):
+        return [], {'model': 'test'}
+    monkeypatch.setattr(e, 'request_ops', fake_request_ops)
+
+    out = e.run_shadow_day(
+        StubDB(), 'u1', ALIX, day=DAY, emails=[], children=[],
+        render=lambda parsed: ('<html/>', '', 'subj'),
+        shipped_html='', path=path, plain=True)
+
+    assert out['ok'] is True
+    assert out['mode'] == 'ops'
+    state_after = e.load_state(ALIX, path=path)
+    assert not any(
+        gid.startswith('direct-source:')
+        for gid in (state_after.get('seen_gmail_ids') or []))

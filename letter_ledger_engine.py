@@ -1593,12 +1593,22 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
 
 def _mark_read(state, emails):
     """Remember the mail this day read, so tomorrow asks only about what
-    is new. Bounded -- see SEEN_IDS_KEPT."""
+    is new. Bounded -- see SEEN_IDS_KEPT.
+
+    A `direct-source:` id is not a Gmail message -- it is the pseudo
+    email `source_evidence_emails` mints to hand a published-calendar
+    fact to the writer as evidence. It never comes back from Gmail, so
+    recording it here buys nothing, and read-receipt bookkeeping is not
+    the seam that already governs re-offering a source fact (that is
+    `_source_already_current`, an explicit writer ignore, and -- in
+    plain mode -- `source_offered`)."""
     seen = state['seen_gmail_ids']
     known = set(seen)
     for em in (emails or []):
         gid = (em or {}).get('gmail_id')
-        if gid and gid not in known:
+        if not gid or gid.startswith('direct-source:'):
+            continue
+        if gid not in known:
             seen.append(gid)
             known.add(gid)
     if len(seen) > SEEN_IDS_KEPT:
@@ -3577,7 +3587,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
     if plain:
         report['plain_skipped'] = [
             'store_seed', 'calendar_injection', 'published_injection',
-            'render_floors']
+            'render_floors', 'kid_scrub']
     try:
         if not shadow_enabled_for(user_email):
             report['skipped'] = 'flag off or account not in scope'
@@ -3676,6 +3686,12 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             # may1_first only when the gather really was May 1.
             seed_kwargs = {'as_of': day, 'remember_override': '',
                            'may1_first': bool(used_may1)}
+            if plain:
+                # The 2.0 writer's own finalizer runs as it does in every
+                # letter; the second-reader checker does not, so the
+                # opening list is the writer's word alone and this costs
+                # one model call, not two.
+                seed_kwargs['check'] = False
             seed_days = days if used_may1 else max(
                 int(days or 0), OPENING_WINDOW_DAYS)
             caller_prefix = ('letter_ledger.plain_seed' if plain
@@ -3705,9 +3721,15 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 report['opening'] = 'may1' if used_may1 else 'store_window'
             log = []
         else:
-            n = scrub_unsure_kids(state, children)
-            if n:
-                print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
+            fresh_source_mail = []
+            if not plain:
+                # Plain mode does not scrub kid tags -- there is no proof
+                # standard to hold the writer's own answer to; scrubbing
+                # here would be code editing the plain writer's word, the
+                # one thing this mode exists to measure the absence of.
+                n = scrub_unsure_kids(state, children)
+                if n:
+                    print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
             offered = [r['id'] for r in repairable_rows(open_entries(state))]
             if plain:
                 # A published school-calendar fact is OFFERED as evidence
@@ -3717,8 +3739,17 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                     db, user_id, day)
                 source_mail = source_evidence_emails(
                     state, school_candidates, day)
+                # Offer each published fact to the writer once, not
+                # forever. A candidate the writer neither cited nor
+                # ignored would otherwise keep has_work() true every
+                # single day with no new mail -- one model call a day,
+                # forever, over a fact already put in front of it.
+                already_offered = state.get('source_offered') or {}
+                fresh_source_mail = [
+                    item for item in source_mail
+                    if item.get('_ledger_source_key') not in already_offered]
                 model_mail = require_evidence_decisions(
-                    model_mail + source_mail)
+                    model_mail + fresh_source_mail)
             if not has_work(state, model_mail):
                 # Nothing to ask. Not a failure -- the commonest good day.
                 ops, log, meta = [], [], {}
@@ -3750,6 +3781,16 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['ops_applied'] = sum(1 for r in log if r['verdict'] == 'applied')
             report['ops_skipped'] = [r for r in log if r['verdict'] == 'skipped']
             report['op_log'] = log
+            if plain and fresh_source_mail:
+                # Record every key just offered, whatever the writer did
+                # with it -- cited, ignored, or said nothing at all. A
+                # fact this run put in front of the writer does not go
+                # back in the pile tomorrow.
+                offered_map = state.setdefault('source_offered', {})
+                for item in fresh_source_mail:
+                    key = item.get('_ledger_source_key')
+                    if key:
+                        offered_map[key] = day
 
         if plain:
             # Deterministic admission is exactly what plain mode measures

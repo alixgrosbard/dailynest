@@ -24544,21 +24544,29 @@ def admin_letter_ledger():
             + '</li>')
         plain_path = lle.plain_state_path(em)
         if os.path.exists(plain_path):
-            pst = lle.load_state(em, path=plain_path)
-            precent = (pst.get('history') or [])[-3:]
-            state_rows.append(
-                f'<li>{html.escape(em)} (plain): '
-                f'{len(lle.open_entries(pst))} open rows '
-                f'({len(lle.due_entries(pst, _today_iso))} due in the next '
-                f'{lle.DUE_HORIZON_DAYS} days), '
-                f'{len(pst.get("seen_gmail_ids") or [])} emails read, '
-                'last days: '
-                + (html.escape(', '.join(
-                    f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
-                    f"/-{h.get('skipped')}"
-                    f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
-                    for h in precent)) or 'none')
-                + '</li>')
+            try:
+                pst = lle.load_state(em, path=plain_path)
+            except lle.LedgerStateCorrupt:
+                # The gated state above already rendered; a corrupt
+                # plain file must not take the whole page down with it.
+                state_rows.append(
+                    f'<li>{html.escape(em)} (plain): '
+                    'ledger quarantined</li>')
+            else:
+                precent = (pst.get('history') or [])[-3:]
+                state_rows.append(
+                    f'<li>{html.escape(em)} (plain): '
+                    f'{len(lle.open_entries(pst))} open rows '
+                    f'({len(lle.due_entries(pst, _today_iso))} due in the next '
+                    f'{lle.DUE_HORIZON_DAYS} days), '
+                    f'{len(pst.get("seen_gmail_ids") or [])} emails read, '
+                    'last days: '
+                    + (html.escape(', '.join(
+                        f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
+                        f"/-{h.get('skipped')}"
+                        f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
+                        for h in precent)) or 'none')
+                    + '</li>')
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
