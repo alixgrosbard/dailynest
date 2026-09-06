@@ -58,7 +58,7 @@ Write the row **when the thing happens**, not at the end. Search first; update t
 
 Nobody waits around for a deploy. Sessions get archived; a card must never depend on the session that made it still being alive. The deployer sweeps.
 
-Plain English on every board: words Alix would say to a friend. No flag names. No file paths as titles.
+**Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
 
 **Production Log is what is DONE, not a findings list.** If anything is left to do, it is a Roadmap row (and a Cursor Tasks card if someone is on it). Docs-only, rename-only, memory files, and unmerged drafts skip the log.
 

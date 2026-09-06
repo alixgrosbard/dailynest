@@ -7,6 +7,8 @@ alwaysApply: true
 
 Alix reads these boards. If you skip them, she has to reconstruct the session from git. That is a shipping defect.
 
+**Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
+
 Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
 
 Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes. It does not email her a list.
