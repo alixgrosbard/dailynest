@@ -1,8 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "mcp__Notion__*",
-      "mcp__Resend__*",
+      "mcp__Notion",
+      "mcp__Resend",
       "mcp__Render__list_logs",
       "mcp__Render__list_deploys",
       "mcp__Render__get_deploy",
