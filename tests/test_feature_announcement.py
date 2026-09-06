@@ -112,7 +112,6 @@ def test_texting_letter_keeps_alixs_sign_off():
 
 
 @pytest.mark.parametrize('builder', [
-    'build_welcome_email', 'build_first_briefing_email',
     'build_texting_email', 'build_household_email', 'build_checkup_email'])
 def test_every_other_letter_keeps_the_house_sign_off(builder):
     # The sign-off override exists for one letter. The shared shell that
@@ -369,34 +368,39 @@ def test_each_tuesday_sends_its_own_letter(db, schedule_on):
         lifecycle.process_announcement_schedule(
             db=db, now=datetime(2026, 9, day, 14, 0), sender=sender)
     assert [c['subject'] for c in sender.calls] == [
-        'What DailyNest can do for you this fall',
+        'DailyNest Tour',
         'Upload the schedule once',
         'Text us the class WhatsApp thread',
         'Add someone to your briefing',
     ]
 
 
-def test_dashboard_letter_lists_the_real_dashboard_rows_and_escapes():
-    built = lifecycle.build_dashboard_announcement_email('Sarah')
-    for thing in lifecycle.DASHBOARD_THINGS:
-        assert thing in built['text_body']
-    assert 'Pausing it while you&#x27;re away' in built['html_body']
-    assert 'dailynest.io/dashboard' in built['html_body']
-    # The Tuesday version does not carry the new-customer buttons line.
-    assert 'three buttons' not in built['text_body']
+def test_the_tour_is_one_letter_with_two_subjects():
+    """Alix 2026-09-06: the welcome and the tour were the same email trying
+    to be two."""
+    new = lifecycle.build_welcome_email('Sarah')
+    old = lifecycle.build_welcome_email('Sarah', returning=True)
+    assert new['subject'] == 'Welcome to DailyNest'
+    assert old['subject'] == 'DailyNest Tour'
+    for built in (new, old):
+        for thing in lifecycle.TOUR_THINGS:
+            assert thing in built['text_body']
+        assert 'read-only access to Gmail' in built['text_body']
+        assert built['text_body'].rstrip().endswith('Alix')
+    # A brand-new customer has no briefing to reply to yet.
+    assert 'Your first briefing arrives' in new['text_body']
+    assert 'Your first briefing arrives' not in old['text_body']
+    assert "Turn on texting if you haven&#x27;t" in new['html_body']
 
 
-def test_email_2_for_new_customers_is_the_map_letter_plus_buttons():
-    built = lifecycle.build_first_briefing_email('Sarah')
-    assert built['subject'] == 'What DailyNest can do for you'
-    assert built['text_body'].startswith('Hi Sarah,\n\nYour first briefing has landed')
-    assert 'You can text us' in built['text_body']
-    assert 'You can upload a schedule' in built['text_body']
-    assert 'See email' in built['text_body'] and 'Hide' in built['text_body']
-    # Leads with the two features, then the map.
-    body = built['text_body']
-    assert body.index('You can text us') < body.index('You can upload a schedule')
-    assert body.index('You can upload a schedule') < body.index('lives in your dashboard')
+def test_the_tuesday_letter_is_the_same_tour():
+    assert (lifecycle.build_dashboard_announcement_email('Sarah')
+            == lifecycle.build_welcome_email('Sarah', returning=True))
+
+
+def test_email_2_is_gone():
+    assert not hasattr(lifecycle, 'build_first_briefing_email')
+
 
 
 def test_the_recipient_letter_skips_a_household_that_already_shares(db):
@@ -440,8 +444,8 @@ def test_onboarding_letters_wait_for_a_civilised_hour(tz, when, expected):
     assert lifecycle._is_morning_send_hour(tz, when) is expected
 
 
-def test_an_empty_first_briefing_never_claims_it_is_quiet():
+def test_an_empty_first_briefing_sends_nothing_at_all():
     import inspect, digest_sender
     body = inspect.getsource(digest_sender.DigestSender._maybe_send_quiet_start)
     assert 'send_quiet_start_email' not in body
-    assert 'build_dashboard_announcement_email' in body
+    assert 'send_email' not in body

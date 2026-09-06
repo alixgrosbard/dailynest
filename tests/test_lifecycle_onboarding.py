@@ -108,7 +108,7 @@ def test_welcome_sends_once(db, flag_on):
     rec = Recorder()
     user = _user(db, onboarding_complete=1)
     assert lifecycle.maybe_send_welcome(db, user, sender=rec) == 'sent'
-    assert rec.subjects == ["You're all set with DailyNest"]
+    assert rec.subjects == ["Welcome to DailyNest"]
     user = db.get_user(user['id'])
     assert user.get('onboarding_completed_at')
     assert lifecycle.maybe_send_welcome(db, user, sender=rec) == 'duplicate'
@@ -122,35 +122,6 @@ def test_welcome_skips_when_disconnected(db, flag_on):
     user = db.get_user(user['id'])
     assert lifecycle.maybe_send_welcome(db, user, sender=rec) == 'suppressed_disconnected'
     assert rec.calls == []
-
-
-# ---------------------------------------------------------------------------
-# Emails 2–5
-# ---------------------------------------------------------------------------
-
-def test_first_briefing_waits_two_hours(db, flag_on):
-    rec = Recorder()
-    now = datetime(2026, 8, 13, 15, 0, 0)
-    user = _age(db, _user(db), onboarded=now - timedelta(hours=3))
-    db.log_digest(0, 0, 'hi', user_id=user['id'])
-    # Force sent_at in the past — log_digest uses CURRENT_TIMESTAMP.
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE digest_history SET sent_at = ? WHERE user_id = ?",
-            ((now - timedelta(hours=3)).isoformat(), user['id']))
-        conn.commit()
-    lifecycle.process_onboarding_tips(db, now=now - timedelta(hours=2, minutes=30),
-                                      sender=rec)
-    assert rec.calls == []
-    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
-    assert rec.subjects == ['What DailyNest can do for you']
-    # The buttons tour survives as one line inside the map letter.
-    assert 'See email' in rec.calls[0]['html_body']
-    assert '+ Calendar' in rec.calls[0]['html_body']
-    assert 'You can text us' in rec.calls[0]['html_body']
-    assert 'Open my Dashboard' in rec.calls[0]['html_body']
-
-
 def test_texting_suppressed_if_already_used(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
@@ -167,17 +138,6 @@ def test_household_suppressed_if_recipient_added(db, flag_on):
     db.add_recipient(user['id'], 'dad@example.com', 'Dad', 'partner')
     lifecycle.process_onboarding_tips(db, now=now, sender=rec)
     assert 'Share the load' not in rec.subjects
-
-
-def test_checkup_on_day_16(db, flag_on):
-    rec = Recorder()
-    now = datetime(2026, 8, 13, 15, 0, 0)
-    _age(db, _user(db), onboarded=now - timedelta(days=16, hours=1))
-    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
-    assert 'A 60-second DailyNest checkup' in rec.subjects
-    assert 'four things' in rec.calls[-1]['html_body']
-
-
 def test_old_customers_do_not_get_tips_without_stamp(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
@@ -238,7 +198,6 @@ def test_catchup_headlines_are_bold_and_cta_names_dashboard():
 def test_vague_dailynest_ctas_now_name_dashboard():
     for builder in (
         lifecycle.build_welcome_email,
-        lifecycle.build_first_briefing_email,
         lifecycle.build_checkup_email,
     ):
         built = builder('Alix')

@@ -199,30 +199,6 @@ def test_widen_flag_needs_onboarding_stamp(db, monkeypatch):
                 onboarding_completed_at='2026-08-15T10:00:00')
     new = db.get_user(new['id'])
     assert lifecycle.founder_checkin_applies(new) is True
-
-
-def test_email2_no_longer_waits_a_day(db, monkeypatch):
-    """The buttons email used to wait an extra 24h so it never shared a
-    morning with the Alix note in this same +2h slot. The note moved to the
-    seventh briefing, so it goes back to its designed +2h."""
-    monkeypatch.setenv('CRM_ONBOARDING_LIFECYCLE_ENABLED', '1')
-    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
-    rec = Recorder()
-    now = datetime(2026, 8, 13, 15, 0, 0)
-    user = _user(db)
-    db.update_user(user['id'], onboarding_complete=1,
-                   onboarding_completed_at=(now - timedelta(hours=3)).isoformat())
-    user = db.get_user(user['id'])
-    db.log_digest(0, 0, 'hi', user_id=user['id'])
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE digest_history SET sent_at = ? WHERE user_id = ?",
-            ((now - timedelta(hours=3)).isoformat(), user['id']))
-        conn.commit()
-    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
-    assert rec.subjects == ['What DailyNest can do for you']
-
-
 def test_unsubscribed_is_skipped(db, monkeypatch):
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
     user = _user(db, email='new.mom@example.com', onboarding_complete=1,

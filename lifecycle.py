@@ -71,7 +71,6 @@ CATCHUP_EPISODE = 'catchup'
 EMAIL2_DELAY = timedelta(hours=2)
 EMAIL3_DELAY = timedelta(days=4)
 EMAIL4_DELAY = timedelta(days=9)
-EMAIL5_DELAY = timedelta(days=16)
 # Alix's note waits +2h after the briefing that earns it (see the block
 # below). It no longer shares Email 2's first-morning slot, so Email 2 does
 # not need its old 24h stand-off.
@@ -1014,47 +1013,62 @@ def maybe_send_welcome(db, user: dict, sender=None, now: datetime = None) -> str
         db, user, 'onboarding', 'onboard_1',
         episode_id=ONBOARD_EPISODE, trigger='onboarding_complete',
         subject=built['subject'], html_body=built['html_body'],
-        text_body=built['text_body'], sender=sender, now=now)
+        text_body=built['text_body'], sender=sender, now=now,
+        from_name=TOUR_FROM_NAME)
 
 
-def build_welcome_email(first_name: str) -> dict:
-    paras = [
-        "DailyNest is set up and ready to go.",
-        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
-        "A few things worth knowing:",
-        "• DailyNest has read-only access to Gmail, and your data is never sold.",
-        "• Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you’re on vacation, add recipients, and more.",
-        "• If something doesn’t look right, just reply to any DailyNest email. A real person will help.",
-        "That’s it. We’ll take it from here.",
-    ]
-    text = [
-        "DailyNest is set up and ready to go.",
-        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
-        "A few things worth knowing:",
-        "- DailyNest has read-only access to Gmail, and your data is never sold.",
-        "- Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you're on vacation, add recipients, and more.",
-        "- If something doesn't look right, just reply to any DailyNest email. A real person will help.",
-        "That's it. We'll take it from here.",
-    ]
+TOUR_FROM_NAME = "Alix at DailyNest"
+
+TOUR_THINGS = [
+    "Turn on texting if you haven't",
+    "Upload a schedule you want in your briefings",
+    "Update your kids, their schools and grades",
+    "Change the time your briefing arrives",
+    "Add recipients",
+    "Pause it while you're away",
+    "Add senders to watch or ignore",
+]
+
+
+def build_welcome_email(first_name: str, returning: bool = False) -> dict:
+    """ONE letter (Alix, 2026-09-06). The welcome and the tour were the same
+    email trying to be two, so they are now one: sent the moment onboarding
+    finishes for a new customer, and once to existing customers who never
+    got it. Only the subject and two lines differ.
+
+    Copy is Alix's, verbatim, with one addition she did not cut: the
+    read-only Gmail line. That reassurance belongs at the moment somebody
+    hands us their inbox, and the tour is now that moment.
+    """
+    lead = "A few things worth knowing to get the most out of DailyNest."
+    where = ("Everything about your account lives in your Dashboard. You can "
+             "access it anytime by logging in at DailyNest.io or clicking the "
+             "link at the bottom of every daily briefing.")
+    html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in TOUR_THINGS)
+    text_list = '\n'.join(f"- {t}" for t in TOUR_THINGS)
+    more = "And more."
+    privacy = ("DailyNest has read-only access to Gmail, and your data is "
+               "never sold.")
+    if returning:
+        close = ("You can always reply to a briefing with questions or "
+                 "feedback.")
+    else:
+        close = ("Your first briefing arrives at your next scheduled "
+                 "delivery time. You can always reply to it with questions "
+                 "or feedback.")
     return {
-        'subject': "You're all set with DailyNest",
-        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
+        'subject': 'DailyNest Tour' if returning else 'Welcome to DailyNest',
+        'html_body': _shell_html(
+            first_name, [lead, where, html_list, more, privacy, close],
+            'Open my Dashboard', DASHBOARD_URL, sign_off='Alix'),
+        'text_body': _shell_text(
+            first_name, [lead, where, text_list, more, privacy, close],
+            'Open my Dashboard', DASHBOARD_URL, sign_off='Alix'),
     }
 
-
-def build_first_briefing_email(first_name: str) -> dict:
-    """Email 2, two hours after the first briefing. Since 2026-09-06 this
-    is the map letter with a new-customer opener and the buttons line;
-    the buttons-only version it replaces taught three buttons and nothing
-    else about the product."""
-    built = build_dashboard_announcement_email(
-        first_name,
-        opener="Your first briefing has landed, so here are a few things "
-               "worth knowing.",
-        buttons_line=True)
-    built['subject'] = 'What DailyNest can do for you'
-    return built
+# EMAIL 2 DELETED (Alix, 2026-09-06). It was the tour, sent hours after
+# the welcome. The welcome IS the tour now, so this was the same letter
+# twice. Nothing waits on the first briefing any more.
 
 
 def build_texting_email(first_name: str) -> dict:
@@ -1386,18 +1400,6 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # Pause-cohort path owns 3–5 after Email 6; don't also fire
             # the new-customer clock.
             continue
-        first = _first_digest_at(db, user['id'])
-        # NOT +2h (Alix, 2026-09-06): a 7pm briefing put this in her inbox
-        # at 9pm. It waits for the next 10am-noon in her own timezone, at
-        # least two hours after the briefing itself, so a 7am reader gets it
-        # the same morning and a 7pm reader gets it over coffee tomorrow.
-        if (first and (now - first) >= EMAIL2_DELAY
-                and _is_morning_send_hour(user.get('timezone'), now)):
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
-                out = _send_onboard_step(
-                    db, user, 'onboard_2', 'first_briefing_plus_2h',
-                    build_first_briefing_email, sender, now)
-                counts[out] = counts.get(out, 0) + 1
         if (now - clock) >= EMAIL3_DELAY:
             if user.get('sms_opted_in_at'):
                 pass
@@ -1414,16 +1416,6 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
                     db, user, 'onboard_4', 'onboarding_plus_9d',
                     build_household_email, sender, now)
                 counts[out] = counts.get(out, 0) + 1
-        if (now - clock) >= EMAIL5_DELAY:
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = _last_checkin_at(db, user['id'])
-                if checkin5 and (now - checkin5) < timedelta(hours=48):
-                    pass
-                else:
-                    out = _send_onboard_step(
-                        db, user, 'onboard_5', 'onboarding_plus_16d',
-                        build_checkup_email, sender, now)
-                    counts[out] = counts.get(out, 0) + 1
     return counts
 
 
@@ -1493,16 +1485,6 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
                     db, user, 'onboard_4', 'catchup_plus_9d',
                     build_household_email, sender, now)
                 sent[out] = sent.get(out, 0) + 1
-        if (now - sent6) >= EMAIL5_DELAY:
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = _last_checkin_at(db, user['id'])
-                if checkin5 and (now - checkin5) < timedelta(hours=48):
-                    pass
-                else:
-                    out = _send_onboard_step(
-                        db, user, 'onboard_5', 'catchup_plus_16d',
-                        build_checkup_email, sender, now)
-                    sent[out] = sent.get(out, 0) + 1
     sent['dry_run'] = 0
     return sent
 
@@ -1702,63 +1684,10 @@ def build_recipient_announcement_email(first_name: str) -> dict:
     }
 
 
-DASHBOARD_THINGS = [
-    "Your kids, their schools and grades",
-    "What time your briefing arrives",
-    "Who else receives it",
-    "Pausing it while you're away",
-    "Which senders we watch, and which we ignore",
-    "Anything we hid, and putting it back",
-    "Your plan",
-]
-
-
-def build_dashboard_announcement_email(first_name: str,
-                                       opener: str = None,
-                                       buttons_line: bool = False) -> dict:
-    """The map. Leads with the two things most people don't know DailyNest
-    does, then says where everything else lives.
-
-    Two audiences, one letter (Alix, 2026-09-06): first in the Tuesday run
-    for long-time customers, and Email 2 of the new-signup sequence two
-    hours after their first briefing. Only the opener differs, and the new
-    customer also gets the one-line tour of the buttons under each item.
-    """
-    html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in DASHBOARD_THINGS)
-    text_list = '\n'.join(f"- {t}" for t in DASHBOARD_THINGS)
-    p1 = opener or "A few things worth knowing as school gets going."
-    p2 = ("<strong>You can text us.</strong> Snap a photo of a flyer, screenshot "
-          "the class WhatsApp thread, or type something you want to remember, "
-          "and text it to DailyNest. It lands in your briefing with everything "
-          "else.")
-    p2_text = ("You can text us. Snap a photo of a flyer, screenshot the class "
-               "WhatsApp thread, or type something you want to remember, and "
-               "text it to DailyNest. It lands in your briefing with everything "
-               "else.")
-    p3 = ("<strong>You can upload a schedule.</strong> The school calendar, the "
-          "soccer season, the dance recital dates. Upload the PDF or a "
-          "screenshot once and we pull out every date.")
-    p3_text = ("You can upload a schedule. The school calendar, the soccer "
-               "season, the dance recital dates. Upload the PDF or a screenshot "
-               "once and we pull out every date.")
-    p4 = ("And everything about your account lives in your dashboard. Sign in "
-          "with the Google account you connected. There's a link at the bottom "
-          "of every briefing.")
-    paras_html = [p1, p2, p3, p4, html_list]
-    paras_text = [p1, p2_text, p3_text, p4, text_list]
-    if buttons_line:
-        b = ("One more: under every item in your briefing are three buttons. "
-             "See email opens the original. + Calendar adds it to your "
-             "calendar. Hide keeps it out of your briefing from now on.")
-        paras_html.append(b)
-        paras_text.append(b)
-    return {
-        'subject': 'What DailyNest can do for you this fall',
-        'html_body': _shell_html(first_name, paras_html,
-                                 'Open my Dashboard', DASHBOARD_URL),
-        'text_body': _shell_text(first_name, paras_text,
-                                 'Open my Dashboard', DASHBOARD_URL),
-    }
+def build_dashboard_announcement_email(first_name: str) -> dict:
+    """The Sep 8 letter for existing customers: the same tour, subject
+    'DailyNest Tour'."""
+    return build_welcome_email(first_name, returning=True)
 
 
 ANNOUNCE_BUILDERS = {
@@ -1831,7 +1760,7 @@ def announcement_recipients(db, variant: str, now: datetime = None,
                     continue        # somebody already gets it
             except Exception:
                 continue            # unreadable = assume shared, stay quiet
-        _twin = {'checkup': 'onboard_5', 'recipient': 'onboard_4'}.get(variant)
+        _twin = {'recipient': 'onboard_4'}.get(variant)
         if _twin and already_sent(db, user['id'], 'onboarding', _twin,
                                   ONBOARD_EPISODE):
             continue
@@ -1867,7 +1796,8 @@ def process_feature_announcement(db=None, variant: str = 'texting',
             db, user, ANNOUNCE_CAMPAIGN, variant,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
+            text_body=built['text_body'], sender=sender, now=now,
+            from_name=(TOUR_FROM_NAME if variant == 'dashboard' else None))
         counts[outcome] = counts.get(outcome, 0) + 1
     return {'variant': variant, 'dry_run': False, 'attempted': len(users),
             'counts': counts}
@@ -2061,7 +1991,8 @@ def process_announcement_schedule(db=None, now: datetime = None,
             db, user, ANNOUNCE_CAMPAIGN, variant,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
+            text_body=built['text_body'], sender=sender, now=now,
+            from_name=(TOUR_FROM_NAME if variant == 'dashboard' else None))
         counts[outcome] = counts.get(outcome, 0) + 1
     if counts:
         print(f"[announce] {variant} {counts}")
