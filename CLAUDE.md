@@ -9,6 +9,10 @@
 > BAD: "I investigated and found `_v2_dedup_events` was folding the row. Here's what I did: 1)... 2)..."
 > A `UserPromptSubmit` hook in `.claude/settings.json` re-injects this rule every turn so it can't drift out of context.
 >
+> **Directions for any agent live in `AGENTS.md`** (voice, which model does what, where the truth lives, the handoff). The shared memory for every agent is the DailyNest Notion page: https://app.notion.com/p/34a4f2f99ec5818a8cffec7e8e8fc44b (start with its "How agents work in this workspace" page). Cursor Tasks = live projects, Roadmap = the long to-do list, Production Log = what shipped. Each links back to that page.
+>
+> **Which model does what:** plan and decide with the best model available; write code with Sonnet-class subagents; review and grade with the best model again, never the one that wrote it. `.cursor/rules/models.mdc`.
+>
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
 > **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
