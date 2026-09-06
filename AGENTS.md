@@ -51,7 +51,7 @@ Write the row **when the thing happens**, not at the end. Search first; update t
 |---|---|---|---|
 | Starting work | Create or claim the card **before code**. Column `In progress`. Plan on the card. | — | If it is a Roadmap item, Status `Building` |
 | PR exists | Put the PR in `Link` | — | — |
-| Merged to `main` (not on the site yet — deploys are batched) | `Where it is` = `Merged — waiting to ship`, Column `Ship please` | Write the row **the same day** | — |
+| Merged to `main` (not on the site yet — deploys are batched) | `Where it is` = `Merged — waiting to ship`, Column `Ship` | Write the row **the same day** | — |
 | Live (`/health` SHA matches) | `Where it is` = `On the site`, Column `Done`, Status `Done` | Status `Verified` | Tick `Done`, Status `Shipped`, set Date Shipped |
 | Named a to-do and did not do it | — | — | Add a row with Priority and a Notes line on the next step |
 | Blocked on Alix | Say so **on the card**, not only in chat | — | — |
@@ -78,6 +78,6 @@ Update the Cursor Tasks card with: plain-English outcome; branch, PR, commit; te
 
 ## 7. How Alix starts work
 
-She drags a card on Cursor Tasks to **Build please**, **Test please**, **Merge please**, or **Ship please**, or says "pick up Cursor Tasks." That is the doorbell. Don't start a new project from a blank chat without a card.
+She drags a card on Cursor Tasks to **Build**, **Test**, **Review**, **Merge**, or **Ship**, or says "pick up Cursor Tasks." That is the doorbell. Don't start a new project from a blank chat without a card.
 
 Keep this file, `CLAUDE.md`'s top box, `.cursor/rules/*.mdc`, and the Notion "How agents work" page saying the same thing.

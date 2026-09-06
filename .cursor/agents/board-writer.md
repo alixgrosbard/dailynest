@@ -36,12 +36,14 @@ Use Notion `search` on that data source, then `create-pages` or `update-page`. F
 
 Create before code if none exists.
 
-| When | Column | Status | Please do | Where it is |
-|---|---|---|---|---|
-| Start of work | `In progress` | `In progress` | `Build it` (or what she asked) | `Not merged — not tested` |
-| PR exists, not merged | stay `In progress` or `Merge please` | `In progress` | `Merge it` if ready | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Ship please` | `In progress` | `Ship it` | `Merged — waiting to ship` |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `Nothing yet` | `On the site` |
+| When | Column | Status | Where it is |
+|---|---|---|---|
+| Start of work | `In progress` | `In progress` | `Not merged — not tested` |
+| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
+| On `main`, not on the site | `Ship` | `In progress` | `Merged — waiting to ship` |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` |
+
+Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 
 Other fields:
 
@@ -50,7 +52,7 @@ Other fields:
 - `Name`: words Alix would say
 - Short body with the why is fine
 
-She starts work by dragging a card to **Build please**, **Test please**, **Merge please**, or **Ship please**. Do not treat `Ready for agent` as a start. Do not rewrite her `Name` unless it is wrong or empty.
+She starts work by dragging a card to **Build**, **Test**, **Review**, **Merge**, or **Ship**. Do not treat `Ready for agent` as a start. Do not rewrite her `Name` unless it is wrong or empty.
 
 # Production Log
 
