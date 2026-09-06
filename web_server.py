@@ -46134,6 +46134,14 @@ _KNOWN_FLAGS = (
     #     letter. SUNSET: delete once a non-Grok checker is allowed
     #     to hide, or keep as a kill switch.
     ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
+    #   ONE_BRAIN_PARENT_LIFE_FLOOR — the one-brain letter's own junk
+    #     floor (2026-09-06): the parent's travel bookings, passports,
+    #     restaurant headcounts, salon and bakery orders leave the
+    #     visible letter into the Hidden footer, one tap back. Never a
+    #     row naming a registered kid, school-shaped, or with kid
+    #     vocabulary. Unset = ON. Set 0 for the pre-floor letter.
+    #     SUNSET: retire the switch after two clean weeks; keep the rule.
+    ('ONE_BRAIN_PARENT_LIFE_FLOOR', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,

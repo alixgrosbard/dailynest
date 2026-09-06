@@ -5181,6 +5181,207 @@ def junk_floor_blocks_conserve(text):
         return None
 
 
+# ONE-BRAIN PARENT-LIFE FLOOR (founder 2026-09-06: "let's get on the adult
+# junk"). The one-brain letter runs none of the detectors above -- the
+# writer is the editor and the finalizer only folds provable twins -- so
+# a parent's own travel, dining, beauty and shopping rows the writer (or
+# the Remember block, which carries every open saved to-do) let in had
+# no floor at all. Read off delivered Resend HTML, Sept 4-5: the
+# Rosenbergs' letter carried a Paris hotel, Eiffel tickets, a passport
+# check, a Big Sky concierge, a Tokyo restaurant headcount and a
+# Thanksgiving resort guest count; Saturday's subjects led with a salon
+# haircut and a bakery order pickup. One deterministic rule, in the row's
+# OWN words, recoverable from the Hidden footer, and never on a row that
+# names a registered kid (title, description or pill), reads school-shaped,
+# or carries kid vocabulary. A family trip ("Boston Labor Day trip"), a
+# club BBQ or a friend's party carries no needle and is left alone: this
+# floor hides the parent's errand, not the family's weekend.
+_PARENT_LIFE_ROW_RE = re.compile(
+    r"\b(?:"
+    # travel bookings and documents
+    r"hotels?|resorts?|concierge|airbnb|vrbo|villa rental|itinerary|"
+    r"boarding pass(?:es)?|passports?|global entry|tsa pre-?check|"
+    r"visa application|travel insurance|eiffel|"
+    # dining and nights out
+    r"head ?count|guest count|dinner reservation|restaurant reservation|"
+    r"reservation at|table for \d+|omakase|tasting menu|prix fixe|"
+    r"wine club|sommelier|happy hour|date night|girls'? night|guys'? night|"
+    r"bar crawl|"
+    # beauty
+    r"salon|haircut|hair appointment|hair colou?r|blowout|manicure|"
+    r"pedicure|mani-?pedi|spa (?:day|appointment|booking)|facial|botox|"
+    r"waxing|lash extensions?|brow appointment|massage appointment|"
+    # shopping and orders
+    r"order #|order number|your order|pick ?up your order|cake order|"
+    r"bakery order|catering order|dry cleaning|alterations|tailor"
+    r")\b",
+    re.IGNORECASE)
+
+# Kid vocabulary that makes a row the family's, not the parent's errand.
+# Same list the letter ledger's parent-life floor uses; kept here as a
+# copy because nothing on a send path may import the ledger engine (that
+# boundary is pinned by its own test). Gear, uniforms and party rows are
+# kid content, not errands.
+_ONE_BRAIN_KID_VOCAB_RE = re.compile(
+    r"\b(?:camp|camps|school|schools|class|classes|practice|team|coach|"
+    r"teacher|lesson|lessons|tutor|tutoring|daycare|day care|preschool|"
+    r"pre-?k|kindergarten|grade|graders?|playdate|birthday|party|rsvp|"
+    r"uniform|uniforms|cleats|jersey|costume|recital|permission|field trip|"
+    r"homework|pickup|pick-?up|drop-?off|carpool|after-?school|enrichment|"
+    r"scouts?|troop|league|tournament|gear|supplies|backpack|lunchbox|"
+    r"diapers?|stroller|pediatric\w*|dentist|orthodont\w*|doctor|vaccine|"
+    r"physical|medication|sitter|nanny|babysit\w*|kids?|child|children|"
+    r"student|students|toddler|baby|infant|yearbook|book fair|scholastic|"
+    r"picture day|school pictures|class photos?|spirit wear|fundraiser|"
+    r"pta|pto|tuition|registration fee|season pass|tickets? for)\b",
+    re.IGNORECASE)
+
+
+def one_brain_parent_life_floor_enabled():
+    """ONE_BRAIN_PARENT_LIFE_FLOOR (unset = ON). Set 0 for the
+    pre-floor one-brain letter, byte for byte. SUNSET: retire the
+    switch after two clean weeks with no parent-life row recovered
+    from the Hidden footer; keep the floor."""
+    raw = (os.environ.get('ONE_BRAIN_PARENT_LIFE_FLOOR') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _one_brain_parent_life_hit(text):
+    """The needle a parent-life row matched, or None."""
+    blob = text or ''
+    m = _PARENT_LIFE_ROW_RE.search(blob)
+    if m:
+        return m.group(0).lower()
+    try:
+        hit = _adult_errand_hit(blob)
+        if hit:
+            return hit
+    except Exception:
+        pass
+    try:
+        hit = _adult_only_hit(blob)
+        if hit:
+            return hit
+    except Exception:
+        pass
+    return None
+
+
+def _one_brain_row_is_kid_shaped(row, title, blob, children):
+    """Registered kid on the pill or anywhere in the row's words,
+    school-shaped text, or kid vocabulary. Unreadable roster reads as
+    kid-shaped: this floor must never guess a kid row away."""
+    try:
+        from attribution_rules import (
+            _registered_first_names, _registered_names_in_text)
+        first_names = _registered_first_names(children)
+        pill = str(row.get('child') or '').strip()
+        if pill and _registered_names_in_text(pill, first_names):
+            return True
+        if _registered_names_in_text(blob or title, first_names):
+            return True
+    except Exception:
+        return True
+    try:
+        from school_items_gap import is_schoolish, school_tokens
+        toks = set()
+        for c in (children or []):
+            toks |= set(school_tokens((c or {}).get('school') or ''))
+        if is_schoolish(blob, toks or None):
+            return True
+    except Exception:
+        return True
+    return bool(_ONE_BRAIN_KID_VOCAB_RE.search(blob or ''))
+
+
+def one_brain_parent_life_findings(parsed, children=None):
+    """Rows in a one-brain letter that are the parent's own errand.
+
+    Same finding shape as the other detectors (kind, idx, title, cls,
+    action). Store-carried rows are NOT exempt: a needle in the row's
+    own words is not a guess, and the Remember block is exactly how the
+    Paris hotel rode into three letters running. Curated rows and rows
+    already hidden are skipped. Off = no findings.
+    """
+    if not one_brain_parent_life_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
+            title = str(row.get(title_key) or '').strip()
+            if not title:
+                continue
+            needle_text = ' '.join(
+                str(row.get(k) or '') for k in (title_key, 'description'))
+            hit = _one_brain_parent_life_hit(needle_text)
+            if not hit:
+                continue
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'source_subject',
+                          'location'))
+            if _one_brain_row_is_kid_shaped(row, title, blob, children):
+                continue
+            findings.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'cls': 'parent_life', 'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'parent-life: %s' % hit, 'keep': None,
+            })
+    return findings
+
+
+def _one_brain_apply_parent_life_floor(parsed, children):
+    """Mark parent-life rows hidden (row-level, index-exact) and record
+    them on `parsed['_one_brain_hidden']` for the Hidden footer. Rows
+    stay in their lists so persist can store them hidden and hand the
+    footer a one-tap undo id."""
+    findings = one_brain_parent_life_findings(parsed, children)
+    if not findings:
+        return parsed
+    # Never empty the letter: a blank briefing is never mailed (founder
+    # 2026-09-03), and the empty-letter rescue ran before this floor. A
+    # letter that is nothing but errands ships as written and is logged.
+    visible = 0
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if isinstance(row, dict) and not _row_marked_hidden(row):
+                visible += 1
+    if len(findings) >= visible:
+        print('[one-brain] parent-life floor skipped: it would empty the '
+              f'letter ({len(findings)} of {visible} rows)')
+        return parsed
+    hidden = parsed.setdefault('_one_brain_hidden', [])
+    for f in findings:
+        rows = (parsed.get('events') if f['kind'] == 'event'
+                else parsed.get('action_items'))
+        idx = f.get('idx')
+        if rows is None or not isinstance(idx, int) or not (0 <= idx < len(rows)):
+            continue
+        row = rows[idx]
+        if not isinstance(row, dict) or _row_marked_hidden(row):
+            continue
+        row['_check_hidden'] = f['reason']
+        row['_check_cls'] = 'parent_life'
+        hidden.append({'kind': f['kind'], 'title': f['title'],
+                       'reason': f['reason'], 'id': ''})
+        print(f"[one-brain] parent-life: hid {f['kind']} "
+              f"{f['title'][:90]!r} ({f['reason']})")
+    if hidden:
+        print(f'[one-brain] parent-life floor: {len(hidden)} row(s) hidden')
+    return parsed
+
+
 def adult_only_findings(parsed, children=None):
     """Hide rows that are grown-up-only content.
 
@@ -8724,6 +8925,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
 
     _one_brain_fold_paraphrase_twins(parsed, children)
 
+    # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
+    # visible letter, recoverably. Deterministic, in the row's own words,
+    # never on a kid-shaped row. See one_brain_parent_life_findings.
+    try:
+        _one_brain_apply_parent_life_floor(parsed, children)
+    except Exception as _pl_e:
+        print(f'[one-brain] parent-life floor skipped (non-fatal): {_pl_e}')
+
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
@@ -8960,7 +9169,51 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         events.append(item)
     parsed['events'] = events
     parsed['_hidden_by_check'] = []
+    # A parent-life row the finalizer hid is stored hidden (reason
+    # `parent_life`, Hidden footer, one tap back) and its stored id is
+    # handed to the footer entry so the undo link is real.
+    try:
+        _persist_one_brain_hidden(db, user_id, parsed)
+    except Exception as exc:
+        print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
     return parsed
+
+
+def _persist_one_brain_hidden(db, user_id, parsed):
+    """Stamp `parent_life` on every stored copy of a floor-hidden row
+    and give the Hidden-footer entry its undo id."""
+    entries = parsed.get('_one_brain_hidden') or []
+    if not entries:
+        return
+    by_key = {}
+    for e in entries:
+        if isinstance(e, dict):
+            by_key.setdefault((e.get('kind'), e.get('title')), e)
+    hidden_ids = list(parsed.get('_hidden_by_check') or [])
+    for kind, key, title_key, id_key, marker in (
+            ('action', 'action_items', 'task', '_action_id',
+             'mark_action_hidden'),
+            ('event', 'events', 'title', 'event_id', 'mark_event_hidden')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or not row.get('_check_hidden'):
+                continue
+            if row.get('_check_cls') != 'parent_life':
+                continue
+            row_id = row.get(id_key)
+            title = str(row.get(title_key) or '').strip()
+            if not row_id:
+                continue
+            try:
+                fn = getattr(db, marker, None)
+                if fn is not None:
+                    fn(user_id, row_id, 'parent_life')
+                hidden_ids.append((kind, row_id, title))
+            except Exception as exc:
+                print(f'[one-brain] {marker} failed (non-fatal): {exc}')
+            entry = by_key.get((kind, title))
+            if entry is not None and not entry.get('id'):
+                entry['id'] = row_id
+    parsed['_hidden_by_check'] = hidden_ids
 
 
 def _stub_render_urls(parsed):
