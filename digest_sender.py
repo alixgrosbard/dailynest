@@ -4288,15 +4288,35 @@ class DigestSender:
         except Exception:
             is_summer = False
 
-        from email_service import send_quiet_start_email
-        send_quiet_start_email(
-            to_email=holder,
-            first_name=self._v2_first_name(),
-            time_label=time_label,
-            cadence=(sched.get('cadence') or 'every day'),
-            is_summer=is_summer,
-            unsubscribe_url=f'{self.base_url}/unsubscribe',
+        # NEVER TELL A NEW CUSTOMER IT IS QUIET (Alix, 2026-09-06). The
+        # quiet-start letter said "there wasn't much in the last 30 days" to
+        # somebody who had just paid, which reads as the product not working
+        # even when the inbox really is empty. Same family as
+        # NEVER_CLAIM_DAY_CLEAR. The takeover stays — an empty first briefing
+        # is still no briefing to send — but what goes out is the map:
+        # what DailyNest can do and where everything lives. That is useful
+        # on day one whatever the inbox held, and it claims nothing about it.
+        from email_service import send_email
+        from lifecycle import build_dashboard_announcement_email, \
+            signed_unsubscribe_url_for
+        built = build_dashboard_announcement_email(
+            self._v2_first_name(),
+            opener=(f"You're all set, and your briefing arrives at "
+                    f"{time_label}. While you wait for the first one, here "
+                    f"are a few things worth knowing."),
+            buttons_line=True)
+        unsub = signed_unsubscribe_url_for(self.user_id, self.base_url)
+        send_email(
+            to=holder,
+            subject=built['subject'],
+            html_body=built['html_body'],
+            text_body=built['text_body'],
+            extra_headers={'List-Unsubscribe': f'<{unsub}>',
+                           'List-Unsubscribe-Post':
+                               'List-Unsubscribe=One-Click'},
         )
+        print(f"[first-letter] empty first briefing for user "
+              f"{self.user_id}; sent the map letter instead")
         # This send is a PLACEHOLDER, not a briefing. main.py reads this
         # flag and skips the founder-checkin tick, so "thanks for trying it
         # out" cannot land before she has seen a real one (founder

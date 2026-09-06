@@ -419,3 +419,29 @@ def test_a_customer_who_just_got_share_the_load_is_skipped(db):
                           trigger='test', send_status='sent')
     out = lifecycle.process_feature_announcement(db=db, variant='recipient')
     assert out['eligible'] == 0
+
+
+# ---------------------------------------------------------------------------
+# Timing and the letter that replaced "Quiet so far"
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('tz,when,expected', [
+    # 7am ET reader: briefing at 11:00 UTC, letter the same morning at 10am ET.
+    ('America/New_York', datetime(2026, 9, 8, 13, 0), False),   # 9am, too early
+    ('America/New_York', datetime(2026, 9, 8, 14, 0), True),    # 10am
+    ('America/New_York', datetime(2026, 9, 8, 16, 0), False),   # noon, passed
+    # 7pm reader is not woken at 9pm; 10am their time is what counts.
+    ('America/New_York', datetime(2026, 9, 9, 1, 0), False),    # 9pm
+    ('America/Los_Angeles', datetime(2026, 9, 8, 17, 0), True), # 10am PT
+    # Weekends included: a Saturday signup does not wait for Monday.
+    ('America/New_York', datetime(2026, 9, 12, 14, 0), True),
+])
+def test_onboarding_letters_wait_for_a_civilised_hour(tz, when, expected):
+    assert lifecycle._is_morning_send_hour(tz, when) is expected
+
+
+def test_an_empty_first_briefing_never_claims_it_is_quiet():
+    import inspect, digest_sender
+    body = inspect.getsource(digest_sender.DigestSender._maybe_send_quiet_start)
+    assert 'send_quiet_start_email' not in body
+    assert 'build_dashboard_announcement_email' in body

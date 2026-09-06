@@ -57,7 +57,6 @@ RECONNECT_3_DELAY = timedelta(days=5)
 PAYMENT_2_DELAY = timedelta(days=3)
 
 TRIAL_NO_CARD_LEAD_DAYS = 7
-TRIAL_CARD_LEAD_DAYS = 1
 
 DASHBOARD_URL = 'https://dailynest.io/dashboard'
 SETTINGS_URL = 'https://dailynest.io/settings'
@@ -306,6 +305,31 @@ def _with_unsubscribe_footer(html_body: str, unsub_url: str) -> str:
     return html_body + footer
 
 
+def _is_morning_send_hour(timezone_str: str, now: datetime = None) -> bool:
+    """10:00-11:59 in the customer's own timezone, any day of the week.
+
+    Onboarding letters ride this instead of firing the moment their delay
+    expires. Weekends included on purpose: a Saturday signup should not
+    wait until Monday to hear from us.
+    """
+    import pytz
+    if now is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        local = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+    return local.hour in ANNOUNCE_SEND_HOURS
+
+
 def _is_catchup_send_hour(timezone_str: str, now: datetime = None) -> bool:
     """True during 10:00–11:59 local, Monday–Friday.
 
@@ -515,27 +539,6 @@ def build_trial_no_card_email(first_name: str, trial_end_date: str,
     }
 
 
-def build_trial_card_email(first_name: str, billing_amount: str,
-                           charge_date: str, billing_period: str) -> dict:
-    paras = [
-        "Your DailyNest free trial ends tomorrow.",
-        f"Amount: {html.escape(billing_amount)}<br>Charge date: {html.escape(charge_date)}<br>Membership: {html.escape(billing_period)}",
-        "No action is needed to continue.",
-        "You can manage or cancel your membership online anytime before the charge.",
-    ]
-    text = [
-        "Your DailyNest free trial ends tomorrow.",
-        f"Amount: {billing_amount}\nCharge date: {charge_date}\nMembership: {billing_period}",
-        "No action is needed to continue.",
-        "You can manage or cancel your membership online anytime before the charge.",
-    ]
-    return {
-        'subject': 'Your DailyNest membership starts tomorrow',
-        'html_body': _shell_html(first_name, paras, 'Manage membership', MANAGE_MEMBERSHIP_URL),
-        'text_body': _shell_text(first_name, text, 'Manage membership', MANAGE_MEMBERSHIP_URL),
-    }
-
-
 def build_payment_failed_email(step: int, first_name: str,
                                service_end_date: str = '') -> dict:
     if step == 1:
@@ -742,49 +745,11 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
                 pass
         _tally(outcome)
 
-    # Email 15 — card on file, 1 day out. Uses the courtesy stamp so it
-    # never counts as a "you were warned the product will stop" signal.
-    try:
-        carded = db.get_trial_courtesy_eligible_users(
-            lead_days=TRIAL_CARD_LEAD_DAYS, now=now)
-    except Exception as e:
-        print(f"[Lifecycle] trial-15 query failed: {e}")
-        carded = []
-    for row in carded:
-        user = db.get_user(row['id']) or row
-        if not _has_payment_method(user):
-            _tally('skip_no_card')
-            continue
-        if user.get('grandfathered') or _inactive(user):
-            _tally('skip_inactive')
-            continue
-        from drip_scheduler import _trial_ending_charge_label
-        charge = _trial_ending_charge_label(user.get('stripe_subscription_id'))
-        if not charge:
-            _tally('skip_no_charge_label')
-            continue
-        ends = db._parse_naive_dt(user.get('trial_ends_at'))
-        if ends is None:
-            _tally('skip_no_end')
-            continue
-        label = trial_end_label(ends, user.get('timezone'))
-        period = 'one year' if 'annually' in charge else 'one month'
-        # Amount is the sentence Stripe gave us; also used as billing_amount.
-        built = build_trial_card_email(
-            _first_name(user), charge, label, period)
-        episode = (user.get('trial_ends_at') or 'once')[:10]
-        outcome = _send_lifecycle(
-            db, user, 'trial', 'trial_15_card',
-            episode_id=episode, trigger='trial_end_minus_1d',
-            subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
-        if outcome == 'sent':
-            try:
-                db.mark_trial_ending_email_sent(
-                    user['id'], final=False, courtesy=True)
-            except Exception:
-                pass
-        _tally(outcome)
+    # EMAIL 15 DELETED (Alix, 2026-09-06). "Your DailyNest membership
+    # starts tomorrow" told a customer with a card on file something she
+    # had already agreed to, the day before it happened, and Stripe's own
+    # receipt lands the next day anyway. Email 14 (no card, 7 days out) is
+    # the only trial letter that asks for something.
 
     if counts:
         print(f"[Lifecycle] trial {counts}")
@@ -1016,6 +981,15 @@ def _household_sharing_configured(db, user: dict) -> bool:
     except Exception:
         pass
     return False
+
+
+def signed_unsubscribe_url_for(user_id: str, base_url: str = None) -> str:
+    """Tokenized one-click unsubscribe, for callers outside this module."""
+    try:
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(user_id)
+    except Exception:
+        return f"{(base_url or 'https://dailynest.io').rstrip('/')}/unsubscribe"
 
 
 def stamp_onboarding_completed(db, user_id: str, now: datetime = None) -> None:
@@ -1413,11 +1387,12 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # the new-customer clock.
             continue
         first = _first_digest_at(db, user['id'])
-        # The buttons email used to wait an extra 24h so it never shared a
-        # morning with the Alix note in this same +2h slot. The note moved
-        # to the seventh briefing (2026-08-30), so they cannot collide and
-        # the buttons email goes back to its designed +2h.
-        if first and (now - first) >= EMAIL2_DELAY:
+        # NOT +2h (Alix, 2026-09-06): a 7pm briefing put this in her inbox
+        # at 9pm. It waits for the next 10am-noon in her own timezone, at
+        # least two hours after the briefing itself, so a 7am reader gets it
+        # the same morning and a 7pm reader gets it over coffee tomorrow.
+        if (first and (now - first) >= EMAIL2_DELAY
+                and _is_morning_send_hour(user.get('timezone'), now)):
             if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
                 out = _send_onboard_step(
                     db, user, 'onboard_2', 'first_briefing_plus_2h',
