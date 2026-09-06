@@ -5633,6 +5633,10 @@ class DigestSender:
             return False
         if item.get('hidden_at') and not item.get('user_unhidden_at'):
             return False
+        # A row the one-brain finalizer floored (parent-life errand) is
+        # invisible on every surface and lives in the Hidden footer.
+        if item.get('_check_hidden'):
+            return False
         return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:
@@ -25610,15 +25614,27 @@ class DigestSender:
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
             if isinstance(row, dict) and row.get('id') and row.get('title')
         ]
+        # Parent-life rows the one-brain finalizer floored: same footer,
+        # undo through the existing signed /digest/unhide link.
+        for row in (parsed_data or {}).get('_one_brain_hidden') or []:
+            if isinstance(row, dict) and row.get('title'):
+                hidden_rows.append({
+                    'id': row.get('id') or '', 'title': row['title'],
+                    '_unhide_kind': row.get('kind') or ''})
         hidden_html = ''
         if hidden_rows:
             hidden_lines = []
             for row in hidden_rows:
                 undo_url = ''
-                if self.user_id:
+                if self.user_id and row.get('id'):
                     try:
-                        undo_url = signed_ledger_undismiss_url(
-                            self.base_url, self.user_id, row['id'])
+                        if row.get('_unhide_kind'):
+                            undo_url = signed_unhide_url(
+                                self.base_url, self.user_id,
+                                row['_unhide_kind'], row['id'])
+                        else:
+                            undo_url = signed_ledger_undismiss_url(
+                                self.base_url, self.user_id, row['id'])
                     except Exception:
                         undo_url = ''
                 undo = (
