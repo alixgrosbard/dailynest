@@ -1018,6 +1018,7 @@ def maybe_send_welcome(db, user: dict, sender=None, now: datetime = None) -> str
 
 
 TOUR_FROM_NAME = "Alix at DailyNest"
+TOUR_SIGN_OFF = "Alix"
 
 TOUR_THINGS = [
     "Turn on texting if you haven't",
@@ -1060,10 +1061,10 @@ def build_welcome_email(first_name: str, returning: bool = False) -> dict:
         'subject': 'DailyNest Tour' if returning else 'Welcome to DailyNest',
         'html_body': _shell_html(
             first_name, [lead, where, html_list, more, privacy, close],
-            'Open my Dashboard', DASHBOARD_URL, sign_off='Alix'),
+            'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
         'text_body': _shell_text(
             first_name, [lead, where, text_list, more, privacy, close],
-            'Open my Dashboard', DASHBOARD_URL, sign_off='Alix'),
+            'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
     }
 
 # EMAIL 2 DELETED (Alix, 2026-09-06). It was the tour, sent hours after
@@ -1596,11 +1597,15 @@ ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient', 'dashboard')
 # announcement, not a queue, and a late "before the school year" letter is
 # worse than none. Dates are the schedule; the claim is what stops a repeat.
 ANNOUNCE_SCHEDULE = {
-    date(2026, 9, 8): 'dashboard',          # the tour: everything, in one place
-    date(2026, 9, 15): 'texting',           # then one how-to a week, strongest
-    date(2026, 9, 22): 'recipient',         # first, since the tour listed all
-    date(2026, 9, 29): 'upload_schedule',   # three as bullets already
+    date(2026, 9, 8): 'dashboard',      # the tour: everything, in one place
+    date(2026, 9, 15): 'texting',       # the thing nobody knows we do
+    date(2026, 9, 22): 'recipient',     # one line, and it makes them stickier
 }
+# 'upload_schedule' is BUILT and deliberately NOT on the schedule (Alix,
+# 2026-09-06). The tour's own bullet — "Upload a schedule you want in your
+# briefings" — already says the whole thing, and school calendars land in
+# late August, so a late-September letter arrives after its moment. It stays
+# available for a hand-run next August. Three letters, three Tuesdays, done.
 ANNOUNCE_SEND_HOURS = (10, 11)
 
 
@@ -1641,9 +1646,9 @@ def build_texting_announcement_email(first_name: str,
     return {
         'subject': 'Text us the class WhatsApp thread',
         'html_body': _shell_html(first_name, paras, cta_label, cta_url,
-                                 sign_off='-DailyNest team'),
+                                 sign_off=TOUR_SIGN_OFF),
         'text_body': _shell_text(first_name, paras, cta_label, cta_url,
-                                 sign_off='-DailyNest team'),
+                                 sign_off=TOUR_SIGN_OFF),
     }
 
 
@@ -1659,10 +1664,10 @@ def build_upload_schedule_announcement_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'Upload the schedule once',
-        'html_body': _shell_html(first_name, paras,
-                                 'Upload a schedule', UPLOAD_URL),
-        'text_body': _shell_text(first_name, paras,
-                                 'Upload a schedule', UPLOAD_URL),
+        'html_body': _shell_html(first_name, paras, 'Upload a schedule',
+                                 UPLOAD_URL, sign_off=TOUR_SIGN_OFF),
+        'text_body': _shell_text(first_name, paras, 'Upload a schedule',
+                                 UPLOAD_URL, sign_off=TOUR_SIGN_OFF),
     }
 
 
@@ -1678,9 +1683,9 @@ def build_recipient_announcement_email(first_name: str) -> dict:
     return {
         'subject': 'Add someone to your briefing',
         'html_body': _shell_html(first_name, paras, 'Add someone',
-                                 DASHBOARD_URL),
+                                 DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
         'text_body': _shell_text(first_name, paras, 'Add someone',
-                                 DASHBOARD_URL),
+                                 DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
     }
 
 
@@ -1797,7 +1802,7 @@ def process_feature_announcement(db=None, variant: str = 'texting',
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now,
-            from_name=(TOUR_FROM_NAME if variant == 'dashboard' else None))
+            from_name=TOUR_FROM_NAME)
         counts[outcome] = counts.get(outcome, 0) + 1
     return {'variant': variant, 'dry_run': False, 'attempted': len(users),
             'counts': counts}
@@ -1992,7 +1997,7 @@ def process_announcement_schedule(db=None, now: datetime = None,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now,
-            from_name=(TOUR_FROM_NAME if variant == 'dashboard' else None))
+            from_name=TOUR_FROM_NAME)
         counts[outcome] = counts.get(outcome, 0) + 1
     if counts:
         print(f"[announce] {variant} {counts}")

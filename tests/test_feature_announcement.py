@@ -105,10 +105,20 @@ def test_subjects_are_the_ones_alix_approved():
         'Sarah')['subject'] == 'Upload the schedule once')
 
 
-def test_texting_letter_keeps_alixs_sign_off():
-    built = lifecycle.build_texting_announcement_email('Sarah')
-    assert built['text_body'].rstrip().endswith('-DailyNest team')
-    assert '-DailyNest team' in built['html_body']
+@pytest.mark.parametrize('variant', lifecycle.ANNOUNCE_VARIANTS)
+def test_the_whole_run_is_signed_by_one_person(variant, db):
+    """The tour is signed Alix. A follow-up signed 'the team' a week later
+    reads like two different companies wrote to the same customer."""
+    user = _customer(db, name='Sarah Klein')
+    built = lifecycle.build_announcement(db, variant, user)
+    assert built['text_body'].rstrip().endswith('Alix')
+
+
+def test_upload_is_built_but_not_scheduled():
+    """Alix 2026-09-06: the tour's own bullet says it, and school calendars
+    land in August. Kept for a hand-run next year."""
+    assert 'upload_schedule' in lifecycle.ANNOUNCE_BUILDERS
+    assert 'upload_schedule' not in lifecycle.ANNOUNCE_SCHEDULE.values()
 
 
 @pytest.mark.parametrize('builder', [
@@ -303,7 +313,6 @@ def test_the_three_tuesdays_are_the_agreed_ones():
         date(2026, 9, 8): 'dashboard',
         date(2026, 9, 15): 'texting',
         date(2026, 9, 22): 'recipient',
-        date(2026, 9, 29): 'upload_schedule',
     }
     for d in lifecycle.ANNOUNCE_SCHEDULE:
         assert d.weekday() == 1, f'{d} is not a Tuesday'
@@ -314,7 +323,7 @@ def test_the_three_tuesdays_are_the_agreed_ones():
     (datetime(2026, 9, 15, 17, 0), 'texting'),          # 10am PT Sep 15
     (datetime(2026, 9, 22, 14, 0), 'recipient'),
     (datetime(2026, 9, 3, 14, 0), None),                # a Thursday
-    (datetime(2026, 9, 29, 14, 0), 'upload_schedule'),
+    (datetime(2026, 9, 29, 14, 0), None),               # upload is built, not scheduled
     (datetime(2026, 10, 6, 14, 0), None),               # after the run
 ])
 def test_only_the_scheduled_days_have_a_letter(when, expected):
@@ -371,7 +380,6 @@ def test_each_tuesday_sends_its_own_letter(db, schedule_on):
         'DailyNest Tour',
         'Text us the class WhatsApp thread',
         'Add someone to your briefing',
-        'Upload the schedule once',
     ]
 
 
