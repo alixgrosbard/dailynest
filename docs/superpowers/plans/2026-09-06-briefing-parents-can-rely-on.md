@@ -3,11 +3,11 @@
 **Draft date:** September 6, 2026, ET.
 **Canonical source:** [Make the briefing parents can rely on](https://app.notion.com/p/3d44f2f99ec581798859d0983b4cc091).
 **Tracking:** [Cursor Tasks](https://app.notion.com/p/3d44f2f99ec581548b12c63afbd36d28) and [Roadmap](https://app.notion.com/p/3d44f2f99ec581e29db1d5cd593fd8af).
-**Source-page snapshot:** September 6, 2026, 9:23 p.m. ET.
+**Source-page snapshot:** September 6, 2026, 10:51 p.m. ET.
 **Notion edits:** Connector only, per Alix on September 6, 2026. Never use the browser or native app to edit Notion.
 **Status:** Draft for Alix. Planning only. Nothing is approved to ship.
 **Goal:** Help a parent finish the briefing knowing what changed, what is handled, and what needs attention, without checking everything elsewhere.
-**Architecture:** Build on the existing writer and memory work. Give the writer reliable source evidence and remembered family decisions. Select the actual implementation change from recurring failures in delivered letters; do not add another downstream editor or parallel customer system.
+**Architecture:** Build on the existing writer and shared memory to show changes since the last delivered briefing and retain parent corrections. The existing opted-in evening SMS uses the same event and task state. Confirm the active paths before implementation; do not add another downstream editor or parallel customer system.
 **Tech stack:** Existing DailyNest Python/Flask application, digest writer, letter memory, Resend HTML evidence, and existing replay tools. No new service is proposed.
 **Spec:** The product design and acceptance conditions below. The linked Notion project page is the canonical source; this PR is its dated review snapshot.
 
@@ -24,10 +24,10 @@
 
 ## The plan in parent words
 
-1. Find the moments when a parent still had to hunt for an answer or could have done the wrong thing.
-2. Fix the most harmful problem that keeps happening.
-3. Replay the same days and check that the fix helps without losing useful information.
-4. Build the helpful extras on that reliable foundation.
+1. Put meaningful changes since the last briefing at the top.
+2. Let parents mark something done or correct it once, and remember it.
+3. Use that same information in the existing 8 p.m. SMS for signed-up users with next-day actions.
+4. Replay real cases to check that the digest and text agree.
 
 ## Product design
 
@@ -35,30 +35,59 @@ The briefing should answer: What changed? What do I need to do? What is already 
 
 Preserve a readable view of the whole kid week. A changed-since-yesterday lead is a summary above that view, not permission to remove unchanged but useful events. Every actionable claim should have a direct path to its supporting source. Missing or conflicting details should be stated plainly rather than guessed.
 
-### First priority: make changes, completion, and corrections stick
+### What changed since yesterday
 
-These are candidate problems to investigate, not a claim that all are currently broken. Select the first fix only after reviewing delivered evidence and recurrence.
+**The parent benefit:** See the change immediately, without comparing two emails or rereading yesterday's briefing.
 
-| Parent problem | Proposed behavior | Acceptance condition |
-| --- | --- | --- |
-| Schedule change | Lead with the current time, date, or location and label the change. | The correct current detail is prominent. Superseded text cannot look actionable in the subject, lead, event row, task, or calendar action. Any retained history is clearly historical. |
-| Completed task | Use a matching confirmation or explicit parent completion to settle the task. | The reminder stops in the next briefing and stays stopped on later days. The associated event remains. A receipt for a sibling or a different registration cannot settle this task. |
-| Parent correction | Remember the correction with its intended scope and origin. | The next briefing and a later briefing preserve it. Reprocessing the old email cannot undo it. A one-off change does not rewrite an entire series or another child's event. New contradictory evidence is exposed rather than silently replacing the correction. |
-| Missing information | Recover the relevant item from the family's authorized sources. | The item appears with supported details. The comparison shows no newly introduced unrelated items and no newly lost relevant items in the reviewed cases. |
-| Repeated reminder | Keep the event visible while timing task reminders to the actual need. | Duplicate copies do not create duplicate work. An unfinished, newly urgent task can reappear; a completed task cannot reappear merely because another email repeats it. |
+**Proposed placement:** A short "What changed since yesterday" section near the top of the digest, above the regular kid-week view. Compare with the last briefing actually delivered. If that was not yesterday, say "Since your last briefing." On a first briefing, do not invent a comparison.
 
-### Bigger ideas, drafted for later
+**Illustrative examples only, not real family facts:**
+- "Pickup is now 2:00 p.m. The school moved it from 3:15 p.m."
+- "Soccer is canceled. You do not need to go to the field."
+- "The permission slip is now due Thursday instead of Friday."
 
-| Idea | Illustrative copy, not a real customer fact | What must be true before building it |
-| --- | --- | --- |
-| What changed since yesterday | "Pickup moved earlier. The new time is in today's school update." | Reliable identity across days; dated source evidence; changed details remain consistent everywhere. |
-| Get ready tonight | "Tomorrow's trip: pack the lunch listed in the teacher's note." | Each requirement comes from evidence. Generic suggestions, if offered, are clearly optional. Already finished preparation stays finished. |
-| Next week needs a decision | "School is closed; the childcare calendar says the center is open." | Read the right school and childcare sources, reconcile dates, and distinguish a possible coverage gap from a confirmed one. Do not invent travel times or availability. |
-| Who is handling it | "Pickup: claimed by a parent." | Explicit claim and shared state visible to the household. Receiving an email never assigns responsibility. No notification or message is sent under this draft. |
-| Tell us once | "Done", "This changed", "Wrong child" | An easy correction path, clear scope, acknowledgement, durable memory, and a way to undo. Existing correction and completion flows must be inspected before proposing another interface. |
-| Information beyond the inbox | "This came from your shared calendar." | Authorized access and correct household/school binding. Explain unavailable sources without claiming coverage that was never checked. |
+Each change identifies the event or task, gives the current instruction first, and links to the source. Show material changes to time, date, place, cancellation, deadline, or required preparation. A rewritten sentence or another copy of the same email is not a change. Newly discovered events belong in the regular briefing; they should not be described as something the parent was previously told had changed.
 
-These ideas do not all need to become new sections. Prototype the smallest readable briefing that answers the questions without making the email longer by default.
+**What a passing example looks like:**
+- Yesterday's delivered letter said pickup at 3:15 p.m.; the school's later email says 2:00 p.m. The next draft leads with 2:00 p.m. The regular event and any generated calendar action also use 2:00 p.m.; 3:15 appears only as clearly labeled history. Existing external calendar entries must not be claimed updated unless verified separately.
+- The following day has no further update. Pickup stays at 2:00 p.m. in the normal briefing, but the same change is not announced as new again.
+- A separate sibling pickup stays unchanged. An old email arriving late does not silently reverse the newer instruction.
+- When nothing material changed, omit this section. The relevant events remain in the regular briefing.
+
+### Tell us once
+
+**The parent benefit:** A parent fixes something once and can trust the next briefing to remember it.
+
+**Proposed interaction:** Item-level "Done" and "Correct this" controls, with a short acknowledgement showing exactly what was saved and an Undo option. Reuse working existing controls and storage. These are draft interaction choices, not claims that new buttons or SMS reply handling already exist.
+
+**Illustrative examples only:**
+- **"I already signed the permission slip."** Mark that permission-slip task done. Stop reminding the parent to sign it in later digests and the existing evening SMS. Keep the field trip, departure time, and any separate packing requirements.
+- **"This soccer team is Max's, not Lily's."** Save the attribution for that identified team or series. The next briefing and later repetitions use Max. Lily's other activities stay unchanged.
+- **"Pickup is different this Tuesday only."** Save it for that occurrence. The following week's usual pickup stays as it was. Ask a short scope question only if the parent has not made the scope clear.
+- **"We no longer attend karate."** Save that decision for the identified activity. Stop resurfacing that activity from old messages; keep other activities and sources. Let the parent undo the decision if they return.
+
+**What a passing example looks like:**
+- A parent marks the form done; the next briefing keeps the trip and drops the form reminder. Replaying an old reminder email does not resurrect the task.
+- A receipt for a sibling's different registration does not settle this task. A matching confirmation can settle it without another parent tap.
+- A saved correction survives the next briefing, a later briefing, and reprocessing the original email. Both digest and existing SMS consult the same saved decision.
+- A genuinely newer source that conflicts with a correction is shown as a conflict with its source, not silently treated as the parent's old mistake. No human-review hold is introduced for the rest of the briefing.
+- The acknowledgement names the affected item and scope. Undo restores the prior state without changing unrelated items.
+
+### Get ready tonight belongs to the existing SMS feature
+
+**Existing product behavior, confirmed by Alix on September 6, 2026:** A user signed up for SMS gets an 8 p.m. text if they need to do something the next day. This is the home for "Get ready tonight." Do not propose another evening digest, separate reminder product, or new SMS enrollment flow.
+
+**Illustrative text:** "Tomorrow's field trip: pack a lunch and bring the signed slip." Include only requirements supported by the source and still outstanding. If the slip is already done, the text should mention only the lunch.
+
+**What this plan must connect:**
+- Changed dates and cancellations from the digest's remembered state feed the existing SMS decision. A canceled trip cannot generate packing instructions.
+- "Tell us once" completion and corrections apply to the existing SMS too. The digest cannot say "done" while the text asks the parent to do it again.
+- A user who is not signed up gets no SMS. A signed-up user with no outstanding next-day action gets no preparation text. Do not add a new nudge solely because an event exists.
+- Before implementation, identify the existing SMS owner, code path, eligibility rules, and the timezone used for its 8 p.m. schedule. Preserve that schedule; the timezone has not been independently checked in this draft. No SMS or production test is sent under this plan.
+
+### Outside this draft's immediate focus
+
+Keep "Next week needs a decision" and "Who is handling it" as later ideas. Reading the family's authorized sources remains a dependency for the chosen features. The real-letter review and "What did you still have to look up?" question remain the way to prove these features are useful, rather than a separate product phase that delays defining them.
 
 ## Evidence and implementation sequence
 
@@ -77,13 +106,13 @@ These ideas do not all need to become new sections. Prototype the smallest reada
 
 **Severity order:** wrong-day/wrong-place pickup or missed obligation first; incorrect task state or lost correction next; unnecessary searching and repeated work next. Recurrence breaks ties. A rare severe failure can outrank frequent clutter. Do not turn arbitrary weights into a claimed customer-impact score.
 
-### B. Select and draft the smallest useful fix
+### B. Draft the selected experiences against real cases
 
-**Deliverable:** One chosen recurring problem, its before example, its acceptance condition, and a reviewed draft implementation boundary.
+**Deliverable:** A before/after draft for "What changed since yesterday" and "Tell us once," plus the integration boundary with the existing SMS feature.
 
-- [ ] Compare the consequences and recurrence, then name the first fix on the canonical page with the selection date and reason.
+- [ ] Use the selected experiences above as the product scope. Choose real change, completion, and correction examples for each; use parent consequences to prioritize implementation within that scope.
 - [ ] Trace the actual active path and relevant flags before assigning implementation files. Repository defaults do not establish what customers run.
-- [ ] Inspect existing writer-memory operations, row matching, completion, parent correction, rendering, and source collection. Reuse them rather than inventing parallel state.
+- [ ] Inspect existing writer-memory operations, row matching, completion, parent correction, rendering, source collection, and the existing SMS path. Confirm how the digest and SMS will share remembered state; reuse existing controls and storage.
 - [ ] Put the failing case and the negative-control cases into a scrubbed offline fixture. Do not commit real customer text.
 - [ ] Draft the smallest change to evidence, memory, or writer behavior that addresses the demonstrated cause. Review the proposed file list and interfaces before coding. This planning PR does not implement that change.
 
@@ -147,4 +176,6 @@ When code work eventually starts, additionally log the branch, PR and full commi
 | 2026-09-06 21:14 ET | Codex | Opened documentation-only draft PR 343. | [Draft PR](https://github.com/alixgrosbard/dailynest/pull/343). Source-file map and document checks passed; product tests and replay not run. | Finish canonical Notion links. |
 | 2026-09-06 21:23 ET | Codex | Created canonical source and linked Review task plus unfinished Roadmap item. Restored project references accidentally removed by native-app editing and verified connector readback. | Canonical page and tracking links above. No merge, deployment, flag change, or customer send. | Alix reviews the plan. All future Notion work uses the connector only. |
 
-**Current handoff:** Planning only. Implementation, source review, replay, and parent feedback collection have not begun. No product code, customer configuration, or production state changes are included. Next work is Alix's review of this draft, followed by an explicitly scoped evidence review using authorized accounts.
+**Current handoff:** Planning only. Implementation, source review, replay, and parent feedback collection have not begun. No product code, customer configuration, or production state changes are included. Next work is review of the concrete feature draft, then a scoped evidence review and inspection of the existing SMS integration using authorized access.
+
+**2026-09-06 22:51 ET | Codex:** Revised the draft from Alix's feedback. Replaced the vague First Priority table with concrete change and correction examples, made those the chosen product scope, and assigned Get ready tonight to the existing opted-in 8 p.m. SMS. SMS behavior comes from Alix; production and scheduling timezone were not independently verified. No implementation or sends. Next: review these examples and map shared digest/SMS state before coding.
