@@ -35158,6 +35158,237 @@ def admin_camp_unhide_sweep():
     })
 
 
+@app.route('/admin/stale-rolled-dates')
+def admin_stale_rolled_dates():
+    """RETROACTIVE cleanup for the unbounded weekday roll-forward (2026-09-07).
+
+    The go-forward fix is in claude_parser._enforce_weekday_sanity, which now
+    caps the drift. A fix only changes what happens next; the rows already in
+    customers' accounts are what reaches their letter tomorrow morning. Same
+    reason /admin/civic-sweep exists, same shape.
+
+    THE ANCHOR. A customer who signed up the day before had exactly one dated
+    to-do in her store -- "Let school know if <kid> will not attend Monday's
+    field trip", due 7 September -- off an email received 24 July. 7 September
+    was Labor Day and her preschool was closed. That row was going to lead a
+    brand new customer's first ever briefing.
+
+    The pre-send checker cannot catch this: the subject carries no date, so
+    "Monday's field trip" due Monday 7 September is internally consistent.
+    Only the email's RECEIVED date reveals the lie -- and a Gmail message id
+    encodes its own timestamp, so that date is free (no Gmail call, no model
+    call, no new column). See stale_rolled_dates.py.
+
+    THE DECISION LIVES IN ONE PLACE: stale_rolled_dates.assess, so this drawer
+    and its tests cannot drift, and the drift cap is imported BY NAME from the
+    parser (CLAUDE.md measurement-parity). If that import fails this refuses
+    to run rather than sweeping against a guessed number.
+
+    THE ACTION IS UNDATE, never delete and never hide -- the established
+    date_suspect answer (COMMUNITY_NEWS_DEADLINE_GUARD, the check rubric): the
+    row is real, its DATE is a fabrication, so it keeps its words and loses
+    the claim. An undated to-do still renders under "Date to confirm". It
+    reuses db.demote_action_dateless / db.demote_event_dateless -- the SAME
+    reversible stash+null pair the critic sweep and the availability repair
+    already use, present and symmetric on BOTH backends, with
+    db.restore_action_date / db.restore_event_date as the undo. No second
+    implementation of "clear a date". A curated row (a person wrote it) is
+    never touched.
+
+    DRY-RUN by default, and &user= is REQUIRED unless &all_users=1 -- a fleet
+    sweep is never something to do by accident. The dry run names every
+    candidate with its text, the stored date and its weekday, the decoded
+    received date, and the drift, so the list can be read and agreed with
+    BEFORE anything is written.
+
+      /admin/stale-rolled-dates?key=...&user=a@b.com        -> dry run, one user
+      /admin/stale-rolled-dates?key=...&all_users=1         -> dry run, fleet
+      /admin/stale-rolled-dates?key=...&user=a@b.com&days=180
+      /admin/stale-rolled-dates?key=...&user=a@b.com&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import stale_rolled_dates as _srd
+
+    user_email = (request.args.get('user') or '').strip().lower()
+    all_users = (request.args.get('all_users') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not user_email and not all_users:
+        return {'error': 'pass &user=<email> or &all_users=1 -- this tool '
+                         'refuses to sweep the fleet by accident'}, 400
+    if user_email and all_users:
+        return {'error': 'pass either &user=<email> or &all_users=1, '
+                         'not both'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        days = max(1, min(int(request.args.get('days') or 60), 3650))
+    except (TypeError, ValueError):
+        days = 60
+
+    try:
+        cap_days = _srd.drift_cap_days()
+    except _srd.CapUnavailable as e:
+        return {'error': str(e)}, 500
+
+    from datetime import datetime as _dt, timedelta as _td
+    cutoff = (_dt.utcnow() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    db = Database()
+    only_uid = None
+    if user_email:
+        _u = db.get_user_by_email(user_email)
+        if not _u:
+            return {'error': f'no user for {user_email}'}, 404
+        only_uid = _u.get('id') or _u.get('user_id')
+
+    import sqlite3 as _sq
+    emails, rows = {}, []
+    # How many DATED rows each source email produced for that account. The
+    # parser trusts a weekday found only in the subject when the email
+    # produced one dated row; past that the subject is shared boilerplate and
+    # the weekday has to be in the row's own words. Counted across BOTH
+    # tables, and deliberately without the created_at window, so the count is
+    # of what the email really produced. Hidden rows count too -- they were
+    # still produced -- which only ever makes this sweep more conservative.
+    dated_per_email = {}
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        for r in cur.execute("SELECT id, email FROM users").fetchall():
+            emails[r['id']] = r['email']
+        for sql in (
+            "SELECT user_id, source_email_id FROM pending_events "
+            "WHERE dismissed_at IS NULL AND source_email_id IS NOT NULL "
+            "AND start_time IS NOT NULL AND TRIM(start_time) != ''",
+            "SELECT user_id, source_email_id FROM action_items "
+            "WHERE dismissed_at IS NULL AND source_email_id IS NOT NULL "
+            "AND deadline IS NOT NULL AND TRIM(deadline) != ''",
+        ):
+            for r in cur.execute(sql).fetchall():
+                k = (r['user_id'], r['source_email_id'])
+                dated_per_email[k] = dated_per_email.get(k, 0) + 1
+        for kind, sql in (
+            ('event',
+             "SELECT user_id, event_id AS id, title, description, "
+             "source_subject, source_sender, source_email_id, "
+             "start_time AS when_ FROM pending_events "
+             "WHERE dismissed_at IS NULL AND hidden_at IS NULL "
+             "AND start_time IS NOT NULL AND TRIM(start_time) != '' "
+             "AND created_at >= ?"),
+            ('action',
+             "SELECT user_id, item_id AS id, task, source_subject, "
+             "source_email_id, deadline AS when_ FROM action_items "
+             "WHERE dismissed_at IS NULL AND hidden_at IS NULL AND done = 0 "
+             "AND deadline IS NOT NULL AND TRIM(deadline) != '' "
+             "AND created_at >= ?"),
+        ):
+            for r in cur.execute(sql, (cutoff,)).fetchall():
+                row = dict(r)
+                if only_uid and row['user_id'] != only_uid:
+                    continue
+                row['_kind'] = kind
+                rows.append(row)
+
+    candidates, near_misses, skipped = [], [], {}
+    for row in rows:
+        kind = row['_kind']
+        key = (row['user_id'], row.get('source_email_id'))
+        single = dated_per_email.get(key, 0) <= 1
+        # The sweep reads the same fields the validator does; when the row is
+        # an action its date lives in `deadline`, when an event in
+        # `start_time` -- both selected as when_ so one shape reaches assess.
+        probe = dict(row)
+        probe.pop('deadline', None)
+        probe.pop('start_time', None)
+        probe['date'] = row.get('when_')
+        verdict = _srd.assess(probe, cap_days, subject_is_evidence=single)
+        v = verdict['verdict']
+        detail = {
+            'kind': kind,
+            'user': emails.get(row['user_id'], row['user_id']),
+            'user_id': row['user_id'],
+            'id': row['id'],
+            'text': (row.get('title') or row.get('task') or '')[:160],
+            'source_subject': (row.get('source_subject') or '')[:120],
+            'source_email_id': row.get('source_email_id'),
+            'stored': verdict.get('stored'),
+            'stored_weekday': verdict.get('stored_weekday'),
+            'received': verdict.get('received'),
+            'drift_days': verdict.get('drift_days'),
+            'weekday_mentioned': verdict.get('weekday'),
+            'subject_was_evidence': single,
+            'verdict': v,
+        }
+        if v == _srd.ACT_VERDICT:
+            candidates.append(detail)
+            continue
+        skipped[v] = skipped.get(v, 0) + 1
+        # The boundary is the interesting part of a dry run: these rows sit
+        # on the mentioned weekday and were spared by the cap or by the
+        # sender spelling the date out. Sampled so the response stays
+        # readable.
+        if v in ('within_cap', 'stored_date_named_in_text') and len(near_misses) < 25:
+            near_misses.append(detail)
+
+    undated, refused = 0, []
+    if execute:
+        for m in candidates:
+            try:
+                ok = (db.demote_event_dateless(m['user_id'], m['id'])
+                      if m['kind'] == 'event'
+                      else db.demote_action_dateless(m['user_id'], m['id']))
+            except Exception as e:                       # noqa: BLE001 fail-soft
+                m['undated'] = False
+                refused.append(f"{m['id']}:{type(e).__name__}")
+                continue
+            if not ok:
+                m['undated'] = False
+                refused.append(m['id'])
+                continue
+            m['undated'] = True
+            undated += 1
+            db.log_editor_action(
+                user_id=m['user_id'], user_email=m['user'],
+                item_kind=m['kind'], item_id=str(m['id']),
+                action='stale_rolled_date_undate',
+                from_value=m['stored'], to_value=None,
+                reason_class='stale_weekday_rollforward')
+            db.log_quality_event(
+                user_id=m['user_id'], user_email=m['user'], kind='auto_fixed',
+                detail='stale_rolled_date_undate')
+            print(f"[stale-rolled-dates] undated {m['kind']} {m['id']} for "
+                  f"{m['user']}: {m['stored']} ({m['stored_weekday']}) came "
+                  f"off an email received {m['received']}, "
+                  f"{m['drift_days']}d earlier")
+
+    per_user = {}
+    for m in candidates:
+        per_user[m['user']] = per_user.get(m['user'], 0) + 1
+    return jsonify({
+        'dry_run': not execute,
+        'scope': user_email or 'all users',
+        'window_days': days,
+        'cap_days': cap_days,
+        'cap_source': 'claude_parser.ClaudeParser._WEEKDAY_SANITY_MAX_DRIFT_DAYS',
+        'rows_scanned': len(rows),
+        'matched': len(candidates),
+        'per_user': per_user,
+        'candidates': candidates,
+        'skipped_counts': skipped,
+        'near_misses': near_misses,
+        'undated': undated,
+        'refused': refused,
+        'note': ('add &execute=1 to UNDATE these (the row stays, it just '
+                 'loses the date and renders under "Date to confirm")'
+                 if not execute else
+                 'undated; reversible with db.restore_action_date / '
+                 'db.restore_event_date per row id'),
+    })
+
+
 @app.route('/admin/civic-sweep')
 def admin_civic_sweep():
     """RETROACTIVE cleanup for adult civic / electoral content (2026-08-11).
