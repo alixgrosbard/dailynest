@@ -156,6 +156,55 @@ class Journal:
         return [dict(row) for row in self.connection.execute(
             "SELECT * FROM facts ORDER BY created_at, fact_id")]
 
+    def queue_status(self, source_id):
+        row = self.connection.execute(
+            "SELECT status FROM source_queue WHERE source_id=?", (source_id,)).fetchone()
+        return row["status"] if row else None
+
+    def decision_rows(self):
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM decisions ORDER BY created_at, decision_id")]
+
+    def occurrence_rows(self, fact_id=None):
+        if fact_id:
+            rows = self.connection.execute(
+                "SELECT * FROM occurrences WHERE fact_id=? ORDER BY date, time, occurrence_id",
+                (fact_id,))
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM occurrences ORDER BY date, time, occurrence_id")
+        return [dict(row) for row in rows]
+
+    def relationship_rows(self):
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM relationships ORDER BY relationship_id")]
+
+    def evidence_rows(self, fact_id, field_name=None):
+        if field_name:
+            rows = self.connection.execute(
+                "SELECT * FROM field_evidence WHERE fact_id=? AND field_name=? ORDER BY evidence_id",
+                (fact_id, field_name))
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM field_evidence WHERE fact_id=? ORDER BY evidence_id",
+                (fact_id,))
+        return [dict(row) for row in rows]
+
+    def alias_rows(self):
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM fact_aliases ORDER BY alias_fact_id")]
+
+    def source_by_id(self, source_id):
+        row = self.connection.execute(
+            "SELECT * FROM source_records WHERE source_id=?", (source_id,)).fetchone()
+        return SourceEnvelope.from_record(dict(row)) if row else None
+
+    def requeue_source(self, source_id):
+        with self.connection:
+            self.connection.execute(
+                "UPDATE source_queue SET status='pending', claimed_at=NULL, completed_at=NULL, decision_id=NULL WHERE source_id=?",
+                (source_id,))
+
     def claim_batch(self, limit: int, now: datetime) -> List[SourceEnvelope]:
         if limit <= 0:
             return []
@@ -236,4 +285,3 @@ class Journal:
         artifact = Path(f"{old_path}.artifact-{stamp}")
         os.replace(old_path, artifact)
         return str(artifact)
-
