@@ -42,3 +42,4 @@ September 6, 2026:
 - Expanded delivery time to the full day in half-hour choices and preserved every selected option.
 - Replaced the morning-specific completion promise with “Your preferences are saved.”
 - Compressed the Instagram screen into one centered “Connect Gmail” card, removed the direct-to-family link, and placed the no-send simulation note below the card.
+- Removed the redundant partner confirmation checkbox. The partner email field and main preference save action remain.
