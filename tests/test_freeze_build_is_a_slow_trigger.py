@@ -39,14 +39,8 @@ from database import STALE_DIGEST_JOB_MINUTES, Database
 
 
 def _slow_triggers():
-    """Read the tuple out of the function that owns it, so this test cannot
-    drift from the real list by copying it."""
-    src = inspect.getsource(Database.expire_stale_digest_jobs)
-    line = [ln for ln in src.splitlines() if 'SLOW_TRIGGERS = ' in ln]
-    assert line, "SLOW_TRIGGERS assignment not found"
-    start = src.index('SLOW_TRIGGERS = ')
-    end = src.index(')', start)
-    return eval(src[start + len('SLOW_TRIGGERS = '):end + 1])  # noqa: S307
+    """The one shared tuple both backends import (2026-09-02)."""
+    return tuple(database.SLOW_DIGEST_JOB_TRIGGERS)
 
 
 def test_freeze_build_is_a_slow_trigger():
@@ -71,7 +65,7 @@ def test_ordinary_daily_sends_are_not_slow():
 def test_the_slow_threshold_is_longer_than_the_default():
     src = inspect.getsource(Database.expire_stale_digest_jobs)
     assert 'slow_age_minutes = 90' in src
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
 
 
 @pytest.mark.parametrize("minutes_ago,should_expire", [
@@ -83,6 +77,13 @@ def test_a_freeze_build_survives_past_the_default_cutoff(
         tmp_path, minutes_ago, should_expire):
     db = Database(db_path=str(tmp_path / "slow.db"))
     uid = db.create_user("mimi@example.com", "g-mimi", "Mimi")
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job = db.create_digest_job(uid, trigger_source='freeze_build')
     with db._connection() as conn:
         conn.execute(
@@ -101,10 +102,17 @@ def test_a_scheduled_job_is_still_expired_at_the_default(tmp_path):
     ordinary sends."""
     db = Database(db_path=str(tmp_path / "fast.db"))
     uid = db.create_user("mom@example.com", "g-mom", "Mom")
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job = db.create_digest_job(uid, trigger_source='scheduled')
     with db._connection() as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = "
-            "datetime('now', '-30 minutes') WHERE id = ?", (job,))
+            "datetime('now', '-50 minutes') WHERE id = ?", (job,))
     db.expire_stale_digest_jobs()
     assert (db.get_digest_job(job) or {}).get('status') != 'running'

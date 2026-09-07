@@ -24,6 +24,7 @@ import partner_deals
 import inapp_browser
 import signup_link
 import kids_first
+import signup_v2
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -422,15 +423,28 @@ def run_watchdog_sweep() -> dict:
     """
     out = {'retries_spawned': 0, 'errors': []}
     try:
-        from database import Database, STALE_DIGEST_JOB_MINUTES
+        from database import Database, stale_job_minutes
         db = Database()
         # 25 min: Digest 2.0 Grok letters can sit past the old 10-minute
         # deploy-orphan cutoff. A still-running brief then got a parallel
         # retry, both died, and the founder got a stack of timeout emails
         # (jenna.p.wood 2026-08-24). Slow first-send triggers stay at 90.
         retries = db.expire_stale_digest_jobs(
-            max_age_minutes=STALE_DIGEST_JOB_MINUTES) or []
+            max_age_minutes=stale_job_minutes()) or []
         for retry in retries:
+            try:
+                if db.has_running_digest_job(retry['user_id']):
+                    print(
+                        f"[Watchdog] skip retry of {retry['original_job_id']} "
+                        f"— user {retry['user_id']} already has a running job"
+                    )
+                    continue
+            except Exception as e:
+                msg = (f"could not check running jobs for "
+                       f"user_id={retry['user_id']}: {e}")
+                print(f"[Watchdog] {msg}")
+                out['errors'].append(msg)
+                continue
             try:
                 new_job_id = db.create_digest_job(
                     user_id=retry['user_id'],
@@ -450,7 +464,8 @@ def run_watchdog_sweep() -> dict:
                     if trig == 'initial_scan':
                         run_initial_scan_for_user(uid, job_id=jid)
                     else:
-                        run_digest_for_user(uid, job_id=jid)
+                        run_digest_for_user(
+                            uid, job_id=jid, _job_trigger_source=trig)
                 except Exception as e:
                     print(f"[Watchdog retry {jid}] failed: {e}")
 
@@ -536,6 +551,25 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] digest policy gate error (non-fatal): {e}")
             out['digest_policy_gate'] = {'error': str(e)}
+
+        # "See email" link cleanup (2026-09-05). The content gate stops a
+        # wrong link at SEND time, but 49% of linked rows are carried from
+        # the store with their email outside the window, so the gate never
+        # sees them and an id minted in August still opens the wrong mail.
+        # The per-family repair endpoint fixes that and needs the admin key
+        # clicked once per family; this walks the fleet instead. Quiet
+        # window only, one family at a time, a read cap and a clock bound
+        # checked before every fetch, one run per night, and a cursor so a
+        # run that stops on budget resumes tomorrow. Default OFF, and
+        # report-only until its own execute flag is set. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import source_link_cleanup as _slc
+            out['source_link_cleanup'] = _slc.maybe_run(
+                db, _gmail_body_reader)
+        except Exception as e:
+            print(f"[Watchdog] source-link cleanup error (non-fatal): {e}")
+            out['source_link_cleanup'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -728,16 +762,29 @@ def _release_expired_review_holds():
         import send_hold_review as _shr
         db = Database()
         try:
+            recovered = db.requeue_stale_held_digest_releases(minutes=40)
+            if recovered:
+                print(f"[send-hold] recovered {recovered} stale release "
+                      "claim(s) for idempotent retry")
+        except Exception as _recover_err:  # noqa: BLE001
+            print(f"[send-hold] stale-claim recovery failed (non-fatal): "
+                  f"{_recover_err}")
+        try:
             _shr.notify_roster(db)
         except Exception as _dbell_err:  # noqa: BLE001
             print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
         rows = db.list_held_digests(status='held', limit=200) or []
+        partial_rows = (
+            db.list_held_digests(status='released_partial', limit=200) or [])
+        rows += [row for row in partial_rows
+                 if row.get('status') == 'released_partial']
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
         timed_out = []
         for row in rows:
             reason = (row.get('reasons') or '')
+            _is_partial = row.get('status') == 'released_partial'
             # FIRST-LETTER FREEZE rows release at the customer's own slot
             # (release_at in the reason meta), not on the review timeout.
             # Same exact-snapshot send below; a letter the family already
@@ -749,23 +796,57 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            if _is_freeze and _flf.is_founder_test_hold(reason):
+                # A founder TEST park (2026-09-02) is for looking and
+                # editing only. At its release time it is retired, never
+                # mailed, and never sent as a partial.
+                if _flf.freeze_due(reason, now=now):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held',
+                            'superseded'):
+                        print(f"[freeze] founder TEST hold_id={row['id']} "
+                              "retired at its slot, not mailed")
+                continue
             if _is_freeze:
-                if not _flf.freeze_due(reason, now=now):
+                if (not _is_partial
+                        and _flf.automatic_snapshot_expired(reason, now=now)):
+                    if db.transition_held_digest_status(
+                            row['id'], 'held', 'expired'):
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] stale advance snapshot expired',
+                            f"Snapshot {row['id']} for "
+                            f"{row.get('user_email')} missed its bounded "
+                            "delivery window and was not sent late.")
+                    continue
+                if _is_partial:
+                    pass
+                elif _flf.first_letters_hold_due_now(
+                        db, row.get('user_id'), reason):
+                    # One of the family's first two letters, parked by the
+                    # overnight rule: sends now (2026-09-02, Kristin).
+                    print(f"[freeze] hold_id={row['id']} is one of the "
+                          "family's first two letters; releasing now "
+                          "instead of at the morning")
+                elif not _flf.freeze_due(reason, now=now):
                     continue
                 try:
                     import digest_recovery as _fz_drec
                     from datetime import timezone as _fz_tz
                     _fz_user = db.get_user(row.get('user_id')) or {}
-                    if _fz_user and _fz_drec.has_letter_today(
+                    if (not _is_partial and _fz_user
+                            and _fz_drec.has_letter_today(
                             db, _fz_user,
-                            now.replace(tzinfo=_fz_tz.utc)):
-                        db.update_held_digest_status(row['id'], 'superseded')
-                        print(f"[freeze] hold_id={row['id']} superseded — "
-                              "a letter already went out today")
+                            now.replace(tzinfo=_fz_tz.utc))):
+                        if db.transition_held_digest_status(
+                                row['id'], 'held', 'superseded'):
+                            print(f"[freeze] hold_id={row['id']} superseded; "
+                                  "a letter already went out today")
                         continue
                 except Exception as _fz_sup_err:  # noqa: BLE001
                     print(f"[freeze] supersede check failed open "
                           f"(releasing): {_fz_sup_err}")
+            elif _is_partial:
+                pass
             elif not _shr.is_manual_review_hold(reason):
                 continue
             else:
@@ -779,22 +860,23 @@ def _release_expired_review_holds():
                 if now - created < _td(minutes=timeout):
                     continue
             hold = db.get_held_digest(row['id'])
-            if not hold or hold.get('status') != 'held':
+            expected_status = ('released_partial' if _is_partial else 'held')
+            if not hold or hold.get('status') != expected_status:
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
                 # Silent-drop edge (review fix): mark it distinctly and
                 # alert the founder instead of pretending it released.
-                db.update_held_digest_status(hold['id'],
-                                             'release_failed_empty')
-                print(f"[send-hold] hold_id={hold['id']} EMPTY "
-                      "(no recipients or no html) - alerted, not sent")
-                _alert_founder_empty_hold(hold)
+                if db.transition_held_digest_status(
+                        hold['id'], expected_status, 'release_failed_empty'):
+                    print(f"[send-hold] hold_id={hold['id']} EMPTY "
+                          "(no recipients or no html) - alerted, not sent")
+                    _alert_founder_empty_hold(hold)
                 continue
-            sent, errors = _send_held_digest_snapshot(hold, recipients)
-            if sent:
-                db.update_held_digest_status(hold['id'], 'released')
-                _write_history_for_released_hold(db, hold)
+            release = _claim_and_release_held_digest(
+                db, hold, recipients)
+            sent, errors = release['sent'], release['errors']
+            if release.get('primary_newly_delivered'):
                 released += 1
                 if _is_freeze:
                     # A frozen first letter releasing at its slot is the
@@ -818,9 +900,12 @@ def _release_expired_review_holds():
                     print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
                           f"{timeout}m - sent to {sent}"
                           + (f" (errors: {errors})" if errors else ""))
-            else:
-                print(f"[send-hold] hold_id={hold['id']} release send "
-                      f"FAILED for every recipient: {errors}")
+            elif release['claimed'] and not release.get('primary_delivered'):
+                print(f"[send-hold] hold_id={hold['id']} release incomplete; "
+                      f"snapshot requeued for idempotent retry: {errors}")
+            elif release['claimed'] and not release['released']:
+                print(f"[send-hold] hold_id={hold['id']} primary delivered; "
+                      f"remaining recipients will retry: {errors}")
         if released:
             print(f"[send-hold] releaser pass sent {released} digest(s)")
             try:
@@ -887,6 +972,20 @@ def _start_scheduler():
                 print(f"[code-test-send] boot hook failed (non-fatal): {e}")
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
+
+        # Published school years (Avenues, ECFS, …) merge onto disk at
+        # boot so a family whose calendar we already know does not wait
+        # until their next letter. merge=True; already-full years no-op.
+        def _seed_school_calendar_presets():
+            try:
+                import school_calendar as _sc
+                n = _sc.seed_all_presets(Database())
+                if n:
+                    print('[school-calendar] boot seeded %s preset(s)' % n)
+            except Exception as e:  # noqa: BLE001
+                print('[school-calendar] boot seed skipped (non-fatal): %s' % e)
+        threading.Thread(target=_seed_school_calendar_presets, daemon=True,
+                         name='school-calendar-seed').start()
 
         # Retro cleanup for the 2026-08-12 spend-cap outage
         # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
@@ -1358,6 +1457,28 @@ def _start_scheduler():
             replace_existing=True,
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
+
+        # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
+        # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
+        # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
+        # ET wave (built 18:00-20:30, releases 23:00). Empty drawer = no
+        # email. Kill switch
+        # PARKED_LETTER_REVIEW_ENABLED (unset = ON).
+        try:
+            import parked_letter_review as _plr
+            for _h, _m in _plr.REVIEW_TIMES_UTC:
+                scheduler.scheduler.add_job(
+                    func=_threaded(_plr.run_scheduled, f'parked_review_{_h:02d}{_m:02d}'),
+                    trigger=CronTrigger(hour=_h, minute=_m, timezone=pytz.utc),
+                    id=f'parked_letter_review_{_h:02d}{_m:02d}',
+                    name=f'Parked-letter review email ({_h:02d}:{_m:02d} UTC)',
+                    replace_existing=True,
+                )
+            print("[Scheduler] Parked-letter review started (daily "
+                  + ", ".join(f"{_h:02d}:{_m:02d}" for _h, _m in _plr.REVIEW_TIMES_UTC)
+                  + " UTC)")
+        except Exception as _plr_err:  # noqa: BLE001
+            print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
 
         # ============ MORNING QA REPORT ============
         # The founder's ONE merged morning email: what the evening spot-check
@@ -2741,6 +2862,28 @@ def _inject_trial_card_experiment():
         return {'trial_card_experiment_on': False}
 
 
+@app.context_processor
+def _inject_signup_v2():
+    """Softer signup (SIGNUP_V2, founder 2026-09-02). Every template branch
+    reads this one value; OFF renders the pre-existing markup byte for
+    byte. Fleet switch, or a per-session ?signup_v2=1 preview. Fail-closed."""
+    try:
+        return {'signup_v2_on': signup_v2.active(request, session)}
+    except Exception:
+        return {'signup_v2_on': False}
+
+
+def _post_signup_landing():
+    """Where a finished signup lands: the welcome walkthrough under
+    SIGNUP_V2, the dashboard with the first_digest card otherwise."""
+    try:
+        if signup_v2.active(request, session):
+            return url_for('welcome')
+    except Exception:
+        pass
+    return url_for('dashboard', first_digest='1')
+
+
 # Query keys a signup hop may carry so a ?plan=monthly click on the
 # homepage still lands on the same cadence after a /start ↔ /auth/google
 # bounce. Attribution keys are already captured into the session on the
@@ -3846,7 +3989,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
             # claim so a later trigger / manual send can re-attempt.
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
+                run_digest_for_user(
+                    uid, job_id=jid, _job_trigger_source=source)
                 print(f"[FirstDigest] sent first digest for user={uid}")
             except Exception as e:
                 import traceback as _tb
@@ -4109,7 +4253,19 @@ def auth_callback():
             _fire_first_digest_async(_uid, source='connect_attach')
             if not result.get('onboarding_complete'):
                 flash('You\'re connected. Let\'s finish setting up.', 'success')
-                resp = redirect(url_for('onboard'))
+                # SIGNUP_V2 in-app path: the mailed link was sent from a
+                # one-screen email door, so the rest of setup happens here
+                # in Safari: kids first (if none yet), then the merged
+                # last-step screen. Never the old start page.
+                if signup_v2.active(request, session):
+                    try:
+                        _has_kids = bool(Database().get_user_children(_uid))
+                    except Exception:
+                        _has_kids = False
+                    resp = redirect(url_for('onboard_plan' if _has_kids
+                                            else 'onboard_children'))
+                else:
+                    resp = redirect(url_for('onboard'))
             else:
                 # trial_card_required experiment: for a no_card-arm account
                 # that already finished onboarding (email-first flow: kids +
@@ -4132,7 +4288,7 @@ def auth_callback():
                         _uid, source='onboarding_no_card')
                     flash('You\'re in. Your first digest is on its way.',
                           'success')
-                    resp = redirect(url_for('dashboard', first_digest='1'))
+                    resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
         elif result['is_new_user']:
@@ -4154,7 +4310,12 @@ def auth_callback():
             # she does not retype. Schedule is still next. Purchase
             # conversion still waits for Stripe success — this is Lead.
             if kids_already_told:
-                resp = redirect(url_for('onboard_schedule'))
+                # SIGNUP_V2: the schedule screen is folded into the plan
+                # screen, so the next stop after Google is the last step.
+                if signup_v2.active(request, session):
+                    resp = redirect(url_for('onboard_plan'))
+                else:
+                    resp = redirect(url_for('onboard_schedule'))
             else:
                 resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
@@ -4349,7 +4510,9 @@ def _onboard_children_v2_context(db, user_id, form=None, children=None,
         pre_auth=pre_auth,
         inapp=inapp,
         form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
-        skip_url=(None if pre_auth else url_for('onboard_schedule')),
+        skip_url=(None if pre_auth else url_for(
+            'onboard_plan' if signup_v2.active(request, session)
+            else 'onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -4388,7 +4551,13 @@ def _kid_from_onboard_form(form) -> dict:
     }
 
 
-def _pending_kid_missing_fields(kid) -> list:
+def _pending_kid_missing_fields(kid, relaxed=False) -> list:
+    """What the public kid form still needs before it can save this kid.
+
+    relaxed=True is the SIGNUP_V2 door (founder 2026-09-02): a first name is
+    enough. School and grade stay on the form, optional, and the digest
+    routes without them; the dashboard asks again later.
+    """
     missing = []
     name = (kid.get('name') or '').strip()
     school = (kid.get('school') or '').strip()
@@ -4397,10 +4566,11 @@ def _pending_kid_missing_fields(kid) -> list:
     grade = kid.get('grade')
     typed = bool(school or nicknames or programs or grade is not None)
     if name:
-        if not school:
-            missing.append('school')
-        if grade is None:
-            missing.append('grade')
+        if not relaxed:
+            if not school:
+                missing.append('school')
+            if grade is None:
+                missing.append('grade')
     elif typed:
         missing.append('a first name')
     return missing
@@ -4443,6 +4613,14 @@ def onboard_kids():
         return redirect(url_for('onboard_children'))
 
     if request.method == 'GET':
+        # SIGNUP_V2 inside Instagram / Facebook (founder 2026-09-02): one
+        # screen, her email, we mail the link. Kids, Gmail, time and plan
+        # all happen in Safari once she taps it.
+        if (signup_v2.active(request, session)
+                and not _signup_session_active()
+                and (_wants_email_first_signup()
+                     or (request.args.get('inapp') or '').strip())):
+            return redirect(url_for('signup_start', **_signup_carry_args()))
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
         return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
@@ -4462,7 +4640,8 @@ def onboard_kids():
         return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     kid = _kid_from_onboard_form(request.form)
-    missing = _pending_kid_missing_fields(kid)
+    missing = _pending_kid_missing_fields(
+        kid, relaxed=signup_v2.active(request, session))
     leftover_prefill = (
         action == 'done'
         and kids_first.is_leftover_school_prefill(kid, session)
@@ -4555,7 +4734,11 @@ def onboard_children():
     # ONBOARD_REQUIRED_FIELDS. On = the redesigned four-field screen
     # (children_v2.html) plus server-enforced school + grade. Off = the
     # original screen and route behavior, byte for byte.
-    redesign = _onboard_required_fields_enabled()
+    # SIGNUP_V2 (founder 2026-09-02, "use this version for all"): the same
+    # redesigned screen, a first name is enough, and Continue goes to the
+    # merged last step instead of the separate schedule screen.
+    _v2 = signup_v2.active(request, session)
+    redesign = _onboard_required_fields_enabled() or _v2
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
@@ -4595,9 +4778,9 @@ def onboard_children():
             typed_a_kid = bool(school or nicknames or programs or grade is not None)
             missing = []
             if name:
-                if not school:
+                if not school and not _v2:
                     missing.append('school')
-                if grade is None:
+                if grade is None and not _v2:
                     missing.append('grade')
             elif typed_a_kid:
                 missing.append('a first name')
@@ -4637,7 +4820,14 @@ def onboard_children():
         # that replaced the "I've added all my kids" checkbox, so it stamps.
         if redesign and (request.form.get('action') or '').strip() == 'done':
             _stamp_roster_confirmed(db, user_id)
-            return redirect(url_for('onboard_schedule'))
+            if _v2 and not db.get_user_children(user_id):
+                flash("Add at least one kid's first name so we know whose "
+                      "emails to look for.", 'error')
+                return render_template(
+                    'onboard/children_v2.html',
+                    **_onboard_children_v2_context(db, user_id, request.form),
+                )
+            return redirect(url_for('onboard_plan' if _v2 else 'onboard_schedule'))
 
         return redirect(url_for('onboard_children'))
 
@@ -5301,6 +5491,16 @@ def onboard_plan():
     user_id = session['user_id']
 
     if request.method == 'POST':
+        # SIGNUP_V2: this screen also carries the schedule (the separate
+        # schedule screen is skipped). Same normalisation as onboard_schedule;
+        # daily only here, weekdays/weekly live on the settings page.
+        if signup_v2.active(request, session) and request.form.get('digest_time'):
+            _v2_tz = normalize_timezone(request.form.get('timezone'))
+            _v2_time = normalize_digest_time(request.form.get('digest_time'),
+                                             half_hour=True)
+            db.update_user(user_id, digest_time=_v2_time, timezone=_v2_tz,
+                           digest_frequency='daily', digest_days='everyday')
+
         updated = db.update_user(user_id, onboarding_complete=1)
         if not updated:
             # User row not found (stale session). Force re-login.
@@ -5437,7 +5637,7 @@ def onboard_plan():
                 if trial_experiment.record_trial_started(db, user):
                     _queue_gads_event('purchase')
                 flash('You\'re in. Your first digest is on its way.', 'success')
-                return redirect(url_for('dashboard', first_digest='1'))
+                return redirect(_post_signup_landing())
 
             _plan = session.get('signup_plan')
             # _resolve_price_id keys individual-monthly off plan=='monthly',
@@ -5494,14 +5694,81 @@ def onboard_plan():
     from billing import card_free_trial_enabled as _cfe
     import trial_experiment as _texp
     _no_card_render = _cfe() or _texp.will_skip_card(user, db)
+    # SIGNUP_V2 (folded schedule): the spread default for THIS user, the
+    # three chips, and the kid names for the receipt row.
+    _v2_default = signup_v2.default_digest_time(user_id)
+    try:
+        _v2_kids = ', '.join(
+            (k.get('name') or '').strip()
+            for k in (db.get_user_children(user_id) or [])
+            if (k.get('name') or '').strip())
+    except Exception:
+        _v2_kids = ''
     return render_template(
         'onboard/plan.html', user=user,
+        v2_default_time=_v2_default,
+        v2_time_label=signup_v2.time_label(_v2_default),
+        v2_time_options=list(signup_v2.TIME_SPREAD),
+        v2_kid_names=_v2_kids,
+        sms_channel_live=_sms_channel_live(),
         card_free_on=_no_card_render,
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
         price_monthly=('$28' if _is_household else '$24'),
         price_annual_monthly=('$25' if _is_household else '$20'),
+    )
+
+
+@app.route('/welcome')
+@login_required
+def welcome():
+    """SIGNUP_V2: the page after payment (or the no-card finish).
+
+    A dashboard walkthrough with real data (her kids, her time, her
+    recipients) and the texting opt-in, then a link to the dashboard that
+    keeps first_digest=1 so the co-parent card there still fires. Never
+    shows fake briefing rows (founder 2026-09-02). Reachable only when the
+    switch is on; otherwise it just forwards to the dashboard.
+    """
+    if not signup_v2.active(request, session):
+        return redirect(url_for('dashboard', first_digest='1'))
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id) or {}
+    try:
+        kids = db.get_user_children(user_id) or []
+    except Exception:
+        kids = []
+    children = []
+    for k in kids:
+        g = k.get('grade')
+        children.append({
+            'name': k.get('name') or '',
+            'school': k.get('school') or '',
+            'grade_label': GRADE_LABEL_BY_INT.get(g) if g is not None else None,
+        })
+    try:
+        recipient_count = len(db.get_user_recipients(user_id) or [])
+    except Exception:
+        recipient_count = 0
+    digest_time = (user.get('digest_time') or '07:00').split(',')[0]
+    first = (user.get('display_name') or user.get('email') or 'there').split(' ')[0].split('@')[0]
+    try:
+        import pytz as _pytz
+        _now = datetime.now(_pytz.timezone(user.get('timezone') or 'America/New_York'))
+        _h = _now.hour
+    except Exception:
+        _h = 12
+    greeting_word = 'Good morning' if _h < 12 else ('Good afternoon' if _h < 17 else 'Good evening')
+    return render_template(
+        'welcome.html', user=user, children=children,
+        recipient_count=recipient_count,
+        digest_time_label=signup_v2.time_label(digest_time),
+        first_send_label='Tomorrow at ' + signup_v2.time_label(digest_time),
+        greeting_word=greeting_word, greeting_name=first,
+        sms_channel_live=_sms_channel_live(),
+        sms_phone_prefill=session.pop('sms_phone_prefill', None),
     )
 
 
@@ -7158,6 +7425,14 @@ def settings_sms():
     user_id = session['user_id']
 
     import sms_service
+    # SIGNUP_V2 welcome page posts here too; send her onward to the
+    # dashboard on success and back to the welcome page on a miss, never
+    # to the settings page she has not seen yet.
+    _from_welcome = request.form.get('from_welcome') == '1'
+    _back = (url_for('welcome') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
+    _done = (url_for('dashboard', first_digest='1') if _from_welcome
+             else url_for('settings_account', sms_preview=1))
     consent = request.form.get('sms_consent') in ('1', 'true', 'yes', 'on')
     raw_phone = request.form.get('phone', '')
     phone = sms_service.normalize_us_phone(raw_phone)
@@ -7179,19 +7454,18 @@ def settings_sms():
             session['sms_phone_prefill'] = raw_phone
             flash('Check the box below to turn on texting, then save.',
                   'error')
-            return redirect(
-                url_for('settings_account', sms_preview=1) + '#sms-optin')
+            return redirect(_back + ('' if _from_welcome else '#sms-optin'))
         # A genuine decline / unsubscribe: she was opted in (or entered
         # nothing at all) and submitted with the box unchecked. Keep the
         # number off; drop the stamp.
         db.clear_user_sms_optin(user_id)
         flash('Text reminders are off.', 'success')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_done)
 
     if not phone:
         flash('Please enter a valid US mobile number (e.g. (555) 123-4567).',
               'error')
-        return redirect(url_for('settings_account', sms_preview=1))
+        return redirect(_back)
 
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
@@ -7209,7 +7483,7 @@ def settings_sms():
                              db=db, force=True)
 
     flash("You're set. We'll text you time-sensitive reminders.", 'success')
-    return redirect(url_for('settings_account', sms_preview=1))
+    return redirect(_done)
 
 
 _VCARD_PHOTO_B64 = None
@@ -8664,10 +8938,17 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
     try:
         from email_service import send_connect_link_email
         raw = Database().mint_connect_token(user['id'])
+        # A ?signup_v2=1 preview session lives in THIS browser only; the
+        # link opens in Safari. Carry the preview so the Safari side renders
+        # the same flow. With the env flag on this adds nothing.
+        _link_kw = {}
+        if signup_v2.active(request, session) and not signup_v2.enabled():
+            _link_kw['signup_v2'] = '1'
         send_connect_link_email(
             to_email=user['email'],
             user_name=user.get('display_name') or '',
-            connect_url=url_for('connect_landing', token=raw, _external=True),
+            connect_url=url_for('connect_landing', token=raw, _external=True,
+                                **_link_kw),
         )
         print(f"[Signup] connect link sent ({reason}) user={user['id']}")
         return True
@@ -8682,8 +8963,13 @@ def _render_signup_start(**kw):
     kw.setdefault('copy', signup_link)
     # Escape from THIS page must reopen /start, not /auth/login. They
     # were already on the email form.
-    kw.setdefault('inapp', _inapp_login_treatment(
-        False, escape_endpoint='signup_start'))
+    inapp = _inapp_login_treatment(False, escape_endpoint='signup_start')
+    # SIGNUP_V2: this screen never mentions the app she is in (founder
+    # 2026-09-02, "they don't know any differently"). The banner stays only
+    # when the texted link is on, because that is a working way through.
+    if inapp and signup_v2.active(request, session) and not inapp.get('send_link'):
+        inapp = None
+    kw.setdefault('inapp', inapp)
     return render_template('signup/start.html', **kw)
 
 
@@ -8734,6 +9020,7 @@ def signup_start():
         # Search/web: kids first, then Gmail. In-app, or a half-finished
         # email-first session, stay on this form (the emailed-link door).
         if (not _wants_email_first_signup()
+                and not (request.args.get('inapp') or '').strip()
                 and not _signup_session_active()):
             return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
@@ -8757,11 +9044,16 @@ def signup_start():
     db = Database()
     existing = db.get_user_by_email(email)
 
+    # The in-app Connect Gmail hero (SIGNUP_V2): she typed her kids, Google
+    # cannot open inside Instagram, so this form mails the link NOW and the
+    # rest of setup (time, plan, card) happens in Safari after the attach.
+    send_link_now = (request.form.get('send_link') or '').strip() == '1'
+
     if existing and not auth_user_is_claimed(existing):
         # (b) Unclaimed. Reuse the row; never create a second.
         if session.get('user_id') == existing['id'] and _signup_session_active():
             _begin_signup_session(existing['id'], email)
-            return redirect(url_for('onboard_children'))
+            return _signup_after_account(db, existing, ip, send_link_now)
         # Any half-finished signup in this browser was for a DIFFERENT
         # address, and leaving it in place would name one address on the next
         # screen while the resend button mailed another.
@@ -8823,6 +9115,51 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
+                                 ip, send_link_now)
+
+
+def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
+    """Where /start goes once the typed-email account exists.
+
+    Kids she typed on the public kid form BEFORE tapping "Email me a link"
+    used to be dropped here (2026-09-02, walked on a real in-app session:
+    Maya typed at /onboard/kids, gone at /onboard/children, retyped on the
+    heavier logged-in form). They are written onto the account now, and a
+    family that already has kids skips the second kid form.
+
+    send_link_now (SIGNUP_V2 in-app hero): mail the connect link immediately
+    and park her on check-your-email. Time and plan wait for Safari, where
+    the attach lands her on the merged last-step screen. Without kids on the
+    account there is nothing to carry, so it falls back to the ordinary
+    screens rather than mailing a link for an empty family.
+    """
+    user_id = user['id']
+    try:
+        carried = kids_first.commit_pending_kids(db, user_id, session)
+    except Exception as e:
+        print(f"[Signup] kid carry failed for {user_id}: {e!r}")
+        carried = 0
+    if carried:
+        print(f"[Signup] carried {carried} pending kid(s) onto {user_id}")
+    has_kids = bool(carried)
+    if not has_kids:
+        try:
+            has_kids = bool(db.get_user_children(user_id))
+        except Exception:
+            has_kids = False
+
+    # Kids are NOT required here: the in-app door asks for nothing but the
+    # address, and the kid screen comes after the attach in Safari.
+    if send_link_now and signup_v2.active(request, session):
+        _mail_connect_link(user, ip, reason='inapp_v2')
+        session[SIGNUP_PENDING_EMAIL_KEY] = user.get('email') or ''
+        return redirect(url_for('signup_check_email'))
+
+    if has_kids:
+        if signup_v2.active(request, session):
+            return redirect(url_for('onboard_plan'))
+        return redirect(url_for('onboard_schedule'))
     return redirect(url_for('onboard_children'))
 
 
@@ -10524,7 +10861,7 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
-    return redirect(url_for('dashboard', first_digest='1'))
+    return redirect(_post_signup_landing())
 
 
 @app.route('/billing')
@@ -10985,7 +11322,14 @@ def trigger_digest():
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
+                # A person's own click is a deliberate re-send and must
+                # always send (2026-09-02: the founder's afternoon click
+                # was skipped as "already has today's letter"). The
+                # double-click cases are caught above: a send in the last
+                # five minutes, or a job still running.
+                run_digest_for_user(
+                    uid, job_id=jid, _job_trigger_source='manual',
+                    allow_repeat=True)
             except Exception:
                 pass  # Error already logged to digest_jobs by run_digest_for_user
 
@@ -11737,7 +12081,7 @@ DISMISS_CONFIRM_TEMPLATE = """
 <body>
     <div class="container">
         <h1>Hidden. <em>You won't see this again.</em></h1>
-        <p>We'll learn from this. Similar items from the same sender will get less prominence.</p>
+        <p>{{ explanation|default("We'll learn from this. Similar items from the same sender will get less prominence.") }}</p>
         {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
         <div><a class="undo" href="{{ undo_url }}">Undo</a></div>
@@ -11746,6 +12090,84 @@ DISMISS_CONFIRM_TEMPLATE = """
 </body>
 </html>
 """
+
+
+def _letter_ledger_action_day(user):
+    """The parent's current calendar day, with the normal timezone fallback."""
+    try:
+        zone = pytz.timezone(
+            (user or {}).get('timezone') or 'America/New_York')
+    except Exception:
+        zone = pytz.timezone('America/New_York')
+    return datetime.now(pytz.utc).astimezone(zone).strftime('%Y-%m-%d')
+
+
+def _letter_ledger_parent_action(row_id, action):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not row_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import (
+        signed_ledger_undismiss_url,
+        verify_ledger_dismiss_token,
+        verify_ledger_undismiss_token,
+    )
+    verify = (verify_ledger_dismiss_token if action == 'dismiss'
+              else verify_ledger_undismiss_token)
+    if not verify(user_id, row_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    user = db.get_user(user_id)
+    email = (user or {}).get('email') or ''
+    if not email:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    try:
+        import letter_ledger_live
+        mutate = (letter_ledger_live.dismiss_row if action == 'dismiss'
+                  else letter_ledger_live.undismiss_row)
+        result = mutate(
+            email, row_id, day=_letter_ledger_action_day(user))
+    except Exception as err:
+        print(f"[letter-ledger] parent {action} failed for "
+              f"user={user_id} row={row_id}: {err}")
+        return {'error': 'ledger row could not be changed'}, 409
+    if not result.get('ok'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    title = result.get('title') or 'This item'
+    if action == 'dismiss':
+        base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+        undo_url = signed_ledger_undismiss_url(
+            base_url, user_id, row_id)
+        return render_template_string(
+            DISMISS_CONFIRM_TEMPLATE,
+            item_text=title,
+            undo_url=undo_url,
+            explanation=(
+                'This exact item is out of your standing family list. '
+                'Nothing else was changed.'),
+        )
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg='#4A7AE5', initial='+',
+        headline="Got it. <em>Back on your list.</em>",
+        subhead="This item will appear in the next letter that includes it.",
+        item_text=title,
+    )
+
+
+@app.route('/letter-ledger/<row_id>/dismiss', methods=['GET'])
+def dismiss_letter_ledger_row(row_id):
+    """Signed parent action. No reviewer or second reader is involved."""
+    return _letter_ledger_parent_action(row_id, 'dismiss')
+
+
+@app.route('/letter-ledger/<row_id>/undismiss', methods=['GET'])
+def undismiss_letter_ledger_row(row_id):
+    """Undo only a parent dismissal of this exact durable row."""
+    return _letter_ledger_parent_action(row_id, 'undismiss')
 
 
 # The "Add" button on the digest footer + /digest/hidden review page lands
@@ -20631,6 +21053,230 @@ def admin_reauth_clear():
     }), 200
 
 
+@app.route('/admin/reauth-audit')
+def admin_reauth_audit():
+    """READ-ONLY. One row per active customer whose Gmail connection looks
+    broken, found three ways (not just `reauth_required_at` — see
+    `Database.get_gmail_broken_users_audit` for why that alone undercounts):
+      1. reauth_required_at set (the classified pause path caught it)
+      2. a user_tokens row with an access_token but NO refresh_token — can
+         never self-heal regardless of whether reauth_required_at got stamped
+      3. no user_tokens row at all (never connected / lost entirely) for a
+         user who isn't mid-signup (google_id LIKE 'pending:%' is excluded —
+         that's unfinished onboarding, not a dead connection)
+      4. most recent digest_jobs failure text-matches an OAuth-shaped error
+         but none of the above caught it
+
+    Sends nothing. Changes nothing. Usage:
+      /admin/reauth-audit?key=...              (JSON)
+      /admin/reauth-audit?key=...&format=text   (plain-text table for chat)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    rows = db.get_gmail_broken_users_audit()
+
+    _oauth_error_patterns = (
+        're-authenticate', 'no oauth tokens', 'invalid_grant',
+        'expired or revoked', 'refresherror',
+        'does not contain the necessary fields', 'no valid tokens found',
+    )
+
+    def _parse_dt(s):
+        try:
+            return db._parse_naive_dt(s)
+        except Exception:
+            return None
+
+    now = datetime.utcnow()
+    out = []
+    for r in rows:
+        has_token_row = bool(r.get('has_access_token'))
+        refresh_present = bool((r.get('refresh_token_raw') or '').strip()) if r.get('refresh_token_raw') else False
+        reauth_at = r.get('reauth_required_at')
+        last_job_error = (r.get('last_job_error') or '').lower()
+        last_job_failed = (r.get('last_job_status') or '') in ('failed',)
+
+        total_sent = r.get('total_digests_sent') or 0
+
+        shape = None
+        since_when = None
+        if reauth_at:
+            shape = 'expired_or_revoked_token'
+            since_when = reauth_at
+        elif has_token_row and not refresh_present:
+            shape = 'structurally_incomplete_token'
+            since_when = r.get('token_updated_at') or r.get('last_job_at')
+        elif not has_token_row and total_sent == 0:
+            # Matches the never-connected guard in main.py exactly (has_tokens
+            # AND has_history both false) — a customer whose real tokens were
+            # deleted after sending real digests is NOT "never had a token";
+            # see the branch below.
+            shape = 'never_had_token'
+            since_when = r.get('created_at')
+        elif not has_token_row and total_sent > 0:
+            shape = 'tokens_deleted_after_use'
+            since_when = r.get('last_digest_at')
+        elif last_job_failed and any(p in last_job_error for p in _oauth_error_patterns):
+            shape = 'unclassified_oauth_failure'
+            since_when = r.get('last_job_at')
+
+        if shape is None:
+            continue  # this user's Gmail looks fine — not in the audit
+
+        deliberately_off = bool(r.get('digests_stopped_at')) or bool(
+            r.get('pause_until') and (r.get('pause_until') or '') > now.strftime('%Y-%m-%d'))
+
+        last_digest_at = r.get('last_digest_at')
+        if last_digest_at:
+            dt = _parse_dt(last_digest_at)
+            days_silent = (now - dt).days if dt else None
+            silence_basis = 'since last digest'
+        else:
+            dt = _parse_dt(r.get('created_at'))
+            days_silent = (now - dt).days if dt else None
+            silence_basis = 'since signup — never sent one'
+
+        if r.get('stripe_subscription_id'):
+            paying = 'paying — active Stripe subscription'
+        elif r.get('grandfathered'):
+            paying = 'grandfathered (free, not billed)'
+        elif r.get('trial_ends_at'):
+            tends = _parse_dt(r['trial_ends_at'])
+            if tends and tends > now:
+                paying = f"trial, not yet billed (ends {r['trial_ends_at']})"
+            else:
+                paying = f"trial lapsed {r['trial_ends_at']}, never converted"
+        else:
+            paying = 'no billing record found'
+
+        told_yet = bool(r.get('reauth_email_sent_at')) or bool(r.get('last_reconnect_lifecycle_sent_at'))
+
+        if deliberately_off:
+            recommendation = 'no action — account paused on purpose (digests_stopped or vacation pause); leave alone'
+        elif shape == 'never_had_token':
+            recommendation = 'needs a human — check whether this signup ever actually finished, not a reconnect email'
+        elif shape == 'tokens_deleted_after_use':
+            recommendation = 'needs a human — a real customer with prior digests whose tokens vanished with no reauth_required_at stamp; find out why before emailing'
+        elif told_yet:
+            recommendation = 'needs a human — already told once (reauth_email_sent_at or reconnect step set) and still dead'
+        else:
+            recommendation = 'reconnect email'
+
+        out.append({
+            'email': r.get('email'),
+            'since_when': since_when,
+            'days_silent': days_silent,
+            'silence_basis': silence_basis,
+            'paying': paying,
+            'failure_shape': shape,
+            'told_yet': told_yet,
+            'deliberately_off': deliberately_off,
+            'recommendation': recommendation,
+            'last_job_status': r.get('last_job_status'),
+            'last_job_error': (r.get('last_job_error') or '')[:200],
+            'reconnect_episode_id': r.get('reconnect_episode_id'),
+            'total_digests_sent': r.get('total_digests_sent'),
+            'user_id': r.get('id'),
+        })
+
+    out.sort(key=lambda x: (x['days_silent'] is None, -(x['days_silent'] or 0)))
+
+    if request.args.get('format') == 'text':
+        lines = [f"{len(out)} active customers with a broken/missing Gmail connection", '']
+        for row in out:
+            lines.append(
+                f"- {row['email']} | {row['failure_shape']} | since {row['since_when']} | "
+                f"{row['days_silent']}d silent ({row['silence_basis']}) | {row['paying']} | "
+                f"told_yet={row['told_yet']} | -> {row['recommendation']}")
+        return Response('\n'.join(lines), mimetype='text/plain')
+
+    return jsonify({
+        'count': len(out),
+        'generated_at': now.isoformat() + 'Z',
+        'note': 'read-only; excludes inactive/cancelled users (is_active=0) and '
+                'mid-signup users (google_id LIKE pending:%)',
+        'users': out,
+    }), 200
+
+
+@app.route('/admin/account-status')
+def admin_account_status():
+    """READ-ONLY account-cleanup lookup. For each email passed in, reports
+    whether it owns a real customer row, whether it's a recipient on
+    SOMEONE ELSE'S account (digest_recipients), and whether it's a paired
+    household partner — so "no kids on this row" doesn't get read as
+    "never finished setup" when the truth is "gets her partner's digest."
+
+    Built after karina.rousou@gmail.com was wrongly flagged as a stalled
+    signup on 2026-09-02 — she's a recipient on zrousou's account.
+
+    Usage: /admin/account-status?key=...&emails=a@x.com,b@y.com
+    Sends nothing. Changes nothing.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    emails_arg = (request.args.get('emails') or '').strip()
+    if not emails_arg:
+        return {'error': 'pass &emails=a@x.com,b@y.com'}, 400
+    emails = [e.strip() for e in emails_arg.split(',') if e.strip()]
+
+    db = Database()
+    rows = db.get_account_status_for_emails(emails)
+
+    out = []
+    for r in rows:
+        own = r.get('own_user')
+        recipient_rows = r.get('recipient_of') or []
+        household_others = r.get('own_household_other_members') or []
+
+        if recipient_rows:
+            verdict = 'recipient_on_another_account'
+            explanation = ('Gets digests as a recipient on ' +
+                            ', '.join(sorted({x['owner_email'] for x in recipient_rows})) +
+                            "'s account — not a stalled signup.")
+        elif own and household_others:
+            verdict = 'paired_household_partner'
+            explanation = ('Own account, paired with ' +
+                            ', '.join(sorted(x['email'] for x in household_others)) +
+                            ' — kids may live on the partner\'s side of the household.')
+        elif own and r['own_children_count'] > 0:
+            verdict = 'has_own_setup'
+            explanation = 'Has an account with kids on file — not stalled.'
+        elif own and r['own_total_digests_sent'] > 0:
+            verdict = 'receiving_digests_no_kids'
+            explanation = ('Getting digests but no kids entered on this row — '
+                            'a nudge to add kids, not a broken account.')
+        elif own:
+            verdict = 'genuinely_never_finished'
+            explanation = ('Has an account row, no kids, no recipient/partner '
+                            'relationship elsewhere, no digests ever sent.')
+        else:
+            verdict = 'no_account_found'
+            explanation = 'No users row for this email at all.'
+
+        out.append({
+            'email': r['email'],
+            'verdict': verdict,
+            'explanation': explanation,
+            'own_user_id': (own or {}).get('id'),
+            'own_is_active': (own or {}).get('is_active'),
+            'own_children_count': r.get('own_children_count'),
+            'own_total_digests_sent': r.get('own_total_digests_sent'),
+            'own_has_token': r.get('own_has_token'),
+            'recipient_of': recipient_rows,
+            'household_other_members': household_others,
+        })
+
+    return jsonify({'count': len(out), 'accounts': out}), 200
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.
@@ -23879,11 +24525,14 @@ def admin_letter_ledger():
     flag = 'on' if lle.shadow_enabled() else 'off'
     state_rows = []
     db = Database()
+    _today_iso = datetime.now().strftime('%Y-%m-%d')
     for em in scope:
         st = lle.load_state(em)
         recent = (st.get('history') or [])[-3:]
         state_rows.append(
-            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows, '
+            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows '
+            f'({len(lle.due_entries(st, _today_iso))} due in the next '
+            f'{lle.DUE_HORIZON_DAYS} days), '
             f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
             + (html.escape(', '.join(
                 f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
@@ -23965,14 +24614,21 @@ def admin_letter_ledger_run():
     user = db.get_user_by_email(raw)
     if not user:
         return {'error': 'no such user', 'user': raw}, 400
+    rebuild = request.args.get('rebuild', '') == '1'
     if request.args.get('execute', '') != '1':
         return {'dry_run': True, 'user': raw, 'user_id': user['id'],
-                'would': 'take yesterday\'s ledger, apply today\'s changes, '
-                         'render to disk, and diff against the shipped letter',
+                'would': ('set the saved ledger aside (renamed, not '
+                          'deleted) and open a fresh one from a May-1 '
+                          'seed, then render and diff' if rebuild else
+                          'take yesterday\'s ledger, apply today\'s '
+                          'changes, render to disk, and diff against the '
+                          'shipped letter'),
+                'rebuild': rebuild,
                 'sends_email': False, 'writes_customer_tables': False}
     force = request.args.get('force', '') == '1'
     started = lle.spawn_shadow_day(
-        user['id'], raw, day=request.args.get('day'), force=force)
+        user['id'], raw, day=request.args.get('day'), force=force,
+        rebuild=rebuild)
     if started is None:
         # One run per family per day, and the button is not exempt: a
         # second click would buy a second Gmail fetch and a second model
@@ -28683,22 +29339,16 @@ def admin_outage_replay():
     `/admin/forget-emails` cannot do this job -- it requires a `sender=`
     substring, and what we have is 4,151 exact message ids across 30
     households, reconstructed from the DROPPED_BATCH log lines. This endpoint
-    forgets exactly those ids and nothing else, per household, via the
-    existing `forget_processed_email_ids` helper.
+    is now a read-only report. Fetch-and-parse lives at
+    /admin/outage-replay/exact.
 
     Usage:
-      ?key=...&dry=1                       -> what would be forgotten
-      ?key=...&user=EMAIL&execute=1        -> one household (preferred)
-      ?key=...&all=1&execute=1             -> every household in the manifest
+      ?key=...&dry=1                       -> read-only report (no writes)
+      Recovery is /admin/outage-replay/exact — execute=1 here is refused.
 
     SAFETY:
-    - Removes ONLY dedup rows; never touches pending_events / action_items.
+    - Dry report only. Does not forget, fetch, parse, or send mail.
     - Ids come from a committed manifest, not from a caller-supplied list.
-    - Idempotent: an id already forgotten (or re-ingested) deletes 0 rows.
-    - ONE HOUSEHOLD AT A TIME is the intended use. Re-ingestion runs the
-      parser and Gmail on the single web worker; fanning 4,151 emails out at
-      once is the shape of job that took the site down on 2026-08-26. Run it
-      inside the quiet window (02:00-08:00 UTC), never in a send wave.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -28721,9 +29371,15 @@ def admin_outage_replay():
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     if not dry and not execute:
-        return {'error': 'must pass ?dry=1 or ?execute=1'}, 400
-    if execute and not user_arg and not do_all:
-        return {'error': 'execute needs ?user=EMAIL (preferred) or ?all=1'}, 400
+        return {'error': 'must pass ?dry=1 (report only). Exact fetch is '
+                '/admin/outage-replay/exact — do not use execute=1 here.'}, 400
+    if execute:
+        return {
+            'error': ('forget-only execute is retired. Use '
+                      '/admin/outage-replay/exact?user=EMAIL&chunk=1'
+                      '&execute=exact-replay&force=1 inside the quiet window.'),
+            'exact_replay': '/admin/outage-replay/exact',
+        }, 400
 
     if user_arg:
         if user_arg not in households:
@@ -28749,21 +29405,8 @@ def admin_outage_replay():
             results.append({'email': email, 'status': 'no_user_row',
                             'messages': len(gmail_ids), 'forgotten': 0})
             continue
-        if not execute:
-            results.append({'email': email, 'status': 'would_forget',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        try:
-            forgotten = db.forget_processed_email_ids(row['id'], gmail_ids)
-        except Exception as exc:
-            results.append({'email': email, 'status': f'failed: {exc}',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        total_forgotten += forgotten
-        results.append({'email': email, 'status': 'forgotten',
-                        'messages': len(gmail_ids), 'forgotten': forgotten})
-        print(f"[outage-replay] {email}: forgot {forgotten}/{len(gmail_ids)} "
-              f"processed_emails rows; next scan re-reads them")
+        results.append({'email': email, 'status': 'would_forget',
+                        'messages': len(gmail_ids), 'forgotten': 0})
 
     return {
         'incident': manifest.get('incident'),
@@ -28773,9 +29416,108 @@ def admin_outage_replay():
         'messages_in_scope': sum(r['messages'] for r in results),
         'rows_forgotten': total_forgotten,
         'results': results,
-        'note': ('Forgetting only re-opens the mail. The next scheduled scan '
-                 're-reads it, so run this in the quiet window and check the '
-                 "household's next letter before doing the next one."),
+        'note': ('Report only. Fetch-and-parse is '
+                 '/admin/outage-replay/exact. Forgetting the read-mark '
+                 'without fetching those IDs does not recover this mail.'),
+    }
+
+
+@app.route('/admin/outage-replay/exact')
+def admin_outage_replay_exact():
+    """Fetch committed outage-manifest Gmail IDs and parse them.
+
+    Does not search Gmail by date. Does not send a customer letter.
+    One family, one 25-ID chunk, background job.
+
+    Usage:
+      ?key=...&user=EMAIL&chunk=1&dry=1
+      ?key=...&user=EMAIL&chunk=1&execute=exact-replay&force=1
+      ?key=...&job=JOB_ID
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import outage_exact_replay as exact
+
+    job_arg = (request.args.get('job') or '').strip()
+    if job_arg:
+        status = exact.job_status(job_arg)
+        if not status:
+            return {'error': 'unknown job'}, 404
+        return status
+
+    if (request.args.get('all') or '').strip() in ('1', 'true', 'yes'):
+        return {'error': 'all=1 is refused. One family at a time.'}, 400
+    if request.args.get('gmail_ids') or request.args.get('ids'):
+        return {'error': 'caller-supplied Gmail IDs are refused'}, 400
+
+    user_arg = (request.args.get('user') or '').strip().lower()
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute_word = (request.args.get('execute') or '').strip()
+    execute = execute_word == exact.EXECUTE_WORD
+    force = (request.args.get('force') or '').strip() in ('1', 'true', 'yes')
+    try:
+        chunk = int(request.args.get('chunk') or '1')
+    except (TypeError, ValueError):
+        chunk = 0
+
+    if not dry and not execute and not job_arg:
+        return {'error': 'must pass ?dry=1 or ?execute=exact-replay'}, 400
+    if not user_arg:
+        return {'error': 'needs ?user=EMAIL from the manifest'}, 400
+
+    blocked = exact.refuse_address(user_arg)
+    if blocked:
+        return {'error': blocked, 'email': user_arg}, 403
+
+    ids = exact.ids_for_email(user_arg)
+    if ids is None:
+        return {'error': f'{user_arg} is not in the manifest'}, 404
+    requested = exact.chunk_ids(ids, chunk)
+    if chunk < 1:
+        return {'error': 'chunk must be >= 1'}, 400
+
+    preview = {
+        'email': user_arg,
+        'chunk': chunk,
+        'chunks_total': exact.chunk_count(ids),
+        'ids_requested': len(requested),
+        'requested_ids': requested,
+        'manifest_total': len(ids),
+        'mode': 'dry' if dry else 'execute',
+        'sent_customer_email': False,
+    }
+    if dry:
+        return preview
+
+    from digest_qa import quiet_window_state
+    allowed, reason = quiet_window_state()
+    if not allowed and not force:
+        return {'error': 'outside quiet window', 'reason': reason}, 409
+
+    job_id, err = exact.start_job(user_arg, chunk=chunk)
+    if err == 'blocked':
+        return {'error': exact.refuse_address(user_arg), 'email': user_arg}, 403
+    if err == 'busy':
+        return {'error': 'another exact replay is already running'}, 409
+    if err == 'not_in_manifest':
+        return {'error': f'{user_arg} is not in the manifest'}, 404
+    if err == 'no_user':
+        return {'error': f'no user row for {user_arg}'}, 404
+    if err == 'empty_chunk':
+        return {'error': 'that chunk is empty'}, 400
+    if err or not job_id:
+        return {'error': err or 'could not start job'}, 500
+    return {
+        'job_id': job_id,
+        'status': 'running',
+        'status_url': f'/admin/outage-replay/exact?job={job_id}',
+        'email': user_arg,
+        'chunk': chunk,
+        'ids_requested': len(requested),
+        'sent_customer_email': False,
     }
 
 
@@ -33214,6 +33956,368 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/source-links')
+def admin_source_links():
+    """Are the "See email" links pointing at the right message?
+
+    Lauren, 2026-08-31: "the links in her digests are mostly linking to
+    the wrong emails." This is the measurement behind SOURCE_LINK_PROOF.
+
+    Two reads over the rows we persisted in the window, one of which
+    needs no Gmail call at all:
+
+      COLLAPSE (free) — how many rows share a single source_email_id.
+      A newsletter legitimately produces several rows, so this is a
+      smell, not a verdict; the top offender is printed with its rows so
+      a human can see whether one email really said all of that.
+
+      MISMATCH (&verify=1, the verdict) — we store BOTH the id and the
+      subject the row claims came from it. Fetch each distinct id's real
+      subject from Gmail (metadata only) and compare. A row whose stored
+      subject is not the subject of the message its button opens is a
+      PROVEN wrong link, and needs no judgement call.
+
+    Bounded on purpose — this runs on the one web worker that writes
+    every morning's letters (2026-08-26 outage): verification is opt-in,
+    metadata-format only, and capped at `max_ids` distinct messages.
+
+      REPAIR (&repair=1, the fix) — verify only ever REPORTED. Repair
+      points the button at the mail the row's facts came from: a stored
+      subject naming exactly ONE message wins that message; one naming
+      none, or several, has its id CLEARED so the button degrades to a
+      Gmail subject search rather than opening a stranger's mail. A row
+      storing no subject is reported and never touched — clearing it
+      would leave no button at all. Dry run unless &execute=1.
+
+    Usage:
+      /admin/source-links?key=...&user=lcfreeman@gmail.com
+      /admin/source-links?key=...&user=...&days=7&verify=1&max_ids=40
+      /admin/source-links?key=...&user=...&days=30&repair=1
+      /admin/source-links?key=...&user=...&days=30&repair=1&execute=1
+
+      CONTENT (&repair=1&content=1) -- the one that catches her case.
+      The subject repair above found 352 keep / 0 wrong on an account
+      whose letter was still wrong: a mis-attributed row gets the wrong
+      email's subject stamped too, so subject and id agree. This fetches
+      each linked email's TEXT and asks whether it contains the row's
+      distinctive words. Doesn't: clear the link (button becomes a
+      search). Same check the letter now applies at send time. Dry run
+      unless &execute=1; max_ids=200 to cover a whole account.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+    try:
+        days = int(request.args.get('days', '3'))
+    except (TypeError, ValueError):
+        days = 3
+    # 365 for the repair path, not 60: `created_at` is when the row was
+    # first STORED, and conserve carries a row forward for months, so a
+    # 60-day cap silently skips exactly the old wrong ids this exists to
+    # clean up. The read is indexed and bounded by max_ids either way.
+    days = max(1, min(days, 365))
+    verify = (request.args.get('verify') or '').strip() in ('1', 'true', 'yes')
+    try:
+        max_ids = int(request.args.get('max_ids', '40'))
+    except (TypeError, ValueError):
+        max_ids = 40
+    max_ids = max(1, min(max_ids, 200))
+    repair = (request.args.get('repair') or '').strip() in ('1', 'true', 'yes')
+    content = (request.args.get('content') or '').strip() in ('1', 'true',
+                                                              'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true',
+                                                              'yes')
+    try:
+        max_searches = int(request.args.get('max_searches', '40'))
+    except (TypeError, ValueError):
+        max_searches = 40
+    max_searches = max(1, min(max_searches, 200))
+
+    db = Database()
+    user_id = user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?',
+                        (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?',
+                        (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+
+    cutoff = f"-{days} days"
+    rows = []
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT event_id AS id, title AS label, child_name, source_email_id,
+                      source_subject
+               FROM pending_events
+               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+            (user_id, cutoff))
+        rows += [dict(r, kind='event') for r in cur.fetchall()]
+        cur.execute(
+            """SELECT item_id AS id, task AS label, child_name, source_email_id,
+                      source_subject
+               FROM action_items
+               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+            (user_id, cutoff))
+        rows += [dict(r, kind='action') for r in cur.fetchall()]
+
+    by_id = {}
+    no_link = 0
+    for r in rows:
+        gid = (r.get('source_email_id') or '').strip()
+        if not gid:
+            no_link += 1
+            continue
+        by_id.setdefault(gid, []).append(r)
+
+    out = {
+        'user_id': user_id,
+        'user_email': user_email,
+        'window_days': days,
+        'rows': len(rows),
+        'rows_with_no_link': no_link,
+        'distinct_source_emails': len(by_id),
+        'collapse': sorted(
+            ({'gmail_id': gid,
+              'rows': len(rs),
+              'subjects_claimed': sorted({(r.get('source_subject') or '')
+                                          for r in rs}),
+              'titles': [r.get('label') for r in rs][:20]}
+             for gid, rs in by_id.items()),
+            key=lambda d: d['rows'], reverse=True)[:10],
+        'verified': False,
+    }
+
+    if verify:
+        checked = mismatched = unreadable = 0
+        bad = []
+        try:
+            creds = get_user_credentials(user_id)
+            if not creds:
+                out['verify_error'] = 'no Gmail credentials for this user'
+                creds = None
+        except Exception as e:
+            out['verify_error'] = f'credentials failed: {e}'
+            creds = None
+        if creds:
+            from googleapiclient.discovery import build as gbuild
+            service = gbuild('gmail', 'v1', credentials=creds)
+            for gid in list(by_id)[:max_ids]:
+                try:
+                    msg = service.users().messages().get(
+                        userId='me', id=gid, format='metadata',
+                        metadataHeaders=['Subject']).execute()
+                except Exception as e:
+                    unreadable += 1
+                    bad.append({'gmail_id': gid, 'verdict': 'unreadable',
+                                'error': str(e)[:120]})
+                    continue
+                checked += 1
+                headers = (msg.get('payload') or {}).get('headers') or []
+                real = next((h.get('value') for h in headers
+                             if (h.get('name') or '').lower() == 'subject'),
+                            '') or ''
+                real_n = ' '.join(real.split()).lower()
+                for r in by_id[gid]:
+                    claimed = ' '.join(
+                        (r.get('source_subject') or '').split()).lower()
+                    if not claimed:
+                        continue
+                    if claimed == real_n or claimed in real_n \
+                            or real_n in claimed:
+                        continue
+                    mismatched += 1
+                    bad.append({'gmail_id': gid, 'verdict': 'wrong_email',
+                                'row': r.get('label'),
+                                'row_claims_subject': r.get('source_subject'),
+                                'link_actually_opens': real})
+        out['verified'] = True
+        out['verify'] = {
+            'distinct_ids_checked': checked,
+            'unreadable_ids': unreadable,
+            'rows_pointing_at_the_wrong_email': mismatched,
+            'detail': bad[:60],
+        }
+
+    if repair:
+        # Verify only ever REPORTED a wrong link. This repairs it: a row
+        # whose stored subject names exactly one message gets pointed at
+        # that message, and one that names none (or several) has its id
+        # cleared so the button degrades to a subject search instead of
+        # opening a stranger's mail. Dry run unless &execute=1.
+        import source_link_repair as _slr
+        out['repair'] = _run_source_link_repair(
+            _slr, db, user_id, rows, max_ids=max_ids,
+            max_searches=max_searches, execute=execute, content=content)
+
+    from flask import jsonify
+    return jsonify(out)
+
+
+def _gmail_message_text(msg):
+    """(subject, plain-text body, From header) from a messages.get(format='full')
+    payload. text/plain parts only, recursively; falls back to the
+    snippet. Deliberately lighter than GmailClient._get_email_details
+    (no PDF / OCR / attachment work) -- this runs across every stored
+    link of a family in one admin request."""
+    import base64
+    payload = msg.get('payload') or {}
+    headers = payload.get('headers') or []
+    subject = next((h.get('value') for h in headers
+                    if (h.get('name') or '').lower() == 'subject'), '') or ''
+    sender = next((h.get('value') for h in headers
+                   if (h.get('name') or '').lower() == 'from'), '') or ''
+    chunks = []
+
+    def _walk(part):
+        if not isinstance(part, dict):
+            return
+        mime = (part.get('mimeType') or '').lower()
+        data = ((part.get('body') or {}).get('data') or '')
+        if mime.startswith('text/') and data:
+            try:
+                chunks.append(base64.urlsafe_b64decode(
+                    data + '=' * (-len(data) % 4)).decode('utf-8', 'replace'))
+            except Exception:
+                pass
+        for sub in part.get('parts') or []:
+            _walk(sub)
+
+    _walk(payload)
+    body = '\n'.join(chunks) if chunks else (msg.get('snippet') or '')
+    if '<' in body and '>' in body:
+        import re as _re
+        body = _re.sub(r'<[^>]+>', ' ', body)
+    return subject, body, sender
+
+
+def _gmail_body_reader(user_id):
+    """`body_for(gmail_id) -> (subject, body, sender)` for one family, or
+    None when their Gmail cannot be opened.
+
+    The fleet-wide link cleanup runs from the watchdog sweep and must not
+    import Flask or Google plumbing to be tested, so it takes this
+    factory. None (a dead or missing token) is a SKIP for that family,
+    never a failure that stops the pass -- a family who needs to
+    reconnect is already being told so by the reconnect episode.
+    """
+    try:
+        creds = get_user_credentials(user_id)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[source-link-cleanup] credentials failed for {user_id}: {e}')
+        return None
+    if not creds:
+        return None
+
+    from googleapiclient.discovery import build as gbuild
+    service = gbuild('gmail', 'v1', credentials=creds)
+
+    def body_for(gid):
+        msg = service.users().messages().get(
+            userId='me', id=gid, format='full').execute()
+        return _gmail_message_text(msg)
+
+    return body_for
+
+
+def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
+                            max_searches, execute, content=False):
+    """Gmail I/O for the repair. The decisions live in
+    source_link_repair.plan_repairs, which takes these two closures, so
+    the policy is testable without a mailbox and the dry run walks the
+    identical code path as the real one."""
+    try:
+        creds = get_user_credentials(user_id)
+    except Exception as e:                                # noqa: BLE001
+        return {'error': f'credentials failed: {e}'}
+    if not creds:
+        return {'error': 'no Gmail credentials for this user'}
+
+    from googleapiclient.discovery import build as gbuild
+    service = gbuild('gmail', 'v1', credentials=creds)
+
+    def _subject_of(gid):
+        msg = service.users().messages().get(
+            userId='me', id=gid, format='metadata',
+            metadataHeaders=['Subject']).execute()
+        headers = (msg.get('payload') or {}).get('headers') or []
+        return (next((h.get('value') for h in headers
+                      if (h.get('name') or '').lower() == 'subject'), '')
+                or '')
+
+    def _real_subject_for(gid):
+        try:
+            return (_subject_of(gid), True)
+        except Exception:
+            # Deleted, or an id that was never hers. Either way the
+            # button is broken; the caller falls through to the search.
+            return (None, False)
+
+    def _find_by_subject(subject):
+        """Message ids whose REAL subject agrees with `subject`.
+
+        Gmail's `subject:` operator is a word match, not an equality
+        test, so every candidate is re-read and compared. Without that
+        second read a search for "Library books" would happily hand
+        back the enrichment newsletter that mentions the library.
+        """
+        q = 'subject:("%s")' % subject.replace('"', ' ').strip()
+        res = service.users().messages().list(
+            userId='me', q=q, maxResults=5).execute()
+        out_ids = []
+        for m in (res.get('messages') or [])[:5]:
+            mid = m.get('id')
+            if not mid:
+                continue
+            try:
+                if _slr.subjects_agree(subject, _subject_of(mid)):
+                    out_ids.append(mid)
+            except Exception:
+                continue
+        return out_ids
+
+    if content:
+        # The 2026-09-01 audit proved the stored subject cannot catch a
+        # wrong link (352 keep / 0 disagreements against a letter that
+        # was still wrong). The email's TEXT can: does it contain what
+        # the row says? Same gate the letter now applies at send time,
+        # pointed at the store so those rows stop arriving wrong.
+        def _body_for(gid):
+            msg = service.users().messages().get(
+                userId='me', id=gid, format='full').execute()
+            return _gmail_message_text(msg)
+        actions, stats = _slr.plan_content_repairs(
+            rows, _body_for, max_ids=max_ids)
+    else:
+        actions, stats = _slr.plan_repairs(
+            rows, _real_subject_for, _find_by_subject,
+            max_ids=max_ids, max_searches=max_searches)
+    applied = _slr.apply_repairs(db, user_id, actions, execute=execute)
+    acting = [a for a in actions if a['verdict'] in _slr.ACTING_VERDICTS]
+    return {
+        'executed': bool(execute),
+        'mode': 'content' if content else 'subject',
+        'stats': stats,
+        'applied': applied,
+        'would_change' if not execute else 'changed': len(acting),
+        'detail': acting[:60],
+    }
+
+
 @app.route('/admin/inspect-email-body')
 def admin_inspect_email_body():
     """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
@@ -34616,6 +35720,93 @@ def admin_door_kid_restamp():
             out['note'] += (f"; more users remain — repeat with "
                             f"&resume_after={next_resume_after}")
     return jsonify(out), 200
+
+
+@app.route('/admin/unhide-reason')
+def admin_unhide_reason():
+    """Restore every row ONE family lost to a machine hide with a named
+    reason (default 'unproven', the AI-brownout provenance floor). Born
+    2026-09-03: Kristin Pinnell's first letter lost her son's band concert,
+    the band football game, ASVAB, the PSAT and the college fair because
+    the first-letter reviewer timed out and the fallback floor could not
+    prove them (no school vocabulary on file yet). The floor now treats
+    school-life rows as proven; this sweep gives back what it already took.
+    Recoverable direction only (unhide, never hide); refuses dismissed rows
+    (db.unhide_* already do); never touches marketing_sender or
+    family_noise hides, whatever reason is passed.
+    Usage:
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]            -> dry
+      /admin/unhide-reason?key=...&user=<email>[&reason=unproven][&days=7]&execute=1  -> apply
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    reason = (request.args.get('reason') or 'unproven').strip()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    if reason in ('marketing_sender', 'family_noise'):
+        return {'error': f'{reason} is not a recoverable-sweep reason'}, 400
+    try:
+        days = max(1, min(int(request.args.get('days') or 7), 60))
+    except (TypeError, ValueError):
+        days = 7
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    since = (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    import sqlite3 as _sq
+    rows = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, start_time AS dt
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('event', dict(r)) for r in cur.fetchall())
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, deadline AS dt
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND hidden_at >= ? AND hidden_reason = ?
+                     AND dismissed_at IS NULL""",
+                (uid, since, reason))
+            rows.extend(('action', dict(r)) for r in cur.fetchall())
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+    out = []
+    restored = 0
+    for kind, r in rows:
+        entry = {'kind': kind, 'id': r['sid'], 'label': r['label'],
+                 'when': r['dt']}
+        if execute:
+            try:
+                ok = (db.unhide_event(uid, r['sid'], source='machine')
+                      if kind == 'event'
+                      else db.unhide_action(uid, r['sid'], source='machine'))
+            except TypeError:
+                ok = (db.unhide_event(uid, r['sid']) if kind == 'event'
+                      else db.unhide_action(uid, r['sid']))
+            except Exception as e:        # noqa: BLE001
+                ok = False
+                entry['error'] = str(e)[:120]
+            entry['restored'] = bool(ok)
+            restored += 1 if ok else 0
+        out.append(entry)
+    return {'user': email, 'reason': reason, 'days': days,
+            'mode': 'execute' if execute else 'dry',
+            'found': len(out), 'restored': restored, 'rows': out}
 
 
 @app.route('/admin/unhide-item')
@@ -39710,8 +40901,9 @@ def admin_send_digest(email):
     # Browser navigation can retry even when its UI reports a block. Claim a
     # short-lived per-user lock before creating a job or thread, and release it
     # when the worker finishes. A deliberate overlapping copy must be explicit.
-    if str(request.args.get('repeat') or '').strip().lower() not in (
-            '1', 'true', 'yes', 'on'):
+    allow_repeat = str(request.args.get('repeat') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    if not allow_repeat:
         send_claim_key = f'admin-send-active:{user_id}'
         send_claim_owner = f'{email}:{uuid.uuid4().hex}'
         try:
@@ -39800,7 +40992,7 @@ def admin_send_digest(email):
     if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat, _job_trigger_source='admin')
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -39814,7 +41006,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat, _job_trigger_source='admin')
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
@@ -39929,7 +41121,10 @@ def admin_freeze_list():
     rows = db.list_held_digests(status=None, limit=100)
     out = []
     for r in rows:
-        if not _flf.is_freeze_hold(r.get('reasons')):
+        reviewable = _flf.is_reviewable_freeze_hold(r.get('reasons'))
+        automatic = str(r.get('reasons') or '').startswith(
+            _flf.ADVANCE_SNAPSHOT_PREFIX)
+        if not (reviewable or automatic):
             continue
         meta = _flf.freeze_meta(r.get('reasons'))
         out.append({
@@ -39940,7 +41135,11 @@ def admin_freeze_list():
             'created_at': r.get('created_at'),
             'sends_at_utc': meta.get('release_at'),
             'items_count': meta.get('items_count'),
-            'view': f"/admin/freeze/view?key=***&id={r.get('id')}",
+            'automatic_advance_snapshot': automatic,
+            'editable': reviewable,
+            'view': (f"/admin/freeze/view?key=***&id={r.get('id')}"
+                     if reviewable else None),
+            'discard': f"/admin/freeze/discard?id={r.get('id')}",
         })
     return {'count': len(out), 'frozen': out}
 
@@ -39956,6 +41155,9 @@ def admin_freeze_view():
     hold = db.get_held_digest(request.args.get('id'))
     if not hold:
         return {'error': 'no such frozen letter'}, 404
+    import first_letter_freeze as _flf
+    if not _flf.is_reviewable_freeze_hold(hold.get('reasons')):
+        return {'error': 'not a reviewable frozen letter'}, 404
     if (request.args.get('raw') or '') == '1':
         return hold.get('html') or '(empty)'
     # Simple review page: the letter inline plus an edit form that posts
@@ -39995,6 +41197,11 @@ def admin_freeze_edit():
         return {'error': 'id and html are required'}, 400
     if not (html or '').strip():
         return {'error': 'refusing to store an empty letter'}, 400
+    hold = db.get_held_digest(hold_id)
+    import first_letter_freeze as _flf
+    if (not hold or hold.get('status') != 'held'
+            or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
+        return {'error': 'not a reviewable frozen letter'}, 409
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -40003,6 +41210,390 @@ def admin_freeze_edit():
     print(f"[freeze] hold_id={hold_id} hand-edited via /admin/freeze/edit")
     return {'ok': True, 'id': hold_id,
             'note': 'saved — this exact version sends at the slot'}
+
+
+@app.route('/admin/freeze/discard', methods=['POST'])
+def admin_freeze_discard():
+    """Reject a parked letter WITHOUT restarting the site.
+
+    docs/DIGEST_NORTHSTAR.md §10: "There must be a way to reject a parked
+    letter and rebuild it without restarting the site. Today that requires
+    an environment change, i.e. a restart — at exactly the hour when a
+    restart kills other families' letters mid-write. A parked letter you
+    cannot discard is a parked letter you will ship against your
+    judgement."
+
+    FREEZE_DISCARD_HOLDS is still the env-var path and still works; this
+    is the same operation without the restart. The row is marked
+    superseded, so it never sends and the next freeze tick rebuilds the
+    letter from scratch (or the slot builds it normally if the lead
+    window has closed by then) — the family is never left with nothing.
+
+    Refuses anything that is not a still-held timed-letter row, so it can
+    never supersede another kind of hold or a letter that already went out.
+    Automatic advance snapshots may be discarded here as an emergency kill
+    switch, but remain absent from every view and edit route.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    hold_id = (request.form.get('id') or request.args.get('id') or '').strip()
+    if not hold_id:
+        return {'error': 'id is required'}, 400
+    return _discard_freeze_hold(Database(), hold_id, via='/admin/freeze/discard')
+
+
+def _discard_freeze_hold(db, hold_id, via=''):
+    """The one discard operation, shared by the admin-keyed route and the
+    signed one-click link in the parked-letter review email. Returns
+    (json-able payload, http status). Refuses anything that is not a
+    still-held freeze row."""
+    try:
+        import first_letter_freeze as _flf
+        row = None
+        for candidate in (db.list_held_digests(status='held', limit=200) or []):
+            if str(candidate.get('id')) == str(hold_id):
+                row = candidate
+                break
+        if not row:
+            return {'error': 'no still-held row with that id'}, 404
+        if not _flf.is_freeze_hold(row.get('reasons')):
+            return {'error': 'not a timed letter; refusing'}, 409
+        if not db.transition_held_digest_status(
+                hold_id, 'held', 'superseded'):
+            return {'error': 'not held any more (already released?)'}, 409
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] discard failed for hold_id={hold_id}: {e}")
+        return {'error': f'discard failed: {e}'}, 500
+    print(f"[freeze] hold_id={hold_id} DISCARDED via {via or 'signed link'} "
+          f"(user={row.get('user_email')}) — will rebuild, no restart")
+    return {'ok': True, 'id': hold_id, 'user': row.get('user_email'),
+            'note': 'discarded — the next tick rebuilds this letter'}, 200
+
+
+@app.route('/freeze/discard/<hold_id>', methods=['GET', 'POST'])
+def freeze_discard_signed(hold_id):
+    """One-click discard of a parked first letter from the parked-letter
+    review email (parked_letter_review.py). NOT an admin route: the email
+    carries no ADMIN_KEY, only an HMAC token bound to (hold_id, user_id)
+    — same idiom as /digest-gate/release. GET shows a confirm button so a
+    link prefetcher cannot discard a letter; POST does it. Constant-time
+    verify; any mismatch is a plain 404."""
+    import parked_letter_review as _plr
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not _plr.verify_discard_token(
+            hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    def _page(headline, line, form=''):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+            '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:10px">'
+            f'{headline}</div>'
+            f'<p style="font-size:15px;line-height:1.6;color:#2A2A33">{line}</p>'
+            f'{form}</div></body></html>'
+        )
+
+    from markupsafe import escape as _esc
+    who = _esc((hold.get('user_email') or '').split('@')[0])
+    if hold.get('status') != 'held':
+        return _page('Nothing to discard.',
+                     f'This letter is marked &quot;{_esc(hold.get("status") or "")}&quot; '
+                     'and is no longer parked.')
+    if request.method == 'GET':
+        return _page(
+            f"Discard {who}'s parked letter?",
+            'It will be rebuilt from scratch before their slot. '
+            'Nothing is sent by this page.',
+            f'<form method="POST" action="/freeze/discard/{_esc(hold_id)}">'
+            f'<input type="hidden" name="t" value="{_esc(token)}">'
+            '<button type="submit" style="background:#4A7AE5;color:#fff;border:0;'
+            'border-radius:100px;padding:10px 22px;font-weight:700;font-size:15px">'
+            'Yes, discard and rebuild</button></form>')
+    payload, status = _discard_freeze_hold(db, hold_id, via='/freeze/discard (signed)')
+    if status == 200:
+        return _page('Discarded.',
+                     f"{who}'s parked letter will be rebuilt before their slot.")
+    return _page('Could not discard.', _esc(payload.get('error') or 'unknown')), status
+
+
+@app.route('/freeze/rows/<hold_id>', methods=['GET', 'POST'])
+def freeze_rows_signed(hold_id):
+    """Fix a parked letter's rows before it mails (parked_letter_edit,
+    2026-09-02). Every row the parent will see, with Hide and a title
+    box. Each POST re-renders the letter from the saved rows, no inbox
+    and no model, and stores the new bytes on the same hold. Signed like
+    /freeze/discard: an HMAC bound to (hold_id, user_id), no ADMIN_KEY in
+    the email. GET only shows; POST acts. Any mismatch is a plain 404."""
+    import parked_letter_edit as _ple
+    import parked_letter_review as _plr
+    from markupsafe import escape as _esc
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not _ple.verify_rows_token(hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    who = _esc((hold.get('user_email') or '').split('@')[0])
+    self_url = f"/freeze/rows/{_esc(hold_id)}?t={_esc(token)}"
+
+    def _page(headline, body):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,-apple-system,'
+            'Helvetica,Arial,sans-serif;color:#2A2A33">'
+            '<div style="max-width:640px;margin:40px auto;padding:0 20px">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;'
+            f'margin-bottom:6px">{headline}</div>'
+            f'{body}</div></body></html>')
+
+    _btn = ('style="background:#4A7AE5;color:#fff;border:0;border-radius:100px;'
+            'padding:7px 16px;font-weight:700;font-size:14px;cursor:pointer"')
+    _ghost = ('style="background:#fff;color:#4A7AE5;border:1px solid #4A7AE5;'
+              'border-radius:100px;padding:6px 14px;font-weight:700;font-size:13px;'
+              'cursor:pointer"')
+
+    if not _ple.edit_enabled():
+        return _page('Row editing is switched off.',
+                     '<p>Nothing was changed. Discard and rebuild is still available '
+                     'from the review email.</p>')
+
+    notice = ''
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        key = (request.form.get('k') or '').strip()
+        title = request.form.get('title')
+        try:
+            result = _ple.apply_edit(db, hold_id, action, key, title=title,
+                                     base_url=_ple.BASE_URL)
+            notice = (f'<p style="background:#E7F5EC;color:#1E6B3A;padding:10px 14px;'
+                      f'border-radius:10px">Done: {_esc(result["what"])}. '
+                      f'The letter was re-rendered ({result["row_count"]} rows).'
+                      + ('' if result.get('store_updated') else
+                         ' The saved copy of this row could not be updated, so '
+                         'tomorrow may show the old version.')
+                      + '</p>')
+        except Exception as e:  # noqa: BLE001
+            print(f"[parked-edit] edit failed hold_id={hold_id}: {e}")
+            notice = (f'<p style="background:#FBE9E7;color:#B5443C;padding:10px 14px;'
+                      f'border-radius:10px">Could not do that: {_esc(str(e))}. '
+                      'Nothing was changed.</p>')
+
+    hold, saved, why = _ple.editable(db, hold_id)
+    if not saved:
+        discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id,
+                                          (hold or {}).get('user_id'))
+        extra = (f'<p><a href="{_esc(discard)}" {_btn}>Discard and rebuild</a></p>'
+                 if discard and (hold or {}).get('status') == 'held' else '')
+        return _page(f"{who}'s parked letter", notice + f'<p>{_esc(why)}.</p>' + extra)
+
+    rows = _ple.list_rows(saved)
+    release = _esc(_plr._release_et(hold.get('reasons')))
+    import first_letter_freeze as _flf_rows
+    if _flf_rows.is_founder_test_hold(hold.get('reasons')):
+        release = f'<b>TEST letter, never mails</b> &middot; retires {release}'
+    head = (f'<p style="color:#8a8a94;margin:0 0 14px">releases {release} &middot; '
+            f'{len(rows)} rows &middot; subject: {_esc(hold.get("subject") or "")}</p>')
+    hide_key = (request.args.get('hide') or '').strip() if request.method == 'GET' else ''
+    if hide_key:
+        found = [r for r in rows if r['key'] == hide_key]
+        if not found:
+            body = (notice + head + '<p>That row is not in the letter any more '
+                    '(maybe you already hid it).</p>'
+                    f'<p><a href="{self_url}">See every row</a></p>')
+            return _page(f"{who}'s parked letter", body)
+        r = found[0]
+        kid = f' <span style="color:#4A7AE5">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        body = (notice + head +
+                f'<p style="font-size:17px">Hide this {_esc(r["label"])}?</p>'
+                f'<p style="font-family:Fraunces,Georgia,serif;font-size:18px">'
+                f'{_esc(r["title"])}{kid}'
+                f'<span style="color:#8a8a94;font-size:13px"> {_esc(r["date"])}</span></p>'
+                '<p>It moves to the Hidden footer with one tap back, and stays '
+                'hidden tomorrow.</p>'
+                f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}">'
+                f'<input type="hidden" name="t" value="{_esc(token)}">'
+                f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+                '<input type="hidden" name="action" value="hide">'
+                f'<button type="submit" {_btn}>Yes, hide it</button> '
+                f'<a href="{self_url}" style="margin-left:10px;color:#4A7AE5">'
+                'See every row instead</a></form>')
+        return _page(f"{who}'s parked letter", body)
+
+    items = []
+    for r in rows:
+        kid = f' <span style="color:#4A7AE5;font-size:13px">[{_esc(r["kid"])}]</span>' if r['kid'] else ''
+        when = f' <span style="color:#8a8a94;font-size:13px">{_esc(r["date"])}</span>' if r['date'] else ''
+        items.append(
+            '<div style="background:#fff;border:1px solid #E4DCD0;border-radius:12px;'
+            'padding:12px 14px;margin:0 0 10px">'
+            f'<div style="color:#8a8a94;font-size:11px;font-weight:800;letter-spacing:1.6px;'
+            f'text-transform:uppercase">{_esc(r["label"])}</div>'
+            f'<div style="font-family:Fraunces,Georgia,serif;font-size:17px;margin:2px 0 8px">'
+            f'{_esc(r["title"])}{kid}{when}</div>'
+            f'<form method="POST" action="/freeze/rows/{_esc(hold_id)}" '
+            'style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0">'
+            f'<input type="hidden" name="t" value="{_esc(token)}">'
+            f'<input type="hidden" name="k" value="{_esc(r["key"])}">'
+            f'<input type="text" name="title" value="{_esc(r["title"])}" maxlength="160" '
+            'style="flex:1;min-width:220px;padding:6px 10px;border:1px solid #E4DCD0;'
+            'border-radius:8px;font-family:inherit;font-size:14px">'
+            f'<button type="submit" name="action" value="title" {_ghost}>Save title</button>'
+            f'<button type="submit" name="action" value="hide" {_ghost}>Hide</button>'
+            '</form></div>')
+    discard = _plr.signed_discard_url(_ple.BASE_URL, hold_id, hold.get('user_id'))
+    body = (notice + head + ''.join(items)
+            + '<p style="color:#8a8a94;font-size:13px;margin-top:18px">Each change '
+              're-renders the letter from these rows and replaces the parked copy. '
+              f'<a href="{_esc(discard)}" style="color:#4A7AE5">Discard and rebuild</a> '
+              'instead if the whole letter is wrong.</p>')
+    return _page(f"{who}'s parked letter", body)
+
+
+@app.route('/admin/parked-review')
+def admin_parked_review():
+    """The parked-letter review as a page: every still-held first letter
+    with its release time, row count and flagged rows, plus the signed
+    discard link. `&send=1` emails it to NOTIFY_EMAIL now (honours the
+    kill switch). Read-only otherwise."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import parked_letter_review as _plr
+    db = Database()
+    if request.args.get('send') == '1':
+        try:
+            return jsonify(_plr.send_report(db)), 200
+        except Exception as e:  # noqa: BLE001
+            return jsonify({'sent': False, 'error': str(e)}), 500
+    report = _plr.build_report(db)
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Parked letters</title>'
+        '</head><body style="margin:0;background:#FDF8F3">'
+        + _plr.render_html(report) + '</body></html>')
+
+
+@app.route('/admin/freeze/build')
+def admin_freeze_build():
+    """Build ONE family's letter now and PARK it, so the bytes a person
+    reviewed are the bytes that send at their slot.
+
+    Why this exists (founder, 2026-08-31, on Patricia Ryfa's first
+    morning): "the point was you were sending what you created and fix.
+    not letting her 10 am PT send and surprise you." The freeze sweep is
+    the automatic version of this, but it is a sweep — it decides for
+    itself who is eligible, it is capped at two attempts per family per
+    day, and once those are spent there is no way to ask for one. A
+    person who wants to review a specific letter had no door at all.
+
+    Deliberately bypasses the sweep's SCHEDULING guards, because an
+    operator asking by name has already made that decision:
+      - the lead window (a build is normally only started within
+        FREEZE_LEAD_HOURS of the slot), and
+      - the two-attempts-per-day cap.
+
+    Deliberately does NOT bypass the guards that protect the customer:
+      - the freeze must be enabled at all,
+      - she must still be inside her first-letters window, so this can
+        never park letter 3 for someone,
+      - she must not already have a letter today, and
+      - an intentionally quiet account (paused, stopped, dead Gmail
+        token) is refused.
+    A prior open freeze hold is left alone here; digest_sender supersedes
+    it when the new letter parks, which is the existing behaviour for a
+    watchdog-retried build.
+
+    The parked row's release_at comes from first_letter_freeze, so it
+    lands on the family's own next slot with no date arithmetic here.
+
+    Usage:
+      /admin/freeze/build?key=...&user=EMAIL              -> dry run
+      /admin/freeze/build?key=...&user=EMAIL&execute=1    -> build + park
+    Then read it at /admin/freeze, view it at /admin/freeze/view, replace
+    it with /admin/freeze/edit, and it sends itself at the slot.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target = (request.args.get('user') or '').strip().lower()
+    if not target:
+        return {'error': "missing 'user' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import first_letter_freeze as _flf
+    import digest_recovery as _dr
+    from datetime import datetime as _dt, timezone as _tz
+    now = _dt.now(_tz.utc)
+
+    # FOUNDER TEST (2026-09-02): `&founder_test=1` builds the founder's
+    # own letter from her real inbox and parks it so she can try the
+    # review email, the rows page, Hide and Save title on a real letter.
+    # The releaser retires a test park at its slot and never mails it;
+    # it never blocks her real next letter. Her account only.
+    founder_test = (request.args.get('founder_test') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if founder_test and target != _flf.FOUNDER_TEST_EMAIL:
+        return {'error': 'founder_test is for the founder account only'}, 403
+
+    refusals = []
+    if not _flf.freeze_enabled():
+        refusals.append('the freeze is switched off (FIRST_LETTER_FREEZE)')
+    if not founder_test and not _flf.within_first_letters(db, user['id']):
+        refusals.append('past their first-letters window — this would '
+                        'park an ordinary daily letter')
+    quiet = _dr._intentionally_quiet(db, user)
+    if quiet:
+        refusals.append(f'intentionally quiet ({quiet})')
+    if not founder_test and _dr.has_letter_today(db, user, now):
+        refusals.append('already has a letter today')
+    if founder_test:
+        try:
+            import letter_ledger_live as _lll
+            if _lll.enabled_for(target, user=user, db=db):
+                refusals.append('this account is on the live letter ledger; '
+                                'the test door is for the review path only')
+        except Exception:  # noqa: BLE001
+            pass
+
+    existing = _flf.open_freeze_hold(db, user['id'])
+    plan = {
+        'user': target,
+        'founder_test': founder_test,
+        'would_release_at_utc': _flf.release_at_for(user, now),
+        'existing_open_hold': (existing or {}).get('id'),
+        'note': ('an existing parked letter is superseded when the new '
+                 'one parks' if existing else None),
+    }
+    if refusals:
+        return {'status': 'refused', 'reasons': refusals, **plan}, 409
+
+    if (request.args.get('execute') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return {'status': 'dry_run',
+                'note': 'add &execute=1 to build and park it', **plan}
+
+    if founder_test:
+        _flf.request_founder_test(user)
+    job_id = _flf._dispatch(db, user['id'])
+    print(f"[freeze] MANUAL build dispatched for {target} (job {job_id}) "
+          f"via /admin/freeze/build — parks for review, sends at their slot")
+    return {'status': 'building', 'job_id': job_id, **plan}
 
 
 @app.route('/admin/digest-gate/release')
@@ -40028,29 +41619,31 @@ def admin_digest_gate_release():
     if hold.get('status') != 'held':
         return {'error': f"hold {hold_id} is '{hold.get('status')}' — "
                          "only 'held' digests can be released"}, 409
+    try:
+        import first_letter_freeze as _release_flf
+        if _release_flf.is_freeze_hold(hold.get('reasons')):
+            return {'error': (
+                'timed snapshots release only at their scheduled slot')}, 409
+    except Exception:
+        return {'error': 'timed-snapshot eligibility could not be verified'}, 409
     if not (hold.get('html') or '').strip():
         return {'error': f'hold {hold_id} has no HTML snapshot'}, 409
 
-    try:
-        recipients = json.loads(hold.get('recipients') or '[]')
-    except (TypeError, ValueError):
-        recipients = []
-    recipients = [r for r in recipients if (r or '').strip()]
-    if not recipients:
-        recipients = [hold.get('user_email')] if hold.get('user_email') else []
+    recipients = _held_digest_recipients(hold)
     if not recipients:
         return {'error': f'hold {hold_id} has no recipients'}, 409
 
-    sent, errors = _send_held_digest_snapshot(hold, recipients)
-    if not sent:
+    release = _claim_and_release_held_digest(db, hold, recipients)
+    sent, errors = release['sent'], release['errors']
+    if not release['claimed']:
+        return {'error': 'hold is already being released or is no longer held'}, 409
+    if not release.get('primary_delivered'):
         return {'error': 'release send failed for every recipient',
                 'details': errors}, 502
-
-    db.update_held_digest_status(hold['id'], 'released')
-    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
           f"sent to {sent}")
-    return {'status': 'released', 'hold_id': hold['id'],
+    return {'status': ('released' if release['released']
+                       else 'released_partial'), 'hold_id': hold['id'],
             'sent_to': sent, 'errors': errors}
 
 
@@ -40071,19 +41664,21 @@ def _write_history_for_released_hold(db, hold):
                 meta = json.loads(reason.split('|', 1)[1])
             except (TypeError, ValueError):
                 meta = {}
-        db.log_digest(
-            int(meta.get('email_count') or 0),
-            int(meta.get('items_count') or 0),
-            hold.get('html') or '',
+        db.log_held_digest_once(
+            hold.get('id'),
             user_id=hold.get('user_id'),
+            email_count=int(meta.get('email_count') or 0),
+            items_extracted=int(meta.get('items_count') or 0),
+            content=hold.get('html') or '',
             digest_state=meta.get('digest_state'),
-            resend_message_id=None,
             subject=(meta.get('base_subject')
                      or (hold.get('subject') or '').strip() or None),
         )
+        return True
     except Exception as e:  # noqa: BLE001
         print(f"[send-hold] history write failed for hold "
               f"{hold.get('id')} (non-fatal): {e}")
+        return False
 
 
 def _alert_founder_empty_hold(hold):
@@ -40136,36 +41731,337 @@ def admin_send_hold_list():
 
 def _held_digest_recipients(hold):
     """Recipient list for a held_digests row: the JSON snapshot, falling
-    back to the user's own address. Empty list when neither exists."""
+    back to the user's own address. The household address is always first."""
     import json
     try:
         recipients = json.loads(hold.get('recipients') or '[]')
     except (TypeError, ValueError):
         recipients = []
-    recipients = [r for r in recipients if (r or '').strip()]
-    if not recipients:
-        recipients = [hold.get('user_email')] if hold.get('user_email') else []
-    return recipients
+    if not isinstance(recipients, list):
+        recipients = []
+    ordered = [hold.get('user_email')] + list(recipients or [])
+    out, seen = [], set()
+    for value in ordered:
+        clean = str(value or '').strip()
+        key = clean.lower()
+        if clean and key not in seen:
+            seen.add(key)
+            out.append(clean)
+    return out
 
 
 def _send_held_digest_snapshot(hold, recipients):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
+    import hashlib
     import email_service
     sent, errors = [], []
+    # A co-parent's copy of a RELEASED letter must carry the co-parent's
+    # own footer, exactly as the normal per-recipient send loop in
+    # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
+    # snapshot was rendered once for the holder, so mailing hold['html']
+    # verbatim handed every co-parent the holder's dead /unsubscribe link
+    # and the holder's Cancel link. Same helpers, imported, not copied;
+    # the holder's bytes are untouched. Fail-open: any lookup error mails
+    # the snapshot as before.
+    holder = (hold.get('user_email') or '').strip().lower()
+    recipient_id_by_email = {}
+    try:
+        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+            em = (r.get('email') or '').strip().lower()
+            if em and r.get('id'):
+                recipient_id_by_email[em] = r['id']
+    except Exception as e:  # noqa: BLE001
+        print(f"[held-send] recipient map skipped (non-fatal): {e}")
     for recipient in recipients:
+        recipient_key = hashlib.sha256(
+            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
+        html_to_send = hold['html']
+        text_to_send = hold.get('text_body') or None
+        extra_headers = None
+        try:
+            addr = (recipient or '').strip().lower()
+            rid = None if addr == holder else recipient_id_by_email.get(addr)
+            if rid:
+                from digest_sender import (apply_recipient_unsubscribe_footer,
+                                           strip_holder_cancel_footer)
+                base_url = 'https://dailynest.io'
+                unsub = email_service.signed_recipient_unsubscribe_url(
+                    rid, base_url)
+                if unsub:
+                    if email_service.recipient_unsubscribe_enabled():
+                        html_to_send, text_to_send = (
+                            apply_recipient_unsubscribe_footer(
+                                html_to_send, text_to_send, base_url, unsub))
+                    extra_headers = {
+                        'List-Unsubscribe': f'<{unsub}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    }
+                # Always, even with the footer flag off: a co-parent must
+                # not get the holder's Cancel link.
+                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+        except Exception as e:  # noqa: BLE001
+            print(f"[held-send] recipient footer skipped for {recipient} "
+                  f"(non-fatal): {e}")
+            html_to_send = hold['html']
+            text_to_send = hold.get('text_body') or None
+            extra_headers = None
         try:
             email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=hold['html'],
-                text_body=hold.get('text_body') or None,
+                html_body=html_to_send,
+                text_body=text_to_send,
+                extra_headers=extra_headers,
+                idempotency_key=idempotency_key,
             )
+            sent.append(recipient)
+        except email_service.ResendDuplicateBlockedError:
+            # The same immutable snapshot already reached this recipient.
+            # Treat provider idempotency as delivery proof so a crash-retry can
+            # finish the local lifecycle without sending a second copy.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
     return sent, errors
+
+
+_HELD_RECIPIENT_RETRY_MINUTES = 5
+_HELD_RECIPIENT_MAX_ATTEMPTS = 5
+_HELD_PROVIDER_SAFE_RETRY_HOURS = 12
+
+
+def _delivery_time(value):
+    """Parse one UTC-ish delivery timestamp, returning None on bad state."""
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        parsed = _dt.fromisoformat(str(value or '').replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_tz.utc)
+    return parsed.astimezone(_tz.utc)
+
+
+def _held_delivery_state(hold, recipients):
+    """Load or initialize the durable progress for an immutable snapshot."""
+    import hashlib
+    import json
+    try:
+        state = json.loads(hold.get('delivery_state') or '{}')
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    saved = state.get('recipients')
+    if not isinstance(saved, dict):
+        saved = {}
+
+    ordered = []
+    seen = set()
+    for address in recipients or []:
+        clean = str(address or '').strip()
+        key = clean.lower()
+        if not clean or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+        prior = saved.get(key) if isinstance(saved.get(key), dict) else {}
+        prior['address'] = clean
+        prior.setdefault('status', 'pending')
+        prior.setdefault('attempts', 0)
+        prior.setdefault(
+            'idempotency_key',
+            'held-digest/{}/{}'.format(
+                hold.get('id'), hashlib.sha256(
+                    key.encode('utf-8')).hexdigest()[:24]))
+        saved[key] = prior
+
+    primary = str(hold.get('user_email') or '').strip().lower()
+    if primary not in seen:
+        primary = ordered[0] if ordered else ''
+    state.update({
+        'version': 1,
+        'primary': primary,
+        'order': ordered,
+        'recipients': saved,
+        'history_written': bool(state.get('history_written')),
+    })
+    return state
+
+
+def _persist_held_delivery_state(db, hold_id, state, claim_status):
+    if not db.update_held_digest_delivery_state(
+            hold_id, state, expected_status=claim_status):
+        raise RuntimeError('release owner lost while saving delivery progress')
+
+
+def _alert_held_delivery_failure(hold, detail):
+    subject = (f"[DailyNest Alert] held digest {hold.get('id')} "
+               "has an unresolved delivery")
+    body = (f"Snapshot {hold.get('id')} for {hold.get('user_email')} was not "
+            f"automatically retried because doing so could duplicate a "
+            f"delivery. {detail}")
+    try:
+        import first_letter_freeze as _flf
+        if str(hold.get('reasons') or '').startswith(
+                _flf.ADVANCE_SNAPSHOT_PREFIX):
+            return _flf.alert_advance_failure(subject, body)
+    except Exception:
+        pass
+    try:
+        from notifications import send_alert_email
+        send_alert_email(subject, body)
+        return True
+    except Exception as err:  # noqa: BLE001
+        print(f"[send-hold] delivery alert failed (non-fatal): {err}")
+        return False
+
+
+def _claim_and_release_held_digest(db, hold, recipients):
+    """Release one immutable snapshot with durable per-recipient progress.
+
+    The family's own address is the primary delivery. Once it succeeds, the
+    daily lifecycle closes even if a co-recipient needs a later retry. Every
+    successful address is remembered before the claim closes, so it can never
+    be resent merely because another address failed.
+    """
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    result = {
+        'claimed': False, 'released': False, 'primary_delivered': False,
+        'primary_newly_delivered': False, 'sent': [], 'errors': [],
+    }
+    hold_id = hold.get('id')
+    source_status = str(hold.get('status') or 'held')
+    if source_status == 'held':
+        claim_status = 'releasing'
+    elif source_status == 'released_partial':
+        claim_status = 'releasing_partial'
+    else:
+        return result
+    if not db.transition_held_digest_status(
+            hold_id, source_status, claim_status):
+        return result
+    result['claimed'] = True
+    claimed = db.get_held_digest(hold_id) or dict(hold)
+    claimed['status'] = claim_status
+    state = _held_delivery_state(claimed, recipients)
+    now = _dt.now(_tz.utc)
+    primary = state.get('primary') or ''
+    newly_sent_keys = set()
+
+    # Always attempt the household's address first. It determines whether the
+    # family received its letter and whether a new day's build may proceed.
+    order = list(state.get('order') or [])
+    if primary in order:
+        order = [primary] + [key for key in order if key != primary]
+
+    for key in order:
+        progress = state['recipients'][key]
+        status = str(progress.get('status') or 'pending')
+        if status == 'sent':
+            continue
+        attempted = _delivery_time(progress.get('attempted_at'))
+        attempts = int(progress.get('attempts') or 0)
+        if (status in ('sending', 'failed') and attempted
+                and now - attempted > _td(
+                    hours=_HELD_PROVIDER_SAFE_RETRY_HOURS)):
+            progress['status'] = 'uncertain'
+            progress['error'] = (
+                'provider outcome is too old for a duplicate-safe retry')
+            _persist_held_delivery_state(
+                db, hold_id, state, claim_status)
+            _alert_held_delivery_failure(
+                claimed, f"Recipient {progress.get('address')} has an "
+                "uncertain provider outcome.")
+            continue
+        if status == 'failed' and attempted:
+            if attempts >= _HELD_RECIPIENT_MAX_ATTEMPTS:
+                progress['status'] = 'abandoned'
+                _persist_held_delivery_state(
+                    db, hold_id, state, claim_status)
+                _alert_held_delivery_failure(
+                    claimed, f"Recipient {progress.get('address')} exhausted "
+                    f"{attempts} duplicate-safe attempts.")
+                continue
+            if now - attempted < _td(
+                    minutes=_HELD_RECIPIENT_RETRY_MINUTES):
+                result['errors'].append({
+                    'to': progress.get('address'),
+                    'error': 'retry window has not opened yet',
+                })
+                continue
+        if status in ('uncertain', 'abandoned'):
+            continue
+
+        progress['status'] = 'sending'
+        progress['attempts'] = attempts + 1
+        progress['attempted_at'] = now.isoformat()
+        progress.pop('error', None)
+        _persist_held_delivery_state(db, hold_id, state, claim_status)
+
+        sent, errors = _send_held_digest_snapshot(
+            claimed, [progress.get('address')])
+        if sent:
+            progress['status'] = 'sent'
+            progress['sent_at'] = _dt.now(_tz.utc).isoformat()
+            progress.pop('error', None)
+            newly_sent_keys.add(key)
+        else:
+            progress['status'] = 'failed'
+            progress['error'] = str(
+                (errors[0] if errors else {}).get('error')
+                or 'provider send failed')
+            result['errors'].extend(errors or [{
+                'to': progress.get('address'),
+                'error': progress['error'],
+            }])
+        _persist_held_delivery_state(db, hold_id, state, claim_status)
+
+    primary_progress = (state.get('recipients') or {}).get(primary) or {}
+    primary_delivered = primary_progress.get('status') == 'sent'
+    result['primary_delivered'] = primary_delivered
+    result['primary_newly_delivered'] = primary in newly_sent_keys
+
+    if primary_delivered and not state.get('history_written'):
+        if _write_history_for_released_hold(db, claimed):
+            state['history_written'] = True
+            _persist_held_delivery_state(db, hold_id, state, claim_status)
+        else:
+            result['errors'].append({
+                'to': '', 'error': 'delivery history is not recorded yet'})
+
+    progress_rows = [state['recipients'][key] for key in order]
+    result['sent'] = [row.get('address') for row in progress_rows
+                      if row.get('status') == 'sent']
+    complete = (bool(progress_rows)
+                and all(row.get('status') == 'sent' for row in progress_rows)
+                and bool(state.get('history_written')))
+    terminal = any(row.get('status') in ('uncertain', 'abandoned')
+                   for row in progress_rows)
+    primary_terminal = primary_progress.get('status') in (
+        'uncertain', 'abandoned')
+    if complete:
+        target_status = 'released'
+    elif primary_delivered:
+        target_status = ('released_with_failures' if terminal
+                         else 'released_partial')
+    elif primary_terminal:
+        target_status = 'release_failed_delivery'
+    else:
+        target_status = 'held'
+
+    if not db.transition_held_digest_status(
+            hold_id, claim_status, target_status):
+        result['errors'].append({
+            'to': '', 'error': (
+                'delivery happened but release state did not close')})
+        return result
+    result['released'] = target_status == 'released'
+    return result
 
 
 @app.route('/digest-gate/release/<hold_id>')
@@ -40201,7 +42097,8 @@ def digest_gate_release_signed(hold_id):
         )
 
     status = hold.get('status')
-    if status in ('released', 'released_auto'):
+    if status in ('released', 'released_auto', 'released_partial',
+                  'released_with_failures'):
         # Idempotent: the email link can be clicked twice; never re-send.
         return _page('Already released.',
                      'This digest was already released and sent. Nothing to do.')
@@ -40213,25 +42110,44 @@ def digest_gate_release_signed(hold_id):
         return _page('Nothing to release.',
                      'This hold has no saved digest to send.')
 
+    try:
+        import first_letter_freeze as _release_flf
+        if _release_flf.is_freeze_hold(hold.get('reasons')):
+            return _page(
+                'Scheduled for later.',
+                'This timed snapshot will release automatically at the '
+                'family\'s scheduled slot.'), 409
+    except Exception:
+        return _page(
+            'Nothing released.',
+            'The scheduled release could not be verified safely.'), 409
+
     recipients = _held_digest_recipients(hold)
     if not recipients:
         return _page('Nothing to release.',
                      'This hold has no recipients on file.')
 
-    sent, errors = _send_held_digest_snapshot(hold, recipients)
-    if not sent:
+    release = _claim_and_release_held_digest(db, hold, recipients)
+    sent, errors = release['sent'], release['errors']
+    if not release['claimed']:
+        return _page('Already releasing.',
+                     'Another request already owns this release. Nothing '
+                     'else was sent.'), 409
+    if not release.get('primary_delivered'):
         print(f"[safety-gate] hold_id={hold['id']} signed release send "
               f"FAILED for every recipient: {errors}")
         return _page('Send failed.',
                      'The release could not be delivered. Try again in a '
                      'minute, or release it from /admin.'), 502
-
-    db.update_held_digest_status(hold['id'], 'released')
-    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED via signed link — "
           f"sent to {sent}")
-    return _page('Digest released and sent.',
-                 'The held digest just went out exactly as reviewed.')
+    if release['released']:
+        return _page('Digest released and sent.',
+                     'The held digest just went out exactly as reviewed.')
+    return _page(
+        'Primary digest released.',
+        'The family address received the held digest. Any additional '
+        'recipient will retry automatically.'), 200
 
 
 @app.route('/admin/initial-scan/<email>')
@@ -42507,9 +44423,13 @@ def admin_add_event():
 
     Guardrails: child= must resolve to a registered kid's first name (comma
     list allowed) or Family/Unknown — same roster rule as edit-item's
-    reassignment. Goes through db.add_pending_event, so canonicalization +
-    the fuzzy same-day dedup apply (inserting an existing event is a no-op).
-    Audited into digest_quality_events kind='admin_edit'. Dry by default.
+    reassignment. Empty child is BLANK, never Family (north star §7:
+    a day off school belongs to no single child). Goes through
+    db.add_pending_event, so canonicalization + the fuzzy same-day dedup
+    apply (inserting an existing event is a no-op). Stamps
+    kid_write_source='user' so a human-verified row cannot be restamped
+    or dropped. Audited into digest_quality_events kind='admin_edit'.
+    Dry by default.
 
     Usage:
       /admin/add-event?key=...&user=<email>&title=...&date=YYYY-MM-DD
@@ -42559,7 +44479,7 @@ def admin_add_event():
                                  f'for {user_email} (or Family/Unknown)'}, 400
         child = ','.join(resolved)
     payload = {'user': user_email, 'title': title, 'date': date,
-               'child': child or 'Family', 'description': description}
+               'child': child, 'description': description}
     if not execute:
         return {'dry_run': True, 'would_add': payload,
                 'note': 'add &execute=1 to insert'}
@@ -42567,9 +44487,31 @@ def admin_add_event():
     new_id = db.add_pending_event(
         event_id=str(_uuid_ae.uuid4()), title=title, start_time=date,
         description=description or None, all_day=(' ' not in date),
-        child_name=child or 'Family', user_id=uid,
+        child_name=child or '', user_id=uid,
         source_subject=source_subject or 'admin manual add',
         source_sender='admin manual add', memory_type='durable')
+    stamp_id = new_id
+    if stamp_id:
+        # Insert OR same-day fuzzy dedup: both return an id. Stamp the
+        # survivor so an inbox-extracted twin becomes curated instead of
+        # staying droppable (kid_write_source='user' alone is not a floor).
+        try:
+            with db._connection() as conn:
+                if source_subject:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add', "
+                        "source_subject = ? "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (source_subject, stamp_id, uid))
+                else:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add' "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (stamp_id, uid))
+        except Exception as _e:
+            print(f"[admin-add] curated stamp failed (non-fatal): {_e}")
     try:
         import json as _json_ae
         db.log_quality_event(
@@ -42591,6 +44533,25 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
+    # a comma-separated list of accounts (the seven dead-Gmail families).
+    # 'named' = list set, only they get it; 'fleet' = unset, every eligible
+    # paused account (pre-2026-09-01 behaviour). Only matters while
+    # REAUTH_RESCUE_ENABLED is on.
+    'REAUTH_RESCUE_ACCOUNTS': (
+        'email_service', 'reauth_rescue_scope', ('fleet', 'named'), 'fleet',
+        'named = the auto reconnect email goes only to the listed accounts; '
+        'fleet = every paused account with a dead Gmail token'),
+    # 2026-09-02: VIP_SIGNUP_EMAILS names signups that skip the trial-card
+    # coin flip and get VIP_PROMO_CODE applied at checkout (vip_signups.py).
+    'VIP_SIGNUP_EMAILS': (
+        'vip_signups', 'vip_scope', ('off', 'named'), 'off',
+        'named = the listed addresses always see checkout at signup with the '
+        'VIP promo code applied; off = nobody is special'),
+    'VIP_PROMO_CODE': (
+        'vip_signups', 'vip_promo_scope', ('unset', 'set'), 'unset',
+        'set = this Stripe promotion code is applied at checkout for '
+        'VIP_SIGNUP_EMAILS; unset = they get the promo-code box instead'),
     'JUDGE_SWEEP_SCOPE': (
         'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
         'fleet = the after-send judge sweep may hide stored items for EVERY '
@@ -42992,6 +44953,13 @@ _KNOWN_FLAGS = (
     # retire (make unconditional, delete the flag) once ON two clean weeks
     # with no rise in duplicate-to-do reports.
     ('DEDUP_SCOPE_ASYMMETRY_GUARD', 'bool', None),
+    # SIGNUP_V2 (2026-09-02, default OFF, signup_v2.active): the softer
+    # signup. Name-only kid form, animated Connect Gmail, schedule folded
+    # into the plan screen with the 6:30/7:00/7:30 spread, /welcome after
+    # payment, animated homepage phone. ?signup_v2=1 previews per session.
+    # SUNSET: retire once ON two clean weeks with the pre-account funnel
+    # counts holding at the kid form and the Gmail page.
+    ('SIGNUP_V2', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -43771,6 +45739,13 @@ _KNOWN_FLAGS = (
     ('GRADE_GUARD_NAMELIST_FULL', 'bool', 'GRADE_GUARD_NAMED_FAILOPEN'),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
     ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
+    # 2026-09-01: kid Google Calendar invites are a writer source
+    # (calendar_alert). Unset = ON fleet-wide; only KID-shaped invites
+    # (roster name / school / activity / kid vocabulary) are stamped, an
+    # adult 1:1 / LIRR / spin never reaches the letter. Set 0 for the
+    # byte-identical pre-feature prompt and emails. SUNSET: retire when
+    # the letter ledger's own calendar admission (W4) replaces the stamp.
+    ('CALENDAR_ALERTS_AS_SOURCE', 'killsw', None),
     ('QUIET_COPY_DEDUPE', 'killsw', None),
     ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
     # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.
@@ -44159,6 +46134,14 @@ _KNOWN_FLAGS = (
     #     letter. SUNSET: delete once a non-Grok checker is allowed
     #     to hide, or keep as a kill switch.
     ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
+    #   ONE_BRAIN_PARENT_LIFE_FLOOR — the one-brain letter's own junk
+    #     floor (2026-09-06): the parent's travel bookings, passports,
+    #     restaurant headcounts, salon and bakery orders leave the
+    #     visible letter into the Hidden footer, one tap back. Never a
+    #     row naming a registered kid, school-shaped, or with kid
+    #     vocabulary. Unset = ON. Set 0 for the pre-floor letter.
+    #     SUNSET: retire the switch after two clean weeks; keep the rule.
+    ('ONE_BRAIN_PARENT_LIFE_FLOOR', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,
@@ -44194,6 +46177,21 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    #   LETTER_LEDGER_LIVE_ENABLED (2026-09-01) — founder-only live W4.
+    #     The first advance build seeds a permanent family fact list from
+    #     the one-brain writer. Later builds apply only evidence-backed ops
+    #     and direct trusted-source changes, then render every due row once
+    #     in chronological order. The completed subject/html/text is stored
+    #     hours early as an automatic advance snapshot; the scheduled slot
+    #     releases those exact bytes without writing again and without a
+    #     human review gate. LETTER_LEDGER_LIVE_ACCOUNTS may only narrow the
+    #     built-in founder scope. Requires ONESHOT_ONE_BRAIN_TWO_LAYER.
+    #     Default OFF. SUNSET: after static review,
+    #     founder shadow proof, and two clean live founder weeks with zero
+    #     conservation failures or missing protected facts, make the ledger
+    #     the sole Digest 2.0 content path and delete the switch.
+    ('LETTER_LEDGER_LIVE_ENABLED', 'bool',
+     'ONESHOT_ONE_BRAIN_TWO_LAYER'),
     #   DIGEST_POLICY_GATE_ENABLED — overnight, send-free comparison of
     #     four post-writer policies over the exact same writer rows and
     #     checker findings (digest_policy_gate.py, 2026-08-28). The named
@@ -44498,6 +46496,39 @@ _KNOWN_FLAGS = (
     #     weeks with non-camp activities clearing when their mail
     #     arrives, delete the flag and the camp-shape-only branch.
     ('COVERAGE_ACTIVITY_MATCH_FIX', 'bool', None),
+    #   SOURCE_LINK_CLEANUP_ENABLED — the fleet-wide cleanup of "See
+    #     email" links minted before the content gate
+    #     (source_link_cleanup.py, 2026-09-05). The gate only checks a
+    #     link against an email in the window the letter read, and 49%
+    #     of linked rows are carried from the store with their email
+    #     outside it (measured 2026-09-04), so a wrong id minted in
+    #     August still opens the wrong mail every morning. The
+    #     per-family repair endpoint already fixes that and needs the
+    #     admin key clicked once per family; this walks the fleet from
+    #     the watchdog sweep instead. Same decisions
+    #     (source_link_repair.plan_content_repairs) — this adds a
+    #     schedule, a budget and a cursor, no new judgement. Quiet
+    #     window only, one family at a time and never a fan-out, a read
+    #     cap and a wall-clock bound checked before every fetch, one run
+    #     per night, and a disk cursor so a run that stops on budget
+    #     resumes tomorrow instead of starting over. A refusal does not
+    #     spend SOURCE_LINK_CLEANUP_RUN_NOW. SOURCE_LINK_CLEANUP_ACCOUNTS
+    #     may only narrow. Default OFF. SUNSET: remediation, not a
+    #     standing job — it stops itself once every family has been read;
+    #     delete the module and both flags after that pass with one
+    #     morning's letters graded clean off delivered HTML.
+    ('SOURCE_LINK_CLEANUP_ENABLED', 'bool', None),
+    #   SOURCE_LINK_CLEANUP_EXECUTE — the cleanup may actually CLEAR a
+    #     link. Default OFF = it reads every linked email and reports
+    #     every link it would clear, changing nothing; that is the
+    #     report to read first. A cleared link is never a deleted row:
+    #     the row and its words stay and the button degrades to a Gmail
+    #     subject search, where it pointed before we started guessing.
+    #     Deliberately NOT chained to SOURCE_LINK_CLEANUP_ENABLED — the
+    #     manual endpoint keeps its own execute switch, so chaining
+    #     would have this page report effective:false for a run that can
+    #     still act. SUNSET: dies with SOURCE_LINK_CLEANUP_ENABLED.
+    ('SOURCE_LINK_CLEANUP_EXECUTE', 'bool', None),
     #   COVERAGE_SWEEP_ENABLED — the scheduled run of the coverage sweep
     #     (coverage_sweep.py, 2026-08-26), which establishes the TRUTH
     #     behind "we may be missing that provider's mail": for each
@@ -44677,6 +46708,63 @@ _KNOWN_FLAGS = (
     #     flag) once ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
     ('CHECK_ROW_EVIDENCE', 'bool', None),
+    #   SOURCE_LINK_PROOF — KILL SWITCH, unset = ON for every family
+    #     (founder 2026-08-31: "can we fix the links for everyone first
+    #     please"). Every "See email" link must be PROVEN, not guessed
+    #     from the model's `source_email_num`. An index is not
+    #     evidence: a conserved / REMEMBER row came from no email in the
+    #     window at all (the writer prompt still demands a number), and
+    #     a chunked letter numbers emails 1..n inside its own slice with
+    #     nothing renumbering on merge. ON, a row resolves only by index
+    #     HINT + subject PROOF, a UNIQUE exact subject, or a UNIQUE long
+    #     substring; anything else keeps no gmail id and the button
+    #     degrades to a Gmail subject search instead of opening a
+    #     stranger's mail. Also fixes the row TITLE, whose org prefix is
+    #     read off the same mis-stamped sender. Every run logs
+    #     [source-link] rows/resolved/unresolved — watch `unresolved`,
+    #     the cost of refusing to guess. Set 0 to restore the old
+    #     index-first guessing (then it logs the shadow line instead).
+    #     Audit: /admin/source-links. SUNSET: permanent kill switch —
+    #     delete the OFF branch once two clean weeks pass with nobody
+    #     wanting the old behaviour back.
+    ('SOURCE_LINK_PROOF', 'killsw', None),
+    #   SOURCE_LINK_CONTENT_GATE -- KILL SWITCH, unset = ON. A See email
+    #   link ships only when the email it points to contains the row's
+    #   distinctive words (the 1.0 guarantee, restored as a check).
+    ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
+    #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
+    #   one renderer choke point: stale to-dos, fragment titles and
+    #   duplicate twins go to the Hidden page (recoverable); a kid's
+    #   possessive is kept when a pronoun would dangle; a doubled org
+    #   prefix and "8:30 Am" are repaired. Set 0 for the pre-hygiene
+    #   letter. SUNSET: delete with row_hygiene.py when the letter
+    #   ledger's admission rules replace it.
+    ('ROW_HYGIENE_ENABLED', 'killsw', None),
+    #   EVENING_LETTER_TOMORROW -- KILL SWITCH, unset = ON. 2.0 evening
+    #   sends (send slot at/after 15:00 local) never say "Today" — a
+    #   today row with no future clock time ages out of the render (not
+    #   hidden, not deleted); a still-live today row renders under
+    #   "Tonight"; the subject/preheader/one-thing line lead with
+    #   Tomorrow instead. Morning/afternoon sends are untouched. Set 0
+    #   for the pre-feature letter. SUNSET: retire when the Ledger
+    #   renderer owns day framing.
+    ('EVENING_LETTER_TOMORROW', 'killsw', None),
+    #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
+    #   send (scheduled / catch-up / recovery, and the watchdog retries
+    #   that inherit those triggers) finishing between 21:00 and 06:00
+    #   in the family's own timezone, and not within 90 minutes after
+    #   one of their own slots, parks its final bytes and mails at 06:00
+    #   local (first-letter-freeze transport). A human send, a signup's
+    #   first digest and freeze builds are untouched. Set 0 to mail
+    #   whenever the build finishes. SUNSET: permanent product rule;
+    #   retire the switch after two clean weeks.
+    ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
+    #     overnight hold and release the moment they are built (the
+    #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
+    #     every letter is parked and checked before it mails) = first
+    #     letters follow the same park-and-review rules as everyone.
+    ('FIRST_LETTERS_SEND_NOW', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in
@@ -44815,8 +46903,20 @@ _KNOWN_FLAGS = (
     #     waits until a stored first-day date is today or past
     #     (NOW-only). SUNSET: flip ON when the founder wants the
     #     intro in mail; delete once that is the default.
+    #   SCHOOL_CALENDAR_FLEET — every family reads their own school's
+    #     stored closures, not only the founder. Chained to
+    #     SCHOOL_CALENDAR_SPINE. Without it a seeded calendar reaches
+    #     nobody: enabled_for gated on FOUNDER_ALLOWLIST and
+    #     SCHOOL_CALENDAR_ACCOUNTS could only narrow that frozenset, so
+    #     14 stored school years sat unread by the 23 families they
+    #     belonged to. With fleet on, SCHOOL_CALENDAR_ACCOUNTS narrows
+    #     the rollout instead. Adds dates only — the intro sentence keeps
+    #     its own SCHOOL_CALENDAR_ASSURANCE gate. SUNSET: retire (make
+    #     unconditional, delete the flag and FOUNDER_ALLOWLIST) after 2
+    #     clean weeks with no wrongly-published closure.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
+    ('SCHOOL_CALENDAR_FLEET', 'bool', 'SCHOOL_CALENDAR_SPINE'),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
@@ -45098,6 +47198,10 @@ _KNOWN_FLAGS = (
     # new founder yes.
     ('FIRST_LETTER_FREEZE', 'bool', None),
     ('FIRST_LETTER_FREEZE_COUNT', 'int', None),
+    # Hours before a family's own local slot when the automatic builder may
+    # start. Default 3, clamped 1-12 in first_letter_freeze.lead_hours. This
+    # controls timing only; it cannot widen the founder-only live-ledger scope.
+    ('FREEZE_LEAD_HOURS', 'int', None),
     # 2026-08-30 founder: "the keyword list is VERY SHORT... anything with
     # the registered kids' names, schools or camps." The signup deep look's
     # older tier (day 31 -> May 1) was a static global query that never
@@ -45116,6 +47220,30 @@ _KNOWN_FLAGS = (
     # this is the only footer, or keep as a never-rewrite kill switch.
     ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
     ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
+    # 2026-09-01: twice-daily founder email reading the first-letter freeze
+    # drawer (parked_letter_review.py) before each wave — past dates,
+    # near-duplicate rows, fragment titles, one-click discard. Unset = ON;
+    # set 0 to stop the scheduled send (/admin/parked-review still works).
+    # SUNSET: retire when the Ledger's own review replaces it.
+    ('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None),
+    # 2026-09-02: fix a parked letter's rows before it mails
+    # (parked_letter_edit.py): rows saved next to the parked bytes, Hide /
+    # Save title buttons in the review email and on a signed page, each
+    # edit re-renders in place with no inbox and no model. Unset = ON; a
+    # family's letter only changes when a person clicks. Set 0 to stop
+    # saving rows and hide the buttons. SUNSET: retire when the Ledger's
+    # own review replaces it.
+    ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
+    # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
+    # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
+    # run two clean weeks, or keep as the named-only rollback.
+    ('REAUTH_RESCUE_ACCOUNTS', 'enum', None),
+    # 2026-09-02: named VIP signups (see _ENUM_FLAGS). VIP_PROMO_CODE is the
+    # Stripe promotion code string applied for them. SUNSET: remove the
+    # address once she is a customer; keep or delete the drawer with the
+    # sale + experiment.
+    ('VIP_SIGNUP_EMAILS', 'enum', None),
+    ('VIP_PROMO_CODE', 'enum', None),
 )
 
 

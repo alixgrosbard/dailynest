@@ -4797,12 +4797,13 @@ class ClaudeParser:
                 "= SKIP.")
         return (
             "The distinction: an email FROM a dance studio about a recital "
-            "= INCLUDE. An email FROM another mom saying \"want to do a "
-            "playdate Saturday?\" = SKIP. An Evite with a party "
+            "= INCLUDE. A Google Calendar alert like \"Jack class picnic @ "
+            "Mon Sep 1\" = INCLUDE. An email FROM another mom saying \"want "
+            "to do a playdate Saturday?\" = SKIP. An Evite with a party "
             "date/time/location = INCLUDE. A text-like email saying \"can "
             "you send Mia's class list?\" = SKIP. A Scholastic \"25% off "
             "summer reading\" promo = SKIP. A Zillow open house listing = "
-            "SKIP.")
+            "SKIP. A work calendar ping with no kid name = SKIP.")
 
     def _rule_3_conversations(self) -> str:
         """Prompt rule 3, which flips on provenance.

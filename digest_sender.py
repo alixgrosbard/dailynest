@@ -955,6 +955,28 @@ def _camp_group_key(event) -> 'str | None':
     return (m.group(1).rstrip('.>') if m else sender) or 'camp'
 
 
+SCHOOL_CALENDAR_SUBJECT = 'published school calendar'
+
+
+def _is_school_calendar_source(source_subject: str = '', item=None) -> bool:
+    """A row seeded from a published school calendar came from no email.
+    school_calendar.py stamps `source_subject='published school calendar'`
+    (plus `source='school_calendar'` / `_school_calendar=True`) and no
+    gmail id, and until 2026-09-01 `_v2_source_url` turned that literal
+    into a Gmail search for the words "published school calendar"
+    (Rachel Senio's delivered letter). Such a row gets no See email."""
+    if (source_subject or '').strip().lower() == SCHOOL_CALENDAR_SUBJECT:
+        return True
+    if not isinstance(item, dict):
+        return False
+    if item.get('_school_calendar'):
+        return True
+    for key in ('source', 'source_kind'):
+        if str(item.get(key) or '').strip().lower() == 'school_calendar':
+            return True
+    return False
+
+
 def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
     """
     Build a tamper-proof View-Source-Email URL that works on any device,
@@ -982,6 +1004,49 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     payload = f"{user_id}:{gmail_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
+
+
+def _ledger_action_token(action: str, user_id: str, row_id: str) -> str:
+    if not action or not user_id or not row_id:
+        return ''
+    secret = os.environ.get(
+        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"letter_ledger:{action}:{user_id}:{row_id}".encode('utf-8')
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_ledger_dismiss_url(base_url: str, user_id: str,
+                              row_id: str) -> str:
+    """Tamper-proof parent dismissal for a durable ledger row."""
+    token = _ledger_action_token('dismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/dismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_dismiss_token(user_id: str, row_id: str,
+                                token: str) -> bool:
+    expected = _ledger_action_token('dismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
+
+
+def signed_ledger_undismiss_url(base_url: str, user_id: str,
+                                row_id: str) -> str:
+    """Tamper-proof undo for a parent-dismissed ledger row."""
+    token = _ledger_action_token('undismiss', user_id, row_id)
+    if not token:
+        return ''
+    return (f"{base_url.rstrip('/')}/letter-ledger/"
+            f"{url_quote(str(row_id), safe='')}/undismiss?"
+            f"u={url_quote(str(user_id), safe='')}&t={token}")
+
+
+def verify_ledger_undismiss_token(user_id: str, row_id: str,
+                                  token: str) -> bool:
+    expected = _ledger_action_token('undismiss', user_id, row_id)
+    return bool(expected and token and hmac.compare_digest(expected, token))
 
 
 def signed_picker_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
@@ -2968,6 +3033,29 @@ def _desc_sentence_fidelity_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _row_hygiene_enabled() -> bool:
+    """ROW_HYGIENE_ENABLED — KILL SWITCH, unset = ON. Read at call time.
+
+    Five row defects graded off letters DELIVERED 2026-09-01 (Resend HTML):
+    a to-do dated Aug 5 still open on Sep 1; the same RSVP twice (Dana) and
+    the same registration twice (Grace); fragment titles ("Setup steps",
+    "birthday party", "their own invitation status, or modify your RSVP");
+    "Send a book to Epic inbox to celebrate his reading progress" after the
+    kid's possessive was stripped; and "Ethical Culture Fieldston School:
+    ECFS: ... (8:30 Am–11:30 Am ...)". The text logic lives in
+    `row_hygiene.py` (pure, no DB); the hide/fold pass is wired at ONE
+    renderer choke point (`_v2_bucket_items`, 2.0 letters only) and every
+    removal is a RECOVERABLE hide (Hidden page, reasons `stale_todo` /
+    `duplicate_fold` / `fragment_title`). The two title repairs (dangling
+    pronoun, doubled org prefix + AM/PM case) apply to every render.
+
+    Set `0` for a byte-identical pre-hygiene letter. SUNSET: delete this
+    flag and `row_hygiene.py` when the letter ledger's admission rules
+    replace it (stale / duplicate / fragment become mint-time decisions)."""
+    return (os.environ.get('ROW_HYGIENE_ENABLED', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def _row_title_echo_suppress_enabled() -> bool:
     """ROW_TITLE_ECHO_SUPPRESS — DEFAULT OFF. Mistakes-ledger M2: Becky's
     Stevie-party row rendered its own title a second time as the muted 12px
@@ -4506,6 +4594,9 @@ class DigestSender:
         """Use the writer-owned subject unchanged in one-brain mode."""
         if (parsed_data or {}).get('_one_brain_two_layer'):
             return subject
+        # A parked-letter re-render (parked_letter_edit) makes no model call.
+        if getattr(self, '_no_model_render', False):
+            return subject
         return self._review_subject_headline(subject, html, parsed_data)
 
     def _post_render_autofix(self, html, parsed_data):
@@ -4529,10 +4620,112 @@ class DigestSender:
             return fixed_html
         return html
 
+    def _enforce_letter_ledger_conservation(self, parsed_data):
+        """Every due live-ledger row must render exactly once.
+
+        This runs against the renderer's actual emitted item list, after HTML,
+        text, and subject exist but before any quiet-start, snapshot, review,
+        or email path. It has no editorial authority. Equality passes; any
+        missing, repeated, or unexpected id fails closed.
+        """
+        parsed_data = parsed_data or {}
+        if not parsed_data.get('_letter_ledger_live'):
+            return None
+        due = [str(value) for value in
+               (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        emitted = []
+        for _kind, item in (getattr(
+                self, '_v2_rendered_op_items', None) or []):
+            row_id = str((item or {}).get('_ledger_id') or '').strip()
+            if row_id:
+                emitted.append(row_id)
+
+        from collections import Counter
+        due_counts = Counter(due)
+        emitted_counts = Counter(emitted)
+        missing = sorted(row_id for row_id in due_counts
+                         if emitted_counts[row_id] == 0)
+        repeated = sorted(row_id for row_id, count in emitted_counts.items()
+                          if count > 1 or due_counts[row_id] > 1)
+        unexpected = sorted(row_id for row_id in emitted_counts
+                            if row_id not in due_counts)
+        if not due and not parsed_data.get('_empty_proven'):
+            missing = ['empty-proof']
+        manifest = {
+            'due_ids': due,
+            'rendered_ids': emitted,
+            'missing_ids': missing,
+            'repeated_ids': repeated,
+            'unexpected_ids': unexpected,
+            'conservation_ok': not (missing or repeated or unexpected),
+        }
+        parsed_data['_letter_ledger_manifest'] = manifest
+        if not manifest['conservation_ok']:
+            detail = []
+            if missing:
+                detail.append('missing=' + ','.join(missing))
+            if repeated:
+                detail.append('repeated=' + ','.join(repeated))
+            if unexpected:
+                detail.append('unexpected=' + ','.join(unexpected))
+            raise RuntimeError(
+                'letter ledger conservation failed: ' + '; '.join(detail))
+        print(f"[letter-ledger-live] conservation ok rows={len(due)}")
+        return manifest
+
+    def _anchor_live_ledger_render_clock(self, parsed_data):
+        """Render an advance snapshot as the letter's delivery day.
+
+        The ordinary renderer correctly uses the current local clock. An
+        advance build happens the prior evening, so its Today/Tomorrow labels
+        and date header must instead use the scheduled delivery slot recorded
+        by the ledger. Missing or malformed delivery facts fail closed.
+        """
+        if not (parsed_data or {}).get('_letter_ledger_live'):
+            return
+        day = str((parsed_data or {}).get('_letter_ledger_day') or '')[:10]
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+            user = self.db.get_user(self.user_id) if self.db and self.user_id else None
+            if not user:
+                raise ValueError('missing user')
+            timezone_name = str(
+                user.get('timezone') or 'America/New_York').strip()
+            slots = [part.strip() for part in
+                     str(user.get('digest_time') or '07:00').split(',')
+                     if part.strip()]
+            if len(slots) != 1:
+                raise ValueError('advance snapshot requires one send slot')
+            hour, minute = (int(part) for part in slots[0].split(':')[:2])
+            import pytz
+            zone = pytz.timezone(timezone_name)
+            naive = datetime.strptime(day, '%Y-%m-%d').replace(
+                hour=hour, minute=minute)
+            self._v2_local_now_cache = zone.localize(naive)
+        except Exception as err:
+            raise RuntimeError(
+                'live letter ledger has no valid delivery-day render clock'
+            ) from err
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+
+        self._anchor_live_ledger_render_clock(parsed_data)
+
+        # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
+        # a JSON-safe copy of the rows it was handed, taken BEFORE the
+        # render mutates titles in place, so an edit can replay exactly
+        # this input through exactly this renderer. Fail-open.
+        self._freeze_rows_snapshot = None
+        try:
+            if getattr(self, '_freeze_park', None) and not dry_run:
+                import parked_letter_edit as _ple
+                if _ple.edit_enabled():
+                    self._freeze_rows_snapshot = _ple.snapshot_parsed(parsed_data)
+        except Exception as _snap_err:  # noqa: BLE001
+            print(f"[parked-edit] row snapshot skipped (non-fatal): {_snap_err}")
 
         # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
         # show/hide/relabel for this digest, in a daemon thread, without touching
@@ -4565,6 +4758,7 @@ class DigestSender:
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
+        self._enforce_letter_ledger_conservation(parsed_data)
         try:
             if never_claim_day_clear_enabled():
                 _n_read = int(email_count or 0)
@@ -4671,7 +4865,8 @@ class DigestSender:
         # Kill switch QUIET_START_EMAIL=0. Fully fail-open: any error here
         # falls through and the ordinary digest goes out.
         try:
-            if self._maybe_send_quiet_start(to_emails):
+            if (not (parsed_data or {}).get('_letter_ledger_live')
+                    and self._maybe_send_quiet_start(to_emails)):
                 # B1 amendment A: this branch is a real send that returns
                 # ABOVE the manifest block below, so record an explicit
                 # zero-row manifest (flag-gated inside; fail-open) — the
@@ -4874,23 +5069,21 @@ class DigestSender:
         # manual hold carries so _write_history_for_released_hold writes
         # the same history row a normal send writes. A prior open freeze
         # row for this user is superseded (a watchdog-retried build must
-        # not leave two rows that both release at the slot). Fail-open:
-        # any error falls through to the normal send — early beats never.
+        # not leave two rows that both release at the slot). Once a sender is
+        # armed for an advance build, every storage failure is fail-closed.
+        # An hours-early build may never become an hours-early send.
+        #
+        # The live ledger reuses only this exact-byte release transport. It
+        # stores an automatic advance snapshot, never creates a review task,
+        # and fails closed if storage fails. That prevents an hours-early
+        # build from falling through into an hours-early customer send.
         try:
             _fz = getattr(self, '_freeze_park', None)
             if _fz and not dry_run and self.db and self.user_id:
                 import json as _fz_json
                 import first_letter_freeze as _flf
-                _fz_prior = None
-                try:
-                    _fz_prior = _flf.open_freeze_hold(self.db, self.user_id)
-                except Exception:
-                    _fz_prior = None
-                if _fz_prior:
-                    self.db.update_held_digest_status(
-                        _fz_prior['id'], 'superseded')
-                    print(f"[freeze] superseded stale frozen letter "
-                          f"hold_id={_fz_prior['id']}")
+                _fz_is_advance = bool(
+                    (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = (
                     len(parsed_data.get('events', []) or [])
                     + len(parsed_data.get('action_items', []) or [])
@@ -4898,23 +5091,53 @@ class DigestSender:
                     + len(parsed_data.get('items_to_bring', []) or []))
                 _fz_meta = _fz_json.dumps({
                     'release_at': _fz.get('release_at'),
+                    'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
                     'items_count': _fz_items,
                     'digest_state': getattr(self, '_v2_digest_state', None),
                     'base_subject': (base_subject or '').strip() or None,
+                    'letter_ledger_version': (
+                        parsed_data.get('_letter_ledger_version')
+                        if _fz_is_advance else None),
+                    'letter_ledger_source_cursor': (
+                        parsed_data.get('_letter_ledger_source_cursor')
+                        if _fz_is_advance else None),
+                    'letter_ledger_manifest': (
+                        parsed_data.get('_letter_ledger_manifest')
+                        if _fz_is_advance else None),
                 })
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
-                _fz_hold_id = self.db.create_held_digest(
+                _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
-                    _flf.REASON_PREFIX + '|' + _fz_meta,
+                    (_flf.ADVANCE_SNAPSHOT_PREFIX if _fz_is_advance
+                     else _flf.REASON_PREFIX) + '|' + _fz_meta,
                     base_html,
                     subject=_fz_subject,
                     text_body=base_text,
                     recipients=_fz_json.dumps(list(to_emails)),
+                    replace_reason_prefixes=(
+                        _flf.REASON_PREFIX,
+                        _flf.ADVANCE_SNAPSHOT_PREFIX),
                 )
+                if not _fz_hold_id:
+                    raise RuntimeError('snapshot store returned no id')
+                # Save the rows next to the parked bytes so a person can
+                # hide a row or fix a title before it mails
+                # (parked_letter_edit). Reviewable holds only; an advance
+                # ledger snapshot is never hand-edited. Fail-open.
+                try:
+                    _snap = getattr(self, '_freeze_rows_snapshot', None)
+                    if _snap is not None and not _fz_is_advance:
+                        import parked_letter_edit as _ple
+                        _ple.save_rows(
+                            _fz_hold_id, _snap, email_count, list(to_emails),
+                            now_local=self._v2_now_local().isoformat())
+                except Exception as _ple_err:  # noqa: BLE001
+                    print(f"[parked-edit] row save skipped "
+                          f"(non-fatal): {_ple_err}")
                 # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
                 # caller finalizes this job on a True return, and a plain
                 # success row makes digest_recovery.has_letter_today read
@@ -4925,7 +5148,9 @@ class DigestSender:
                 # caller reads this flag and records a non-sending status
                 # instead.
                 self._freeze_parked = True
-                print(f"[freeze] letter frozen for review "
+                _fz_label = ('advance snapshot stored' if _fz_is_advance
+                             else 'letter frozen for review')
+                print(f"[freeze] {_fz_label} "
                       f"(hold_id={_fz_hold_id}, user={self.user_id}, "
                       f"release_at={_fz.get('release_at')})")
                 try:
@@ -4933,16 +5158,20 @@ class DigestSender:
                     # to the founder (2026-08-30: she is not the
                     # reviewer) — the manifest goes to the app log where
                     # a reviewer reads it before the slot.
-                    _flf.log_review_manifest(
-                        _fz_hold_id, _fz_user.get('email') or '',
-                        _fz_subject or '', _fz.get('release_at') or '',
-                        parsed_data=parsed_data, html=base_html)
+                    if not _fz_is_advance:
+                        _flf.log_review_manifest(
+                            _fz_hold_id, _fz_user.get('email') or '',
+                            _fz_subject or '', _fz.get('release_at') or '',
+                            parsed_data=parsed_data, html=base_html)
                 except Exception as _fz_note_err:  # noqa: BLE001
                     print(f"[freeze] review manifest skipped "
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
-            print(f"[freeze] park failed open — sending now: {_fz_err}")
+            if getattr(self, '_freeze_park', None):
+                raise RuntimeError(
+                    f'advance snapshot park failed: {_fz_err}') from _fz_err
+            print(f"[freeze] park skipped: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
         # founder directive 2026-08-14, interim manual-review week): instead
@@ -5112,6 +5341,44 @@ class DigestSender:
         # member whose send failed while others succeeded.
         sent_recipients = []
         failed_recipients = []
+        items_count = (
+            len(parsed_data.get('events', [])) +
+            len(parsed_data.get('action_items', [])) +
+            len(parsed_data.get('schedule_changes', [])) +
+            len(parsed_data.get('items_to_bring', []))
+        )
+        # Record the send as soon as the FIRST recipient succeeds (Blair
+        # 2026-08-31: worker died mid-loop, her copy reached Resend, Matt
+        # never got that one, digest_history was empty, every later job
+        # believed she had never been mailed). log_digest returns the row
+        # id the render-manifest persist links to, and stores the first
+        # recipient's Resend id — both still work from this early write.
+        # A log failure must not abort remaining recipients; we retry
+        # after the loop.
+        primary_resend_id_to_log = None
+        _digest_history_id = None
+        _manifest_persisted = False
+
+        def _record_sent_letter():
+            nonlocal _digest_history_id, _manifest_persisted
+            if _digest_history_id is not None:
+                return
+            _digest_history_id = self.db.log_digest(
+                email_count, items_count, base_html,
+                user_id=self.user_id,
+                digest_state=getattr(self, '_v2_digest_state', None),
+                resend_message_id=primary_resend_id_to_log,
+                subject=(base_subject or '').strip() or None,
+            )
+            if _manifest_persisted or _manifest_result is None:
+                return
+            try:
+                self._persist_render_manifest(
+                    _manifest_result, status='sent',
+                    digest_history_id=_digest_history_id)
+                _manifest_persisted = True
+            except Exception as _mf_err:
+                print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         for recipient_email in to_emails:
             override = recipient_name_by_email.get(
                 (recipient_email or '').strip().lower()
@@ -5313,10 +5580,14 @@ class DigestSender:
                 if send_count == 0 and isinstance(resend_response, dict):
                     primary_resend_id = resend_response.get('id') or None
                     if primary_resend_id:
-                        # Stash for log_digest below.
                         primary_resend_id_to_log = primary_resend_id
                 send_count += 1
                 sent_recipients.append(recipient_email)
+                try:
+                    _record_sent_letter()
+                except Exception as _log_err:
+                    print(f"[digest] log_digest after first recipient failed "
+                          f"(will retry after remaining sends): {_log_err}")
             except Exception as e:
                 last_error = e
                 failed_recipients.append(recipient_email)
@@ -5340,36 +5611,15 @@ class DigestSender:
             error_detail = f": {last_error}" if last_error else ""
             raise RuntimeError(f"Failed to send digest email to any recipient ({to_emails}){error_detail}")
 
-        items_count = (
-            len(parsed_data.get('events', [])) +
-            len(parsed_data.get('action_items', [])) +
-            len(parsed_data.get('schedule_changes', [])) +
-            len(parsed_data.get('items_to_bring', []))
-        )
-        # Log the base (account-holder) render — that's what the founder
-        # dashboard shows when the user clicks into a past digest.
-        # digest_state is captured for open-rate slicing (v3+ users
-        # carry a label; legacy users get NULL).
-        # resend_message_id threads webhook events (opens/bounces/
-        # complaints) back to this row — best-effort, NULL when the
-        # send response didn't include an id.
-        _digest_history_id = self.db.log_digest(
-            email_count, items_count, base_html,
-            user_id=self.user_id,
-            digest_state=getattr(self, '_v2_digest_state', None),
-            resend_message_id=locals().get('primary_resend_id_to_log'),
-            subject=(base_subject or '').strip() or None,
-        )
-        # B1: persist the 'sent' manifest, linked to the digest_history row
-        # just written via log_digest's new return value. Fail-open — the
-        # send already happened; nothing here may raise past this point.
-        try:
-            if _manifest_result is not None:
+        if _digest_history_id is None:
+            _record_sent_letter()
+        elif _manifest_result is not None and not _manifest_persisted:
+            try:
                 self._persist_render_manifest(
                     _manifest_result, status='sent',
                     digest_history_id=_digest_history_id)
-        except Exception as _mf_err:
-            print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
+            except Exception as _mf_err:
+                print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         return True
 
     @staticmethod
@@ -5381,9 +5631,29 @@ class DigestSender:
             return False
         if item.get('hidden_at') and not item.get('user_unhidden_at'):
             return False
+        # A row the one-brain finalizer floored (parent-life errand) is
+        # invisible on every surface and lives in the Hidden footer.
+        if item.get('_check_hidden'):
+            return False
         return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:
+        subject = self._generate_subject_impl(parsed_data)
+        # EVENING_LETTER_TOMORROW safety net: whichever lever produced the
+        # subject (voice cohort, mechanical lead, v3-state fallback, the
+        # 1.0 legacy tail), an evening 2.0 letter's subject never carries
+        # the literal word "Today" — swap it for "Tonight". Byte-identical
+        # for every other render (the word never appears in a non-evening
+        # or non-2.0 subject in the first place).
+        try:
+            if self._evening_letter_active():
+                import evening_letter as _el
+                subject = _el.sanitize_today_word(subject)
+        except Exception as e:
+            print(f"[evening-letter] subject sanitize skipped (non-fatal): {e}")
+        return subject
+
+    def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
             must = []
             for kind, key in (('event', 'events'),
@@ -6208,9 +6478,15 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        sections = self._one_brain_chronological_sections(parsed_data)
+        empty_explanation = ''
+        if not sections and (parsed_data or {}).get('_empty_proven'):
+            empty_explanation = str(
+                (parsed_data or {}).get('_empty_explanation') or '').strip()
+        if empty_explanation:
+            lines.extend([empty_explanation, ''])
         _item_n = 0
-        for heading, rows in self._one_brain_chronological_sections(
-                parsed_data):
+        for heading, rows in sections:
             label = heading.upper()
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'
@@ -6235,9 +6511,10 @@ class DigestSender:
                 source_url = self._v2_source_url(
                     str(item.get('gmail_id') or
                         item.get('source_email_id') or ''),
-                    str(item.get('source_subject') or ''))
+                    str(item.get('source_subject') or ''), item=item)
                 if source_url:
-                    lines.append('  See email: ' + source_url)
+                    lines.append('  ' + self._v2_source_link_label(item)
+                                 + ': ' + source_url)
                 lines.append('')
         lines.extend([
             'Open Dashboard: ' + self.base_url + '/dashboard',
@@ -7687,6 +7964,20 @@ class DigestSender:
             candidates = self._v2_subject_voice_candidates(parsed_data)
             if not candidates:
                 return (None, None)
+            # EVENING_LETTER_TOMORROW: the voice subject never leads with a
+            # today row either — same "lead with tomorrow" rule as the
+            # mechanical lever below. Dropping today candidates here (rather
+            # than after compose_subject_voice picks one) lets its own
+            # tomorrow/future branch take over unchanged.
+            try:
+                if self._evening_letter_active():
+                    _today_v = self._v2_now_local().strftime('%Y-%m-%d')
+                    candidates = [c for c in candidates
+                                 if (c.get('date') or '')[:10] != _today_v]
+                    if not candidates:
+                        return (None, None)
+            except Exception:
+                pass
             kids = self._v2_registered_kid_first_names()
             now_local = self._v2_now_local()
             subject = _sv.compose_subject_voice(candidates, kids, now_local)
@@ -7847,6 +8138,9 @@ class DigestSender:
             # prefix before this change, so a dark flag is a true no-op.
             t = self._v2_prefix_program(t, text, item or {}, kid=kid,
                                         off_passthrough=True)
+            # FIX 5 (ROW_HYGIENE_ENABLED): same collapse as the body rows so
+            # the subject never reads "School: SCHOOL: ...".
+            t = self._v2_row_hygiene_title(t)
             return (t or '').strip()
 
         def _is_real_kid(kid: str) -> bool:
@@ -7938,8 +8232,20 @@ class DigestSender:
         _rendered_event_ids = (
             self._v2_rendered_event_ids() if _ha_subject else None)
 
+        # EVENING_LETTER_TOMORROW: an evening 2.0 letter's subject never
+        # leads with a today row (even a still-live "Tonight" one) — it
+        # leads with TOMORROW's first row instead. Skipping da==0 here
+        # (rather than after the fact) lets the rest of the picker fall
+        # through to the tomorrow/future candidates unchanged.
+        try:
+            _evening_subj = self._evening_letter_active()
+        except Exception:
+            _evening_subj = False
+
         chosen_iso = None
         for da, _rank, _o, raw, kid, iso, src in candidates:
+            if _evening_subj and da == 0:
+                continue
             if self._subject_lead_blocked(raw, src):
                 continue
             if _rendered_event_ids is not None and _rank == 1:
@@ -8239,6 +8545,23 @@ class DigestSender:
         self._roster_prefix_list = out
         return out
 
+    def _v2_kid_name_is_load_bearing(self, title: str) -> bool:
+        """True when this title must KEEP the kid's possessive name.
+
+        Row hygiene reads the whole letter and marks the titles where two
+        siblings' rows would read as the same sentence once each name was
+        stripped (Becky, parked letter 2026-09-02: a camp tipping to-do
+        for Millie and one for Oliver, both rendered "Tip camp staff via
+        the Grazzee app"). Fail-open to False = strip as before."""
+        try:
+            protected = getattr(self, '_v2_keep_kid_titles', None)
+            if not protected:
+                return False
+            from row_hygiene import _norm
+            return _norm(title) in protected
+        except Exception:
+            return False
+
     def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
         """Strip a redundant leading kid-name prefix from an event title.
 
@@ -8322,12 +8645,24 @@ class DigestSender:
         # local to the renderer because it's display-only (an action
         # item's task field shouldn't change in storage just because
         # the renderer wants the kid name out of the sentence).
-        if not is_generic:
+        if not is_generic and not self._v2_kid_name_is_load_bearing(result):
             for candidate in (kid, kid.split()[0]):
                 esc = _re.escape(candidate)
                 # \b<name>['’]s\s+  — possessive form followed by whitespace.
                 # Only one substitution per pass to avoid over-stripping.
                 pattern = r'\b' + esc + r"['’]s\s+"
+                # FIX 4 (ROW_HYGIENE_ENABLED, unset = ON): "Send a book to
+                # Jasper's Epic inbox to celebrate his reading progress"
+                # must keep "Jasper's" — stripping it leaves "his" pointing
+                # at nothing. The pill says who; the sentence still has to
+                # parse. Only strip when no pronoun would dangle.
+                if _row_hygiene_enabled():
+                    try:
+                        from row_hygiene import possessive_strip_dangles
+                        if possessive_strip_dangles(result, candidate):
+                            break
+                    except Exception:
+                        pass
                 stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
                 if stripped != result and stripped.strip():
                     result = stripped.strip()
@@ -8700,6 +9035,17 @@ class DigestSender:
         )
 
     def _v2_eyebrow(self, label: str) -> str:
+        # EVENING_LETTER_TOMORROW: an evening 2.0 letter never labels a
+        # section "Today" — the surviving today-dated rows (already
+        # filtered to future-clock-time-only by _v2_apply_evening_letter)
+        # render under "Tonight" instead, whichever of the two section
+        # names would otherwise have carried them.
+        if label in ('Today', 'Later tonight'):
+            try:
+                if self._evening_letter_active():
+                    label = 'Tonight'
+            except Exception:
+                pass
         # RENDER CONTRACT marker (digest_lint.py R3): every section eyebrow is
         # prefixed with a zero-pixel <!--dn-eyebrow--> comment so the lint can
         # detect an empty section (an eyebrow with no row before the next one)
@@ -9045,6 +9391,15 @@ class DigestSender:
             f'border-radius:8px;text-decoration:none;letter-spacing:0.2px;'
             f'text-align:center;">Did it &#10003;</a>'
         )
+
+    def _v2_source_link_label(self, item) -> str:
+        """'See calendar' for a published-school-calendar row that carries
+        its own URL; 'See email' for everything else."""
+        if _is_school_calendar_source('', item):
+            label = (str((item or {}).get('source_label') or '').strip()
+                     if isinstance(item, dict) else '')
+            return label or 'See calendar'
+        return 'See email'
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -10741,6 +11096,13 @@ class DigestSender:
                 if _is_user_submitted(it):
                     kept_actions.append(it)
                     continue
+                try:
+                    from curated_events import is_curated_row
+                    if is_curated_row(it):
+                        kept_actions.append(it)
+                        continue
+                except Exception:
+                    pass
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(
@@ -10752,6 +11114,13 @@ class DigestSender:
                 if _is_user_submitted(it):
                     kept_events.append(it)
                     continue
+                try:
+                    from curated_events import is_curated_row
+                    if is_curated_row(it):
+                        kept_events.append(it)
+                        continue
+                except Exception:
+                    pass
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(
@@ -10956,7 +11325,19 @@ class DigestSender:
             # Just show the time-of-day word (or empty for all-day).
             # See _v2_active_section_label set by the body builder.
             active = getattr(self, '_v2_active_section_label', None)
-            if active and base.lower() == active.lower():
+            suppress = bool(active and base.lower() == active.lower())
+            # EVENING_LETTER_TOMORROW: a "Today"-shaped row label is
+            # suppressed the same way even when _v2_active_section_label
+            # was never set to 'today' — the section it renders in is
+            # "Tonight" now (Later tonight has no active-label of its
+            # own), and this per-row label must never say "Today" either.
+            if not suppress and base == 'Today':
+                try:
+                    if self._evening_letter_active():
+                        suppress = True
+                except Exception:
+                    pass
+            if suppress:
                 if time_of_day_word:
                     return time_of_day_word.capitalize()
                 return ''
@@ -10967,10 +11348,16 @@ class DigestSender:
         except Exception:
             return iso_date[:10]
 
-    def _v2_source_url(self, gmail_id: str, source_subject: str = '') -> str:
+    def _v2_source_url(self, gmail_id: str, source_subject: str = '',
+                       item: dict = None) -> str:
         """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
         search by subject so the See email button still exists. Empty
-        only when both are missing (caller falls back to the dashboard)."""
+        only when both are missing (caller falls back to the dashboard).
+
+        A published-school-calendar row (`_is_school_calendar_source`)
+        is not an email: it gets the calendar's own `source_url` when
+        the row carries one, else no link at all -- never a Gmail search
+        for "published school calendar"."""
         gid = (gmail_id or '').strip()
         if gid and self.user_id:
             try:
@@ -10978,6 +11365,10 @@ class DigestSender:
             except Exception:
                 pass
         subj = (source_subject or '').strip()
+        if _is_school_calendar_source(subj, item):
+            cal = (str(item.get('source_url') or '').strip()
+                   if isinstance(item, dict) else '')
+            return cal if cal.startswith('http') else ''
         if subj:
             from urllib.parse import quote
             search_query = quote(f'subject:({subj})')
@@ -14902,11 +15293,14 @@ class DigestSender:
         # a true no-op here (the legacy helpers never ran on action tasks).
         task = self._v2_prefix_program(
             task, raw_task, action_dict, kid=kid, off_passthrough=True)
+        # FIX 5 (ROW_HYGIENE_ENABLED): collapse a doubled org prefix.
+        task = self._v2_row_hygiene_title(task)
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = (action_dict.get('gmail_id')
                     or action_dict.get('source_email_id') or '')
         source_url = self._v2_source_url(
-            gmail_id, action_dict.get('source_subject') or '')
+            gmail_id, action_dict.get('source_subject') or '',
+            item=action_dict)
         action_id = action_dict.get('_action_id') or ''
 
         # Primary tier (blue 700, 11px): + Calendar, Edit, Dismiss, assignee chip.
@@ -15580,6 +15974,17 @@ class DigestSender:
             ]
             t = ' '.join(tokens)
 
+        # FIX 5b (ROW_HYGIENE_ENABLED, unset = ON): the de-SHOUT above
+        # capitalises "AM"/"PM" inside a shouting run ("8:30 AM–11:30 AM,
+        # NO LUNCH" -> "8:30 Am–11:30 Am, No Lunch", delivered 2026-09-01).
+        # A meridiem after a digit goes back to upper case.
+        if _row_hygiene_enabled():
+            try:
+                from row_hygiene import fix_meridiem_case as _rh_meridiem
+                t = _rh_meridiem(t)
+            except Exception:
+                pass
+
         # DOLLAR SANITY GUARD at the universal title/task chokepoint. Strips a
         # dollar figure that is implausibly large for a school/camp/activity
         # context (the garbled-concatenation archetype: "$35,771.09" where the
@@ -15730,6 +16135,18 @@ class DigestSender:
                 continue
         return ''
 
+    def _v2_row_hygiene_title(self, title: str) -> str:
+        """FIX 5 at the post-prefix title sites: collapse `Org: ORG:` /
+        `Org: Org:` and restore AM/PM case. Kill switch OFF = unchanged."""
+        if not title or not _row_hygiene_enabled():
+            return title
+        try:
+            from row_hygiene import clean_title as _rh_clean
+            fixed = _rh_clean(title)
+            return fixed if (fixed or '').strip() else title
+        except Exception:
+            return title
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         # child OR child_name (parity with the action row + pill resolver): a
         # known kid stored only in child_name must not read as 'Family'.
@@ -15783,6 +16200,10 @@ class DigestSender:
         # (off_passthrough=False), so the rollback is byte-identical here.
         title = self._v2_prefix_program(
             title, raw_title, event_dict, kid=kid, off_passthrough=False)
+        # FIX 5 (ROW_HYGIENE_ENABLED): "Ethical Culture Fieldston School:
+        # ECFS: ..." — the org prefix landed on a title already carrying the
+        # school's initialism. Collapse to one, after prefixing.
+        title = self._v2_row_hygiene_title(title)
         # CLASS 4 (GENERIC_TITLE_ORG, default OFF): a GENERIC status title
         # ('Lesson cancelled') gets the sender/subject org forced in EVEN with a
         # kid pill, since _v2_prefix_program skips kid-specific rows. Runs after
@@ -15865,7 +16286,8 @@ class DigestSender:
         gmail_id = (event_dict.get('gmail_id')
                     or event_dict.get('source_email_id') or '')
         source_url = self._v2_source_url(
-            gmail_id, event_dict.get('source_subject') or '')
+            gmail_id, event_dict.get('source_subject') or '',
+            item=event_dict)
         # Bug 2 — event clustering. When the event is a synthetic
         # canonical row produced by _v2_apply_event_clustering,
         # _cluster_member_count > 1 means we collapsed N source emails
@@ -16274,7 +16696,7 @@ class DigestSender:
             ) if event_id else source_url
             secondary_links.append(
                 f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
+                f'{self._v2_source_link_label(event_dict)}</a>'
             )
 
         sep = (
@@ -16380,8 +16802,11 @@ class DigestSender:
                 _tracked_src_ev = (
                     f'{(self.base_url or "https://dailynest.io").rstrip("/")}'
                     f'/dashboard')
-            _mute_links.append(
-                self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
+            if source_url or not _is_school_calendar_source('', event_dict):
+                _mute_links.append(
+                    self._v2_new_quiet_link(
+                        _tracked_src_ev,
+                        self._v2_source_link_label(event_dict)))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = self._v2_split_affordance_row(
@@ -17250,6 +17675,226 @@ class DigestSender:
             print(f"[v2] day-camp flood deferral failed (non-fatal): {e}")
             return (list(events or []), [])
 
+    def _v2_row_hygiene_hide(self, kind: str, row: dict, reason: str,
+                             survivor: dict = None) -> None:
+        """Route one row the hygiene pass removed to the RECOVERABLE Hidden
+        mechanism (never a silent drop): marked hidden in the DB with the
+        reason when this is a live send and the row has an id, else folded
+        into self._qc_hidden (the same fallback _v2_render_sanity_filter
+        uses). Shadows / previews / strict policy-lab renders never write.
+        Greppable: [row-hygiene]."""
+        if kind == 'action':
+            rid = str(row.get('_action_id') or row.get('item_id') or '').strip()
+            marker = 'mark_action_hidden'
+        else:
+            rid = str(row.get('event_id') or row.get('_event_id')
+                      or row.get('id') or '').strip()
+            marker = 'mark_event_hidden'
+        marked = False
+        writable = (self.db and self.user_id and rid
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_strict_shadow_render', False))
+        if writable and hasattr(self.db, marker):
+            try:
+                marked = bool(getattr(self.db, marker)(
+                    self.user_id, rid, reason))
+            except Exception as e:
+                print(f"[row-hygiene] {marker} failed for {rid}: {e}")
+        title = str(row.get('task') or row.get('title') or '')[:100]
+        extra = ''
+        if survivor is not None:
+            extra = (f" survivor="
+                     f"{str(survivor.get('task') or survivor.get('title') or '')[:100]!r}")
+        print(f"[row-hygiene] hid {kind} ({reason}) id={rid or 'none'} "
+              f"marked_in_db={marked} title={title!r}{extra}")
+        if not marked:
+            qc = getattr(self, '_qc_hidden', None)
+            if qc is None:
+                qc = []
+                self._qc_hidden = qc
+            already = any(
+                (rid and str(x.get('_action_id') or x.get('item_id')
+                             or x.get('event_id') or x.get('_event_id')
+                             or x.get('id') or '') == rid)
+                or (not rid and (x.get('task') or x.get('title') or '')
+                    == (row.get('task') or row.get('title') or ''))
+                for x in qc if isinstance(x, dict))
+            if not already:
+                copy = dict(row)
+                copy['hidden_reason'] = reason
+                qc.append(copy)
+
+    def _evening_letter_active(self) -> bool:
+        """EVENING_LETTER_TOMORROW (kill switch, unset = ON) — true only
+        for a Digest 2.0 send whose SEND SLOT is at or after 15:00
+        local. Founder rule 2026-09-02: an evening letter never says
+        "Today" and never shows a stale today row. See
+        `evening_letter.py`. Cached on self for the lifetime of the
+        render (same idiom as `_v2_now_local`)."""
+        if hasattr(self, '_evening_letter_active_cache'):
+            return self._evening_letter_active_cache
+        active = False
+        try:
+            if self._is_oneshot_render():
+                import evening_letter as _el
+                if _el.enabled():
+                    user_obj = None
+                    if self.db and self.user_id:
+                        user_obj = self.db.get_user(self.user_id)
+                    hour, _minute = _el.slot_hour_minute(
+                        user_obj,
+                        explicit_hour=getattr(
+                            self, '_evening_letter_slot_hour', None),
+                        explicit_minute=getattr(
+                            self, '_evening_letter_slot_minute', None))
+                    # BOTH the slot and the render clock must be evening.
+                    # The slot alone is wrong twice over: a twice-daily
+                    # family's 7am build resolves to their latest (7pm)
+                    # slot, and a 7pm family's after-midnight catch-up
+                    # (Meg Roth 2026-09-01, 00:46 local) would age out
+                    # the NEW day's all-day rows against a slot that has
+                    # not happened yet. Before 15:00 local nothing here
+                    # fires, which is the pre-feature letter.
+                    #
+                    # A PARKED pre-build is the exception (Meg Roth's
+                    # 7pm letter, 2026-09-02: built at 1:30pm local for
+                    # the 7pm slot, it said "Today: assessment today" at
+                    # 8pm). The clock that matters for a parked letter is
+                    # the hour it MAILS, which the park already knows.
+                    clock_hour = self._v2_now_local().hour
+                    _park = getattr(self, '_freeze_park', None) or {}
+                    if _park.get('release_at'):
+                        _rel = _el.release_local_hour(
+                            _park.get('release_at'), user_obj)
+                        if _rel is not None:
+                            clock_hour = _rel
+                    active = (_el.is_evening_hour(hour)
+                              and _el.is_evening_hour(clock_hour))
+        except Exception as e:
+            print(f"[evening-letter] active check skipped (non-fatal): {e}")
+            active = False
+        self._evening_letter_active_cache = active
+        return active
+
+    def _v2_apply_evening_letter(self, parsed_data) -> None:
+        """EVENING_LETTER_TOMORROW — the founder's "no 'Today' in an
+        evening letter" rule (2026-09-02, see `evening_letter.py`).
+        Runs once per parsed_data dict (stamped `_evening_letter_done`),
+        2.0 evening sends only, before any bucket reads the lists, so
+        the subject, preheader and HTML all see the same survivors.
+
+        A row dated TODAY with no confidently future clock time
+        (relative to the family's send slot) leaves `events` /
+        `action_items` / `items_to_bring` entirely — aged out, not
+        hidden to a footer, not deleted from the store. A row dated
+        TODAY that IS still live at the slot is tagged
+        `_evening_tonight` so the section renderer eyebrows it
+        "Tonight" instead of "Today" / "Later tonight". Fail-open: any
+        error leaves parsed_data exactly as it was."""
+        if not isinstance(parsed_data, dict):
+            return
+        if parsed_data.get('_evening_letter_done'):
+            return
+        if not self._evening_letter_active():
+            return
+        try:
+            import evening_letter as _el
+            parsed_data['_evening_letter_done'] = True
+            today_str = self._v2_now_local().strftime('%Y-%m-%d')
+            user_obj = None
+            if self.db and self.user_id:
+                user_obj = self.db.get_user(self.user_id)
+            hour, minute = _el.slot_hour_minute(
+                user_obj,
+                explicit_hour=getattr(self, '_evening_letter_slot_hour', None),
+                explicit_minute=getattr(
+                    self, '_evening_letter_slot_minute', None))
+            events, e_dropped = _el.filter_today_rows(
+                parsed_data.get('events') or [], 'date', today_str,
+                hour, minute, end_key='end_date')
+            # A to-do due TODAY is still due at 7pm (an online form, a
+            # payment) — it stays, tagged so its label reads "Tonight"
+            # rather than "Today". Only a to-do with a clock time that
+            # has already passed ages out with the events.
+            actions, a_dropped = _el.filter_today_rows(
+                parsed_data.get('action_items') or [], 'deadline',
+                today_str, hour, minute, keep_dateonly=True, keep_all=True)
+            bring, b_dropped = _el.filter_today_rows(
+                parsed_data.get('items_to_bring') or [], 'date_needed',
+                today_str, hour, minute)
+            parsed_data['events'] = events
+            parsed_data['action_items'] = actions
+            parsed_data['items_to_bring'] = bring
+            if e_dropped or a_dropped or b_dropped:
+                print(f"[evening-letter] aged_out events={e_dropped} "
+                      f"actions={a_dropped} items_to_bring={b_dropped} "
+                      f"slot={hour:02d}:{minute:02d}")
+        except Exception as e:
+            print(f"[evening-letter] skipped (non-fatal): {e}")
+
+    def _v2_apply_row_hygiene(self, parsed_data) -> None:
+        """ROW_HYGIENE_ENABLED (kill switch, unset = ON) — the ONE choke
+        point for the 2.0 row-hygiene pass (see `_row_hygiene_enabled` and
+        `row_hygiene.py`). Runs once per parsed_data dict (stamped
+        `_row_hygiene_done`), 2.0 renders only, before any bucket reads the
+        lists, so the subject, preheader, plain text and HTML all see the
+        same survivors. Stale to-dos, fragment titles and duplicate twins
+        leave the lists through `_v2_row_hygiene_hide` (recoverable);
+        doubled org prefixes / AM-PM case are repaired in place. Logs
+        `[row-hygiene] hidden=N folded=N fixed=N` per render. Fail-open:
+        any error leaves parsed_data exactly as it was."""
+        if not isinstance(parsed_data, dict):
+            return
+        if parsed_data.get('_row_hygiene_done'):
+            return
+        if not self._is_oneshot_render():
+            return
+        if not _row_hygiene_enabled():
+            return
+        try:
+            import row_hygiene as _rh
+        except Exception as e:
+            print(f"[row-hygiene] import failed (non-fatal): {e}")
+            return
+        try:
+            parsed_data['_row_hygiene_done'] = True
+            today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+            try:
+                kids = list(self._roster_prefix_cache() or [])
+            except Exception:
+                kids = []
+            try:
+                schools = list(self._v2_registered_org_names() or [])
+            except Exception:
+                schools = []
+
+            def _org_of(row):
+                try:
+                    return self._v2_extract_org_name(
+                        row.get('source_sender') or '') or ''
+                except Exception:
+                    return ''
+
+            res = _rh.apply(
+                parsed_data.get('action_items') or [],
+                parsed_data.get('events') or [],
+                today_iso, kids, schools, schools, _org_of)
+            if res.hidden or res.folded or res.fixed:
+                parsed_data['action_items'] = res.actions
+                parsed_data['events'] = res.events
+            # Titles the possessive strip must leave alone: two siblings'
+            # rows that would otherwise read as the same sentence twice
+            # (Becky's two camp tipping to-dos, parked letter 2026-09-02).
+            self._v2_keep_kid_titles = res.keep_kid_titles
+            for kind, row, reason in res.hidden:
+                self._v2_row_hygiene_hide(kind, row, reason)
+            for kind, twin, survivor in res.folded:
+                self._v2_row_hygiene_hide(
+                    kind, twin, _rh.REASON_DUPLICATE, survivor)
+            print(res.log_line())
+        except Exception as e:
+            print(f"[row-hygiene] skipped (non-fatal): {e}")
+
     def _v2_bucket_items(self, parsed_data: Dict):
         """Bucket parsed_data into four lists for the combined format:
           schedule_changes — today + future, rendered as a red-flag block
@@ -17267,6 +17912,15 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
+        # ROW HYGIENE (2.0 only, kill switch ROW_HYGIENE_ENABLED): the one
+        # choke point. Stale to-dos, fragments and duplicate twins leave
+        # the lists here, recoverably, before any bucket reads them.
+        self._v2_apply_row_hygiene(parsed_data)
+        # EVENING_LETTER_TOMORROW (2.0 evening sends only): today rows age
+        # out or survive tagged _evening_tonight, BEFORE row hygiene's stale
+        # to-do window and every bucket below reads the lists. See
+        # evening_letter.py.
+        self._v2_apply_evening_letter(parsed_data)
         # First-digest 30-day lookback. Reset here so a standalone bucket
         # call (admin preview, tests) cannot leak yesterday's rows into
         # a later render. Actions are filled later in _generate_html_v2.
@@ -21093,6 +21747,12 @@ class DigestSender:
                 return False
         except Exception:
             pass
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(today_ev):
+                return False
+        except Exception:
+            pass
 
         # Effective kid recovery on both sides — past_anchor's
         # child_name field maps to 'child' for _v2_effective_kid.
@@ -21411,7 +22071,8 @@ class DigestSender:
         corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
-        if getattr(self, '_strict_shadow_render', False):
+        if (getattr(self, '_strict_shadow_render', False)
+                or getattr(self, '_no_model_render', False)):
             return ''
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
@@ -21929,6 +22590,15 @@ class DigestSender:
                 today_iso=today)
             if not text:
                 return ''
+            # EVENING_LETTER_TOMORROW: the opening line never says "today"
+            # either — same safety net as the subject/preheader.
+            try:
+                if self._evening_letter_active():
+                    import evening_letter as _el
+                    text = _el.sanitize_today_word(text)
+            except Exception as _el_e:
+                print(f"[evening-letter] one-thing sanitize skipped "
+                      f"(non-fatal): {_el_e}")
             text = _soften_dashes(text)
             return (
                 f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
@@ -23398,7 +24068,8 @@ class DigestSender:
             return self._saturday_closing_cache
 
         import llm_client as _llmk
-        _have_model = (False if getattr(self, '_strict_shadow_render', False)
+        _have_model = (False if (getattr(self, '_strict_shadow_render', False)
+                                 or getattr(self, '_no_model_render', False))
                        else _llmk.active_vendor_key_present())
         if not _have_model:
             import hashlib as _hashlib
@@ -24795,10 +25466,19 @@ class DigestSender:
             except Exception:
                 pass
 
+        ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
                    if kind == 'event' else
                    item.get('_action_id') or item.get('item_id'))
-        if item_id and self.user_id and self.db:
+        if ledger_id and self.user_id:
+            try:
+                hide_url = signed_ledger_dismiss_url(
+                    self.base_url, self.user_id, ledger_id)
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        elif item_id and self.user_id and self.db:
             try:
                 if kind == 'event':
                     hide_url = signed_dismiss_url(
@@ -24819,9 +25499,9 @@ class DigestSender:
 
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''))
+            str(item.get('source_subject') or ''), item=item)
         if source_url:
-            links.append(('See email', source_url))
+            links.append((self._v2_source_link_label(item), source_url))
         if not links:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
@@ -24836,9 +25516,14 @@ class DigestSender:
                      f'{_esc(time_value)}</span>'
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
+        if item.get('_changed_since_parent_edit'):
+            detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
+        ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
+                       if ledger_id else '')
         row_html = (
-            '<table class="dn-row" data-dn-one-brain-row="1">'
+            '<table class="dn-row" data-dn-one-brain-row="1"'
+            + ledger_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
@@ -24922,6 +25607,56 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        hidden_rows = [
+            row for row in (
+                (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
+            if isinstance(row, dict) and row.get('id') and row.get('title')
+        ]
+        # Parent-life rows the one-brain finalizer floored: same footer,
+        # undo through the existing signed /digest/unhide link.
+        for row in (parsed_data or {}).get('_one_brain_hidden') or []:
+            if isinstance(row, dict) and row.get('title'):
+                hidden_rows.append({
+                    'id': row.get('id') or '', 'title': row['title'],
+                    '_unhide_kind': row.get('kind') or ''})
+        hidden_html = ''
+        if hidden_rows:
+            hidden_lines = []
+            for row in hidden_rows:
+                undo_url = ''
+                if self.user_id and row.get('id'):
+                    try:
+                        if row.get('_unhide_kind'):
+                            undo_url = signed_unhide_url(
+                                self.base_url, self.user_id,
+                                row['_unhide_kind'], row['id'])
+                        else:
+                            undo_url = signed_ledger_undismiss_url(
+                                self.base_url, self.user_id, row['id'])
+                    except Exception:
+                        undo_url = ''
+                undo = (
+                    f' <a href="{_esc(undo_url)}" '
+                    'style="color:#4A7AE5;text-decoration:none;'
+                    'font-weight:700;">Undo</a>' if undo_url else '')
+                hidden_lines.append(
+                    '<div style="margin-top:8px;">'
+                    f'{_esc(row["title"])}{undo}</div>')
+            hidden_html = (
+                '<details style="margin-top:28px;font-family:Nunito,Arial,'
+                'sans-serif;font-size:12px;color:#8A8A94;">'
+                '<summary style="cursor:pointer;font-weight:700;">'
+                f'Hidden by a safety check ({len(hidden_rows)})</summary>'
+                + ''.join(hidden_lines) + '</details>')
+        empty_explanation = ''
+        if not sections and (parsed_data or {}).get('_empty_proven'):
+            empty_explanation = str(
+                (parsed_data or {}).get('_empty_explanation') or '').strip()
+        explanation_html = (
+            '<p data-dn-empty-explanation="1" '
+            'style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
+            'line-height:1.55;color:#4A4A52;margin:24px 0 0 0;">'
+            f'{_esc(empty_explanation)}</p>' if empty_explanation else '')
         try:
             today = self._v2_now_local()
         except Exception:
@@ -24933,7 +25668,9 @@ class DigestSender:
         # paragraph that appears nowhere in this render, which is the same
         # defect the daily preheader had.
         preheader = 'Your DailyNest briefing'
-        if _body_truth_surfaces_enabled():
+        if empty_explanation:
+            preheader = empty_explanation[:120]
+        elif _body_truth_surfaces_enabled():
             preheader = self._body_truth_lead_row_text()[:120] or preheader
         else:
             preheader = _strip_salutation(
@@ -24997,7 +25734,7 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{sections}'
+            f'</div>{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
@@ -25217,7 +25954,8 @@ class DigestSender:
             import qc_quality_review as _editor
             _ed_mode = _editor.editor_mode(self._cached_user_email or '')
             if (_ed_mode != 'off'
-                    and not getattr(self, '_strict_shadow_render', False)):
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_no_model_render', False)):
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
                 if self._is_oneshot_render():
@@ -26867,6 +27605,17 @@ class DigestSender:
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
+
+        # EVENING_LETTER_TOMORROW safety net: same "no 'Today'" rule as the
+        # subject, applied to the FINAL preheader string regardless of which
+        # branch above produced it.
+        try:
+            if self._evening_letter_active():
+                import evening_letter as _el
+                preheader = _el.sanitize_today_word(preheader)
+        except Exception as _el_e:
+            print(f"[evening-letter] preheader sanitize skipped "
+                  f"(non-fatal): {_el_e}")
 
         # FOUR-SET CONTRACT: record the final preheader surface (the string the
         # inbox preview shows). Output-neutral; read only by the contract check.

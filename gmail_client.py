@@ -291,6 +291,9 @@ class GmailClient:
                 'snippet': message.get('snippet', ''),
                 'has_pdf': bool(pdf_text),
                 'has_ics': bool(ics_text),
+                # Converted .ics only. calendar_alert reads this instead
+                # of scanning HTML notes for the attachment marker.
+                'ics_prose': ics_text or '',
                 'has_docx': bool(docx_text),
                 'has_xlsx': bool(xlsx_text),
                 'has_image': bool(image_text),

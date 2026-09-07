@@ -128,6 +128,39 @@ def test_allison_shape_on_never_claims_clear(monkeypatch):
     assert 'found 0 things' not in text.lower()
 
 
+def test_allison_shape_on_is_not_mistaken_for_a_broken_blank(monkeypatch):
+    """The honest proof line is the whole quiet-day explanation when the
+    clear-day copy is stripped. The blank-letter gate must still send it."""
+    import digest_safety_gate
+
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    _subj, _stamped, html, _text = _render(
+        _sender(), _allison_parsed(), 34)
+
+    assert 'We read 34 school emails since yesterday.' in html
+    assert digest_safety_gate.check_empty_letter(
+        html, _allison_parsed()) == []
+
+
+def test_allowlisted_receipt_copy_is_also_a_valid_quiet_explanation(
+        monkeypatch):
+    """The receipt-line experiment uses shorter honest copy. Import its real
+    renderer so that variant cannot silently become a blank-letter hold."""
+    import digest_safety_gate
+
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    monkeypatch.setenv('RECEIPT_LINE_ENABLED', '1')
+    sender = _sender(email='alixgrosbard@gmail.com')
+    proof = sender._v2_proof_line_html(
+        47, has_items=False, need_you_count=0)
+    html = ('<h1>Your daily briefing.</h1>' + proof
+            + '<a href="/unsubscribe">Unsubscribe</a>')
+
+    assert 'We read 47 emails.' in proof
+    assert digest_safety_gate.check_empty_letter(
+        html, _allison_parsed()) == []
+
+
 def test_zero_emails_fetched_is_not_clear(monkeypatch):
     monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
     s = _sender()

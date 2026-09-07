@@ -1525,6 +1525,10 @@ def digests_paused() -> bool:
 _COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
 _STYLE_RE = re.compile(r'<style\b.*?</style>', re.S | re.I)
 _SCRIPT_RE = re.compile(r'<script\b.*?</script>', re.S | re.I)
+_DISPLAY_NONE_CONTAINER_RE = re.compile(
+    r'<(?P<tag>[a-z][\w:-]*)\b(?=[^>]*\bstyle\s*=\s*["\'][^"\']*'
+    r'display\s*:\s*none\b)[^>]*>.*?</(?P=tag)\s*>',
+    re.S | re.I)
 _TAG_RE = re.compile(r'<[^>]+>')
 
 # An entity-looking token in DECODED text = the reader literally sees it.
@@ -1810,6 +1814,117 @@ def _structured_items(parsed_data):
             if str(text).strip():
                 items.append(str(text))
     return items
+
+
+# A row always leaves one of these behind, on both the 1.0 and the 2.0
+# renderers. Cheap and renderer-agnostic on purpose: this check must not
+# depend on parsed_data, because the case it exists for is parsed_data
+# being EMPTY.
+_ROW_MARKERS = ('<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row',
+                'dn-row-title', 'dn-row-date', 'dn-section-heading')
+
+# The fixed chrome every letter carries whether or not it has content:
+# brand, date eyebrow, hero, footer links. Anything BEYOND this is the
+# letter actually saying something.
+_LETTER_CHROME_RE = re.compile(
+    r'(?i)(dailynest|your daily briefing|open dashboard|digest settings|'
+    r'unsubscribe|cancel anytime|manage or stop these emails|'
+    r'see something wrong|just reply|reply and tell us|'
+    r"hide anything that isn't yours|dailynest\.io|"
+    r'(?:mon|tues|wednes|thurs|fri|satur|sun)day|'
+    r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
+    r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
+    r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|'
+    r'\d+|[^a-z0-9])')
+
+# NEVER_CLAIM_DAY_CLEAR deliberately removes any claim that the day is
+# empty. On a real quiet day this honest receipt can therefore be the whole
+# explanation. It is proof of work, not fixed chrome and not a clear-day
+# claim, so the blank-letter guard must recognize it explicitly instead of
+# relying on an arbitrary prose-length threshold.
+_QUIET_EMAIL_RECEIPT_RE = re.compile(
+    r'\bwe read\s+[1-9]\d*\s+(?:school\s+)?emails?'
+    r'(?:\s+since yesterday)?\b',
+    re.IGNORECASE)
+
+# Below this many characters of non-chrome prose, a letter with no rows
+# is not explaining itself.
+EMPTY_LETTER_MIN_PROSE = 40
+
+
+def check_empty_letter(html, parsed_data=None):
+    """(f) CATASTROPHIC: the letter has no rows AND says nothing.
+
+    felicia.me3's 2.0 shadow on 2026-08-30 shipped a logo, a date, the
+    words "Your daily briefing." and a footer. No rows, no to-dos, no
+    sentence. That family's 1.0 digest the same morning carried three
+    things, and the writer's own preheader said the pass "did not
+    include Edgemont, CTE, or appointment notices" -- so it knew.
+
+    Nothing caught it. `check_render_swallowed` is the closest check and
+    it cannot fire here: it needs `parsed_data` to hold >= 3 items
+    before it looks at anything, and the whole defect is that
+    parsed_data was EMPTY. A letter that loses its rows in the renderer
+    was guarded; a letter that never had any was not.
+
+    Scoped to a letter with NO structured rows either: rows that exist
+    but failed to render are `check_render_swallowed`'s defect, not this
+    one. A letter the engine PROVED empty by re-searching back to May
+    (`_empty_proven`) still has to render its explanation. Parsed metadata
+    alone cannot excuse a blank customer surface.
+
+    A genuinely quiet day is NOT this and must still send. Those letters
+    explain themselves -- "Your digest is light because no kids are set
+    up yet", "We read 76 school emails since yesterday", "All quiet
+    today" -- so prose beyond the fixed chrome is the discriminator, not
+    the row count alone. Fails open on anything unexpected: a letter is
+    only called broken when it demonstrably has neither."""
+    if not html:
+        return []
+    try:
+        # Rows EXIST but did not render is a different defect with its own
+        # check (`check_render_swallowed`). This one is only about a letter
+        # that never had anything to show -- felicia's parsed_data was
+        # empty. Staying out of the other check's lane also keeps this from
+        # second-guessing a renderer it does not model.
+        # Three or more swallowed items belong to check_render_swallowed.
+        # Keep one or two in this check because the older detector deliberately
+        # starts at SWALLOWED_MIN_ITEMS and would otherwise leave a blank hole.
+        if len(_structured_items(parsed_data)) >= SWALLOWED_MIN_ITEMS:
+            return []
+        # The existing 2.0 renderer intentionally prints no receipt when the
+        # gather found exactly zero emails. A present integer count of zero is
+        # direct input proof, not forged empty-render metadata. Keep that
+        # legitimate flag-off quiet morning out of this fleet-wide guard;
+        # Felicia's broken letter had mail in its window and still falls
+        # through to the visible-surface check below.
+        email_count = ((parsed_data or {}).get('_email_count')
+                       if isinstance(parsed_data, dict) else None)
+        if type(email_count) is int and email_count == 0:
+            return []
+        if any(marker in html for marker in _ROW_MARKERS):
+            return []
+        # The 1.0 renderer marks a row title by inline style, not a class.
+        # Reuse the gate's own detector rather than a second copy of it.
+        if _ROW_TITLE_RE.search(html) or _SCHEDULE_CHANGE_RE.search(html):
+            return []
+        # Inbox-preview copy is intentionally hidden in the rendered letter.
+        # It may describe real rows even when a renderer bug swallows them, so
+        # it cannot count as the reader-visible explanation required here.
+        reader_html = _DISPLAY_NONE_CONTAINER_RE.sub(' ', html)
+        visible = _visible_text(reader_html).lower()
+        if _QUIET_EMAIL_RECEIPT_RE.search(visible):
+            return []
+        prose = _LETTER_CHROME_RE.sub(' ', visible)
+        if len(''.join(prose.split())) >= EMPTY_LETTER_MIN_PROSE:
+            return []
+    except Exception:
+        return []
+    return [Finding(
+        check_id='empty_letter', layer='pre_send', severity='catastrophic',
+        message=('The letter has no rows and no explanation — the reader '
+                 'gets a logo, a date and a footer.'),
+        can_pre_send=True)]
 
 
 def check_render_swallowed(html, parsed_data=None):
@@ -2134,6 +2249,7 @@ _ALL_CHECKS = (
     check_visible_entities,
     check_title_repeats,
     check_hero_truncation,
+    check_empty_letter,
     check_render_swallowed,
     check_em_dash,
     check_unfolded_source,
@@ -2490,7 +2606,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                 except Exception:
                     pass
             try:
-                open_hold = db.get_open_hold_for_user(user_id) if db else None
+                open_hold = (db.get_open_safety_hold_for_user(user_id)
+                             if db else None)
                 if open_hold:
                     db.update_held_digest_status(
                         open_hold['id'], 'released_auto')
@@ -2557,7 +2674,7 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
 
         # Clean pass — a fresh good render supersedes any open hold.
         try:
-            open_hold = db.get_open_hold_for_user(user_id)
+            open_hold = db.get_open_safety_hold_for_user(user_id)
             if open_hold:
                 db.update_held_digest_status(open_hold['id'], 'released_auto')
                 print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
@@ -2582,7 +2699,7 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
     findings (no catastrophic present) — the alert subject says so, so the
     founder can tell a would-have-sent-anyway hold from a true catastrophe.
     """
-    open_hold = db.get_open_hold_for_user(user_id)
+    open_hold = db.get_open_safety_hold_for_user(user_id)
     if open_hold:
         hold_id = open_hold['id']
         # Keep the hold's reasons current with the LATEST failed attempt so
@@ -2754,6 +2871,22 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
         return
     for h in holds or []:
         try:
+            # FIRST-LETTER FREEZE rows are a parked-for-later letter
+            # waiting on the customer's own send slot (release_at in the
+            # reason meta), not a failed render stuck in review — they
+            # share held_digests with the safety-gate holds this sweep
+            # exists for, but must not be treated as stale (no auto-rerun,
+            # no expiry, no STILL-HELD reminder) while their release is
+            # still in the future. web_server._release_expired_review_holds
+            # is the one place that sends them, gated the same way.
+            try:
+                import first_letter_freeze as _flf
+                if (_flf.is_freeze_hold(h.get('reasons'))
+                        and not _flf.freeze_due(h.get('reasons'))):
+                    continue
+            except Exception as _flf_err:
+                print(f"[safety-gate] freeze-hold check failed open "
+                      f"(non-fatal): {_flf_err}")
             if (h.get('age_hours') or 0) >= HOLD_EXPIRE_AFTER_HOURS:
                 db.update_held_digest_status(h['id'], 'expired')
                 print(f"[safety-gate] hold_id={h['id']} expired "

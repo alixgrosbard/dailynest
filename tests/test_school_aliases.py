@@ -92,6 +92,22 @@ def test_is_known_alias_helper():
     assert is_known_alias(None) is False
 
 
+def test_little_acres_is_the_childrens_center():
+    assert normalize_school_name('Little Acres') == "Walnut Acres Children's Center"
+    assert normalize_school_name("Walnut Acres Children's Center") == (
+        "Walnut Acres Children's Center")
+    assert normalize_school_name('walnut acres childrens center') == (
+        "Walnut Acres Children's Center")
+
+
+def test_walnut_acres_is_not_the_childrens_center():
+    """Patricia typed Walnut Acres for the elementary. Do not fold it onto
+    the children's center."""
+    assert normalize_school_name('Walnut Acres') == 'Walnut Acres'
+    assert normalize_school_name('Walnut Acres Elementary School') == (
+        'Walnut Acres Elementary School')
+
+
 def test_neha_three_variants_all_canonicalize_to_same():
     """Reproduce Neha's exact case — 3 variant strings, one canonical
     target. After migration, Bodie + Lyla both have the same school."""

@@ -860,14 +860,19 @@ def test_attach_source_stamps_sender_and_gmail_id():
     assert out['action_items'][0]['gmail_id'] == 'g2'
 
 
-def test_attach_source_uses_email_number_not_subject():
-    """Digest 2.0 now asks for source_email_num (the --- EMAIL N ---
-    index), same as the 1.0 parser. That number wins over a wrong
-    source_subject so See email opens the numbered message."""
+def test_attach_source_email_number_needs_subject_proof():
+    """REWRITTEN with SOURCE_LINK_PROOF (2026-08-31). This test used to
+    pin "the number wins over the subject" — which is the exact defect
+    Lauren reported: a conserved row that came from no email, and a
+    chunk row numbered inside its own slice, both carry numbers that
+    point at someone else's message. Now the number is a HINT the
+    subject must confirm; a row with a number and no subject resolves
+    nothing, and its See email degrades to a Gmail subject search."""
     parsed = {
         'events': [{'title': 'Picture day', 'source_email_num': 2,
                     'source_subject': 'Practice moved'}],
-        'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+        'action_items': [{'task': 'Sign slip', 'source_email_num': 1,
+                          'source_subject': ''}],
     }
     emails = [
         {'gmail_id': 'g1', 'sender': 'PS 87 <news@ps87.org>',
@@ -876,8 +881,18 @@ def test_attach_source_uses_email_number_not_subject():
          'subject': 'Practice moved'},
     ]
     out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    # Number 2 + the subject of email 2: proven, resolves.
     assert out['events'][0]['gmail_id'] == 'g2'
-    assert out['action_items'][0]['gmail_id'] == 'g1'
+    # A bare number is not evidence: unresolved, never guessed.
+    assert out['action_items'][0].get('gmail_id', '') == ''
+    # The old behaviour is one env var away (kill switch).
+    with oneshot_digest.forced_flags({'SOURCE_LINK_PROOF': False}):
+        parsed2 = {
+            'events': [],
+            'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+        }
+        out2 = oneshot_digest.attach_source_from_emails(parsed2, emails)
+    assert out2['action_items'][0]['gmail_id'] == 'g1'
 
 
 def test_attach_source_does_not_collapse_every_row_onto_a_short_subject():

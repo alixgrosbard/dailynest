@@ -44,6 +44,18 @@ from database import (
     _pending_events_date_sql,
     _pending_events_title_sql,
     _kid_scope_set,
+    # 2026-09-01: the watchdog's patience is a knob, not a constant, and
+    # both backends must read the SAME one (measurement-parity rule).
+    stale_job_minutes,
+    # 2026-09-01: the slow-job trigger list drifted (Postgres was three
+    # triggers short). One tuple, imported by name, same rule as above.
+    SLOW_DIGEST_JOB_TRIGGERS,
+    # 2026-09-02: a family's first two letters get FIRST_LETTERS_JOB_MINUTES
+    # of patience whatever the trigger. Same helper, same constant, both
+    # backends (Kristin Pinnell).
+    FIRST_LETTERS_JOB_MINUTES,
+    _inside_first_letters,
+    _job_age_minutes,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -76,6 +88,7 @@ from database import (
     # dashboard poll cannot expire a slow 2.0 brief at 10 minutes while
     # the watchdog waits 25.
     STALE_DIGEST_JOB_MINUTES,
+    _held_release_requeue_status,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -2997,6 +3010,35 @@ class PostgresDatabase:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
+    def update_pending_event_title(self, user_id: str, event_id: str,
+                                   title: str) -> bool:
+        """Rename one stored event (parked-letter row edit). Mirrors
+        database.update_pending_event_title. Never touches a dismissed row."""
+        title = (title or '').strip()
+        if not title:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE pending_events SET title = %s "
+                "WHERE event_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (title, event_id, user_id))
+            return cur.rowcount > 0
+
+    def update_action_item_task(self, user_id: str, item_id: str,
+                                task: str) -> bool:
+        """Action-side counterpart of update_pending_event_title."""
+        task = (task or '').strip()
+        if not task:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE action_items SET task = %s "
+                "WHERE item_id = %s AND user_id = %s AND dismissed_at IS NULL",
+                (task, item_id, user_id))
+            return cur.rowcount > 0
+
     def unhide_action(self, user_id: str, item_id: str,
                       source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an action item. Same `source` provenance
@@ -3014,6 +3056,36 @@ class PostgresDatabase:
                 return cursor.rowcount > 0
             except Exception as e:
                 print(f"[DB] unhide_action failed: {e}")
+                return False
+
+    # Translation of database.Database.set_row_source_email_id. Same hard
+    # kind->table map (imported by name rather than re-listed, so the two
+    # backends cannot drift on which rows are repairable), %s placeholders.
+    def set_row_source_email_id(self, kind: str, row_id: str,
+                                gmail_id: str, user_id: str = '') -> bool:
+        """Point one stored row's "See email" button at a different
+        message, or at none. gmail_id='' clears the id and leaves
+        source_subject so the button degrades to a subject search."""
+        from database import Database as _SqliteDatabase
+        table_key = _SqliteDatabase._SOURCE_LINK_TABLES.get(
+            (kind or '').strip())
+        if not table_key or not row_id:
+            print(f"[DB] set_row_source_email_id refused kind={kind!r}")
+            return False
+        table, key_col = table_key
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                sql = (f"UPDATE {table} SET source_email_id = %s "
+                       f"WHERE {key_col} = %s")
+                params = [(gmail_id or '').strip() or None, row_id]
+                if user_id:
+                    sql += " AND user_id = %s"
+                    params.append(user_id)
+                cursor.execute(sql, params)
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] set_row_source_email_id failed: {e}")
                 return False
 
     def is_action_hidden(self, item_id: str) -> bool:
@@ -3056,7 +3128,12 @@ class PostgresDatabase:
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute("SELECT * FROM digest_jobs WHERE id = %s", (job_id,))
@@ -3078,19 +3155,16 @@ class PostgresDatabase:
            needed (that was only required for SQLite's one-`?`-per-value
            style).
 
-        2. A NEW relative-date shape not in the original §2.4 catalog:
-           `datetime(?, '+N minutes')` where the base is a bound PARAMETER
-           (a job's own `created_at`) rather than the literal 'now'. No
-           UTC-anchoring is needed here — NOW() AT TIME ZONE 'UTC' anchors
-           literal "current time" queries, but this is arithmetic on an
-           already-stored timestamp value, so it translates directly to
-           `%s::timestamp + INTERVAL 'N minutes'`, reusing the same
-           parameter. Verified in tests/test_database_dual.py against the
-           watchdog's step-1 success-check window.
+        2. The step-1 success-check used to need a NEW relative-date shape
+           (`%s::timestamp + INTERVAL 'N minutes'` over a bound parameter,
+           a job's own `created_at`). That upper bound was REMOVED from
+           both backends on 2026-08-31 — a fixed window shorter than a
+           letter takes made an already-sent job look unsent and mailed the
+           family a second copy — so the check is now a plain
+           `sent_at >= created_at` and the shape is gone from both.
         """
-        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
+        SLOW_TRIGGERS = SLOW_DIGEST_JOB_TRIGGERS
         slow_age_minutes = 90
-        success_check_window_min = 15
 
         retries_to_spawn = []
 
@@ -3128,29 +3202,44 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.
                 cursor.execute(
                     """SELECT id, sent_at FROM digest_history
                        WHERE user_id = %s
                          AND sent_at >= %s
-                         AND sent_at <= %s::timestamp + INTERVAL '{} minutes'
-                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
-                    (user_id, created_at, created_at),
+                       ORDER BY sent_at ASC LIMIT 1""",
+                    (user_id, created_at),
                 )
                 history_row = cursor.fetchone()
                 if history_row:
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'success', error = %s, completed_at = %s WHERE id = %s",
+                        "UPDATE digest_jobs SET status = 'success', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
                             datetime.now(),
                             job_id,
                         ),
                     )
-                    print(
-                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
-                    )
+                    if cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                        )
+                    continue
+
+                # Step 1b (after the success check, so an already-sent
+                # job still resolves; 2026-09-02): a family's first two
+                # letters are never called orphaned before
+                # FIRST_LETTERS_JOB_MINUTES.
+                _age = _job_age_minutes(created_at)
+                if (_age is not None and _age < FIRST_LETTERS_JOB_MINUTES
+                        and _inside_first_letters(cursor, user_id, '%s')):
+                    print(f"[Watchdog] Job {job_id} left running: one of "
+                          f"the family's first two letters, {_age:.0f} min "
+                          f"in, patience is {FIRST_LETTERS_JOB_MINUTES} "
+                          f"(user={email or user_id})")
                     continue
 
                 # Step 2: respawn. Same predicate the SQLite backend
@@ -3165,14 +3254,56 @@ class PostgresDatabase:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # A NEWER gather is still running — see SQLite twin.
+                    # Becky 2026-08-31: retrying a dead pre-restart row
+                    # piled a second gather onto the live one.
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                        "SELECT id FROM digest_jobs WHERE user_id = %s "
+                        "AND status = 'running' AND id != %s "
+                        "AND created_at > %s LIMIT 1",
+                        (user_id, job_id, created_at),
+                    )
+                    _newer = cursor.fetchone()
+                    _already = any(r['user_id'] == user_id
+                                   for r in retries_to_spawn)
+                    if _newer or _already:
+                        _live = (_newer[0] if _newer
+                                 else 'retry already queued this sweep')
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                            "completed_at = %s WHERE id = %s AND status = 'running'",
+                            (
+                                f'A newer letter is already being written '
+                                f'({_live}); no retry spawned',
+                                datetime.now(),
+                                job_id,
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(
+                                f"[Watchdog] Job {job_id} skipped retry — "
+                                f"newer job still running ({_live}) "
+                                f"(user={email or user_id})"
+                            )
+                        continue
+                    # ATOMIC CLAIM — see the SQLite twin's docstring. Only
+                    # the sweep that flips this row out of 'running' spawns
+                    # the retry; concurrent sweeps see 0 rows and stop.
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Killed during deploy after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),
                     )
+                    if not cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} already claimed by another "
+                            f"sweep — no retry spawned (user={email or user_id})"
+                        )
+                        continue
                     retries_to_spawn.append({
                         'user_id': user_id,
                         'trigger_source': trigger_source,
@@ -3189,19 +3320,24 @@ class PostgresDatabase:
                 # muted by ONESHOT_FAILCLOSED_ALERTS; the family-level
                 # "got no briefing today" mail lives in
                 # digest_recovery._alert_exhausted and is not muted.
-                print(
-                    f"[Watchdog] Job {job_id} giving up after "
-                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
-                    f"(user={email or user_id}, trigger={trigger_source}) — "
-                    f"this family has no letter unless recovery sends one"
-                )
+                # Same atomic claim as step 2 — otherwise every concurrent
+                # sweep sends the founder its own copy of this alert.
                 cursor.execute(
-                    "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                    "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                    "completed_at = %s WHERE id = %s AND status = 'running'",
                     (
                         f'Timed out after retry (exceeded {threshold} minutes twice)',
                         datetime.now(),
                         job_id,
                     ),
+                )
+                if not cursor.rowcount:
+                    continue
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
                 )
                 if _send_admin_alert is not None:
                     try:
@@ -3228,9 +3364,36 @@ class PostgresDatabase:
 
         return retries_to_spawn
 
+    def has_running_digest_job(self, user_id: str) -> bool:
+        """True if this user has any digest_jobs row still 'running'.
+
+        Does NOT expire stale jobs. Fail-closed (True) on error so a
+        retry spawn never piles onto a gather we cannot see. Imported
+        shape matches database.Database.has_running_digest_job.
+        """
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                    "AND status = 'running' LIMIT 1",
+                    (user_id,),
+                )
+                row = cursor.fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-closed
+            print(f"[DB] has_running_digest_job failed for {user_id} "
+                  f"(treating as running): {e}")
+            return True
+
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -4273,6 +4436,46 @@ class PostgresDatabase:
                  subject, text_body, recipients, status))
             return cursor.fetchone()[0]
 
+    def replace_held_digest(self, user_id: str, user_email: str, reasons: str,
+                            html: str, subject: str = None,
+                            text_body: str = None, recipients: str = None,
+                            replace_reason_prefixes=()) -> int:
+        """Atomically replace matching held snapshots for one family.
+
+        A transaction-scoped advisory lock serializes concurrent builders for
+        the same user. A failed insert rolls back the supersede, preserving the
+        last sendable snapshot. Unrelated safety holds are outside the named
+        prefix set and remain untouched.
+        """
+        prefixes = tuple(str(value or '') for value in
+                         replace_reason_prefixes if str(value or ''))
+        if not prefixes:
+            raise ValueError('replace_reason_prefixes is required')
+        clauses = []
+        params = [user_id]
+        for prefix in prefixes:
+            clauses.append(
+                "LEFT(COALESCE(reasons, ''), char_length(%s)) = %s")
+            params.extend((prefix, prefix))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT pg_advisory_xact_lock(hashtext(%s))',
+                (str(user_id),))
+            cursor.execute(
+                "UPDATE held_digests SET status = 'superseded' "
+                "WHERE user_id = %s AND status = 'held' AND ("
+                + ' OR '.join(clauses) + ')', params)
+            cursor.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, 'held')
+                   RETURNING id""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients))
+            return cursor.fetchone()[0]
+
     def get_held_digest(self, hold_id) -> Optional[Dict]:
         """Full row (including the html snapshot) for the release endpoint."""
         with self._connection() as conn:
@@ -4284,13 +4487,48 @@ class PostgresDatabase:
         return dict(row) if row else None
 
     def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
-        """Newest still-held row for a user (None when nothing is held)."""
+        """Newest still-held row for legacy hold callers."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = %s "
+                "AND status = 'held' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_active_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Newest transport row that is parked or actively releasing."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = %s "
+                "AND status IN ('held', 'releasing', "
+                "               'released_partial', 'releasing_partial') "
+                "AND (COALESCE(reasons, '') LIKE 'first_letter_freeze%%' "
+                "     OR COALESCE(reasons, '') LIKE 'advance_snapshot%%') "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_open_safety_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Held safety-gate row, excluding timed transport snapshots."""
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
                 "SELECT id, user_id, user_email, created_at, reasons, status, "
                 "       rerun_attempted_at, reminder_sent_at "
                 "FROM held_digests WHERE user_id = %s AND status = 'held' "
+                "AND COALESCE(reasons, '') NOT LIKE 'first_letter_freeze%%' "
+                "AND COALESCE(reasons, '') NOT LIKE 'advance_snapshot%%' "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (user_id,)
             )
@@ -4303,7 +4541,7 @@ class PostgresDatabase:
         'alerted'/'pause_alert' throttle markers)."""
         q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
              "       subject, rerun_attempted_at, reminder_sent_at, "
-             "       released_at "
+             "       released_at, release_claimed_at "
              "FROM held_digests ")
         params = []
         if status:
@@ -4324,7 +4562,8 @@ class PostgresDatabase:
         released_at."""
         with self._connection() as conn:
             cursor = conn.cursor()
-            if status in ('released', 'released_auto', 'expired'):
+            if status in ('released', 'released_auto', 'released_partial',
+                          'released_with_failures', 'expired'):
                 cursor.execute(
                     "UPDATE held_digests SET status = %s, "
                     "released_at = CURRENT_TIMESTAMP WHERE id = %s",
@@ -4334,6 +4573,110 @@ class PostgresDatabase:
                     "UPDATE held_digests SET status = %s WHERE id = %s",
                     (status, hold_id))
             return cursor.rowcount > 0
+
+    def transition_held_digest_status(self, hold_id, expected_status: str,
+                                      new_status: str) -> bool:
+        """Compare-and-swap one hold lifecycle transition."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if new_status in ('releasing', 'releasing_partial'):
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = CURRENT_TIMESTAMP "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            elif new_status in ('released', 'released_auto',
+                                'released_partial',
+                                'released_with_failures', 'expired'):
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "released_at = CURRENT_TIMESTAMP, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            elif new_status == 'held':
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            else:
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s "
+                    "WHERE id = %s AND status = %s",
+                    (new_status, hold_id, expected_status))
+            return cursor.rowcount > 0
+
+    def update_held_digest_delivery_state(self, hold_id, state,
+                                          expected_status: str = None) -> bool:
+        """Persist per-recipient progress while one release owner holds CAS."""
+        payload = json.dumps(state or {}, sort_keys=True, separators=(',', ':'))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if expected_status:
+                cursor.execute(
+                    "UPDATE held_digests SET delivery_state = %s "
+                    "WHERE id = %s AND status = %s",
+                    (payload, hold_id, expected_status))
+            else:
+                cursor.execute(
+                    "UPDATE held_digests SET delivery_state = %s WHERE id = %s",
+                    (payload, hold_id))
+            return cursor.rowcount > 0
+
+    def log_held_digest_once(self, hold_id, user_id: str,
+                             email_count: int, items_extracted: int,
+                             content: str, digest_state: str = None,
+                             subject: str = None):
+        """Atomically attach exactly one digest_history row to a hold."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT digest_history_id FROM held_digests "
+                "WHERE id = %s FOR UPDATE", (hold_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise RuntimeError('held digest does not exist')
+            if row[0] is not None:
+                return row[0]
+            cursor.execute(
+                """INSERT INTO digest_history
+                   (user_id, email_count, items_extracted, digest_content,
+                    digest_state, resend_message_id, subject)
+                   VALUES (%s, %s, %s, %s, %s, NULL, %s)
+                   RETURNING id""",
+                (user_id, email_count, items_extracted, content,
+                 digest_state, subject))
+            history_id = cursor.fetchone()[0]
+            cursor.execute(
+                "UPDATE held_digests SET digest_history_id = %s "
+                "WHERE id = %s", (history_id, hold_id))
+            return history_id
+
+    def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
+        """Recover a worker crash after claim, before lifecycle completion."""
+        minutes = max(1, min(int(minutes or 40), 120))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, status, delivery_state FROM held_digests "
+                "WHERE status IN ('releasing', 'releasing_partial') "
+                "AND release_claimed_at IS NOT NULL "
+                "AND release_claimed_at < CURRENT_TIMESTAMP "
+                "- (%s * INTERVAL '1 minute')",
+                (minutes,))
+            rows = cursor.fetchall()
+            recovered = 0
+            for hold_id, source_status, delivery_state in rows:
+                target = _held_release_requeue_status(
+                    delivery_state, source_status)
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "release_claimed_at = NULL "
+                    "WHERE id = %s AND status = %s",
+                    (target, hold_id, source_status))
+                recovered += int(cursor.rowcount or 0)
+            return recovered
 
     def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
         """Stamp BEFORE attempting the fresh re-render; also records the
@@ -6626,6 +6969,24 @@ class PostgresDatabase:
                 "SELECT * FROM school_calendars ORDER BY school_name")
             return [dict(r) for r in cursor.fetchall()]
 
+    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
+        """Rename school_key. False if new_key already belongs to another row."""
+        new_key = (new_key or '').strip()
+        if not new_key or not calendar_id:
+            return False
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id FROM school_calendars WHERE school_key = %s",
+                (new_key,))
+            row = cursor.fetchone()
+            if row and int(row['id']) != int(calendar_id):
+                return False
+            cursor.execute(
+                "UPDATE school_calendars SET school_key = %s WHERE id = %s",
+                (new_key, calendar_id))
+            return cursor.rowcount > 0
+
     def touch_school_calendar(self, calendar_id: int, status: str = None,
                               last_error: str = None, fetched: bool = False):
         sets = []
@@ -6695,15 +7056,8 @@ class PostgresDatabase:
             return [dict(r) for r in cursor.fetchall()]
 
     def list_school_calendars_for_user(self, user_id: str):
-        keys = self._school_keys_for_user(user_id)
-        if not keys:
-            return []
-        q = ("SELECT * FROM school_calendars WHERE school_key IN (%s)"
-             % ','.join(['%s'] * len(keys)))
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(q, keys)
-            return [dict(r) for r in cursor.fetchall()]
+        import school_calendar as _sc
+        return _sc.calendars_for_user(self, user_id)
 
     def _school_keys_for_user(self, user_id: str):
         children = self.get_user_children(user_id) or []
@@ -6713,14 +7067,27 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             _sc = None
+        stored = None
+        if _sc:
+            try:
+                stored = self.list_school_calendars() or []
+            except Exception:
+                stored = []
         for c in children:
             raw = (c.get('school') or '').strip()
             if not raw:
                 continue
-            key = _sc.school_key(raw) if _sc else raw.lower()
-            if key and key not in seen:
-                seen.add(key)
-                keys.append(key)
+            if _sc:
+                for key in _sc.roster_calendar_keys(
+                        raw, stored_calendars=stored):
+                    if key and key not in seen:
+                        seen.add(key)
+                        keys.append(key)
+            else:
+                key = raw.lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    keys.append(key)
         return keys
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
@@ -6734,6 +7101,12 @@ class PostgresDatabase:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                feed_url = str(cal.get('feed_url') or '').strip()
+                source = str(cal.get('source') or '').strip()
+                r['source_url'] = (
+                    feed_url if feed_url.startswith(('http://', 'https://'))
+                    else source if source.startswith(('http://', 'https://'))
+                    else '')
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out
@@ -6752,44 +7125,17 @@ class PostgresDatabase:
                  ORDER BY family_count DESC, school
             """)
             rows = cursor.fetchall()
+        grouped = [{'school': r['school'],
+                    'family_count': int(r['family_count'] or 0)} for r in rows]
         try:
             import school_calendar as _sc
+            return _sc.decorate_coverage_rows(self, grouped)
         except Exception:
-            _sc = None
-        out = []
-        for r in rows:
-            school = r['school']
-            key = _sc.school_key(school) if _sc else (school or '').lower()
-            cal = self.get_school_calendar_by_key(key) if key else None
-            event_count = 0
-            if cal:
-                start = datetime.now().strftime('%Y-%m-%d')
-                end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
-                kinds = None
-                if _sc is not None:
-                    kinds = sorted(getattr(_sc, 'STRUCTURE_KINDS', []) or [])
-                    if not kinds:
-                        kinds = None
-                event_count = len(self.get_school_calendar_events(
-                    cal['id'], start=start, end=end, kinds=kinds))
-            out.append({
-                'school': school,
-                'school_key': key,
-                'family_count': int(r['family_count'] or 0),
-                'calendar_id': cal['id'] if cal else None,
-                'status': (cal or {}).get('status'),
-                'source': (cal or {}).get('source'),
-                'last_fetched_at': (cal or {}).get('last_fetched_at'),
-                'last_error': (cal or {}).get('last_error'),
-                'event_count_60d': event_count,
-                'covered': bool(cal and (cal.get('status') == 'active')
-                                and event_count > 0),
-            })
-        return out
+            return grouped
 
     def list_user_ids_for_school(self, school_key_val: str):
-        key = (school_key_val or '').strip()
-        if not key:
+        raw_want = (school_key_val or '').strip()
+        if not raw_want:
             return []
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
@@ -6805,9 +7151,12 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             return []
+        want = _sc.school_key(raw_want)
+        if not want:
+            return []
         out, seen = [], set()
         for r in rows:
-            if _sc.school_key(r['school']) != key:
+            if _sc.school_key(r['school']) != want:
                 continue
             uid = r['user_id']
             if uid not in seen:

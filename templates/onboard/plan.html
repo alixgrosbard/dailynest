@@ -3,6 +3,157 @@
 {% block title %}Choose Your Plan - DailyNest{% endblock %}
 
 {% block content %}
+{% if signup_v2_on %}
+{#- Softer signup (SIGNUP_V2): schedule + plan on one screen. The time is
+    a shown default (spread across 6:30 / 7:00 / 7:30 per user, see
+    signup_v2.default_digest_time) with a Change control that opens time
+    and timezone inline. The timezone is read from the phone; the select
+    is still posted so the server saves a real zone. Daily only here;
+    weekdays / weekly stay on the settings page. The button sits in a bar
+    pinned to the bottom so it never scrolls out of reach. -#}
+<style>
+.ls-step { font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--text-mute); margin: 18px 0 8px; }
+.ls-h1 { font-family: 'Fraunces', Georgia, serif; font-size: 30px; font-weight: 400; color: var(--ink); line-height: 1.08; letter-spacing: -0.4px; margin: 0 0 10px; }
+.ls-h1 em { color: var(--blue); font-style: italic; }
+.ls-sub { font-size: 16px; color: var(--text-dim); line-height: 1.5; margin: 0 0 22px; }
+.ls-card { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 4px 18px; box-shadow: 0 1px 2px rgba(26,26,31,0.04); margin-bottom: 22px; }
+.ls-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #F0E9DF; }
+.ls-row:last-child { border-bottom: 0; }
+.ls-row .k { font-size: 12.5px; font-weight: 700; color: var(--text-mute); }
+.ls-row .v { font-size: 16px; font-weight: 700; color: var(--ink); }
+.ls-chip { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--blue-soft); background: var(--paper); font-family: inherit; font-size: 14px; font-weight: 800; color: var(--blue); cursor: pointer; text-decoration: none; }
+.ls-edit { display: none; padding: 4px 0 16px; border-bottom: 1px solid #F0E9DF; }
+.ls-edit.open { display: block; }
+.ls-times { display: flex; gap: 8px; margin-bottom: 12px; }
+.ls-time { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 46px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); font-family: inherit; font-size: 15px; font-weight: 700; color: var(--text-dim); cursor: pointer; }
+.ls-time.on { background: var(--blue); color: #fff; border-color: var(--blue); }
+.ls-edit select, .ls-edit input[type=time] { margin: 0; }
+.ls-edit .hint { font-size: 12.5px; color: var(--text-mute); margin: 8px 0 0; line-height: 1.5; }
+.ls-plan-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
+.ls-plan-head b { font-size: 16px; font-weight: 800; color: var(--ink); }
+.ls-plan-head span { font-size: 12px; font-weight: 800; color: var(--coral); letter-spacing: 0.06em; text-transform: uppercase; }
+.ls-seg { display: flex; gap: 6px; padding: 5px; border-radius: 14px; background: #F0E7DA; margin-bottom: 12px; }
+.ls-seg label { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 10px; font-size: 15px; font-weight: 700; color: var(--text-dim); cursor: pointer; }
+.ls-seg input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ls-seg label.on { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(26,26,31,0.12); }
+.ls-price { display: flex; align-items: baseline; gap: 8px; margin-bottom: 22px; }
+.ls-price b { font-size: 30px; font-weight: 800; color: var(--ink); letter-spacing: -0.5px; }
+.ls-price span { font-size: 15px; color: var(--text-dim); }
+.ls-sms { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--blue-soft); font-size: 14px; color: var(--ink); margin-bottom: 110px; }
+.ls-bar { position: sticky; bottom: 0; padding: 14px 0 22px; background: rgba(253,248,243,0.94); backdrop-filter: blur(8px); border-top: 1px solid #F0E9DF; }
+.ls-bar .btn { width: 100%; min-height: 56px; border-radius: 999px; font-size: 17px; font-weight: 800; box-shadow: 0 8px 20px rgba(74,122,229,0.28); }
+.ls-bar p { margin: 8px 0 0; text-align: center; font-size: 13px; color: var(--text-dim); }
+</style>
+<div class="ls-step">Step 3 of 3</div>
+<h1 class="ls-h1">Almost there. <em>Pick your plan.</em></h1>
+<p class="ls-sub">Your first briefing lands <span id="ls-when">tomorrow at {{ v2_time_label }}</span>. Check the details, pick a plan{% if card_free_on %}, and you're in{% else %}, then add a card{% endif %}.</p>
+
+<form action="{{ url_for('onboard_plan') }}" method="POST" id="ls-form">
+  <input type="hidden" name="digest_frequency" value="daily">
+  <input type="hidden" name="digest_time" id="ls-digest-time" value="{{ v2_default_time }}">
+  <div class="ls-card">
+    <div class="ls-row"><div><div class="k">Kids</div><div class="v">{{ v2_kid_names or 'Add a kid' }}</div></div><a href="{{ url_for('onboard_children') }}" class="ls-chip">Edit</a></div>
+    <div class="ls-row"><div><div class="k">Every day at</div><div class="v"><span id="ls-time-v">{{ v2_time_label }}</span> &middot; <span id="ls-tz-v">Eastern</span></div></div><button type="button" class="ls-chip" id="ls-toggle" aria-expanded="false">Change</button></div>
+    <div class="ls-edit" id="ls-edit">
+      <div class="ls-times">
+        {% for t in v2_time_options %}<button type="button" class="ls-time{% if t == v2_default_time %} on{% endif %}" data-time="{{ t }}">{{ t|format_time }}</button>{% endfor %}
+      </div>
+      <input type="time" id="ls-custom-time" step="1800" value="{{ v2_default_time }}" aria-label="Any other time" style="width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-family: inherit; font-size: 15px; box-sizing: border-box; margin-bottom: 10px;">
+      <select id="timezone" name="timezone" aria-label="Timezone">
+        <option value="America/New_York" selected>Eastern Time (ET)</option>
+        <option value="America/Chicago">Central Time (CT)</option>
+        <option value="America/Denver">Mountain Time (MT)</option>
+        <option value="America/Phoenix">Arizona (MST, no daylight saving)</option>
+        <option value="America/Los_Angeles">Pacific Time (PT)</option>
+        <option value="America/Anchorage">Alaska Time (AKT)</option>
+        <option value="Pacific/Honolulu">Hawaii Time (HT)</option>
+      </select>
+      <p class="hint" id="tz-note">Timezone read from this device. Traveling? Pick the one you'll be home in.</p>
+    </div>
+    <div class="ls-row"><div><div class="k">Who else gets it</div><div class="v">Just you</div></div><a href="{{ url_for('onboard_recipients') }}" class="ls-chip">Add</a></div>
+  </div>
+
+  <div class="ls-plan-head"><b>Free for 30 days, then</b>{% if back_to_school_promo_on %}<span>Back-to-school price</span>{% endif %}</div>
+  <div class="ls-seg" id="ls-seg">
+    <label class="{% if default_cadence != 'monthly' %}on{% endif %}"><input type="radio" name="billing_cadence" value="annual" {% if default_cadence != 'monthly' %}checked{% endif %}>Annual</label>
+    <label class="{% if default_cadence == 'monthly' %}on{% endif %}"><input type="radio" name="billing_cadence" value="monthly" {% if default_cadence == 'monthly' %}checked{% endif %}>Monthly</label>
+  </div>
+  <div class="ls-price">
+    {% if back_to_school_promo_on %}
+    <b data-annual="$9.99/mo" data-monthly="$14/mo" id="ls-price">$9.99/mo</b><span data-annual="$119 billed yearly, through Sept 15" data-monthly="Cancel any month" id="ls-price-note">$119 billed yearly, through Sept 15</span>
+    {% else %}
+    <b data-annual="{{ price_annual_monthly }}/mo" data-monthly="{{ price_monthly }}/mo" id="ls-price">{{ price_annual_monthly }}/mo</b><span data-annual="Billed yearly. Save 17%." data-monthly="Cancel any month" id="ls-price-note">Billed yearly. Save 17%.</span>
+    {% endif %}
+  </div>
+
+  {% if sms_channel_live %}
+  <div class="ls-sms"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4V5z"></path></svg><span><strong>Texting is included.</strong> You'll set it up on the next screen.</span></div>
+  {% else %}
+  <div style="margin-bottom: 110px;"></div>
+  {% endif %}
+
+  <div class="ls-bar">
+    <button type="submit" class="btn btn-primary">Start my free trial</button>
+    <p>{% if card_free_on %}No credit card needed. Cancel any time from your dashboard.{% else %}Next: add a card. $0 today. Cancel any time before day {{ charge_day }}.{% endif %}</p>
+  </div>
+</form>
+
+<script>
+(function () {
+  var timeInput = document.getElementById('ls-digest-time');
+  var custom = document.getElementById('ls-custom-time');
+  var timeV = document.getElementById('ls-time-v');
+  var when = document.getElementById('ls-when');
+  var tzV = document.getElementById('ls-tz-v');
+  var toggle = document.getElementById('ls-toggle');
+  var edit = document.getElementById('ls-edit');
+  var tzSel = document.getElementById('timezone');
+  var labels = {'America/New_York':'Eastern','America/Chicago':'Central','America/Denver':'Mountain','America/Phoenix':'Arizona','America/Los_Angeles':'Pacific','America/Anchorage':'Alaska','Pacific/Honolulu':'Hawaii'};
+  function fmt(hhmm) {
+    var p = hhmm.split(':'); var h = parseInt(p[0], 10); var m = p[1] || '00';
+    var suf = h < 12 ? 'AM' : 'PM'; var h12 = h % 12 || 12; return h12 + ':' + m + ' ' + suf;
+  }
+  function setTime(v) {
+    if (!v) return;
+    timeInput.value = v; custom.value = v; timeV.textContent = fmt(v); when.textContent = 'tomorrow at ' + fmt(v);
+    var chips = document.querySelectorAll('.ls-time');
+    for (var i = 0; i < chips.length; i++) chips[i].classList.toggle('on', chips[i].getAttribute('data-time') === v);
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('.ls-time') : null;
+    if (t) { setTime(t.getAttribute('data-time')); }
+  });
+  custom.addEventListener('input', function () { setTime(custom.value); });
+  toggle.addEventListener('click', function () {
+    var open = edit.classList.toggle('open');
+    toggle.textContent = open ? 'Done' : 'Change';
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  function syncSeg() {
+    var labs = document.querySelectorAll('#ls-seg label');
+    var val = 'annual';
+    for (var i = 0; i < labs.length; i++) { var r = labs[i].querySelector('input'); labs[i].classList.toggle('on', r.checked); if (r.checked) val = r.value; }
+    var p = document.getElementById('ls-price'); var n = document.getElementById('ls-price-note');
+    p.textContent = p.getAttribute('data-' + val); n.textContent = n.getAttribute('data-' + val);
+  }
+  document.addEventListener('change', function (e) { if (e.target && e.target.name === 'billing_cadence') syncSeg(); });
+  syncSeg();
+  // Timezone from the device: exact match, else nearest current offset.
+  function off(zone) { var now = new Date(); var u = new Date(now.toLocaleString('en-US', {timeZone: 'UTC'})); var z = new Date(now.toLocaleString('en-US', {timeZone: zone})); return Math.round((z - u) / 60000); }
+  var tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+  if (tz) {
+    var picked = -1;
+    for (var i = 0; i < tzSel.options.length; i++) if (tzSel.options[i].value === tz) picked = i;
+    if (picked < 0) { var mine; try { mine = off(tz); var best = null; for (var j = 0; j < tzSel.options.length; j++) { var g = Math.abs(off(tzSel.options[j].value) - mine); if (best === null || g < best) { best = g; picked = j; } } } catch (e) {} }
+    if (picked >= 0) tzSel.selectedIndex = picked;
+  } else {
+    document.getElementById('tz-note').textContent = "We couldn't read your timezone from this device. Please check it.";
+  }
+  function syncTz() { tzV.textContent = labels[tzSel.value] || tzSel.value; }
+  tzSel.addEventListener('change', syncTz); syncTz();
+})();
+</script>
+{% else %}
 <div class="page-header" style="padding-top: 20px;">
     {#- "Last step" is only true when CARD_FREE_TRIAL_ENABLED is on. With the
         flag off (card required, the state after the 2026-07-30 reversal) Stripe
@@ -120,4 +271,5 @@ document.addEventListener('change', function(e) {
 });
 syncCadenceCards();
 </script>
+{% endif %}
 {% endblock %}

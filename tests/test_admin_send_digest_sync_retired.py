@@ -78,6 +78,26 @@ def test_unsafe_sync_runs_the_old_behavior(client, monkeypatch):
     assert [r[0] for r in ran] == [uid], 'it really ran in the request thread'
 
 
+def test_repeat_one_asks_the_pipeline_to_allow_a_second_copy(
+        client, monkeypatch):
+    """repeat=1 is the human 'yes I mean it' after today's letter exists.
+    The in-flight lock already honors it; the same-day guard must too."""
+    from database import Database
+    import main
+    _key(monkeypatch)
+    d = Database()
+    uid = _customer(d)
+    ran = []
+    monkeypatch.setattr(main, 'run_digest_for_user',
+                        lambda uid_, **kw: ran.append((uid_, kw)))
+
+    resp = client.get('/admin/send-digest/parent@example.com'
+                      '?key=secret&unsafe_sync=1&repeat=1')
+
+    assert resp.status_code == 200
+    assert ran and ran[0][1].get('allow_repeat') is True
+
+
 def test_unsafe_sync_still_returns_the_traceback_on_failure(client,
                                                             monkeypatch):
     """The whole reason the capability survives at all."""

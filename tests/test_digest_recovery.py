@@ -58,6 +58,21 @@ def _mk_user(db, email, digest_time='07:00', tz='America/New_York'):
     return uid, hh_id
 
 
+def _established(db, uid):
+    """Two letters delivered weeks ago: an established family, so the
+    ordinary watchdog patience applies (a family inside their first two
+    letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02, Kristin)."""
+    conn = sqlite3.connect(str(db.db_path))
+    for days in (30, 15):
+        conn.execute(
+            "INSERT INTO digest_history (user_id, email_count, "
+            "items_extracted, digest_content, sent_at) "
+            f"VALUES (?, 1, 1, 'x', datetime('now', '-{days} days'))",
+            (uid,))
+    conn.commit()
+    conn.close()
+
+
 def _add_job(db, uid, status, when_local, trigger='scheduled'):
     jid = db.create_digest_job(uid, trigger_source=trigger)
     conn = sqlite3.connect(str(db.db_path))
@@ -150,6 +165,7 @@ class TestBackendsShareThePredicate:
         import database
         src = inspect.getsource(database.Database.expire_stale_digest_jobs)
         assert 'should_retry_orphan' in src
+        assert 'newer letter is already being written' in src
 
     def test_postgres_backend_asks_the_same_function(self):
         # Read the source rather than import it: psycopg2 is not installed
@@ -158,6 +174,8 @@ class TestBackendsShareThePredicate:
         import pathlib
         src = pathlib.Path('database_pg.py').read_text(encoding='utf-8')
         assert 'should_retry_orphan' in src
+        assert 'newer letter is already being written' in src
+        assert 'def has_running_digest_job' in src
 
 
 # --------------------------------------------------------------------- #
@@ -441,12 +459,14 @@ def _make_stale(db, uid, minutes, retry_count=0, status='running'):
 class TestLadderAgainstTheRealTable:
     def test_a_first_orphan_is_respawned_either_way(self, temp_db):
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=0)
         assert len(temp_db.expire_stale_digest_jobs(max_age_minutes=25)) == 1
 
     def test_an_interrupted_retry_is_abandoned_with_the_flag_off(self,
                                                                 temp_db):
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         jid = _make_stale(temp_db, uid, 40, retry_count=1)
         assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
         conn = sqlite3.connect(str(temp_db.db_path))
@@ -459,6 +479,7 @@ class TestLadderAgainstTheRealTable:
             self, temp_db, monkeypatch):
         monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=1)
         spawned = temp_db.expire_stale_digest_jobs(max_age_minutes=25)
         assert len(spawned) == 1
@@ -468,6 +489,7 @@ class TestLadderAgainstTheRealTable:
     def test_the_ladder_still_ends(self, temp_db, monkeypatch):
         monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=2)
         assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
 

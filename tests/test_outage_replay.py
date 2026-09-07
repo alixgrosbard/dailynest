@@ -56,19 +56,19 @@ def test_replay_refuses_without_dry_or_execute_and_without_a_key():
     route here, and refuses to act unless the caller says which mode."""
     src = open(os.path.join(ROOT, 'web_server.py'), encoding='utf-8').read()
     start = src.index("def admin_outage_replay()")
-    body = src[start:start + 6000]
+    body = src[start:start + 8000]
     assert "if not expected_key or admin_key != expected_key" in body
-    assert "must pass ?dry=1 or ?execute=1" in body
-    assert "execute needs ?user=EMAIL" in body
+    assert "must pass ?dry=1" in body
+    assert "forget-only execute is retired" in body
 
 
 def test_replay_only_forgets_dedup_rows(manifest):
-    """It must never reach for pending_events / action_items. Recovery is
-    re-opening the mail, not writing rows behind the parent's back."""
+    """The old execute path is gone. The dry report must not write rows."""
     src = open(os.path.join(ROOT, 'web_server.py'), encoding='utf-8').read()
     start = src.index("def admin_outage_replay()")
-    body = src[start:start + 6000]
-    assert 'forget_processed_email_ids' in body
+    end = src.index("def admin_outage_replay_exact()")
+    body = src[start:end]
+    assert 'forget_processed_email_ids' not in body
     for forbidden in ('DELETE FROM pending_events', 'DELETE FROM action_items',
                       'INSERT INTO pending_events', 'INSERT INTO action_items'):
         assert forbidden not in body
@@ -78,7 +78,8 @@ def test_ids_come_from_the_manifest_not_the_caller():
     """A caller-supplied id list would be an arbitrary-delete endpoint."""
     src = open(os.path.join(ROOT, 'web_server.py'), encoding='utf-8').read()
     start = src.index("def admin_outage_replay()")
-    body = src[start:start + 6000]
+    end = src.index("def admin_outage_replay_exact()")
+    body = src[start:end]
     assert "request.args.get('gmail_ids'" not in body
     assert "request.args.get('ids'" not in body
     assert 'outage_replay_2026_08_26.json' in body

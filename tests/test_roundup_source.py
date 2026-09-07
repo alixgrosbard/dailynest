@@ -202,14 +202,29 @@ def test_fambot_digest_is_recognised_as_a_machine_roundup():
     assert rs.is_roundup(email, 'jmorrow@gmail.com') is True
 
 
-def test_school_newsletter_that_mentions_fambot_stays_primary():
-    """A vendor mention in school prose cannot delete the whole source."""
+# Every vendor domain we know. A school newsletter naming ANY of them in
+# prose is ordinary mail: "sign up at X", "we use X". Parametrised on
+# purpose -- the first cut of this guard only proved the case for the one
+# vendor being added that day, and passed while the other nine were live
+# false positives.
+@pytest.mark.parametrize('vendor', [
+    'fambot.com', 'usemotion.com', 'reclaim.ai', 'shortwave.com',
+    'sunsama.com', 'superhuman.com', 'mem.ai', 'spoke.ai', 'friday.app',
+])
+def test_school_newsletter_naming_a_vendor_domain_stays_primary(vendor):
+    """A vendor mention in school prose cannot delete the whole source.
+
+    The body carries the FULL domain and six section headings, which on
+    its own clears MIN_FANOUT_ITEMS. Fan-out is reachable by real school
+    mail (see its note), so the machine half has to come from the From
+    header, not from prose."""
     email = {
-        'gmail_id': 'school-fambot-mention',
+        'gmail_id': f'school-mentions-{vendor}',
         'sender': 'PTA <news@ps198.org>',
         'subject': 'Family technology night',
         'body': (
-            'We will discuss tools such as Fambot at technology night.\n'
+            f'Sign up for family tools at https://{vendor}/signup before '
+            'Friday.\n'
             '**Monday:** Family assembly.\n'
             '**Tuesday:** Picture day.\n'
             '**Wednesday:** Soccer practice.\n'
@@ -219,6 +234,114 @@ def test_school_newsletter_that_mentions_fambot_stays_primary():
         ),
     }
     assert rs.is_roundup(email, 'parent@example.com') is False
+
+
+def test_relayed_vendor_digest_with_https_footer_is_still_condemned():
+    """A URL in a relayed assistant footer is the weak vendor signal.
+
+    The classifier must read the host inside ``https://fambot.com`` without
+    promoting a bare vendor mention to strong authorship.  The two existing
+    shape signals still have to agree before the source is excluded.
+    """
+    email = {
+        'gmail_id': 'relayed-fambot-summary',
+        'sender': 'Parent relay <parent@example.com>',
+        'subject': 'Your daily digest has arrived',
+        'body': (
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+            'Open your sources at https://fambot.com/account.\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-1)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-2)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-3)\n'
+        ),
+    }
+
+    assert rs.is_roundup(email, 'parent@example.com') is True
+
+
+@pytest.mark.parametrize('vendor', [
+    'fambot.com', 'usemotion.com', 'reclaim.ai', 'shortwave.com',
+    'sunsama.com', 'superhuman.com', 'mem.ai', 'spoke.ai', 'friday.app',
+])
+def test_a_digest_actually_sent_by_a_vendor_is_still_condemned(vendor):
+    """The other half: from the vendor's own domain, it is a round-up."""
+    email = {
+        'gmail_id': f'digest-from-{vendor}',
+        'sender': f'Assistant <digest@{vendor}>',
+        'subject': 'your daily digest has arrived',
+        'body': (
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'jmorrow@gmail.com') is True
+
+
+_SCHOOL_SHAPE = '\n'.join(
+    f'**{d}:** Something happens.' for d in
+    ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'))
+_MAILBOX_BACKLINKS = '\n'.join(
+    f'https://mail.google.com/mail/u/0/#inbox/abc{i}' for i in range(5))
+
+
+def test_a_relayed_vendor_digest_is_still_condemned():
+    """A vendor domain in the BODY is ambiguous authorship, so it is
+    scored like `self_alias`: it counts only when BOTH shape signals
+    fire. A digest relayed from another address still links back into
+    the parent's own mailbox, so it is caught."""
+    email = {
+        'gmail_id': 'relayed',
+        'sender': 'Digest <no-reply@mailer.example>',
+        'subject': 'Your daily digest',
+        'body': (f'Your daily digest.\n{_SCHOOL_SHAPE}\n'
+                 f'{_MAILBOX_BACKLINKS}\nManage at fambot.com'),
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is True
+
+
+def test_a_school_newsletter_naming_a_vendor_needs_backlinks_too():
+    """The same weak signal must NOT condemn on fan-out alone: six
+    section headings is ordinary school mail (see MIN_FANOUT_ITEMS)."""
+    email = {
+        'gmail_id': 'school-only',
+        'sender': 'PTA <news@ps198.org>',
+        'subject': 'Family technology night',
+        'body': f'Sign up at fambot.com.\n{_SCHOOL_SHAPE}',
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is False
+    assert rs.roundup_signals(email, 'parent@example.com')['fanout'] is True
+
+
+def test_an_assistant_footer_fingerprint_still_counts_from_body():
+    """The anchor round-up (Google Labs CC) was sent from a plus-alias of
+    the parent's OWN address and only identified itself in a footer, so
+    fingerprints must stay readable in body text."""
+    email = {
+        'gmail_id': 'labs-cc',
+        'sender': 'alix+cc@gmail.com',
+        'subject': 'Your Day Ahead 08/25/2026',
+        'body': (
+            '**Playdate:** Saturday.\n'
+            '**Medical:** Dr Klein.\n'
+            '**Amazon:** Order arrives.\n'
+            '**ECFS:** Submit photos.\n'
+            '**Zara:** Return window.\n'
+            '**Jack:** Baseball practice.\n'
+            'CC is an experimental AI productivity agent and can make '
+            'mistakes, so double-check it. For support/feedback, contact '
+            'labs-cc-support@google.com'
+        ),
+    }
+    assert rs.is_roundup(email, 'alix@gmail.com') is True
 
 
 def test_every_signal_family_fires_on_it():

@@ -139,6 +139,7 @@ def test_what_to_skip_no_longer_contradicts_rule_3():
     # The worked examples flip too: "another mom asking about a playdate =
     # SKIP" is the exact opposite of what sent-in content needs.
     assert 'playdate Saturday' in scanned._skip_distinction_line()
+    assert 'Jack class picnic' in scanned._skip_distinction_line()
     assert 'playdate Saturday' not in sent._skip_distinction_line()
     assert 'SHE SENT US' in sent._skip_distinction_line()
 

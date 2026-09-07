@@ -353,7 +353,11 @@ LOGIN_HTML = os.path.join(
 #
 # 2026-07-31: the include count dropped 2 -> 1 when the banner moved above
 # the {% if is_returning %} split, where one site covers both branches.
-INCLUDE_LINE = '{% if inapp %}{% include "_inapp_escape.html" %}{% endif %}'
+# 2026-09-02: the condition grew a SIGNUP_V2 clause (the in-app email hero
+# replaces the banner unless the texted link is on). With inapp falsy the
+# line still emits nothing, so the undo below is unchanged in effect.
+INCLUDE_LINE = ('{% if inapp and (not v2_inapp or inapp.send_link) %}'
+                '{% include "_inapp_escape.html" %}{% endif %}')
 QUIET_CLASS = '{% if inapp %} google-btn-quiet{% endif %}'
 
 

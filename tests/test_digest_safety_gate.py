@@ -422,6 +422,24 @@ def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
     assert len(alerts) == 1, 'founder still gets the alert'
 
 
+def test_one_brain_gate_cannot_release_an_advance_snapshot(
+        tmp, monkeypatch):
+    _s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        uid, 'parent@example.com',
+        reasons='advance_snapshot|{"release_at":"later"}',
+        html='<p>parked bytes</p>')
+    monkeypatch.setattr(gate, 'run_checks', lambda *_a, **_k: [])
+
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<p>new render</p>',
+        text_body='new render', subject='Digest', parsed_data={},
+        recipients=['parent@example.com'], never_hold=True)
+
+    assert result['action'] == 'send'
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 def test_preview_allowlist_account_is_never_held(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     # Founder is the remaining test-bed account (friends paused 2026-06-11;
@@ -739,6 +757,69 @@ def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
     assert reruns == [], 'holds younger than 2h must wait'
 
 
+def test_freeze_hold_with_future_release_is_never_still_held(
+        tmp, monkeypatch, sent_emails):
+    """2026-09-01 evidence: a first-letter-freeze hold parked hours ahead
+    of its own send slot (release_at still in the future) must not be
+    treated as a failed digest stuck in review. It was SUPPOSED to be
+    held. No auto-rerun, no expiry, and above all no 'STILL HELD' founder
+    alert while release_at has not passed."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() + timedelta(hours=2)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    # Backdate well past both the 2h stale threshold and the 48h expiry
+    # threshold — old enough that a non-freeze hold would have expired.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+
+    assert reruns == [], 'a not-yet-due freeze hold must never trigger a rerun'
+    assert alerts == [], 'a not-yet-due freeze hold must never send STILL HELD'
+    hold = db.get_held_digest(hold_id)
+    assert hold['status'] == 'held', 'still parked, waiting on its own slot'
+    assert not hold.get('rerun_attempted_at')
+    assert not hold.get('reminder_sent_at')
+
+
+def test_freeze_hold_past_release_falls_back_to_normal_stale_handling(
+        tmp, monkeypatch, sent_emails):
+    """Once a freeze hold's own release_at has passed and it is STILL
+    'held' (the releaser should have sent it by now), something is
+    genuinely wrong — it must fall back into the ordinary stale-hold
+    rerun/reminder machinery, same as any other hold."""
+    import first_letter_freeze as flf
+    _sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    release_at = (datetime.utcnow() - timedelta(hours=1)).isoformat() + '+00:00'
+    reasons = flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=reasons, html='<html>frozen letter</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [uid], (
+        'a freeze hold overdue for its own release must be treated like '
+        'any other stale hold once release_at has passed')
+
+
 def test_passing_rerun_marks_hold_released_auto(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     s, db, uid = _sender_with_db(tmp)
@@ -917,6 +998,24 @@ def test_release_endpoint_fails_closed(gate_client):
         '/admin/digest-gate/release?key=wrong&hold_id=1').status_code == 404
 
 
+def test_admin_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance@example.com', 'g-advance', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance@example.com"]')
+
+    response = client.get(
+        f'/admin/digest-gate/release?key=test-admin-key-123&hold_id={hold_id}')
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 # ============================== signed (credential-free) release from email
 
 def _held_for_signed(db, email='signed@example.com'):
@@ -958,6 +1057,24 @@ def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
     assert resp2.status_code == 200
     assert 'Already released' in resp2.get_data(as_text=True)
     assert len(sends) == 1
+
+
+def test_signed_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance2@example.com', 'g-advance2', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance2@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance2@example.com"]')
+    url = gate.signed_release_url('', hold_id, uid)
+
+    response = client.get(url)
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
 
 
 def test_signed_release_tampered_token_is_404_and_sends_nothing(
@@ -1453,3 +1570,153 @@ def test_untagged_render_path_still_flags_from_data_count():
     html = '<table><tr><td>some unrelated content</td></tr></table>'
     ids = [f.check_id for f in gate.check_unfolded_source(html, pd)]
     assert ids == ['unfolded_source']
+
+
+# ==================================================== empty letter (2026-08-31)
+# felicia.me3's 2.0 shadow shipped a logo, a date, "Your daily briefing."
+# and a footer -- no rows, no sentence -- while her 1.0 digest that same
+# morning carried three things. Nothing in the gate could fire:
+# check_render_swallowed needs parsed_data to hold >= 3 items first, and
+# the defect IS that parsed_data was empty.
+
+_EMPTY_FOOTER = (
+    '<div style="border-top:1px solid #E4DCD0;font-size:12px;">'
+    '<a href="https://dailynest.io/dashboard">Open Dashboard</a> &middot; '
+    '<a href="https://dailynest.io/settings">Digest Settings</a><br>'
+    'See something wrong? Reply and tell us.<br>'
+    '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
+_HERO = ('<h1 class="dn-headline" style="color:#E8726A;">'
+         'Your daily briefing.</h1>')
+
+
+def test_a_letter_with_no_rows_and_no_explanation_is_held():
+    """The delivered felicia.me3 shadow, 2026-08-30."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    findings = gate.check_empty_letter(html)
+    assert [f.check_id for f in findings] == ['empty_letter']
+    assert findings[0].severity == 'catastrophic'
+
+
+def test_hidden_preheader_cannot_exempt_a_blank_render():
+    """Inbox-preview copy is not a reader-visible explanation in the letter.
+    A rollback of BODY_TRUTH_SURFACES must not let Felicia's blank shape send."""
+    html = (
+        '<div style="display:none;max-height:0;overflow:hidden;">'
+        'The hidden inbox preview describes several important family facts.'
+        '</div>'
+        + _HERO
+        + '<div style="margin:18px 0 0 0;"></div>'
+        + _EMPTY_FOOTER
+    )
+
+    findings = gate.check_empty_letter(
+        html, {'_email_count': 34, 'events': [], 'action_items': []})
+
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_proven_empty_metadata_cannot_exempt_a_blank_render():
+    """The proof must be visible in the letter, not only in parsed data."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    findings = gate.check_empty_letter(
+        html, {'_empty_proven': True, 'events': [], 'action_items': []})
+
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_zero_email_quiet_morning_does_not_change_flag_off_delivery():
+    """A known zero-email gather is direct proof of an empty input window.
+    Existing 2.0 renders no receipt at zero, so the new fleet-wide guard must
+    not turn that legitimate flag-off send into a permanent hold."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+
+    assert gate.check_empty_letter(
+        html, {'_email_count': 0, 'events': [], 'action_items': []}) == []
+
+
+@pytest.mark.parametrize('item_count', [1, 2])
+def test_one_or_two_swallowed_rows_still_hold_the_blank_surface(item_count):
+    """The older swallowed-row check starts at three items. The new blank
+    surface guard must cover the one- and two-row gap."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    parsed = {
+        '_email_count': 3,
+        'events': [
+            {'title': f'Soccer practice {idx}', 'date': '2026-09-01'}
+            for idx in range(item_count)
+        ],
+        'action_items': [],
+    }
+
+    findings = gate.check_empty_letter(html, parsed)
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_the_empty_letter_check_is_registered_and_holds():
+    """It must run in the real gate, and must NOT be one of the findings
+    the AI reviewer sends through -- an empty letter is broken, not a
+    leftover the founder can ignore."""
+    assert gate.check_empty_letter in gate._ALL_CHECKS
+    assert 'empty_letter' not in gate._AI_REVIEWER_SEND_THROUGH
+
+
+@pytest.mark.parametrize('narrative', [
+    "Your digest is light because no kids are set up yet, so there's "
+    'nothing for us to match school mail against.',
+    "All quiet today. We're watching the inbox. You'll know the moment "
+    'something needs you.',
+    'We read 76 school emails since yesterday. Nothing needs you.',
+])
+def test_a_real_quiet_day_still_sends(narrative):
+    """A genuinely quiet day explains itself. Those are real delivered
+    letters (skreismann, 2026-08-30) and must not be held."""
+    html = f'{_HERO}<p style="font-size:16px;">{narrative}</p>{_EMPTY_FOOTER}'
+    assert gate.check_empty_letter(html) == []
+
+
+def test_month_chrome_matching_does_not_eat_ordinary_words():
+    """Month removal is token-bound. It must not erase words beginning with
+    sep, dec, mar, or containing may and turn real prose into a false hold."""
+    narrative = 'Dismay separates decisions in a marching August moment.'
+    html = f'{_HERO}<p>{narrative}</p>{_EMPTY_FOOTER}'
+
+    assert gate.check_empty_letter(html) == []
+
+
+def test_honest_email_receipt_alone_is_a_valid_quiet_day_explanation():
+    """NEVER_CLAIM_DAY_CLEAR intentionally leaves only this proof line.
+    It is a truthful explanation, not a Felicia-style blank surface."""
+    html = (f'{_HERO}<p>We read 34 school emails since yesterday.</p>'
+            f'{_EMPTY_FOOTER}')
+
+    assert gate.check_empty_letter(html) == []
+
+
+@pytest.mark.parametrize('marker', [
+    '<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row="1"',
+])
+def test_any_rendered_row_clears_the_check(marker):
+    """One row on either renderer is enough; the check never looks at
+    parsed_data, because the case it exists for is parsed_data empty."""
+    html = (f'{_HERO}<table class="dn-row" {marker}><tr><td>'
+            f'<div class="dn-row-title">Return Outdoor Ed forms</div>'
+            f'</td></tr></table>{_EMPTY_FOOTER}')
+    assert gate.check_empty_letter(html) == []
+
+
+def test_the_empty_letter_check_fails_open():
+    """No html, or anything unexpected, is never called broken."""
+    assert gate.check_empty_letter('') == []
+    assert gate.check_empty_letter(None) == []
+
+
+def test_the_real_quiet_day_constant_is_never_held():
+    """Imports the SHIPPING copy, not a fixture, so a future rewrite of
+    the quiet line cannot silently start holding real letters. A false
+    hold here means a customer gets no letter at all."""
+    import digest_sender
+    html = ('<h1 class="dn-headline">Your daily briefing.</h1>'
+            f'<p style="font-size:16px;">{digest_sender.QUIET_SUMMARY_LINE}</p>'
+            '<div style="border-top:1px solid #E4DCD0;">'
+            '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
+    assert gate.check_empty_letter(html) == []
