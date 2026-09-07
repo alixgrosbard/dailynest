@@ -10659,6 +10659,18 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
     # When a validator changes a kid attribution it sets _routing_source so
     # later validators don't clobber a high-confidence match.
 
+    # A weekday override is for a parser slip of a day or two, or for a
+    # reminder pointing at next week's occurrence. Past that the email is
+    # simply stale, and rolling it forward reanimates it onto the current
+    # week. Both halves of that were live on 2026-09-07: a brand new
+    # customer's 24 July "Monday's field trip" became the one dated to-do
+    # in her first briefing, due that day -- Labor Day, her preschool
+    # closed -- and another family's fourteen August "Family worship"
+    # readings all landed on the same Monday. Past the cap we leave the
+    # date untouched, so a genuinely stale row stays stale and
+    # _filter_past_deadlines can drop it.
+    _WEEKDAY_SANITY_MAX_DRIFT_DAYS = 10
+
     def _enforce_weekday_sanity(self, items: List[Dict], date_field: str) -> List[Dict]:
         """Catch the Tuesday->Wednesday class of date-math errors.
 
@@ -10666,13 +10678,24 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         date it computed. Claude sometimes doesn't. When the source
         email's subject (or full subject) mentions a single weekday and
         the parsed date doesn't fall on that weekday, we override the
-        date to the next matching weekday on or after the email's
-        received date — and only when there's exactly one weekday
-        mentioned (so we don't over-correct multi-weekday newsletters).
+        date to the nearest matching weekday — and only when there's
+        exactly one weekday mentioned (so we don't over-correct
+        multi-weekday newsletters).
 
-        The override goes to the FIRST matching weekday on or after the
-        email's received date because activity senders almost always
-        send the reminder for the very-next occurrence.
+        Two things this deliberately will NOT do, both learned from live
+        letters on 2026-09-07:
+
+        The drift is capped at `_WEEKDAY_SANITY_MAX_DRIFT_DAYS`. The
+        roll-forward exists because an activity sender's reminder means
+        the very-next occurrence, not because a six-week-old email is
+        about this week.
+
+        A weekday found only in the SUBJECT is not trusted when that
+        email produced more than one dated row. The subject is shared by
+        every row, so on a school's calendar dump one "Monday" re-dated
+        Picture Day (Wed), Lower School Picture Day (Thu) and Noon
+        Dismissal (Fri) onto the same Monday. For those rows the weekday
+        has to come from the row's own words.
         """
         if not items:
             return items
@@ -10686,6 +10709,17 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             r'\b(' + '|'.join(weekday_names) + r')\b', re.IGNORECASE
         )
 
+        # How many dated rows each source email produced in this list. An
+        # email that produced one row is the single-reminder case this
+        # validator was built for, and its subject is fair evidence.
+        dated_per_email = {}
+        for it in items:
+            if not isinstance(it, dict) or not (it.get(date_field) or '').strip():
+                continue
+            src = str(it.get('gmail_id') or it.get('source_email_id') or '')
+            if src:
+                dated_per_email[src] = dated_per_email.get(src, 0) + 1
+
         for it in items:
             d = (it.get(date_field) or '').strip()
             if not d:
@@ -10694,12 +10728,17 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 parsed_dt = _dt.strptime(d[:10], '%Y-%m-%d')
             except Exception:
                 continue
-            haystack = ' '.join([
-                str(it.get('source_subject', '') or ''),
-                str(it.get('source_subject_full', '') or ''),
+            src = str(it.get('gmail_id') or it.get('source_email_id') or '')
+            parts = [
                 str(it.get('title', '') or ''),
                 str(it.get('task', '') or ''),
-            ])
+            ]
+            if dated_per_email.get(src, 0) <= 1:
+                parts = [
+                    str(it.get('source_subject', '') or ''),
+                    str(it.get('source_subject_full', '') or ''),
+                ] + parts
+            haystack = ' '.join(parts)
             mentioned = set()
             for m in weekday_pattern.findall(haystack):
                 mentioned.add(m.lower())
@@ -10730,6 +10769,16 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             # likely targeting next-week's occurrence — bump forward.
             while new_date < today_dt:
                 new_date = new_date + _td(days=7)
+
+            # A drift this big is not a date-math slip, it is a stale
+            # email being walked into the current week. Leave it alone.
+            drift = abs((new_date - parsed_dt).days)
+            if drift > self._WEEKDAY_SANITY_MAX_DRIFT_DAYS:
+                print(f"[parser] weekday-sanity refused (stale by {drift}d): "
+                      f"'{(it.get('title') or it.get('task') or '')[:60]}' "
+                      f"{d[:10]} ({parsed_dt.strftime('%a')}) would become "
+                      f"{new_date.strftime('%Y-%m-%d')} ({target_name})")
+                continue
 
             # Preserve any time-of-day component on the original deadline
             time_suffix = ''
