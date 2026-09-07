@@ -374,6 +374,8 @@ def test_no_job_is_left_running_while_the_letter_is_in_flight(db):
 
 def test_parse_sent_at_reads_the_shapes_people_type():
     assert hand_send.parse_sent_at('2026-09-07T12:28:54Z') == '2026-09-07 12:28:54'
+    assert hand_send.parse_sent_at('now') == hand_send.parse_sent_at('')
+    assert hand_send.parse_sent_at('NOW') is not None
     assert hand_send.parse_sent_at('2026-09-07T12:28:54+00:00') == '2026-09-07 12:28:54'
     assert hand_send.parse_sent_at('2026-09-07 12:28') == '2026-09-07 12:28:00'
     assert hand_send.parse_sent_at('2026-09-07T08:28:54-04:00') == '2026-09-07 12:28:54'

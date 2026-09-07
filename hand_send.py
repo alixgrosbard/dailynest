@@ -235,9 +235,10 @@ def send_hand_letter(db, user, subject, html, text=None, repeat=False,
 
 def parse_sent_at(value, now=None):
     """'2026-09-07T12:28:54Z', '2026-09-07 12:28', an aware ISO string, or
-    empty (= now). Returns the 'YYYY-MM-DD HH:MM:SS' UTC string sent_at is
+    empty / 'now' (= now; the repair URL a failed hand send prints says
+    sent_at=now, so the literal must work). Returns the 'YYYY-MM-DD HH:MM:SS' UTC string sent_at is
     stored in, or None when unreadable. A naive value is read as UTC."""
-    if value is None or not str(value).strip():
+    if value is None or str(value).strip().lower() in ('', 'now'):
         return _now(now).strftime('%Y-%m-%d %H:%M:%S')
     s = str(value).strip().replace('Z', '+00:00')
     try:
