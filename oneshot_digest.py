@@ -3154,29 +3154,51 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if extra_query:
         query += ' ' + extra_query.strip()
 
-    def _email_from_id(mid):
-        return _window_email_from_details(mid, gmail._get_email_details(mid))
+    import build_resume
+
+    # A FIRST LETTER READS UP TO 480 MESSAGES AND THIS IS WHERE THE HOURS
+    # WENT (Carly Braathen 2026-09-06: a 175-minute build thrown away, then
+    # started again from nothing). Every body was one round trip, and a
+    # school PDF newsletter is a round trip plus text extraction. Six at a
+    # time is minutes. Order is preserved because the gather is newest-first
+    # and every cap downstream slices by position.
+    #
+    # googleapiclient's transport is not thread-safe, so each worker thread
+    # builds its own client (2.5ms, offline). The list call below runs on
+    # `gmail` first, which forces any OAuth refresh before the pool starts.
+    def _make_client():
+        return GmailClient(credentials=creds)
+
+    def _fetch_one(mid, client):
+        return _window_email_from_details(mid, client._get_email_details(mid))
+
+    fetch_label = f'uid={user_id} days={days}'
 
     # The one-brain path must fill its cap with primary evidence, not let a
     # run of machine summaries consume all 120 slots before they are removed.
-    # The flag-off path below is intentionally unchanged.
     if exclude_email is not None:
         emails = []
         excluded = 0
         page_token = None
+        # A slice at a time, so a page cannot buy 200 bodies to fill the
+        # last three slots of the cap.
+        slice_n = max(1, build_resume.fetch_workers()) * 4
         while len(emails) < cap:
             resp = gmail.service.users().messages().list(
                 userId='me', q=query, maxResults=200,
                 pageToken=page_token,
             ).execute()
-            for message in (resp.get('messages') or []):
-                email = _email_from_id(message['id'])
-                if not email:
-                    continue
-                if exclude_email(email):
-                    excluded += 1
-                    continue
-                emails.append(email)
+            page_ids = [m['id'] for m in (resp.get('messages') or [])]
+            for start in range(0, len(page_ids), slice_n):
+                for email in build_resume.fetch_in_order(
+                        page_ids[start:start + slice_n], _fetch_one,
+                        _make_client, label=fetch_label):
+                    if exclude_email(email):
+                        excluded += 1
+                        continue
+                    emails.append(email)
+                    if len(emails) >= cap:
+                        break
                 if len(emails) >= cap:
                     break
             page_token = resp.get('nextPageToken')
@@ -3200,7 +3222,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             break
     ids = ids[:cap]  # newest-first; keep the most recent slice
 
-    return [email for email in (_email_from_id(mid) for mid in ids) if email]
+    return build_resume.fetch_in_order(
+        ids, _fetch_one, _make_client, label=fetch_label)
 
 
 # --------------------------------------------------------------------------
@@ -9282,6 +9305,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     2-day. School retry lists are test injects."""
     claimed_this_run = False
     persisted_ok = False
+    # One wall clock for this build. Past the budget the OPTIONAL phases
+    # are skipped and the letter we already have ships, instead of the
+    # build running until something kills it and the whole thing is lost.
+    import build_resume
+    deadline = build_resume.start()
     try:
         user = db.get_user(user_id)
         if not user:
@@ -9513,6 +9541,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     db, user_id, user_email, today_iso, persist=persist):
             run_lookback = False
             parsed['_school_lookback'] = 'skip_claimed'
+        # A second gather and a second brief, and two thirds of Kristin
+        # Pinnell's 72-minute build. Past the budget the letter we have
+        # goes out; a missing first-day row beats no letter at all.
+        if run_lookback and letter_has_any_row(parsed) and \
+                deadline.over('school-start look-back'):
+            run_lookback = False
+            parsed['_school_lookback'] = 'skip_over_budget'
         if run_lookback:
             if gathered_via_may1:
                 parsed['_may1_first'] = True
@@ -9575,6 +9610,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
+        build_resume.stamp(parsed, deadline)
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
@@ -9932,6 +9968,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         if claimed_this_run and not persisted_ok:
             _release_may1_lookback(
                 db, user_id, one_brain=one_brain)
+        # The cached window exists to resume an UNFINISHED build. Once the
+        # letter is saved, forget it, so a re-send later the same day reads
+        # the real inbox instead of the morning's copy.
+        if persisted_ok:
+            try:
+                build_resume.drop_gather_cache(user_id, today_iso)
+            except Exception as _bc_e:  # noqa: BLE001
+                print(f'[build-cache] drop skipped: {_bc_e}')
 
 
 def _shadow_banner_html(source_email, model=None):
@@ -11047,17 +11091,30 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
             emails, as_of=as_of, matcher=keep_older)
     if days is None:
         days = lookback_days_to_may1(as_of)
-    recent = _fetch_window_emails(
-        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
-    older = _fetch_window_emails(
-        user_id, days, cap=DEEP_SCAN_OLDER_CAP,
-        extra_query=extra_query,
-        before_days=DEEP_SCAN_RECENT_DAYS)
-    out = _merge_window_emails(recent, older)
-    print(f'[oneshot] {label} gather uid={user_id} days={days} '
-          f'recent={len(recent)} older={len(older)} kept={len(out)} '
-          f'family_terms={len(extra_terms)}')
-    return out
+
+    def _gather():
+        recent = _fetch_window_emails(
+            user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
+        older = _fetch_window_emails(
+            user_id, days, cap=DEEP_SCAN_OLDER_CAP,
+            extra_query=extra_query,
+            before_days=DEEP_SCAN_RECENT_DAYS)
+        out = _merge_window_emails(recent, older)
+        print(f'[oneshot] {label} gather uid={user_id} days={days} '
+              f'recent={len(recent)} older={len(older)} kept={len(out)} '
+              f'family_terms={len(extra_terms)}')
+        return out
+
+    # A KILLED BUILD SHOULD NOT RE-BUY THE INBOX. This gather is the
+    # hours-long part of a first letter; when a deploy or the watchdog
+    # takes the build, the retry reads it back off the disk instead of
+    # asking Gmail for the spring again. First letters only, dropped the
+    # moment the letter is persisted, and every read fails open to a
+    # fresh gather.
+    import build_resume
+    return build_resume.cached_gather(
+        None, user_id, build_resume.today_key(as_of),
+        f'gather-{label}', _gather)
 
 
 def gather_may1_emails(user_id, as_of=None, emails=None):

@@ -47246,6 +47246,55 @@ _KNOWN_FLAGS = (
     # static query. SUNSET: make unconditional after two clean weeks of
     # new signups showing per-family spring rows.
     ('LOOKBACK_FAMILY_TERMS', 'killsw', None),
+    # A FIRST LETTER MUST SURVIVE THE CLOCK (2026-09-07, build_resume.py).
+    # Carly Braathen's first briefing was built three times and mailed
+    # none of them: the pre-build ran 175 minutes, was declared an orphan,
+    # and the next build started from an empty page. Three kill switches,
+    # all unset = ON, because OFF is the behaviour that lost the letter.
+    #   GATHER_CONCURRENT_FETCH — the reason a first letter takes hours.
+    #     A May-1 read is up to 480 messages and _fetch_window_emails
+    #     asked Gmail for the bodies ONE AT A TIME; a school PDF
+    #     newsletter is a round trip plus text extraction. Now
+    #     GATHER_FETCH_WORKERS at a time, results still in newest-first
+    #     order because every cap downstream slices by position. Each
+    #     worker thread builds its own Gmail client (googleapiclient's
+    #     transport is not thread-safe). Set 0, or workers to 1, for the
+    #     old sequential fetch, byte for byte. SUNSET: pure performance
+    #     fix — delete the switch and the sequential branch once it has
+    #     run two clean weeks of new signups.
+    ('GATHER_CONCURRENT_FETCH', 'killsw', None),
+    #   FIRST_LETTER_BUILD_CACHE — a killed build does not re-buy the
+    #     inbox. A family INSIDE THEIR FIRST LETTERS keeps their gathered
+    #     window on the persistent disk, keyed by the letter's own date
+    #     and the gather's label, for GATHER_CACHE_TTL_HOURS; the retry
+    #     reads it back instead of asking Gmail for the spring again.
+    #     Dropped the moment the letter is persisted, so a re-send later
+    #     the same day reads the real inbox. Daily letters never cache.
+    #     Every read and write fails open. Set 0 to always re-gather.
+    #     SUNSET: retire when digest work moves off the web worker
+    #     (convergence plan B7) and a restart can no longer kill a build.
+    ('FIRST_LETTER_BUILD_CACHE', 'killsw', None),
+    #   BUILD_TIME_BUDGET — a build running long ships what it has. Past
+    #     BUILD_TIME_BUDGET_MINUTES the OPTIONAL phases are skipped: the
+    #     school-start look-back, which is a second gather plus a second
+    #     brief and was two thirds of Kristin Pinnell's 72-minute build.
+    #     It never skips the writer (that is the letter), the empty-letter
+    #     rescue (a blank letter is held, so skipping it produces nothing)
+    #     or an opening letter's careful read (the thing we pay for on
+    #     purpose), and it never fires on a letter with no rows yet. Set 0
+    #     to let a build run until something kills it. SUNSET: same as
+    #     above — the budget exists because a killed build loses
+    #     everything; it retires when that stops being true.
+    ('BUILD_TIME_BUDGET', 'killsw', None),
+    # Tuning for the three above. Emergency knobs, not dials to play with:
+    # GATHER_FETCH_WORKERS default 6 (clamped 1-12; 6 is 30 Gmail quota
+    # units a second against a per-user ceiling of 250, so the box is the
+    # constraint, not the API), GATHER_CACHE_TTL_HOURS default 12
+    # (clamped 1-48), BUILD_TIME_BUDGET_MINUTES default 90 (clamped
+    # 15-240, comfortably inside the 180-minute first-letter patience).
+    ('GATHER_FETCH_WORKERS', 'int', None),
+    ('GATHER_CACHE_TTL_HOURS', 'int', None),
+    ('BUILD_TIME_BUDGET_MINUTES', 'int', None),
     # 2026-08-25 founder guinea pig: extra Google Calendar ask, allowlisted.
     # Unset = on for the allowlist. Set to 0 to shut the door. Connect Gmail
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
