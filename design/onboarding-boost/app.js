@@ -260,8 +260,16 @@
 
   function welcome() {
     const completed = state.complete;
-    return `<section class="flow-page"><div class="narrow"><div class="flow-intro" style="text-align:center"><div class="success-seal">✓</div><p class="eyebrow">${completed ? "You're all set" : "Welcome to DailyNest"}</p><h1>${completed ? "Ready for<br><em>tomorrow morning.</em>" : "Make mornings<br><em>work for you.</em>"}</h1><p>${completed ? "Your preferences are saved. You can change them anytime." : "Choose when your briefing arrives. Partner invites and text reminders are optional."}</p></div><div class="content-card welcome-card">
-      ${completed ? `<div class="completion"><h3>Daily briefing set for ${esc(state.deliveryTime)} local time</h3><p>Your delivery preference is ready.</p></div><div class="form-actions" style="justify-content:center"><a class="btn btn-primary" href="#home">Return to homepage</a><a class="btn btn-link" href="#preview">View example briefing</a></div>` : `<form id="welcomeForm"><div class="schedule-grid"><div class="field"><label for="deliveryTime">Morning delivery</label><select id="deliveryTime"><option>6:00 AM</option><option>6:30 AM</option><option ${state.deliveryTime === "7:00 AM" ? "selected" : ""}>7:00 AM</option><option>7:30 AM</option><option>8:00 AM</option></select></div><div class="field"><label for="timezone">Time zone</label><input id="timezone" value="Local time" readonly></div></div>
+    const deliveryOptions = Array.from({ length: 48 }, (_, index) => {
+      const hour24 = Math.floor(index / 2);
+      const minutes = index % 2 ? "30" : "00";
+      const suffix = hour24 < 12 ? "AM" : "PM";
+      const hour12 = hour24 % 12 || 12;
+      const label = `${hour12}:${minutes} ${suffix}`;
+      return `<option ${state.deliveryTime === label ? "selected" : ""}>${label}</option>`;
+    }).join("");
+    return `<section class="flow-page"><div class="narrow"><div class="flow-intro" style="text-align:center"><div class="success-seal">✓</div><p class="eyebrow">${completed ? "You're all set" : "Welcome to DailyNest"}</p><h1>${completed ? "Your preferences<br><em>are saved.</em>" : "Make DailyNest<br><em>work for you.</em>"}</h1><p>${completed ? "You can change them anytime." : "Choose when your briefing arrives. Partner invites and text reminders are optional."}</p></div><div class="content-card welcome-card">
+      ${completed ? `<div class="completion"><h3>Daily briefing set for ${esc(state.deliveryTime)} local time</h3><p>Your delivery preference is ready.</p></div><div class="form-actions" style="justify-content:center"><a class="btn btn-primary" href="#home">Return to homepage</a><a class="btn btn-link" href="#preview">View example briefing</a></div>` : `<form id="welcomeForm"><div class="schedule-grid"><div class="field"><label for="deliveryTime">Delivery time</label><select id="deliveryTime">${deliveryOptions}</select></div><div class="field"><label for="timezone">Time zone</label><input id="timezone" value="Local time" readonly></div></div>
         <div class="optional-section"><h3>Invite a partner <span class="no-send">No send</span></h3><p>Share the daily briefing with another parent or caregiver.</p><div class="field"><label for="partnerEmail">Partner email</label><input id="partnerEmail" type="email" value="${esc(state.partnerEmail)}" placeholder="partner@example.com"></div><label class="check-row"><input type="checkbox" id="partnerConfirm"><span>Add this partner to the family briefing.</span></label></div>
         <div class="optional-section"><h3>Text reminders <span class="no-send">No send</span></h3><p>Get a short text when something needs your attention.</p><div class="field"><label for="phone">Mobile number</label><input id="phone" type="tel" value="${esc(state.phone)}" placeholder="(555) 555-5555"></div><label class="check-row"><input type="checkbox" id="textOptIn"><span>Send me text reminders.</span></label></div>
         <div class="form-actions" style="justify-content:center"><button class="btn btn-primary" type="submit">Save my preferences</button><button class="btn btn-link" type="button" data-action="skip-settings">Skip for now</button></div></form>`}
@@ -273,7 +281,7 @@
   }
 
   function instagram() {
-    return `<section class="flow-page"><div class="container flow-layout"><div><div class="flow-intro"><p class="eyebrow">One quick step</p><h1>Finish connecting<br><em>Gmail.</em></h1><p>Google needs you to open this outside Instagram. We’ll email you a link so you can pick up where you left off.</p></div><div class="form-card"><form id="instagramForm"><div class="field" id="instagramEmailField"><label for="instagramEmail">Email address</label><input id="instagramEmail" type="email" value="${esc(state.instagramEmail)}" placeholder="you@example.com" required><p class="field-error">Add a valid email address.</p></div><div class="form-actions"><button class="btn btn-primary" type="submit">Email me a link <span class="arrow">→</span></button><a class="btn btn-link" href="#family">Go straight to family details</a></div></form></div></div><aside class="flow-aside"><div class="aside-card"><h3>Private design review</h3><p>The email handoff is simulated. No email is actually sent.</p></div><div class="aside-card"><h3>Your draft stays put</h3><p>Children, plan cadence, and delivery time remain in session storage while you inspect this path.</p></div></aside></div></section>`;
+    return `<section class="flow-page instagram-page"><div class="instagram-shell"><div class="content-card instagram-card"><p class="eyebrow">One quick step</p><h1>Connect Gmail</h1><p class="instagram-lede">Google needs you to open this outside Instagram. We’ll email you a link so you can pick up where you left off.</p><form id="instagramForm"><div class="field" id="instagramEmailField"><label for="instagramEmail">Email address</label><input id="instagramEmail" type="email" value="${esc(state.instagramEmail)}" placeholder="you@example.com" required><p class="field-error">Add a valid email address.</p></div><button class="btn btn-primary instagram-submit" type="submit">Email me a link <span class="arrow">→</span></button></form></div><p class="instagram-demo-note"><strong>Private design review:</strong> the email handoff is simulated. No email is actually sent.</p></div></section>`;
   }
 
   const sourceContent = {
@@ -403,7 +411,9 @@
       event.preventDefault();
       const input = document.getElementById("instagramEmail");
       if (!input.validity.valid) { document.getElementById("instagramEmailField").classList.add("invalid"); input.focus(); return; }
-      state.instagramEmail = input.value.trim(); save(); go("family"); toast("No email was actually sent. Continue with the saved family flow.");
+      state.instagramEmail = input.value.trim();
+      save();
+      toast("No email was actually sent in this design preview.");
     });
   }
 

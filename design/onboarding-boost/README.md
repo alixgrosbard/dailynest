@@ -38,3 +38,7 @@ September 6, 2026:
 - Changed the new-child action from “Add child” to “Save child.” Editing still uses “Save changes.”
 - Rewrote the welcome screen as customer-facing setup copy while keeping the time, partner, texting, and skip choices in place.
 - Rewrote the Instagram return as a Gmail continuation flow with “Email me a link.” The private review note and submission confirmation state that no email is actually sent.
+- Changed the welcome headline to “Make DailyNest work for you” because briefings can arrive at any time.
+- Expanded delivery time to the full day in half-hour choices and preserved every selected option.
+- Replaced the morning-specific completion promise with “Your preferences are saved.”
+- Compressed the Instagram screen into one centered “Connect Gmail” card, removed the direct-to-family link, and placed the no-send simulation note below the card.
