@@ -308,3 +308,27 @@ def test_flag_is_registered_and_scheduler_jobs_named():
     assert "('PARKED_LETTER_REVIEW_ENABLED', 'killsw', None)" in src
     assert "parked_letter_review_" in src
     assert plr.REVIEW_TIMES_UTC == ((9, 30), (21, 30))
+
+
+def test_review_times_unset_is_after_the_pre_builds(monkeypatch):
+    monkeypatch.delenv('PARKED_LETTER_REVIEW_TIMES_UTC', raising=False)
+    assert plr._review_times() == ((9, 30), (21, 30))
+
+
+def test_review_times_reads_the_env(monkeypatch):
+    monkeypatch.setenv('PARKED_LETTER_REVIEW_TIMES_UTC', '10:15,22:45')
+    assert plr._review_times() == ((10, 15), (22, 45))
+
+
+def test_review_times_junk_falls_back_rather_than_raising(monkeypatch):
+    monkeypatch.setenv('PARKED_LETTER_REVIEW_TIMES_UTC', 'nope')
+    assert plr._review_times() == ((9, 30), (21, 30))
+    monkeypatch.setenv('PARKED_LETTER_REVIEW_TIMES_UTC', '')
+    assert plr._review_times() == ((9, 30), (21, 30))
+
+
+def test_review_times_keeps_a_valid_clock_when_the_other_is_impossible(
+        monkeypatch):
+    """A typo of 25:00 must not wipe the good 09:30, and must not crash."""
+    monkeypatch.setenv('PARKED_LETTER_REVIEW_TIMES_UTC', '09:30,25:00')
+    assert plr._review_times() == ((9, 30),)
