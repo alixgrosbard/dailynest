@@ -1,6 +1,14 @@
 (() => {
   "use strict";
 
+  const {
+    childDraftState,
+    sameSchoolSuggestion,
+    saveWelcomePreferences,
+    normalizeWelcomeDraft,
+    nextAfterExampleEmail,
+    safePreviewReturn
+  } = window.DailyNestLogic;
   const STORAGE_KEY = "dailynest-onboarding-design-v1";
   const routes = ["home", "family", "connect", "building", "slow", "reconnect", "quiet", "failed", "preview", "plan", "checkout", "welcome", "email", "instagram"];
   const routeLabels = {
@@ -19,16 +27,21 @@
     email: "Email return",
     instagram: "Instagram entry"
   };
+  const detectedTimezone = (() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York"; }
+    catch (_) { return "America/New_York"; }
+  })();
   const initialState = {
     children: [],
     draft: { name: "", school: "", grade: "", notInSchool: false },
     editing: null,
     plan: "annual",
-    deliveryTime: "7:00 AM",
-    partnerEmail: "",
-    phone: "",
+    previewReturnRoute: "preview",
+    welcomeDraft: { deliveryTime: "7:00 AM", timezone: detectedTimezone, partnerEmail: "", phone: "", textOptIn: false },
+    savedPreferences: null,
     complete: false,
-    instagramEmail: ""
+    instagramEmail: "",
+    instagramSubmitted: false
   };
 
   const esc = (value) => String(value ?? "").replace(/[&<>'"]/g, char => ({
@@ -37,9 +50,26 @@
   const loadState = () => {
     try {
       const parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "null");
-      return parsed && typeof parsed === "object"
-        ? { ...initialState, ...parsed, draft: { ...initialState.draft, ...(parsed.draft || {}) } }
-        : structuredClone(initialState);
+      if (!parsed || typeof parsed !== "object") return structuredClone(initialState);
+      const legacyWelcome = parsed.welcomeDraft || {
+        deliveryTime: parsed.deliveryTime,
+        timezone: parsed.timezone,
+        partnerEmail: parsed.partnerEmail,
+        phone: parsed.phone,
+        textOptIn: parsed.textOptIn
+      };
+      if (!legacyWelcome.timezone) legacyWelcome.timezone = detectedTimezone;
+      const saved = parsed.savedPreferences ? saveWelcomePreferences(parsed.savedPreferences) : null;
+      return {
+        ...initialState,
+        ...parsed,
+        children: Array.isArray(parsed.children) ? parsed.children : [],
+        draft: { ...initialState.draft, ...(parsed.draft || {}) },
+        previewReturnRoute: safePreviewReturn(parsed.previewReturnRoute),
+        welcomeDraft: normalizeWelcomeDraft(legacyWelcome),
+        savedPreferences: saved?.ok ? saved.value : null,
+        instagramSubmitted: parsed.instagramSubmitted === true
+      };
     } catch (_) {
       return structuredClone(initialState);
     }
@@ -98,16 +128,18 @@
   function header(current) {
     const flowRoutes = ["family", "connect", "building", "slow", "reconnect", "quiet", "failed", "preview", "plan", "checkout", "welcome", "email", "instagram"];
     const isFlow = flowRoutes.includes(current);
+    document.getElementById("siteHeader").classList.toggle("flow-header", isFlow);
     let step = 0;
-    if (["family", "instagram"].includes(current)) step = 1;
-    if (["connect", "building", "slow", "reconnect", "quiet", "failed"].includes(current)) step = 2;
-    if (["preview", "email"].includes(current)) step = 3;
+    if (current === "family") step = 1;
+    if (["instagram", "connect", "reconnect", "failed"].includes(current)) step = 2;
+    if (["building", "slow", "quiet", "preview", "email"].includes(current)) step = 3;
     if (["plan", "checkout", "welcome"].includes(current)) step = 4;
+    const flowLabels = current === "welcome" ? [[1,"Family"],[2,"Connect"],[3,"Preview"],[4,"Setup"]] : [[1,"Family"],[2,"Connect"],[3,"Preview"],[4,"Plan"]];
     document.getElementById("siteHeader").innerHTML = `
       <a class="brand-link" href="#home" aria-label="DailyNest home"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></a>
       ${isFlow ? `
         <div class="flow-steps" aria-label="Signup progress">
-          ${[[1,"Family"],[2,"Connect"],[3,"Preview"],[4,"Plan"]].map(([n,label], i) => `${i ? '<span class="flow-line"></span>' : ''}<span class="flow-step ${step === n ? "active" : ""}"><i>${n}</i><span>${label}</span></span>`).join("")}
+          ${flowLabels.map(([n,label], i) => `${i ? '<span class="flow-line"></span>' : ''}<span class="flow-step ${step === n ? "active" : ""}"><i>${n}</i><span>${label}</span></span>`).join("")}
         </div>` : `
         <nav class="main-nav" aria-label="Main navigation">
           <a href="#how-it-works">How it works</a><a href="#pricing">Pricing</a><a href="#faq">Questions</a>
@@ -185,10 +217,11 @@
   function family() {
     const children = state.children.map((child, index) => `
       <article class="child-card"><div class="child-card-head"><div><h3>${esc(child.name)}</h3><p>${esc(child.notInSchool ? "Not in school · family context" : `${child.school} · ${child.grade}`)}</p></div><div class="child-actions"><button type="button" class="text-action" data-edit-child="${index}">Edit</button><button type="button" class="text-action remove" data-remove-child="${index}">Remove</button></div></div></article>`).join("");
-    const sameSchool = state.children.length && !state.draft.school && !state.draft.notInSchool
-      ? `<div class="same-school"><span>Same school as ${esc(state.children[0].name)}?</span><button type="button" id="sameSchool">Use ${esc(state.children[0].school)}</button></div>` : "";
+    const schoolSuggestion = sameSchoolSuggestion(state.children);
+    const sameSchool = schoolSuggestion && !state.draft.school && !state.draft.notInSchool
+      ? `<div class="same-school"><span>Same school as ${esc(schoolSuggestion.name)}?</span><button type="button" id="sameSchool" data-school="${esc(schoolSuggestion.school)}">Use ${esc(schoolSuggestion.school)}</button></div>` : "";
     return `
-      <section class="flow-page"><div class="container flow-layout"><div>
+      <section class="flow-page v2-flow"><div class="container flow-layout"><div>
         <div class="flow-intro"><p class="eyebrow">Start with your family</p><h1>Who should we<br><em>listen for?</em></h1><p>School and grade help DailyNest keep similar names and sibling updates straight. Add each child whose updates belong in your briefing.</p></div>
         <div class="form-card">
           ${state.children.length ? `<div class="form-section"><span class="field-label">Your family</span><div class="child-list">${children}</div></div>` : ""}
@@ -216,7 +249,7 @@
 
   function connect(mode = "connect") {
     const reconnect = mode === "reconnect";
-    return `<section class="flow-page"><div class="container flow-layout"><div><div class="flow-intro"><p class="eyebrow">${reconnect ? "Connection needs attention" : "Next, your school inbox"}</p><h1>${reconnect ? "Reconnect without<br><em>starting over.</em>" : "See the useful parts,<br><em>keep control.</em>"}</h1><p>${reconnect ? "Your family details are still here. Reconnect Gmail to keep building your briefing." : "Connect the Gmail account that receives your school and activity emails. DailyNest uses read-only access to build your first briefing."}</p></div><div class="content-card">
+    return `<section class="flow-page v2-flow"><div class="container flow-layout"><div><div class="flow-intro"><p class="eyebrow">${reconnect ? "Connection needs attention" : "Next, your inbox"}</p><h1>${reconnect ? "Reconnect without<br><em>starting over.</em>" : "See the useful parts,<br><em>keep control.</em>"}</h1><p>${reconnect ? "Your family details are still here. Reconnect Gmail to keep building your briefing." : "Connect the Gmail account that receives updates about your kids, from school, activities, camp, and more. DailyNest uses read-only access to build your first briefing."}</p></div><div class="content-card">
       <h2 style="margin:0;font:600 1.6rem var(--serif);color:var(--ink)">${reconnect ? "Your saved family" : "What DailyNest would request"}</h2>${familySummary()}
       <div class="permission-list"><div class="permission"><span class="tick">✓</span><div><strong>Read email you choose to connect</strong><p>Used to find school, activity, and family logistics for the briefing.</p></div></div><div class="permission"><span class="tick">✓</span><div><strong>Read-only means read-only</strong><p>DailyNest cannot send, delete, or edit your email.</p></div></div><div class="permission"><span class="tick">✓</span><div><strong>Disconnect when you choose</strong><p>Access can be removed from your Google account settings.</p></div></div></div>
       <div class="security-note">Google will show the exact read-only permission before you choose whether to connect.</div>
@@ -228,50 +261,72 @@
     const content = {
       building: ["Preparing your preview", "DailyNest would securely read the connected school and activity mail, then organize what belongs in a useful briefing."],
       slow: ["Still sorting through it", "Some inboxes take longer. You can keep going while the preview prepares, without losing your family details."],
-      quiet: ["Nothing clear to show yet", "The sample scan found no matching school or activity email. That can be a real result. Check the connection or continue with the full sample briefing."],
+      quiet: ["No matching mail found", "There is no personal preview to show from this result. You can check the connection, view a clearly labeled sample, or continue to a plan."],
       failed: ["The connection did not finish", "No inbox was connected in this demonstration. Your family details are still saved, so you can try the boundary again."]
     }[mode];
     const isError = mode === "failed";
+    const isQuiet = mode === "quiet";
+    const actions = isError
+      ? '<button class="btn btn-primary" data-action="retry-connect">Try connection again</button><a class="btn btn-link" href="#family">Edit family</a>'
+      : isQuiet
+        ? '<button class="btn btn-secondary" data-action="sample-preview">View sample briefing</button><button class="btn btn-primary" data-plan-from="quiet">Continue to plan</button><a class="btn btn-link" href="#reconnect">Check connection</a>'
+        : `<button class="btn btn-secondary" data-action="sample-preview">${mode === "building" ? "Review shortcut: show sample briefing" : "View sample briefing"}</button><button class="btn btn-primary" data-plan-from="${mode}">Continue to plan</button>`;
     return `<section class="flow-page"><div class="narrow"><div class="content-card building-stage"><p class="eyebrow">${isError ? "Connection interrupted" : mode === "quiet" ? "Quiet inbox state" : "A look before payment"}</p><div class="paper-machine" aria-hidden="true"><div class="machine-inbox"></div><div class="machine-path"></div><div class="machine-bird">N</div><div class="machine-brief"></div></div><div class="status-copy"><h2>${content[0]}</h2><p>${content[1]}</p></div>
-      <div class="state-callout ${isError ? "" : mode === "slow" ? "blue" : "neutral"}">${isError ? "No account changes were made." : mode === "quiet" ? "This is an honest empty state, not a generated result for the family you entered." : "No item counts or finish time are estimated in this prototype."}</div>
-      <div class="form-actions" style="justify-content:center">${isError ? '<button class="btn btn-primary" data-action="retry-connect">Try connection again</button><a class="btn btn-link" href="#family">Edit family</a>' : `<button class="btn btn-primary" data-action="complete-preview">Show completed preview <span class="arrow">→</span></button><button class="btn btn-secondary" data-action="keep-going">Keep going while it prepares</button>${mode === "quiet" ? '<a class="btn btn-link" href="#reconnect">Check connection</a>' : ''}`}</div>
+      <div class="state-callout ${isError ? "" : mode === "slow" ? "blue" : "neutral"}">${isError ? "No account changes were made." : isQuiet ? "This empty state does not create a personal preview. Sample content remains fictional." : "Review-only controls below simulate the next step. No preview was generated here."}</div>
+      <div class="form-actions" style="justify-content:center">${actions}</div>
     </div></div></section>`;
   }
 
   function preview() {
     return `<section class="preview-page"><div class="container"><div class="preview-label"><span><strong>Example briefing.</strong> Sample family below. This is not a result from the names you entered.</span><a href="#family">Edit my family</a></div><article class="briefing-sheet"><header class="briefing-mast"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"><span class="briefing-date">Tuesday, September 8<br>Sample family</span></header><div class="briefing-hello"><p class="eyebrow">Your family briefing</p><h1>Good morning,<br><em>Maya.</em></h1><p>One thing for tonight, plus the changes coming up this week.</p></div>
-      <section class="brief-section"><div class="brief-section-head"><h2>One thing today</h2></div><article class="brief-card"><i class="brief-card-bar"></i><div><h3>Return Sage's library books tomorrow</h3><p>Library day moved to Wednesday this week. Put both books in Sage's backpack tonight.</p><div class="brief-meta"><span class="kid-pill">Sage</span><span>Maple Grove · Room 12</span><button class="source-link" data-source="newsletter">View original</button></div></div></article></section>
-      <section class="brief-section"><div class="brief-section-head"><h2>Coming up</h2></div><article class="brief-card blue"><i class="brief-card-bar"></i><div><h3>Friday dismissal is at 12:15 PM</h3><p>Pickup begins at the normal car line. Buses run on the school's adjusted schedule.</p><div class="brief-meta"><span class="kid-pill blue">Household</span><span>Friday · 12:15 PM</span><button class="source-link" data-source="dismissal">View original</button></div></div></article><article class="brief-card"><i class="brief-card-bar"></i><div><h3>Theo's soccer team arrives at 8:40 AM Saturday</h3><p>Players should wear the blue jersey and bring a labeled water bottle.</p><div class="brief-meta"><span class="kid-pill">Theo</span><span>Saturday · Riverside Field</span><button class="source-link" data-source="soccer">View original</button></div></div></article></section>
-      <section class="brief-section"><div class="brief-section-head"><h2>Good to know</h2></div><article class="brief-card neutral"><i class="brief-card-bar"></i><div><h3>Picture retakes are next Thursday</h3><p>No action needed if you are happy with the first set.</p><div class="brief-meta"><span class="kid-pill blue">Household</span><span>Next Thursday</span><button class="source-link" data-source="pictures">View original</button></div></div></article></section>
-    </article><div class="preview-cta"><p><strong>Want this each morning?</strong>Choose your plan, then start your free trial.</p><a class="btn btn-coral" href="#plan">Keep my daily briefing coming <span class="arrow">→</span></a></div></div></section>`;
+      <section class="brief-section"><div class="brief-section-head"><h2>One thing today</h2></div><article class="brief-card"><i class="brief-card-bar"></i><div><h3>Return Sage's library books for September 9</h3><p>Library day moved to Wednesday. Put both books in Sage's backpack tonight.</p><div class="brief-meta"><span class="kid-pill">Sage</span><span>Maple Grove · Room 12</span><button class="source-link" data-source="newsletter">View original</button></div></div></article></section>
+      <section class="brief-section"><div class="brief-section-head"><h2>Coming up</h2></div><article class="brief-card blue"><i class="brief-card-bar"></i><div><h3>September 11 dismissal is at 12:15 PM</h3><p>Pickup begins at the normal car line. Buses run on the school's adjusted schedule.</p><div class="brief-meta"><span class="kid-pill blue">Household</span><span>September 11 · 12:15 PM</span><button class="source-link" data-source="dismissal">View original</button></div></div></article><article class="brief-card"><i class="brief-card-bar"></i><div><h3>Theo's soccer team arrives at 8:40 AM on September 12</h3><p>Players should wear the blue jersey and bring a labeled water bottle.</p><div class="brief-meta"><span class="kid-pill">Theo</span><span>September 12 · Riverside Field</span><button class="source-link" data-source="soccer">View original</button></div></div></article></section>
+      <section class="brief-section"><div class="brief-section-head"><h2>Good to know</h2></div><article class="brief-card neutral"><i class="brief-card-bar"></i><div><h3>Picture retakes are September 17</h3><p>No action needed if you are happy with the first set.</p><div class="brief-meta"><span class="kid-pill blue">Household</span><span>September 17</span><button class="source-link" data-source="pictures">View original</button></div></div></article></section>
+    </article><div class="preview-cta"><p><strong>Want this every day?</strong>Choose your plan, then start your free trial.</p><a class="btn btn-coral" href="#plan" data-plan-from="preview">Keep my daily briefing coming <span class="arrow">→</span></a></div></div></section>`;
   }
 
   function plan() {
     const annual = state.plan === "annual";
-    return `<section class="flow-page"><div class="container flow-layout"><div><div class="flow-intro"><p class="eyebrow">Keep it coming</p><h1>Your briefing,<br><em>every morning.</em></h1><p>You saw the complete example first. Now choose how you would pay after the 30-day free trial.</p></div><div class="content-card"><div class="plan-toggle" role="radiogroup" aria-label="Billing cadence"><label class="plan-option"><input type="radio" name="plan" value="annual" ${annual ? "checked" : ""}><span class="plan-box"><strong>Annual</strong><span class="plan-price">$119 <small>per year</small></span><span style="display:block;color:var(--dim);font-size:.8rem">About $9.92 per month</span><span class="save-tag">Back-to-school offer · through Sep 15</span></span></label><label class="plan-option"><input type="radio" name="plan" value="monthly" ${!annual ? "checked" : ""}><span class="plan-box"><strong>Monthly</strong><span class="plan-price">$14 <small>per month</small></span><span style="display:block;color:var(--dim);font-size:.8rem">Billed monthly after trial</span></span></label></div>
+    const returnRoute = safePreviewReturn(state.previewReturnRoute);
+    const returnLabel = returnRoute === "preview" ? "Return to briefing" : "Return to preview status";
+    return `<section class="flow-page v2-flow"><div class="container flow-layout"><div><div class="flow-intro"><p class="eyebrow">Keep it coming</p><h1>Your briefing,<br><em>on your schedule.</em></h1><p>Choose how you would pay after the 30-day free trial.</p></div><div class="content-card"><div class="plan-toggle" role="radiogroup" aria-label="Billing cadence"><label class="plan-option"><input type="radio" name="plan" value="annual" ${annual ? "checked" : ""}><span class="plan-box"><strong>Annual</strong><span class="plan-price">$119 <small>per year</small></span><span style="display:block;color:var(--dim);font-size:.8rem">About $9.92 per month</span><span class="save-tag">Back-to-school offer · through Sep 15</span></span></label><label class="plan-option"><input type="radio" name="plan" value="monthly" ${!annual ? "checked" : ""}><span class="plan-box"><strong>Monthly</strong><span class="plan-price">$14 <small>per month</small></span><span style="display:block;color:var(--dim);font-size:.8rem">Billed monthly after trial</span></span></label></div>
       <div class="terms-box" id="trialTerms"><strong>30 days free. Card required.</strong> ${annual ? "$119 per year" : "$14 per month"} after trial unless cancelled.</div>
-      <div class="form-actions"><button class="btn btn-primary" data-action="to-checkout">Continue to secure checkout <span class="arrow">→</span></button><a class="btn btn-link" href="#preview">Return to preview</a></div></div></div><aside class="flow-aside"><div class="aside-card"><h3>What happens next</h3><p>Continue to secure Stripe checkout. DailyNest does not store your card details.</p></div><div class="aside-card"><h3>Offer detail</h3><p>The annual offer runs through September 15. Cancel during the trial and you will not be charged.</p></div></aside></div></section>`;
+      <div class="form-actions"><button class="btn btn-primary" data-action="to-checkout">Continue to secure checkout <span class="arrow">→</span></button><a class="btn btn-link" href="#${returnRoute}">${returnLabel}</a></div></div></div><aside class="flow-aside"><div class="aside-card"><h3>What happens next</h3><p>Continue to secure Stripe checkout. DailyNest does not store your card details.</p></div><div class="aside-card"><h3>Offer detail</h3><p>The annual offer runs through September 15. Cancel during the trial and you will not be charged.</p></div></aside></div></section>`;
   }
 
   function checkout() {
     const price = state.plan === "annual" ? "$119 per year" : "$14 per month";
-    return `<section class="flow-page"><div class="narrow"><div class="content-card welcome-card"><div class="success-seal" style="border-color:var(--blue);color:var(--blue)">S</div><p class="eyebrow">Secure checkout boundary</p><h1 style="margin:.2rem 0;font:400 3rem/1 var(--serif);color:var(--ink)">Stripe checkout<br><em>would open here.</em></h1><p class="lede" style="margin:1rem auto">No card details are collected in this design. Production would show 30 days free, then ${price} unless cancelled.</p><div class="state-callout neutral">This is a navigation demonstration. It is not a Stripe screen, payment form, trial, or purchase.</div><div class="form-actions" style="justify-content:center"><button class="btn btn-primary" data-action="checkout-success">Show successful checkout <span class="arrow">→</span></button><a class="btn btn-secondary" href="#preview">Return to preview</a><a class="btn btn-link" href="#plan">Change plan</a></div></div></div></section>`;
+    const returnRoute = safePreviewReturn(state.previewReturnRoute);
+    return `<section class="flow-page"><div class="narrow"><div class="content-card welcome-card"><div class="success-seal" style="border-color:var(--blue);color:var(--blue)">S</div><p class="eyebrow">Secure checkout boundary</p><h1 style="margin:.2rem 0;font:400 3rem/1 var(--serif);color:var(--ink)">Stripe checkout<br><em>would open here.</em></h1><p class="lede" style="margin:1rem auto">No card details are collected in this design. Production would show 30 days free, then ${price} unless cancelled.</p><div class="state-callout neutral">This is a navigation demonstration. It is not a Stripe screen, payment form, trial, or purchase.</div><div class="form-actions" style="justify-content:center"><button class="btn btn-primary" data-action="checkout-success">Show successful checkout <span class="arrow">→</span></button><a class="btn btn-secondary" href="#${returnRoute}">Return to preview status</a><a class="btn btn-link" href="#plan">Change plan</a></div></div></div></section>`;
   }
 
   function welcome() {
     const completed = state.complete;
+    const draft = normalizeWelcomeDraft(state.welcomeDraft);
+    const saved = state.savedPreferences || saveWelcomePreferences(initialState.welcomeDraft).value;
     const deliveryOptions = Array.from({ length: 48 }, (_, index) => {
       const hour24 = Math.floor(index / 2);
       const minutes = index % 2 ? "30" : "00";
       const suffix = hour24 < 12 ? "AM" : "PM";
       const hour12 = hour24 % 12 || 12;
       const label = `${hour12}:${minutes} ${suffix}`;
-      return `<option ${state.deliveryTime === label ? "selected" : ""}>${label}</option>`;
+      return `<option ${draft.deliveryTime === label ? "selected" : ""}>${label}</option>`;
     }).join("");
-    return `<section class="flow-page"><div class="narrow"><div class="flow-intro" style="text-align:center"><div class="success-seal">✓</div><p class="eyebrow">${completed ? "You're all set" : "Welcome to DailyNest"}</p><h1>${completed ? "Your preferences<br><em>are saved.</em>" : "Make DailyNest<br><em>work for you.</em>"}</h1><p>${completed ? "You can change them anytime." : "Choose when your briefing arrives. Partner invites and text reminders are optional."}</p></div><div class="content-card welcome-card">
-      ${completed ? `<div class="completion"><h3>Daily briefing set for ${esc(state.deliveryTime)} local time</h3><p>Your delivery preference is ready.</p></div><div class="form-actions" style="justify-content:center"><a class="btn btn-primary" href="#home">Return to homepage</a><a class="btn btn-link" href="#preview">View example briefing</a></div>` : `<form id="welcomeForm"><div class="schedule-grid"><div class="field"><label for="deliveryTime">Delivery time</label><select id="deliveryTime">${deliveryOptions}</select></div><div class="field"><label for="timezone">Time zone</label><input id="timezone" value="Local time" readonly></div></div>
-        <div class="optional-section"><h3>Invite a partner <span class="no-send">No send</span></h3><p>Share the daily briefing with another parent or caregiver.</p><div class="field"><label for="partnerEmail">Partner email</label><input id="partnerEmail" type="email" value="${esc(state.partnerEmail)}" placeholder="partner@example.com"></div></div>
-        <div class="optional-section"><h3>Text reminders <span class="no-send">No send</span></h3><p>Get a short text when something needs your attention.</p><div class="field"><label for="phone">Mobile number</label><input id="phone" type="tel" value="${esc(state.phone)}" placeholder="(555) 555-5555"></div><label class="check-row"><input type="checkbox" id="textOptIn"><span>Send me text reminders.</span></label></div>
+    const supportedZones = [
+      ["America/New_York", "Eastern Time (ET)"], ["America/Chicago", "Central Time (CT)"],
+      ["America/Denver", "Mountain Time (MT)"], ["America/Phoenix", "Arizona (MST)"],
+      ["America/Los_Angeles", "Pacific Time (PT)"], ["America/Anchorage", "Alaska Time (AKT)"],
+      ["Pacific/Honolulu", "Hawaii Time (HT)"]
+    ];
+    if (!supportedZones.some(([value]) => value === detectedTimezone)) supportedZones.unshift([detectedTimezone, `${detectedTimezone} (device)`]);
+    if (!supportedZones.some(([value]) => value === draft.timezone)) supportedZones.unshift([draft.timezone, `${draft.timezone} (saved)`]);
+    const timezoneOptions = supportedZones.map(([value, label]) => `<option value="${esc(value)}" ${draft.timezone === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+    const partnerSummary = saved.partnerEmail ? `Selected: ${esc(saved.partnerEmail)}` : "Not selected";
+    const textSummary = saved.textOptIn ? `Selected for ${esc(saved.phone)}` : "Not selected";
+    return `<section class="flow-page v2-flow"><div class="narrow"><div class="flow-intro" style="text-align:center"><div class="success-seal">✓</div><p class="eyebrow">${completed ? "You're all set" : "Welcome to DailyNest"}</p><h1>${completed ? "Your preferences<br><em>are saved.</em>" : "Make DailyNest<br><em>work for you.</em>"}</h1><p>${completed ? "You can change them anytime." : "Choose when your briefing arrives. Partner invites and text reminders are optional."}</p></div><div class="content-card welcome-card">
+      ${completed ? `<div class="completion preference-summary"><h3>Saved setup</h3><p><strong>Delivery:</strong> ${esc(saved.deliveryTime)} · ${esc(saved.timezone)}</p><p><strong>Partner:</strong> ${partnerSummary}</p><p><strong>Text reminders:</strong> ${textSummary}</p><small>Design preview only. No schedule, invitation, or text was created.</small></div><div class="form-actions" style="justify-content:center"><button class="btn btn-primary" type="button" data-action="edit-preferences">Edit preferences</button><a class="btn btn-link" href="#home">Return to homepage</a></div>` : `<form id="welcomeForm"><div class="schedule-grid"><div class="field"><label for="deliveryTime">Delivery time</label><select id="deliveryTime">${deliveryOptions}</select></div><div class="field"><label for="timezone">Time zone</label><select id="timezone">${timezoneOptions}</select></div></div>
+        <div class="optional-section"><h3>Invite a partner <span class="no-send">No send</span></h3><p>Share the daily briefing with another parent or caregiver.</p><div class="field"><label for="partnerEmail">Partner email</label><input id="partnerEmail" type="email" value="${esc(draft.partnerEmail)}" placeholder="partner@example.com"></div></div>
+        <div class="optional-section"><h3>Text reminders <span class="no-send">No send</span></h3><p>Get a short text when something needs your attention.</p><div class="field" id="phoneField"><label for="phone">US mobile number</label><input id="phone" type="tel" value="${esc(draft.phone)}" placeholder="(555) 555-5555"><p class="field-error">Enter a valid US mobile number to turn on texts.</p></div><label class="check-row"><input type="checkbox" id="textOptIn" ${draft.textOptIn ? "checked" : ""}><span>Send me text reminders.</span></label></div>
         <div class="form-actions" style="justify-content:center"><button class="btn btn-primary" type="submit">Save my preferences</button><button class="btn btn-link" type="button" data-action="skip-settings">Skip for now</button></div></form>`}
     </div></div></section>`;
   }
@@ -281,14 +336,17 @@
   }
 
   function instagram() {
-    return `<section class="flow-page instagram-page"><div class="instagram-shell"><div class="content-card instagram-card"><p class="eyebrow">One quick step</p><h1>Connect Gmail</h1><p class="instagram-lede">Google needs you to open this outside Instagram. We’ll email you a link so you can pick up where you left off.</p><form id="instagramForm"><div class="field" id="instagramEmailField"><label for="instagramEmail">Email address</label><input id="instagramEmail" type="email" value="${esc(state.instagramEmail)}" placeholder="you@example.com" required><p class="field-error">Add a valid email address.</p></div><button class="btn btn-primary instagram-submit" type="submit">Email me a link <span class="arrow">→</span></button></form></div><p class="instagram-demo-note"><strong>Private design review:</strong> the email handoff is simulated. No email is actually sent.</p></div></section>`;
+    if (state.instagramSubmitted) {
+      return `<section class="flow-page v2-flow instagram-page"><div class="instagram-shell"><div class="content-card instagram-card"><p class="eyebrow">Design simulation</p><h1>Example email link</h1><p class="instagram-lede">No email was actually sent. This review-only control shows where the secure link would continue.</p><button class="btn btn-primary instagram-submit" type="button" data-action="open-example-email">Open example email link <span class="arrow">→</span></button><button class="btn btn-link" type="button" data-action="edit-instagram-email">Use a different email</button></div><p class="instagram-demo-note"><strong>Private design review:</strong> the email handoff is simulated and resumes at ${nextAfterExampleEmail(state.children) === "connect" ? "Gmail connection" : "family details"}.</p></div></section>`;
+    }
+    return `<section class="flow-page v2-flow instagram-page"><div class="instagram-shell"><div class="content-card instagram-card"><p class="eyebrow">One quick step</p><h1>Connect Gmail</h1><p class="instagram-lede">Google needs you to open this outside Instagram. We’ll email you a link so you can pick up where you left off.</p><form id="instagramForm"><div class="field" id="instagramEmailField"><label for="instagramEmail">Email address</label><input id="instagramEmail" type="email" value="${esc(state.instagramEmail)}" placeholder="you@example.com" required><p class="field-error">Add a valid email address.</p></div><button class="btn btn-primary instagram-submit" type="submit">Email me a link <span class="arrow">→</span></button></form></div><p class="instagram-demo-note"><strong>Private design review:</strong> the email handoff is simulated. No email is actually sent.</p></div></section>`;
   }
 
   const sourceContent = {
-    dismissal: ["Maple Grove Elementary", "Early dismissal this Friday", "Families, this Friday is an early dismissal day. Pickup begins at 12:15 PM in the usual car line. Buses will run on the adjusted schedule."],
-    newsletter: ["Room 12 · Ms. Ortiz", "The Friday folder", "Library day is Wednesday next week instead of Thursday. Please return both library books in your child's backpack by Wednesday morning."],
-    soccer: ["Coach Rivera", "Saturday game details", "Please arrive at Riverside Field by 8:40 AM. Players should wear the blue jersey and bring a labeled water bottle."],
-    pictures: ["Maple Grove Elementary", "Picture retake details", "Picture retakes will be held next Thursday. No action is needed if you are happy with your child's original photographs."]
+    dismissal: ["Maple Grove Elementary", "Early dismissal September 11", "Families, September 11 is an early dismissal day. Pickup begins at 12:15 PM in the usual car line. Buses will run on the adjusted schedule.", "September 7, 2026"],
+    newsletter: ["Room 12 · Ms. Ortiz", "The Friday folder", "Library day is September 9 instead of Thursday. Please return both library books in your child's backpack by Wednesday morning.", "September 4, 2026"],
+    soccer: ["Coach Rivera", "September 12 game details", "Please arrive at Riverside Field by 8:40 AM on September 12. Players should wear the blue jersey and bring a labeled water bottle.", "September 6, 2026"],
+    pictures: ["Maple Grove Elementary", "Picture retake details", "Picture retakes will be held September 17. No action is needed if you are happy with your child's original photographs.", "September 3, 2026"]
   };
 
   function modal(content, labelledBy = "modalTitle") {
@@ -304,8 +362,8 @@
     lastFocus?.focus?.();
   }
   function sourceModal(key) {
-    const [sender, subject, body] = sourceContent[key] || sourceContent.dismissal;
-    modal(`<div class="modal-head"><div><p class="eyebrow">Sample source email</p><h2 id="modalTitle">${esc(subject)}</h2></div><button class="modal-close" aria-label="Close dialog">×</button></div><div class="modal-boundary">Fictional demonstration content. This is not from a connected inbox.</div><article class="source-email"><small>From: ${esc(sender)} · Sample message</small><h3>${esc(subject)}</h3><p>${esc(body)}</p></article><button class="btn btn-secondary btn-small modal-close">Close original</button>`);
+    const [sender, subject, body, sentDate] = sourceContent[key] || sourceContent.dismissal;
+    modal(`<div class="modal-head"><div><p class="eyebrow">Sample source email</p><h2 id="modalTitle">${esc(subject)}</h2></div><button class="modal-close" aria-label="Close dialog">×</button></div><div class="modal-boundary">Fictional demonstration content. This is not from a connected inbox.</div><article class="source-email"><small>From: ${esc(sender)} · Fictional sent date: ${esc(sentDate)}</small><h3>${esc(subject)}</h3><p>${esc(body)}</p></article><button class="btn btn-secondary btn-small modal-close">Close original</button>`);
     document.querySelectorAll(".modal-close").forEach(node => node.addEventListener("click", closeModal));
   }
   function demoModal() {
@@ -332,12 +390,16 @@
     document.querySelectorAll("[data-source]").forEach(node => node.addEventListener("click", () => sourceModal(node.dataset.source)));
     document.querySelector("[data-action='demo']")?.addEventListener("click", demoModal);
     document.querySelectorAll("[data-action='connect-gmail']").forEach(node => node.addEventListener("click", gmailModal));
-    document.querySelector("[data-action='complete-preview']")?.addEventListener("click", () => go("preview"));
-    document.querySelector("[data-action='keep-going']")?.addEventListener("click", () => go("plan"));
+    document.querySelector("[data-action='sample-preview']")?.addEventListener("click", () => go("preview"));
+    document.querySelectorAll("[data-plan-from]").forEach(node => node.addEventListener("click", event => {
+      event.preventDefault();
+      state.previewReturnRoute = safePreviewReturn(node.dataset.planFrom);
+      save();
+      go("plan");
+    }));
     document.querySelector("[data-action='retry-connect']")?.addEventListener("click", () => go("reconnect"));
     document.querySelector("[data-action='to-checkout']")?.addEventListener("click", () => go("checkout"));
     document.querySelector("[data-action='checkout-success']")?.addEventListener("click", () => go("welcome"));
-    document.querySelector("[data-action='skip-settings']")?.addEventListener("click", () => { state.complete = true; save(); render(); });
   }
 
   function bindFamily() {
@@ -350,45 +412,95 @@
       state.draft = { name: nameInput.value, school: schoolInput?.value || "", grade: gradeInput?.value || "", notInSchool: notInSchool.checked };
       save();
     };
-    [nameInput, schoolInput, gradeInput].filter(Boolean).forEach(node => node.addEventListener("input", rememberDraft));
-    notInSchool.addEventListener("change", () => { rememberDraft(); render(); requestAnimationFrame(() => document.getElementById("notInSchool")?.focus()); });
-    document.getElementById("sameSchool")?.addEventListener("click", () => { schoolInput.value = state.children[0].school; rememberDraft(); schoolInput.focus(); });
-    form.addEventListener("submit", event => {
-      event.preventDefault();
-      const name = nameInput.value.trim();
-      const school = schoolInput?.value.trim() || "";
-      const grade = gradeInput?.value || "";
+    const draftChanged = () => {
+      if (state.editing === null) return childDraftState(state.draft) !== "empty";
+      const original = state.children[state.editing];
+      if (!original) return childDraftState(state.draft) !== "empty";
+      return ["name", "school", "grade"].some(key => String(state.draft[key] || "").trim() !== String(original[key] || "").trim()) || state.draft.notInSchool !== original.notInSchool;
+    };
+    const showValidation = draft => {
       ["nameField", "schoolField", "gradeField"].forEach(id => document.getElementById(id)?.classList.remove("invalid"));
-      let invalid = false;
-      if (!name) { document.getElementById("nameField").classList.add("invalid"); invalid = true; }
-      if (!notInSchool.checked && !school) { document.getElementById("schoolField").classList.add("invalid"); invalid = true; }
-      if (!notInSchool.checked && !grade) { document.getElementById("gradeField").classList.add("invalid"); invalid = true; }
-      if (invalid) { document.querySelector(".invalid input, .invalid select")?.focus(); return; }
-      const child = { name, school, grade, notInSchool: notInSchool.checked };
+      if (!draft.name.trim()) document.getElementById("nameField")?.classList.add("invalid");
+      if (!draft.notInSchool && !draft.school.trim()) document.getElementById("schoolField")?.classList.add("invalid");
+      if (!draft.notInSchool && !draft.grade) document.getElementById("gradeField")?.classList.add("invalid");
+      document.querySelector(".invalid input, .invalid select")?.focus();
+    };
+    const commitChild = () => {
+      rememberDraft();
+      if (childDraftState(state.draft) !== "valid") { showValidation(state.draft); return false; }
+      const child = {
+        name: state.draft.name.trim(),
+        school: state.draft.notInSchool ? "" : state.draft.school.trim(),
+        grade: state.draft.notInSchool ? "" : state.draft.grade,
+        notInSchool: state.draft.notInSchool
+      };
       if (state.editing !== null) state.children[state.editing] = child;
       else state.children.push(child);
       state.draft = { ...initialState.draft };
       state.editing = null;
       save();
+      return true;
+    };
+    const editChild = index => {
+      state.editing = index;
+      state.draft = { ...state.children[index] };
+      save();
       render();
-      toast("Family draft saved in this browser session.");
+      requestAnimationFrame(() => document.getElementById("childName")?.focus());
+    };
+    const removeChild = index => {
+      state.children.splice(index, 1);
+      state.editing = null;
+      state.draft = { ...initialState.draft };
+      save();
+      render();
+      toast("Child removed from this browser session.");
+    };
+    const resolvePendingDraft = action => {
+      modal(`<div class="modal-head"><div><p class="eyebrow">Unsaved family details</p><h2 id="modalTitle">Save these changes first?</h2></div><button class="modal-close" aria-label="Close dialog">×</button></div><p>You have a child draft in progress. Save it before moving on, or discard those changes.</p><div class="button-row"><button class="btn btn-primary" data-pending="save">Save current child</button><button class="btn btn-secondary" data-pending="discard">Discard changes</button><button class="btn btn-link modal-close">Keep editing</button></div>`);
+      document.querySelectorAll(".modal-close").forEach(node => node.addEventListener("click", closeModal));
+      document.querySelector("[data-pending='save']")?.addEventListener("click", () => {
+        closeModal();
+        if (commitChild()) action();
+      });
+      document.querySelector("[data-pending='discard']")?.addEventListener("click", () => {
+        closeModal();
+        state.editing = null;
+        state.draft = { ...initialState.draft };
+        save();
+        action();
+      });
+    };
+    [nameInput, schoolInput, gradeInput].filter(Boolean).forEach(node => node.addEventListener("input", rememberDraft));
+    notInSchool.addEventListener("change", () => { rememberDraft(); render(); requestAnimationFrame(() => document.getElementById("notInSchool")?.focus()); });
+    document.getElementById("sameSchool")?.addEventListener("click", event => { schoolInput.value = event.currentTarget.dataset.school; rememberDraft(); schoolInput.focus(); });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (commitChild()) { render(); toast("Family draft saved in this browser session."); }
     });
     document.querySelectorAll("[data-edit-child]").forEach(node => node.addEventListener("click", () => {
       const index = Number(node.dataset.editChild);
-      state.editing = index;
-      state.draft = { ...state.children[index] };
-      save(); render(); requestAnimationFrame(() => document.getElementById("childName")?.focus());
+      rememberDraft();
+      if (state.editing === index) { nameInput.focus(); return; }
+      if (draftChanged()) resolvePendingDraft(() => editChild(index));
+      else editChild(index);
     }));
     document.querySelectorAll("[data-remove-child]").forEach(node => node.addEventListener("click", () => {
-      state.children.splice(Number(node.dataset.removeChild), 1);
-      state.editing = null;
-      state.draft = { ...initialState.draft };
-      save(); render(); toast("Child removed from this browser session.");
+      const index = Number(node.dataset.removeChild);
+      rememberDraft();
+      if (draftChanged()) resolvePendingDraft(() => removeChild(index));
+      else removeChild(index);
     }));
     document.getElementById("cancelEdit")?.addEventListener("click", () => { state.editing = null; state.draft = { ...initialState.draft }; save(); render(); });
     document.getElementById("familyContinue").addEventListener("click", () => {
+      rememberDraft();
+      const status = childDraftState(state.draft);
+      if (state.editing !== null || status !== "empty") {
+        if (commitChild()) go("connect");
+        return;
+      }
       if (state.children.length) go("connect");
-      else { document.getElementById("nameField").classList.add("invalid"); nameInput.focus(); toast("Add at least one child to continue."); }
+      else { showValidation(state.draft); toast("Add at least one child to continue."); }
     });
   }
 
@@ -398,27 +510,84 @@
     }));
   }
   function bindWelcome() {
-    document.getElementById("welcomeForm")?.addEventListener("submit", event => {
+    const form = document.getElementById("welcomeForm");
+    const syncDraft = () => {
+      if (!form) return;
+      state.welcomeDraft = normalizeWelcomeDraft({
+        deliveryTime: document.getElementById("deliveryTime").value,
+        timezone: document.getElementById("timezone").value,
+        partnerEmail: document.getElementById("partnerEmail").value,
+        phone: document.getElementById("phone").value,
+        textOptIn: document.getElementById("textOptIn").checked
+      });
+      save();
+    };
+    form?.querySelectorAll("input, select").forEach(node => {
+      node.addEventListener("input", syncDraft);
+      node.addEventListener("change", syncDraft);
+    });
+    form?.addEventListener("submit", event => {
       event.preventDefault();
-      state.deliveryTime = document.getElementById("deliveryTime").value;
-      state.partnerEmail = document.getElementById("partnerEmail").value;
-      state.phone = document.getElementById("phone").value;
-      state.complete = true; save(); render(); toast("Setup choices saved in this browser session. Nothing was sent.");
+      syncDraft();
+      document.getElementById("phoneField")?.classList.remove("invalid");
+      const result = saveWelcomePreferences(state.welcomeDraft);
+      if (!result.ok) {
+        document.getElementById("phoneField")?.classList.add("invalid");
+        document.getElementById("phone")?.focus();
+        return;
+      }
+      state.savedPreferences = result.value;
+      state.welcomeDraft = normalizeWelcomeDraft(result.value);
+      state.complete = true;
+      save();
+      render();
+      toast("Preferences saved in this browser session. Nothing was sent.");
+    });
+    document.querySelector("[data-action='skip-settings']")?.addEventListener("click", () => {
+      const saved = state.savedPreferences || saveWelcomePreferences(initialState.welcomeDraft).value;
+      state.savedPreferences = saved;
+      state.welcomeDraft = normalizeWelcomeDraft(saved);
+      state.complete = true;
+      save();
+      render();
+    });
+    document.querySelector("[data-action='edit-preferences']")?.addEventListener("click", () => {
+      state.complete = false;
+      state.welcomeDraft = normalizeWelcomeDraft(state.savedPreferences || initialState.welcomeDraft);
+      save();
+      render();
+      requestAnimationFrame(() => document.getElementById("deliveryTime")?.focus());
     });
   }
   function bindInstagram() {
-    document.getElementById("instagramForm")?.addEventListener("submit", event => {
+    const form = document.getElementById("instagramForm");
+    const input = document.getElementById("instagramEmail");
+    input?.addEventListener("input", () => { state.instagramEmail = input.value; save(); });
+    form?.addEventListener("submit", event => {
       event.preventDefault();
-      const input = document.getElementById("instagramEmail");
       if (!input.validity.valid) { document.getElementById("instagramEmailField").classList.add("invalid"); input.focus(); return; }
       state.instagramEmail = input.value.trim();
+      state.instagramSubmitted = true;
       save();
-      toast("No email was actually sent in this design preview.");
+      render();
+      toast("No email was actually sent. The example link is ready to inspect.");
+    });
+    document.querySelector("[data-action='open-example-email']")?.addEventListener("click", () => go(nextAfterExampleEmail(state.children)));
+    document.querySelector("[data-action='edit-instagram-email']")?.addEventListener("click", () => {
+      state.instagramSubmitted = false;
+      save();
+      render();
+      requestAnimationFrame(() => document.getElementById("instagramEmail")?.focus());
     });
   }
 
-  function render() {
+  function render(focusMain = false) {
     const current = route();
+    const modalRoot = document.getElementById("modalRoot");
+    if (modalRoot.firstChild) {
+      modalRoot.innerHTML = "";
+      lastFocus = null;
+    }
     reviewBar(current);
     header(current);
     const views = {
@@ -445,7 +614,7 @@
     if (current === "instagram") bindInstagram();
     document.title = `${routeLabels[current]} · DailyNest design`;
     window.scrollTo({ top: 0, behavior: "instant" });
-    requestAnimationFrame(() => document.getElementById("main").focus({ preventScroll: true }));
+    if (focusMain) requestAnimationFrame(() => document.getElementById("main").focus({ preventScroll: true }));
   }
 
   document.addEventListener("keydown", event => {
@@ -460,6 +629,6 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
   });
-  window.addEventListener("hashchange", render);
-  render();
+  window.addEventListener("hashchange", () => render(true));
+  render(true);
 })();

@@ -31,6 +31,16 @@ The server binds to localhost and serves only this prototype directory plus the 
 
 The selector covers the homepage, family form, Gmail boundary, building, slow, reconnect, quiet, failed, full sample preview, plan choice, checkout boundary, welcome settings, email return, and Instagram entry.
 
+## Focused checks
+
+The prototype keeps its state and validation rules in `logic.js`. Run the small dependency-free test file with:
+
+```sh
+node --test design/onboarding-boost/logic.test.js
+```
+
+These checks cover child draft completeness, same-school suggestions, welcome preference persistence, US phone format validation for text opt-in, Instagram continuation, and source-aware preview return routes. Browser review remains the main check for layout, focus, back navigation, and interactive flow behavior.
+
 ## Revision log
 
 September 6, 2026:
@@ -43,3 +53,17 @@ September 6, 2026:
 - Replaced the morning-specific completion promise with “Your preferences are saved.”
 - Compressed the Instagram screen into one centered “Connect Gmail” card, removed the direct-to-family link, and placed the no-send simulation note below the card.
 - Removed the redundant partner confirmation checkbox. The partner email field and main preference save action remain.
+- Fixed Family Continue so a valid child draft or edit is saved before moving on, while an empty sibling draft can proceed after at least one saved child.
+- Added an explicit save, discard, or keep-editing choice before another child is edited or removed. Same-school suggestions now use only a saved enrolled child with a nonempty school.
+- Split welcome form drafts from saved preferences. Delivery time, time zone, partner email, phone, and text opt-in now survive navigation and refresh, while “Skip for now” does not apply unsaved changes.
+- Added all-day delivery times, an editable browser-detected time zone, truthful completion summaries, and a working “Edit preferences” path.
+- Added basic US phone format validation when text reminders are selected. An unchecked number does not enable texting.
+- Kept building, slow, quiet, and failed results distinct. Quiet and failed states do not create a personal preview, and plan and checkout return to the actual prior preview state.
+- Made the Instagram handoff resumable through an explicit review-only example link. It continues to Gmail connection only after a valid family is saved.
+- Closed open dialogs on route changes, limited main-content focus moves to route changes, and corrected flow progress labels.
+- Added fictional sent dates and fixed calendar dates to every sample source so the September 8 example briefing is internally coherent.
+- Broadened the Gmail connection copy to cover school, activities, camp, and other updates for children who are not currently in school.
+
+## Production integration still required
+
+This prototype does not test real Google OAuth or Gmail access, preview generation, secure email links, Stripe checkout, partner invitations, SMS consent or delivery, or scheduler and time-zone propagation. Those provider and production behaviors need separate implementation and acceptance testing before any live claim.

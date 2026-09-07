@@ -295,6 +295,18 @@ button { cursor: pointer; }
 .flow-page { min-height: calc(100vh - 122px); padding: 60px 0 92px; }
 .flow-layout { display: grid; grid-template-columns: minmax(0, 720px) minmax(260px, 360px); justify-content: center; gap: 4rem; align-items: start; }
 .flow-intro { margin-bottom: 2rem; }.flow-intro h1 { margin: 0; color: var(--ink); font: 400 clamp(2.7rem, 5vw, 4.7rem)/.96 var(--serif); letter-spacing: -.035em; }.flow-intro p:not(.eyebrow) { max-width: 600px; margin: 1rem 0 0; color: var(--dim); font-size: 1.05rem; }
+.site-header.flow-header { height: 64px; }
+.site-header.flow-header .brand-link img { width: auto; height: 28px; }
+.v2-flow .flow-intro h1,
+.v2-flow .instagram-card h1 { font-size: 30px; line-height: 1.08; letter-spacing: -.4px; }
+.v2-flow .flow-intro p:not(.eyebrow),
+.v2-flow .instagram-lede { font-size: 16px; }
+.v2-flow .form-card,
+.v2-flow .content-card { border-radius: 16px; }
+.v2-flow .field input,
+.v2-flow .field select { border-radius: 10px; font-size: 16px; }
+.v2-flow .btn-primary { min-height: 56px; border-radius: 999px; background: var(--blue); color: #fff; font-size: 17px; }
+.v2-flow .btn-primary:hover { background: var(--blue-deep); }
 .form-card, .content-card { padding: clamp(1.4rem, 4vw, 2.4rem); border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow-small); }
 .form-section + .form-section { margin-top: 1.6rem; padding-top: 1.6rem; border-top: 1px solid var(--line); }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }.field { margin-bottom: 1rem; }.field label, .field-label { display: block; margin-bottom: .4rem; color: var(--ink); font-size: .84rem; font-weight: 800; }.field input, .field select, .field textarea { width: 100%; min-height: 50px; border: 1px solid var(--line-strong); border-radius: 11px; padding: .7rem .85rem; background: #fff; color: var(--ink); }.field textarea { min-height: 92px; resize: vertical; }.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--blue); outline: 3px solid rgba(74,122,229,.12); }.field-error { display: none; margin: .3rem 0 0; color: var(--coral-deep); font-size: .76rem; }.invalid .field-error { display: block; }.invalid input, .invalid select { border-color: var(--coral-deep); }
@@ -319,6 +331,9 @@ button { cursor: pointer; }
 
 .success-seal { width: 76px; height: 76px; display: grid; place-items: center; margin: 0 auto 1.2rem; border: 2px solid var(--green); border-radius: 50%; color: var(--green); font-size: 2rem; font-weight: 800; transform: rotate(-5deg); }.welcome-card { text-align: center; }.welcome-card .field, .welcome-card .check-row { text-align: left; }.schedule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1.5rem 0; text-align: left; }.optional-section { margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 12px; text-align: left; }.optional-section h3 { margin: 0 0 .3rem; color: var(--ink); font-size: .95rem; }.optional-section p { margin: 0 0 .7rem; color: var(--dim); font-size: .8rem; }.no-send { display: inline-block; margin-left: .35rem; padding: .12rem .4rem; border-radius: 5px; background: var(--coral-soft); color: var(--coral-deep); font-size: .65rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
 .completion { padding: 1.2rem; border-radius: 14px; background: var(--blue-soft); color: var(--blue-deep); }.completion h3 { margin: 0; font: 600 1.35rem var(--serif); }.completion p { margin: .35rem 0 0; }
+.preference-summary { text-align: left; }
+.preference-summary p { margin: .55rem 0; }
+.preference-summary small { display: block; margin-top: .8rem; color: var(--blue-deep); }
 
 .return-card { max-width: 620px; margin: 30px auto 0; }.email-envelope { width: 120px; height: 82px; display: grid; place-items: center; margin: 0 auto 1.5rem; border: 2px solid var(--coral); border-radius: 8px; color: var(--coral-deep); font: italic 600 1.2rem var(--serif); transform: rotate(-3deg); box-shadow: var(--shadow-small); }.email-envelope::before { content: ""; position: absolute; }
 .instagram-page { min-height: calc(100vh - 122px); padding: 46px 20px 58px; }
@@ -368,6 +383,8 @@ button { cursor: pointer; }
   .modal { padding: 1.2rem; }
   .instagram-page { padding: 28px 14px 42px; }
   .instagram-card h1 { font-size: 3rem; }
+  .v2-flow .flow-intro h1,
+  .v2-flow .instagram-card h1 { font-size: 30px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

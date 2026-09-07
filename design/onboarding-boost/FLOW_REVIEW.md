@@ -1,0 +1,59 @@
+# Signup draft flow review
+
+Date: September 6, 2026 (ET).
+
+Single project record: [DailyNest signup project](https://www.notion.so/3d34f2f99ec5813f9c27e5268fcc5682). This file holds reproducible review evidence for the draft PR, not production signoff.
+
+## Review boundaries
+
+The prototype uses fictional data and simulated Gmail, email and Stripe boundaries. Browser checks cannot prove provider delivery, authentication, billing, scheduling or source accuracy. Real integration still needs the acceptance tests in the preview integration audit. The selected screens must inherit the current site's shared styling when integrated; a standalone stylesheet is not proof of deployed visual parity.
+
+## Baseline defects reproduced before fixes
+
+- Edit a saved child's name, then choose Continue to Gmail. The summary shows the original name because Continue bypasses the pending form.
+- Change delivery time and select text reminders, then refresh. The form resets both choices because draft settings are only captured on submission.
+- Select text reminders with a blank phone, then Save my preferences. The form completes because opt-in is not read or validated.
+- Skip a slow preview and continue to plan. Plan says the parent saw the complete example and offers a return link that creates a completed sample rather than restoring the slow state.
+- Source review also found missing settings edit-after-save, contradictory quiet-state buttons, and an Instagram demonstration without an inspectable email-return step.
+
+## Required regression coverage
+
+- Family: empty/partial validation, first-child Continue, siblings, same-school reuse, enrolled/not-enrolled state, edit/cancel/remove, pending changes, refresh and browser Back.
+- Gmail: explicit simulation, cancel, approval, failed connection, reconnect, saved-family continuity.
+- Preview: building/slow/quiet/failed are distinct; sample sources remain labeled; no fabricated completion; plan back/cancel restores the prior state.
+- Billing: annual/monthly continuity across plan, checkout, cancel/back and refresh; no charge or subscription from the draft.
+- Welcome: all-day time selection, optional partner, text opt-in validation and persistence, blank fields, saved-versus-draft settings, skip, edit after completion.
+- Instagram: compact page with exact approved copy; invalid email; no-send confirmation; simulated return preserves family and resumes the correct step.
+- Accessibility/layout: keyboard focus, dialogs and Escape, readable phone layout, no clipped controls, no stale-tab copy after reload.
+
+## Final results
+
+Completed September 6, 2026, 11:59 PM ET. Three review passes: independent source review, principal browser regression, and final focused tests plus phone/typography checks. These are draft results, not production approval.
+
+Principal browser checks passed:
+
+- A pending saved-child rename is applied by Continue and appears on the Gmail summary. Browser Back preserves it.
+- A partially entered sibling remains on the form with school/grade errors. Reusing the existing school and saving adds the correct child.
+- Switching Edit or Remove while another draft is unfinished opens an explicit save/discard/keep-editing choice. Explicit discard removes only the chosen child.
+- Google simulation Cancel returns to the connection page. Retry/reconnect returns to building. Browser Back closes source dialogs; keyboard Shift+Tab wraps within the Google dialog and Escape returns focus to its trigger.
+- Welcome draft time, timezone, partner email, phone and opt-in survive reload. Blank and invalid opted-in phone values remain on the form with an error. Saved summaries reflect the selected evening time, zone, recipient and text preference. Edit works after completion; Skip preserves previously saved settings; clearing optional selections leaves them off.
+- Slow preview to plan no longer claims completion. Monthly checkout retains its price after refresh and its return link restores the slow state. Quiet has distinct sample/continue/check-connection choices. Failed connection has a retry route. Sample sources show explicit fictional dates.
+- Instagram rejects an invalid email, shows an explicit no-send confirmation and retains it after refresh. The example link resumes at Gmail with a valid saved family and at Family for a fresh signup.
+- Fresh phone journey: Instagram to Family, empty validation, first child outside school, Continue auto-save, Gmail simulation, building, sample, annual plan, checkout cancellation/back preserving cadence, successful-checkout simulation, and optional settings.
+- Every review route rendered at 390px without horizontal document overflow; no visible form/link/button control exceeded the viewport. Screenshots of Family, Instagram and Welcome were inspected. This is browser emulation, not a real-device certification.
+- Computed desktop titles on Family, Gmail, Plan, Welcome and Instagram use Fraunces at 30px with 17px primary buttons, matching the inspected signup V2 scale. Full deployed visual integration remains pending.
+- Local server returned expected prototype/brand assets and denied parent-directory requests; response policy blocks connections, frames and form submissions.
+- All 7 focused native Node tests passed, covering child draft validity, sibling school selection, SMS validation/opt-in, welcome normalization, email resumption and allowed preview return states. JavaScript syntax and diff whitespace checks passed.
+
+No real Gmail connection, preview generation, email/SMS delivery, Stripe checkout, trial clock, household scheduling or authenticated current-site journey was exercised. Those remain required before live integration, along with normal release checks and Alix's explicit deployment approval.
+
+## Integration checks for the selected pages
+
+Inspected against base checkout `434055ea`; these are source findings, not live provider results.
+
+- Current `onboard_plan` saves time and timezone, synchronizes household schedule, registers scheduling and invokes the first-digest helper before checkout. Removing the time control from that page requires an explicit default and a correct post-signup update, not just hiding a field.
+- Current `welcome` is a GET page. It does not save the proposed combined settings form. Saving and skipping must be wired deliberately, with timezone shown accurately and confirmation copy based on the actual saved next delivery.
+- `settings_digest` is not a safe blind target for a smaller form: omitted `saturday_recap_enabled` becomes off and omitted frequency becomes daily. A welcome save must preserve unrelated preferences, sync the household schedule and refresh the scheduled job exactly once.
+- Recipient addition must preserve the existing self-recipient, duplicate and prior-opt-out checks. Do not treat the visible 'Invite a partner' field as interchangeable with the separate household-pairing/billing operation.
+- Moving settings after signup must keep both card-required and card-free completion paths, failed/cancelled checkout, existing/returning users and Instagram resumption correct. Do not start a trial or send an invite from a design-preview route.
+- Exact source references: `web_server.py:5485` plan finalization, `:5725` welcome, `:7322` digest settings, `:8450` recipient settings, and the separate `/household/invite` route after recipient settings.
