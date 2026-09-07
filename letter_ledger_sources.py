@@ -1,0 +1,262 @@
+"""Source contracts for the no-send Letter Ledger household journal.
+
+This module exposes evidence envelopes only.  It deliberately contains no
+classification, child selection, row creation, or delivery behavior.
+"""
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import re
+from typing import Any, Dict, Iterable, List, Optional
+from email.utils import parsedate_to_datetime
+
+
+SOURCE_KINDS = {
+    "gmail", "attachment", "invitation_card", "ics", "linked_page",
+    "google_calendar", "published_calendar",
+}
+
+
+def utc_iso(value: Optional[datetime]) -> Optional[str]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_utc(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def content_digest(body: str) -> str:
+    return hashlib.sha256((body or "").encode("utf-8")).hexdigest()
+
+
+def split_extracted_chunks(text: str, fallback: str):
+    """Split the existing ``[filename]`` extraction format by source."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    matches = list(re.finditer(r"(?m)^\[([^\]\n]+)\]\s*\n?", text))
+    if not matches:
+        return [(fallback, text)]
+    chunks = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        value = text[match.end():end].strip()
+        if value:
+            chunks.append((match.group(1).strip() or fallback, value))
+    return chunks or [(fallback, text)]
+
+
+def stable_source_id(source_family_id: str, kind: str, revision: str,
+                     body: str) -> str:
+    value = "\x1f".join((source_family_id, kind, revision,
+                         content_digest(body)))
+    return "src_" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
+
+
+@dataclass(frozen=True)
+class ExtractedSource:
+    kind: str
+    locator: str
+    title: str
+    body: str
+    extraction_status: str = "extracted"
+    extractor_version: str = "unknown"
+    source_url: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceEnvelope:
+    source_id: str
+    source_family_id: str
+    parent_source_id: Optional[str]
+    household_id: str
+    account_user_id: str
+    kind: str
+    observed_at: datetime
+    source_date: Optional[datetime]
+    title: str
+    body: str
+    gmail_id: Optional[str]
+    thread_id: Optional[str]
+    source_url: Optional[str]
+    content_digest: str
+    extraction_status: str
+    extractor_version: str
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.kind not in SOURCE_KINDS:
+            raise ValueError(f"unsupported source kind: {self.kind}")
+        if not self.content_digest:
+            object.__setattr__(self, "content_digest", content_digest(self.body))
+
+    def to_record(self) -> Dict[str, Any]:
+        result = asdict(self)
+        result["observed_at"] = utc_iso(self.observed_at)
+        result["source_date"] = utc_iso(self.source_date)
+        result["metadata"] = json.dumps(self.metadata, sort_keys=True)
+        return result
+
+    @classmethod
+    def from_record(cls, row: Dict[str, Any]):
+        values = dict(row)
+        values["observed_at"] = parse_utc(values["observed_at"])
+        values["source_date"] = parse_utc(values.get("source_date"))
+        metadata = values.get("metadata") or "{}"
+        values["metadata"] = (json.loads(metadata)
+                              if isinstance(metadata, str) else metadata)
+        return cls(**values)
+
+
+def child_envelopes(parent: SourceEnvelope,
+                    parts: Iterable[ExtractedSource]) -> List[SourceEnvelope]:
+    children = []
+    for part in parts:
+        family = f"{parent.source_family_id}:{part.kind}:{part.locator}"
+        children.append(SourceEnvelope(
+            source_id=stable_source_id(family, part.kind, part.locator,
+                                       part.body),
+            source_family_id=family,
+            parent_source_id=parent.source_id,
+            household_id=parent.household_id,
+            account_user_id=parent.account_user_id,
+            kind=part.kind,
+            observed_at=parent.observed_at,
+            source_date=parent.source_date,
+            title=part.title,
+            body=part.body,
+            gmail_id=parent.gmail_id,
+            thread_id=parent.thread_id,
+            source_url=part.source_url,
+            content_digest=content_digest(part.body),
+            extraction_status=part.extraction_status,
+            extractor_version=part.extractor_version,
+            metadata=part.metadata,
+        ))
+    return children
+
+
+def is_urgent(source: SourceEnvelope, now: datetime) -> bool:
+    if source.source_date is None:
+        return False
+    start = now - timedelta(days=1)
+    return start <= source.source_date <= now + timedelta(days=14)
+
+
+@dataclass(frozen=True)
+class IntakeResult:
+    sources: List[SourceEnvelope]
+    accounts_attempted: List[str]
+    unsupported: List[Dict[str, str]] = field(default_factory=list)
+
+
+def _email_observed_at(value: str, fallback: datetime) -> datetime:
+    try:
+        parsed = parsedate_to_datetime(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except Exception:
+        return fallback
+
+
+def collect_household_sources(reader, household_id: str, since: datetime,
+                              gmail_factory, now: Optional[datetime] = None,
+                              calendar_factory=None) -> IntakeResult:
+    """Collect every accessible account without imposing a model-batch cap.
+
+    Adapters are injected so this module owns no OAuth persistence and tests can
+    prove pagination and read-only behavior without a network.
+    """
+    now = now or datetime.now(timezone.utc)
+    sources: List[SourceEnvelope] = []
+    accounts = []
+    unsupported = []
+    for member in reader.household_members(household_id):
+        user_id = str(member["id"])
+        accounts.append(user_id)
+        mailbox = gmail_factory(member)
+        for email in mailbox.iter_email_details(
+                since=since, include_source_parts=True):
+            message_id = str(email.get("id") or "")
+            if not message_id:
+                continue
+            thread_id = str(email.get("threadId") or message_id)
+            body = email.get("source_body", email.get("body") or "")
+            observed = _email_observed_at(email.get("date") or "", now)
+            family = f"gmail:{user_id}:{thread_id}"
+            root = SourceEnvelope(
+                source_id=stable_source_id(family, "gmail", message_id, body),
+                source_family_id=family,
+                parent_source_id=None,
+                household_id=household_id,
+                account_user_id=user_id,
+                kind="gmail",
+                observed_at=observed,
+                source_date=None,
+                title=email.get("subject") or "Email",
+                body=body,
+                gmail_id=message_id,
+                thread_id=thread_id,
+                source_url=f"https://mail.google.com/mail/u/0/#search/rfc822msgid:{message_id}",
+                content_digest=content_digest(body),
+                extraction_status="extracted",
+                extractor_version="gmail-body-v1",
+                metadata={"sender": email.get("sender") or ""},
+            )
+            sources.append(root)
+            extracted = []
+            for item in email.get("source_parts") or []:
+                extracted.append(ExtractedSource(
+                    kind=item["kind"],
+                    locator=item.get("locator") or item.get("title") or "part",
+                    title=item.get("title") or "Extracted source",
+                    body=item.get("body") or "",
+                    extraction_status=item.get("extraction_status") or "failed",
+                    extractor_version=item.get("extractor_version") or "unknown",
+                    source_url=item.get("source_url"),
+                    metadata=item.get("metadata") or {},
+                ))
+            sources.extend(child_envelopes(root, extracted))
+
+        if calendar_factory is not None:
+            calendar = calendar_factory(member)
+            if calendar is None or not calendar.can_read_events():
+                unsupported.append({"user_id": user_id,
+                                    "kind": "google_calendar"})
+            else:
+                for event in calendar.iter_events(since=since, until=now + timedelta(days=365)):
+                    event_id = str(event["id"])
+                    updated = str(event.get("updated") or event_id)
+                    body = json.dumps(event, sort_keys=True, default=str)
+                    family = f"gcal:{user_id}:{event_id}"
+                    sources.append(SourceEnvelope(
+                        source_id=stable_source_id(family, "google_calendar", updated, body),
+                        source_family_id=family,
+                        parent_source_id=None,
+                        household_id=household_id,
+                        account_user_id=user_id,
+                        kind="google_calendar",
+                        observed_at=now,
+                        source_date=parse_utc(event.get("start")),
+                        title=event.get("summary") or "Calendar event",
+                        body=body,
+                        gmail_id=None,
+                        thread_id=None,
+                        source_url=event.get("htmlLink"),
+                        content_digest=content_digest(body),
+                        extraction_status="extracted",
+                        extractor_version="google-calendar-api-v1",
+                        metadata={"calendar_id": event.get("calendar_id")},
+                    ))
+    return IntakeResult(sources=sources, accounts_attempted=accounts,
+                        unsupported=unsupported)

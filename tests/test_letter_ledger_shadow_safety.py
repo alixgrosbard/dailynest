@@ -1,0 +1,45 @@
+import ast
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from letter_ledger_shadow_reader import ShadowCustomerReader
+
+
+SHADOW_MODULES = (
+    "letter_ledger_journal.py",
+    "letter_ledger_sources.py",
+    "letter_ledger_shadow_reader.py",
+    "letter_ledger_shadow.py",
+)
+
+
+def test_shadow_modules_do_not_import_delivery_dependencies():
+    forbidden = {"email_service", "digest_sender", "notification_service"}
+    for filename in SHADOW_MODULES:
+        tree = ast.parse(Path(filename).read_text())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        assert not imported & forbidden, (filename, imported & forbidden)
+
+
+def test_customer_reader_is_query_only(tmp_path):
+    path = tmp_path / "customer.db"
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE users (id TEXT, email TEXT, household_id TEXT)")
+    connection.execute("INSERT INTO users VALUES ('u1', 'a@example.com', 'h1')")
+    connection.commit()
+    connection.close()
+
+    with ShadowCustomerReader(path) as reader:
+        assert reader.household_members("h1") == [
+            {"id": "u1", "email": "a@example.com", "household_id": "h1"}
+        ]
+        with pytest.raises(sqlite3.OperationalError):
+            reader.connection.execute("UPDATE users SET email='x'")
+

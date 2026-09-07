@@ -142,7 +142,8 @@ class GmailClient:
 
         return emails
 
-    def _get_email_details(self, message_id: str) -> Optional[Dict]:
+    def _get_email_details(self, message_id: str,
+                           include_source_parts: bool = False) -> Optional[Dict]:
         """Get full details of an email by ID.
 
         For PDF attachments (school weekly newsletters routinely deliver
@@ -180,9 +181,12 @@ class GmailClient:
                 elif name == 'to':
                     recipient = header.get('value', '')
 
-            # Extract body and any PDF / .ics attachments
+            # Keep the unaugmented email body. The live parser still receives
+            # the historical flattened body below, while the shadow journal can
+            # request inspectable child source records for extracted material.
             payload = message.get('payload', {})
             body = self._extract_body(payload)
+            email_body = body
             pdf_status = self._extract_pdf_text_with_status(payload, message_id)
             pdf_text = pdf_status['text']
             ics_text = self._extract_ics_attachments(payload, message_id)
@@ -250,6 +254,8 @@ class GmailClient:
             # (rather than attaching it), fetch + read that linked content so
             # the parser sees the dates. Flag-gated (CAMP_LINK_FETCH_ENABLED)
             # and fail-open — returns the body unchanged on any error.
+            linked_text = ''
+            link_outcomes = []
             try:
                 import link_fetcher
                 if link_fetcher._camp_link_fetch_enabled() and raw_html:
@@ -258,6 +264,8 @@ class GmailClient:
                         http_get=link_fetcher._urllib_http_get)
                     if _appended:
                         body = (body or '') + _appended
+                        linked_text = _appended
+                    link_outcomes = list(_oc or [])
                     # The outcomes were previously DISCARDED, so a camp email
                     # whose whole newsletter sits behind a click-through could
                     # fetch ZERO chars with no trace anywhere (Ramapo Week 6,
@@ -277,7 +285,7 @@ class GmailClient:
             except Exception as _camp_e:
                 print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
 
-            return {
+            result = {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
                 'subject': subject,
@@ -307,6 +315,56 @@ class GmailClient:
                 # deterministic 'open the attached <filename>' pointer.
                 'pdf_no_text_filenames': list(pdf_status.get('empty_filenames') or []),
             }
+            if include_source_parts:
+                parts = []
+                for kind, text, version, fallback in (
+                    ('attachment', pdf_text, 'pypdf+ocr-v1', 'attachment.pdf'),
+                    ('ics', ics_text, 'ics-parser-v1', 'invite.ics'),
+                    ('attachment', docx_text, 'python-docx-v1', 'document.docx'),
+                    ('attachment', xlsx_text, 'openpyxl-v1', 'spreadsheet.xlsx'),
+                    ('attachment', image_text, 'image-ocr-v1', 'image'),
+                ):
+                    from letter_ledger_sources import split_extracted_chunks
+                    for index, (title, extracted) in enumerate(
+                            split_extracted_chunks(text, fallback)):
+                        actual_kind = kind
+                        if kind == 'ics' and title == fallback:
+                            actual_kind = 'invitation_card'
+                        parts.append({
+                            'kind': actual_kind,
+                            'locator': f'{actual_kind}:{title}:{index}',
+                            'title': title,
+                            'body': extracted,
+                            'extraction_status': 'extracted',
+                            'extractor_version': version,
+                            'source_url': None,
+                            'metadata': {},
+                        })
+                if linked_text:
+                    successful = [o for o in link_outcomes if o.get('chars')]
+                    if successful:
+                        for index, outcome in enumerate(successful):
+                            parts.append({
+                                'kind': 'linked_page',
+                                'locator': outcome.get('url') or f'link:{index}',
+                                'title': outcome.get('url') or 'Linked page',
+                                'body': linked_text,
+                                'extraction_status': 'extracted',
+                                'extractor_version': 'camp-link-fetcher-v1',
+                                'source_url': outcome.get('url'),
+                                'metadata': {'outcome': outcome},
+                            })
+                    else:
+                        parts.append({
+                            'kind': 'linked_page', 'locator': 'linked-content:0',
+                            'title': 'Linked page', 'body': linked_text,
+                            'extraction_status': 'extracted',
+                            'extractor_version': 'camp-link-fetcher-v1',
+                            'source_url': None, 'metadata': {},
+                        })
+                result['source_body'] = email_body
+                result['source_parts'] = parts
+            return result
 
         except HttpError as error:
             print(f"Error fetching email {message_id}: {error}")
