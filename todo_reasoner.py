@@ -19,7 +19,8 @@ import llm_client
 
 # Reasoning task → the stronger Sonnet. Read at call time; cheap (~one call per
 # preview, a few dozen short lines).
-_MODEL = 'claude-sonnet-4-6'
+from models import DEFAULT_MODEL
+_MODEL = DEFAULT_MODEL
 
 
 def reason_about_todos(actions: List[Dict], model: str = _MODEL) -> Optional[List[Dict]]:

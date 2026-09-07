@@ -49,6 +49,7 @@ grade_batch) so tests run fully offline.
 import hashlib
 import json
 import os
+from models import DEFAULT_MODEL, OPUS_MODEL
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -608,7 +609,7 @@ def run_september_sim(user_id, start_date, end_date,
     from main import load_config, _stamp_source_ids
 
     config = load_config()
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    model = config.get('claude', {}).get('model', DEFAULT_MODEL)
     # AMENDMENT A1 (grader independence, wired 2026-07-25 — panel finding
     # ENG#3): the grader must run on a DIFFERENT model family than the
     # parser, or it blesses the parser's own blind spots ("green suites,
@@ -625,7 +626,7 @@ def run_september_sim(user_id, start_date, end_date,
     # unnecessary variable to introduce the same night as the precision-batch
     # truncation fix below — see Roadmap for the tracked follow-up.)
     grader_model = (config.get('claude', {}).get('sim_grader_model')
-                    or 'claude-opus-4-7')
+                    or OPUS_MODEL)
     # Retry model for grading: a failing grade batch is retried ONCE. By default
     # the retry uses the SAME independent grader model — that absorbs transient
     # blips (rate limits, timeouts, one bad call) without ever falling back to
@@ -641,7 +642,7 @@ def run_september_sim(user_id, start_date, end_date,
     # If it IS set, it must NOT equal the parser model (config.claude.model) —
     # configuring the parser as the grader's fallback silently violates A1, so
     # we refuse it and fail loud rather than use it.
-    _parser_model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    _parser_model = config.get('claude', {}).get('model', DEFAULT_MODEL)
     grader_fallback_model = config.get('claude', {}).get('grader_fallback_model')
     grader_fallback_rejected = None
     if grader_fallback_model and grader_fallback_model == _parser_model:

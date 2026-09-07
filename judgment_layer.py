@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+
+from models import HAIKU_MODEL
 import os
 import re
 import threading
@@ -813,7 +815,7 @@ def haiku_shadow_enabled() -> bool:
 
 def shadow_model() -> str:
     return (os.environ.get("JUDGE_SHADOW_MODEL", "") or "").strip() \
-        or "claude-haiku-4-5-20251001"
+        or HAIKU_MODEL
 
 
 def _shadow_sample_rate() -> int:

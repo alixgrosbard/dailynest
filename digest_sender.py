@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import html
 import os
+
+from models import DEFAULT_MODEL, HAIKU_MODEL
 import re
 import uuid
 from datetime import datetime, timedelta, date
@@ -22125,14 +22127,14 @@ class DigestSender:
             client = _llm.make_client(
                 timeout=_llm.client_timeout(120.0))
             resp = client.messages.create(
-                model='claude-haiku-4-5-20251001',  # cheap verifier model
+                model=HAIKU_MODEL,  # cheap verifier model
                 max_tokens=400,
                 messages=[{'role': 'user', 'content': prompt}],
             )
             try:
                 from claude_usage import log as _log_claude
                 _log_claude(resp, caller='coherence_review',
-                            model='claude-haiku-4-5-20251001',
+                            model=HAIKU_MODEL,
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
@@ -24108,7 +24110,7 @@ class DigestSender:
                 f"{joined_narratives}"
             )
             resp = client.messages.create(
-                model='claude-sonnet-4-6',
+                model=DEFAULT_MODEL,
                 max_tokens=120,
                 temperature=0.4,
                 messages=[{'role': 'user', 'content': prompt}],
@@ -24116,7 +24118,7 @@ class DigestSender:
             try:
                 from claude_usage import log as _log_claude
                 _log_claude(resp, caller='recap_headline',
-                             model='claude-sonnet-4-6',
+                             model=DEFAULT_MODEL,
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass

@@ -11,6 +11,7 @@ from typing import List, Dict, Any
 
 import anthropic
 import llm_client
+from models import DEFAULT_MODEL, HAIKU_MODEL
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
@@ -376,7 +377,7 @@ class SmartScanner:
     No configuration needed - it just figures it out.
     """
 
-    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-6",
+    def __init__(self, gmail_client: GmailClient, model: str = DEFAULT_MODEL,
                  user_id: str = None, db=None):
         self.gmail = gmail_client
         self.service = gmail_client.service
@@ -2399,7 +2400,7 @@ Return ONLY the JSON, no other text."""
     # Evidence classifier model: the cheap tier by default — the classifier
     # answers ONE yes/no-shaped question per email on a 1200-char budget.
     # Env-overridable (LEDGER_CLASSIFY_MODEL) like JUDGE_SHADOW_MODEL.
-    LEDGER_CLASSIFY_MODEL_DEFAULT = 'claude-haiku-4-5-20251001'
+    LEDGER_CLASSIFY_MODEL_DEFAULT = HAIKU_MODEL
 
     def _ledger_tag_evidence(self, kid_emails):
         """Classify this scan's kid emails as relationship EVIDENCE and append

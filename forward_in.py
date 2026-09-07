@@ -31,6 +31,8 @@ Safety posture (mirrors the rest of the pipeline):
 import os
 import re
 import json
+
+from models import DEFAULT_MODEL
 import uuid
 import time
 import hmac
@@ -742,7 +744,7 @@ def _default_parser(db, user, user_tz):
     prefs = db.get_user_priorities(user_id)
     known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
     return ClaudeParser(
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
+        model=config.get('claude', {}).get('model', DEFAULT_MODEL),
         user_name=user_name, priorities=prefs.get('priorities'),
         watch_keywords=prefs.get('watch_keywords'),
         skip_topics=prefs.get('skip_topics'),

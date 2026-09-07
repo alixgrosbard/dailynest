@@ -52,7 +52,8 @@ import llm_client
 # a from-scratch synthesis, and it runs on the send path — Sonnet is fast enough
 # to keep inside the 60s bound. (The judge, the deeper relevance reasoner, is the
 # one that gets Opus-class effort upstream.) Overridable via env.
-EDITOR_MODEL = os.environ.get('DIGEST_EDITOR_MODEL', 'claude-sonnet-4-6')
+from models import DEFAULT_MODEL
+EDITOR_MODEL = os.environ.get('DIGEST_EDITOR_MODEL', DEFAULT_MODEL)
 
 # Parked founder frozenset for founder-live mode. Do not grow — widen by
 # flipping DIGEST_EDITOR_MODE to 'fleet', not by adding emails here.

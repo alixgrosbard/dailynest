@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 import threading
 
+from models import DEFAULT_MODEL
+
 
 def judge_shadow_enabled() -> bool:
     return (os.environ.get("JUDGE_SHADOW", "") or "").strip().lower() \
@@ -58,7 +60,7 @@ def _run(db, user_id, parsed_data):
         import yaml
         import llm_client
         model = (yaml.safe_load(open("config.yaml")).get("claude", {}).get("model")) \
-            or "claude-sonnet-4-6"
+            or DEFAULT_MODEL
         client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
         kids = []
         try:

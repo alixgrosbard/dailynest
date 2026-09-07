@@ -31,7 +31,9 @@ import anthropic
 import llm_client
 
 
-DISCOVERY_MODEL = "claude-sonnet-4-6"
+from models import DEFAULT_MODEL
+
+DISCOVERY_MODEL = DEFAULT_MODEL
 
 
 # Personal email domains — emails from these are individuals, not

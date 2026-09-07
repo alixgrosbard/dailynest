@@ -1132,7 +1132,8 @@ def apply_marketing_content_guard(
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
-_MODEL = 'claude-sonnet-4-6'
+from models import DEFAULT_MODEL
+_MODEL = DEFAULT_MODEL
 
 
 def _title_of(item: Dict, item_kind: str) -> str:

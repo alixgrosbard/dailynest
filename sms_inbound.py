@@ -32,6 +32,7 @@ Safety posture (mirrors forward_in):
 import os
 import json
 import re
+from models import DEFAULT_MODEL
 from datetime import datetime, timedelta
 
 import date_provenance
@@ -1270,9 +1271,9 @@ def _correction_model() -> str:
     try:
         import yaml
         return (yaml.safe_load(open('config.yaml')).get('claude', {})
-               .get('model')) or 'claude-sonnet-4-6'
+               .get('model')) or DEFAULT_MODEL
     except Exception:
-        return 'claude-sonnet-4-6'
+        return DEFAULT_MODEL
 
 
 def _correction_client():

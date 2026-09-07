@@ -41,7 +41,9 @@ TITLE_NUMBER_RE = re.compile(r'^\s*(\d+)\.')
 # Same Opus 4.7 the briefing uses (matches BRIEFING_MODEL in briefing_generator.py).
 # The Phase 2 spec named claude-opus-4-5-20250929, which doesn't exist as a public
 # snapshot ID — using 4.7 to keep both Chief of Staff features on one model.
-BLOG_DRAFTING_MODEL = "claude-opus-4-7"
+from models import OPUS_MODEL
+
+BLOG_DRAFTING_MODEL = OPUS_MODEL
 
 # All known pipeline statuses, in the order shown on the dashboard.
 # "Draft Next" is the manual jump-the-line flag: when set on any row, the

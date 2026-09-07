@@ -20,7 +20,9 @@ from digest_qa_checks import Finding, classify_finding
 from sim_september import _model_accepts_temperature
 import llm_client
 
-REVIEW_MODEL = "claude-sonnet-4-6"
+from models import DEFAULT_MODEL
+
+REVIEW_MODEL = DEFAULT_MODEL
 
 # Determinism (2026-07-30): the nightly review is a MEASUREMENT instrument,
 # not the product, so its sampling is pinned to 0 — same reasoning as

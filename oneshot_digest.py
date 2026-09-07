@@ -35,6 +35,7 @@ from pathlib import Path
 
 import attachment_text
 import stored_clock
+from models import DEFAULT_MODEL
 
 # Keep the most recent N emails when the window is bigger than one call can
 # reasonably carry. ~120 emails x ~2500 chars of body is ~75k tokens of
@@ -467,7 +468,7 @@ FOUNDER_SHADOW_TO = 'alixgrosbard@gmail.com'
 # config.yaml (live 7am stays on claude-sonnet-4-6). Unknown ids are
 # refused so a typo cannot spend on a random Anthropic snapshot.
 ONESHOT_TRIAL_MODELS = frozenset({
-    'claude-sonnet-4-6',
+    DEFAULT_MODEL,
     'claude-sonnet-5',
     'claude-opus-4-7',
     'claude-opus-4-8',
@@ -475,8 +476,8 @@ ONESHOT_TRIAL_MODELS = frozenset({
 _ONESHOT_MODEL_ALIASES = {
     'sonnet-5': 'claude-sonnet-5',
     'sonnet5': 'claude-sonnet-5',
-    'sonnet-4-6': 'claude-sonnet-4-6',
-    'sonnet-4.6': 'claude-sonnet-4-6',
+    'sonnet-4-6': DEFAULT_MODEL,
+    'sonnet-4.6': DEFAULT_MODEL,
     'opus-4-7': 'claude-opus-4-7',
     'opus-4-8': 'claude-opus-4-8',
 }
@@ -2944,9 +2945,9 @@ def _config_model():
         config_path = Path(__file__).parent / 'config.yaml'
         with open(config_path) as f:
             cfg = yaml.safe_load(f) or {}
-        return (cfg.get('claude') or {}).get('model') or 'claude-sonnet-4-6'
+        return (cfg.get('claude') or {}).get('model') or DEFAULT_MODEL
     except Exception:
-        return 'claude-sonnet-4-6'
+        return DEFAULT_MODEL
 
 
 def _oneshot_model(model=None):
@@ -4073,7 +4074,7 @@ def claude_check_enabled():
 
 def claude_check_model():
     raw = (os.environ.get('ONESHOT_CLAUDE_CHECK_MODEL') or '').strip()
-    return raw or 'claude-sonnet-4-6'
+    return raw or DEFAULT_MODEL
 
 
 def check_model_name():

@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+
+from models import DEFAULT_MODEL
 from typing import Callable, Dict, List, Optional
 
 
@@ -733,7 +735,7 @@ def build_default_llm_confirm(client, model: str = None):
         )
         try:
             resp = client.messages.create(
-                model=model or 'claude-sonnet-4-6',
+                model=model or DEFAULT_MODEL,
                 max_tokens=5,
                 messages=[{'role': 'user', 'content': prompt}],
             )

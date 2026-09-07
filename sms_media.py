@@ -15,6 +15,8 @@ retry). Nothing is written to disk; the bytes live in memory only for the call.
 import base64
 import io
 
+from models import DEFAULT_MODEL
+
 import llm_client
 
 # Phone photos are often 4–8MB. The model does not need that, and
@@ -81,9 +83,9 @@ def _model():
     try:
         from main import load_config
         return (load_config().get('claude', {}).get('model')
-                or 'claude-sonnet-4-6')
+                or DEFAULT_MODEL)
     except Exception:
-        return 'claude-sonnet-4-6'
+        return DEFAULT_MODEL
 
 
 def ocr_image(image_bytes: bytes, content_type: str,

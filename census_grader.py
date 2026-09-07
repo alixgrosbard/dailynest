@@ -91,7 +91,7 @@ counted and returned in the result ('uncertainty_resolutions' total +
     ('unmatched_manifest_rows') so the flattering resolution is visible.
 
 Grader independence (Amendment A1, same rules as the sim): the grader model
-is config.claude.sim_grader_model (default 'claude-opus-4-7'), NEVER the
+is config.claude.sim_grader_model (default OPUS_MODEL), NEVER the
 parser model; a configured grader_fallback_model equal to the parser model
 is refused and fails the run loud.
 
@@ -107,6 +107,7 @@ by sim_september._default_grade_batch exactly as the sim's runs were.
 
 import json
 from datetime import datetime, timezone
+from models import DEFAULT_MODEL, OPUS_MODEL
 
 from sim_september import (
     GRADE_BATCH_SIZE,
@@ -321,13 +322,13 @@ def run_census_grade(user_id, start_date, end_date,
 
     config = load_config()
     _claude_cfg = config.get('claude', {}) or {}
-    model = _claude_cfg.get('model', 'claude-sonnet-4-6')
+    model = _claude_cfg.get('model', DEFAULT_MODEL)
     # AMENDMENT A1 — grader independence, copied from the sim verbatim in
     # spirit: the grader must run on a DIFFERENT model family than the
     # parser, and a configured fallback equal to the parser model is refused
     # AND fails the run loud (an independence-violating number is more
     # dangerous than no number).
-    grader_model = (_claude_cfg.get('sim_grader_model') or 'claude-opus-4-7')
+    grader_model = (_claude_cfg.get('sim_grader_model') or OPUS_MODEL)
     _parser_model = model
     grader_fallback_model = _claude_cfg.get('grader_fallback_model')
     grader_fallback_rejected = None

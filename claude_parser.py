@@ -4577,7 +4577,8 @@ def dedup_raw_emails(raw_emails):
 # not grounded in the source are dropped before they reach pending_events
 # / the digest. Verifier runs for ALL users (rolled out from alpha
 # pre-launch). Fail-open on errors / UNSURE answers.
-VERIFIER_MODEL = 'claude-haiku-4-5-20251001'
+from models import DEFAULT_MODEL, HAIKU_MODEL
+VERIFIER_MODEL = HAIKU_MODEL
 
 # === Activity synonym map ===================================================
 # Used by _enforce_activity_routing to expand the per-kid token set so
@@ -4840,7 +4841,7 @@ class ClaudeParser:
             "   - Still never invent a date. If the exchange truly never lands on\n"
             "     a day, emit it as an undated to-do rather than guessing.")
 
-    def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
+    def __init__(self, model: str = DEFAULT_MODEL, user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
                  skip_topics: List[str] = None, known_children=None,
                  user_id: str = None, db=None, timezone: str = None,

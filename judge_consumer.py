@@ -32,6 +32,8 @@ from __future__ import annotations
 import os
 import re
 
+from models import DEFAULT_MODEL
+
 
 def _judge_fulfill_floor_enabled() -> bool:
     """Default-OFF flag (JUDGE_FULFILL_FLOOR). On = a 'judge_relevance' drop is
@@ -1422,7 +1424,7 @@ def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
         import llm_client
         import judgment_layer  # noqa: F401 (ensure importable before the LLM call)
         model = (yaml.safe_load(open("config.yaml")).get("claude", {}).get("model")) \
-            or "claude-sonnet-4-6"
+            or DEFAULT_MODEL
         client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
         # Shared roster+detected-camps context so the sweep judges with the SAME
         # context as this consumer (red-team F4a).

@@ -39,6 +39,8 @@ All AI + Gmail seams are injectable so tests run fully offline.
 import json
 import os
 import re
+
+from models import DEFAULT_MODEL
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -1135,7 +1137,7 @@ def run_class_audit(user_id, start_date, end_date,
     import sim_september as sim
 
     config = load_config()
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    model = config.get('claude', {}).get('model', DEFAULT_MODEL)
     # Cheap-model seam for the tag/demand passes. Defaults to the parser
     # model (proven callable on this deployment); config.claude.
     # class_audit_model overrides when a cheaper family is wanted.

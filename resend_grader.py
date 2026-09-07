@@ -44,6 +44,7 @@ Every seam is injectable so the tests run fully offline.
 
 import html as html_mod
 import os
+from models import DEFAULT_MODEL, OPUS_MODEL
 import re
 from datetime import datetime, timedelta, timezone
 import llm_client
@@ -582,7 +583,7 @@ def build_demand_corpus(user_id, start_date, end_date, real_db=None,
     from main import load_config
 
     config = load_config()
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    model = config.get('claude', {}).get('model', DEFAULT_MODEL)
 
     if real_db is None:
         real_db = Database()
@@ -911,9 +912,9 @@ def _default_screen_model():
     try:
         from main import load_config
         cfg = (load_config() or {}).get('claude', {}) or {}
-        return cfg.get('sim_grader_model') or 'claude-opus-4-7'
+        return cfg.get('sim_grader_model') or OPUS_MODEL
     except Exception:
-        return 'claude-opus-4-7'
+        return OPUS_MODEL
 
 
 def screen_source_emails(source_emails, grade_screen_fn=None, model=None):
@@ -1805,8 +1806,8 @@ def _resolve_grader_models(model=None):
         cfg = (load_config() or {}).get('claude', {}) or {}
     except Exception:
         cfg = {}
-    parser_model = cfg.get('model') or 'claude-sonnet-4-6'
-    grader_model = model or cfg.get('sim_grader_model') or 'claude-opus-4-7'
+    parser_model = cfg.get('model') or DEFAULT_MODEL
+    grader_model = model or cfg.get('sim_grader_model') or OPUS_MODEL
     rejected = None
     # An explicit model= argument is as capable of violating A1 as the config
     # fallback is (a caller that passes model=parser_model would otherwise let
@@ -1816,7 +1817,7 @@ def _resolve_grader_models(model=None):
     # the independence rule once.
     if model and model == parser_model:
         rejected = model
-        grader_model = cfg.get('sim_grader_model') or 'claude-opus-4-7'
+        grader_model = cfg.get('sim_grader_model') or OPUS_MODEL
     fallback = cfg.get('grader_fallback_model')
     if fallback and fallback == parser_model:
         rejected = rejected or fallback

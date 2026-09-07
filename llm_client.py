@@ -19,19 +19,19 @@ from __future__ import annotations
 
 import os
 
-DEFAULT_GROK_MODEL = 'grok-4.6'
-DEFAULT_CHECK_OPENAI_MODEL = 'gpt-5.6-sol'
+from models import (DEFAULT_MODEL, OPUS_MODEL, HAIKU_MODEL,  # noqa: F401
+                    DEFAULT_GROK_MODEL, DEFAULT_CHECK_OPENAI_MODEL)
 # Anthropic SDK appends /v1/messages. Official xAI Anthropic-compat
 # examples use https://api.x.ai (no /v1). Override if a ping 404s.
 DEFAULT_XAI_ANTHROPIC_BASE_URL = 'https://api.x.ai'
 
 _CLAUDE_TO_GROK = {
-    'claude-sonnet-4-6': DEFAULT_GROK_MODEL,
+    DEFAULT_MODEL: DEFAULT_GROK_MODEL,
     'claude-sonnet-4-5': DEFAULT_GROK_MODEL,
     'claude-sonnet-4-20250514': DEFAULT_GROK_MODEL,
-    'claude-opus-4-7': DEFAULT_GROK_MODEL,
+    OPUS_MODEL: DEFAULT_GROK_MODEL,
     'claude-opus-4-6': DEFAULT_GROK_MODEL,
-    'claude-haiku-4-5-20251001': DEFAULT_GROK_MODEL,
+    HAIKU_MODEL: DEFAULT_GROK_MODEL,
 }
 
 
@@ -61,7 +61,7 @@ def resolve_model(model):
     grok-4.6 so a forgotten hardcoded snapshot cannot silently keep
     calling a dead Anthropic org.
     """
-    name = (model or '').strip() or 'claude-sonnet-4-6'
+    name = (model or '').strip() or DEFAULT_MODEL
     if not oneshot_xai_enabled():
         return name
     lower = name.lower()

@@ -49,7 +49,8 @@ from email.utils import parsedate_to_datetime
 import date_reader
 import llm_client
 
-CRITIC_MODEL = 'claude-sonnet-4-6'
+from models import DEFAULT_MODEL
+CRITIC_MODEL = DEFAULT_MODEL
 CONFIDENCE_FLOOR = 0.8          # only ACT on DROP/DEMOTE at/above this
 BODY_CAP = 12000                # mirrors radar_extract.BODY_CAP
 KEEP, DROP, DEMOTE = 'KEEP', 'DROP', 'DEMOTE_DATELESS'

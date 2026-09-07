@@ -21,7 +21,9 @@ import llm_client
 
 
 # Model used for the one-line summary. Swap here to change globally.
-BRIEFING_MODEL = "claude-opus-4-7"
+from models import OPUS_MODEL
+
+BRIEFING_MODEL = OPUS_MODEL
 
 # Boundary for "customer needs attention": no successful digest in this many days.
 ATTENTION_STALE_DAYS = 3

@@ -13,6 +13,8 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
+from models import DEFAULT_MODEL
+
 import oneshot_digest
 from llm_client import make_client, oneshot_xai_enabled, resolve_model
 
@@ -349,7 +351,7 @@ def ping(client=None):
         if not oneshot_xai_enabled():
             raise RuntimeError('ping needs ONESHOT_XAI_ENABLED=1')
         client = make_client(timeout=60.0)
-    model = resolve_model('claude-sonnet-4-6')
+    model = resolve_model(DEFAULT_MODEL)
     resp = oneshot_digest._messages_create(
         client,
         model=model,

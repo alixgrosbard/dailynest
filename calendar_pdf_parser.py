@@ -25,7 +25,9 @@ import anthropic
 import llm_client
 
 
-CALENDAR_PARSER_MODEL = 'claude-sonnet-4-6'
+from models import DEFAULT_MODEL
+
+CALENDAR_PARSER_MODEL = DEFAULT_MODEL
 
 # Hard caps on how much text we send to Claude. School calendars are
 # rarely more than 4-6 pages of substantive text; 30k chars is generous.

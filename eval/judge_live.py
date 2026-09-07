@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 
+from models import DEFAULT_MODEL
 from eval.judge_schema import JudgeVerdict
 from eval.judge_runner import load_cases
 from eval.judge_scorer import score_all
@@ -112,9 +113,9 @@ def main():
     try:
         import yaml
         model = (yaml.safe_load(open("config.yaml")).get("claude", {})
-                 .get("model")) or "claude-sonnet-4-6"
+                 .get("model")) or DEFAULT_MODEL
     except Exception:
-        model = "claude-sonnet-4-6"
+        model = DEFAULT_MODEL
     client = llm_client.make_client(timeout=llm_client.client_timeout(120.0))
     rep = score_engine(client, model)
     _print_report(rep)

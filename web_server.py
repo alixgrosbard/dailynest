@@ -16,6 +16,7 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
+from models import DEFAULT_MODEL, OPUS_MODEL, HAIKU_MODEL
 from digest_qa_checks import GMAIL_CLIP_HTML_BYTES
 from digest_schedule import (
     normalize_digest_time, normalize_timezone, is_same_time)
@@ -16112,7 +16113,7 @@ def admin_judge_sweep_preview():
                 import yaml as _yaml
                 import llm_client as _llm
                 model = (_yaml.safe_load(open("config.yaml"))
-                         .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+                         .get("claude", {}).get("model")) or DEFAULT_MODEL
                 client = _llm.make_client(
                     timeout=_llm.client_timeout(60.0))
                 summary = _js.sweep_user(
@@ -19581,7 +19582,7 @@ def admin_judge_dry_run():
                         'school': c.get('school') or '', 'camp': c.get('camp') or ''})
                 ents = (_db.get_entities_for_user(uid, entity_kind='event') or [])[:lim]
 
-                _model = 'claude-sonnet-4-6'
+                _model = DEFAULT_MODEL
                 try:
                     import anthropic as _an
                     import yaml as _yaml
@@ -20009,7 +20010,7 @@ def admin_judge_dry_run_live():
                 import yaml as _yaml
                 import anthropic as _an
                 model = (_yaml.safe_load(open('config.yaml')).get(
-                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                    'claude', {}).get('model')) or DEFAULT_MODEL
                 import llm_client as _llm
                 client = _llm.make_client(
                     timeout=_llm.client_timeout(60.0))
@@ -20643,7 +20644,7 @@ def admin_judge_replay_hidden_actions():
                 import anthropic as _an
                 import concurrent.futures as _cf
                 model = (_yaml.safe_load(open('config.yaml')).get(
-                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                    'claude', {}).get('model')) or DEFAULT_MODEL
                 import llm_client as _llm
                 client = _llm.make_client(
                     timeout=_llm.client_timeout(60.0))
@@ -20930,7 +20931,7 @@ def admin_judge_golden_net():
                 import anthropic as _an
                 import yaml as _yaml
                 model = (_yaml.safe_load(open('config.yaml')).get(
-                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                    'claude', {}).get('model')) or DEFAULT_MODEL
                 import llm_client as _llm
                 client = _llm.make_client(
                     timeout=_llm.client_timeout(60.0))
@@ -22867,7 +22868,7 @@ def admin_preview_rescue_email_mock():
 
                     scanner = SmartScanner(
                         gmail_client=gmail_client,
-                        model='claude-sonnet-4-6',
+                        model=DEFAULT_MODEL,
                         user_id=user_id,
                         db=db,
                     )
@@ -22878,7 +22879,7 @@ def admin_preview_rescue_email_mock():
                         prefs = db.get_user_priorities(user_id)
                         kids = [c for c in db.get_user_children(user_id) if c.get('name')]
                         parser = ClaudeParser(
-                            model='claude-sonnet-4-6',
+                            model=DEFAULT_MODEL,
                             user_name=first_name if first_name != 'there' else None,
                             priorities=prefs,
                             known_children=kids,
@@ -27011,11 +27012,11 @@ def admin_dashboard():
     # historical claude_calls rows. Prices in $ per million tokens
     # (input, output). Defaults to (3, 15) for unrecognized models.
     PRICE_PER_MTOK = {
-        'claude-opus-4-7':              (15.0, 75.0),
+        OPUS_MODEL:              (15.0, 75.0),
         'claude-opus-4-7[1m]':          (15.0, 75.0),
-        'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-6':     (3.0,  15.0),
-        'claude-haiku-4-5-20251001':    (1.0,  5.0),
+        DEFAULT_MODEL:            (3.0,  15.0),
+        DEFAULT_MODEL:     (3.0,  15.0),
+        HAIKU_MODEL:    (1.0,  5.0),
         'claude-haiku-4-5':             (1.0,  5.0),
     }
     try:
@@ -29886,9 +29887,9 @@ def admin_deep_rescan():
     try:
         import yaml as _yaml
         model = (_yaml.safe_load(open('config.yaml')).get(
-            'claude', {}).get('model')) or 'claude-sonnet-4-6'
+            'claude', {}).get('model')) or DEFAULT_MODEL
     except Exception:
-        model = 'claude-sonnet-4-6'
+        model = DEFAULT_MODEL
     scanner = _SmartScanner(gmail_client=gmail_client, model=model,
                             user_id=user_id, db=db)
     full_emails = scanner._fetch_full_emails(to_consider)
@@ -36353,7 +36354,7 @@ def admin_grade_rescue_sweep():
         import yaml as _yaml
         import llm_client as _llm
         _model = (_yaml.safe_load(open("config.yaml"))
-                  .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+                  .get("claude", {}).get("model")) or DEFAULT_MODEL
         _client = _llm.make_client(timeout=_llm.client_timeout(60.0))
     except Exception as _ce:                # noqa: BLE001
         print(f"[grade-regrade] judge client unavailable (fail-open): {_ce}")
@@ -43630,7 +43631,7 @@ def _lup_backfill_classify_batch(rows):
     for attempt in range(4):
         try:
             resp = client.messages.create(
-                model='claude-sonnet-4-6',
+                model=DEFAULT_MODEL,
                 max_tokens=512,
                 messages=[{'role': 'user', 'content': prompt}],
             )
@@ -44132,7 +44133,7 @@ def _todo_actionable_classify_batch(rows):
     for attempt in range(4):
         try:
             resp = client.messages.create(
-                model='claude-sonnet-4-6',
+                model=DEFAULT_MODEL,
                 max_tokens=256,
                 messages=[{'role': 'user', 'content': prompt}],
             )
@@ -44849,7 +44850,7 @@ def admin_ledger_lookback():
             if execute:
                 import llm_client as _llm
                 _model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '')
-                          or '').strip() or 'claude-haiku-4-5-20251001'
+                          or '').strip() or HAIKU_MODEL
                 _client = _llm.make_client(
                     timeout=_llm.client_timeout(60.0))
 
@@ -49165,8 +49166,8 @@ def admin_first_digest_review_bench():
     # as of this writing; extend this table before benching any other model
     # rather than letting an unknown model silently price as $0.
     _BENCH_MODEL_RATES = {
-        'claude-sonnet-4-6': (3.0, 15.0),
-        'claude-opus-4-7': (15.0, 75.0),
+        DEFAULT_MODEL: (3.0, 15.0),
+        OPUS_MODEL: (15.0, 75.0),
     }
     model_arg = (request.args.get('model') or '').strip()
     db = Database()

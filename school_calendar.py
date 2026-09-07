@@ -31,6 +31,8 @@ responses never get parsed.
 import json
 import os
 import re
+
+from models import DEFAULT_MODEL
 from html.parser import HTMLParser
 from datetime import datetime, timedelta, date as date_cls
 from urllib.parse import parse_qsl, urlencode, urlparse, urljoin, urlunparse
@@ -2562,7 +2564,7 @@ def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
 
     def _default_call(user_text):
         import yaml
-        model = 'claude-sonnet-4-6'
+        model = DEFAULT_MODEL
         try:
             with open('config.yaml') as f:
                 model = (yaml.safe_load(f) or {}).get('claude', {}).get(
