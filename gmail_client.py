@@ -317,6 +317,10 @@ class GmailClient:
             }
             if include_source_parts:
                 parts = []
+                from letter_ledger_sources import (
+                    html_link_inventory, mime_source_inventory,
+                    split_extracted_chunks)
+                inventory = mime_source_inventory(payload)
                 for kind, text, version, fallback in (
                     ('attachment', pdf_text, 'pypdf+ocr-v1', 'attachment.pdf'),
                     ('ics', ics_text, 'ics-parser-v1', 'invite.ics'),
@@ -324,15 +328,21 @@ class GmailClient:
                     ('attachment', xlsx_text, 'openpyxl-v1', 'spreadsheet.xlsx'),
                     ('attachment', image_text, 'image-ocr-v1', 'image'),
                 ):
-                    from letter_ledger_sources import split_extracted_chunks
                     for index, (title, extracted) in enumerate(
                             split_extracted_chunks(text, fallback)):
                         actual_kind = kind
-                        if kind == 'ics' and title == fallback:
-                            actual_kind = 'invitation_card'
+                        inventory_item = next((item for item in inventory
+                                               if item['title'] == title and
+                                               (item['kind'] == kind or
+                                                {item['kind'], kind} == {
+                                                    'ics', 'invitation_card'})), None)
+                        if inventory_item:
+                            inventory.remove(inventory_item)
+                            actual_kind = inventory_item['kind']
                         parts.append({
                             'kind': actual_kind,
-                            'locator': f'{actual_kind}:{title}:{index}',
+                            'locator': (inventory_item['locator'] if inventory_item
+                                        else f'{actual_kind}:{title}:{index}'),
                             'title': title,
                             'body': extracted,
                             'extraction_status': 'extracted',
@@ -340,28 +350,49 @@ class GmailClient:
                             'source_url': None,
                             'metadata': {},
                         })
-                if linked_text:
-                    successful = [o for o in link_outcomes if o.get('chars')]
-                    if successful:
-                        for index, outcome in enumerate(successful):
+                # Extraction failure is itself durable information. Ensure
+                # every supported MIME child has a row even if its extractor
+                # produced no text.
+                for item in inventory:
+                    parts.append({
+                        'kind': item['kind'], 'locator': item['locator'],
+                        'title': item['title'], 'body': '',
+                        'extraction_status': 'failed',
+                        'extractor_version': 'gmail-attachment-inventory-v1',
+                        'source_url': None,
+                        'metadata': {'mime_type': item['mime_type']},
+                    })
+                if link_outcomes:
+                    for index, outcome in enumerate(link_outcomes):
+                        if outcome.get('url'):
                             parts.append({
                                 'kind': 'linked_page',
                                 'locator': outcome.get('url') or f'link:{index}',
                                 'title': outcome.get('url') or 'Linked page',
-                                'body': linked_text,
-                                'extraction_status': 'extracted',
+                                'body': outcome.get('text') or linked_text,
+                                'extraction_status': (
+                                    'extracted' if outcome.get('chars') else
+                                    ('unsupported' if 'unsupported' in str(
+                                        outcome.get('reason') or '') else 'failed')),
                                 'extractor_version': 'camp-link-fetcher-v1',
                                 'source_url': outcome.get('url'),
-                                'metadata': {'outcome': outcome},
+                                'metadata': {'outcome': {
+                                    key: value for key, value in outcome.items()
+                                    if key != 'text'}},
                             })
-                    else:
-                        parts.append({
-                            'kind': 'linked_page', 'locator': 'linked-content:0',
-                            'title': 'Linked page', 'body': linked_text,
-                            'extraction_status': 'extracted',
-                            'extractor_version': 'camp-link-fetcher-v1',
-                            'source_url': None, 'metadata': {},
-                        })
+                recorded_urls = {part.get('source_url') for part in parts
+                                 if part.get('source_url')}
+                for index, url in enumerate(html_link_inventory(raw_html)):
+                    if url in recorded_urls:
+                        continue
+                    parts.append({
+                        'kind': 'linked_page', 'locator': url,
+                        'title': url, 'body': '',
+                        'extraction_status': 'unsupported',
+                        'extractor_version': 'html-link-inventory-v1',
+                        'source_url': url,
+                        'metadata': {'reason': 'not fetched by approved extractor'},
+                    })
                 result['source_body'] = email_body
                 result['source_parts'] = parts
             return result

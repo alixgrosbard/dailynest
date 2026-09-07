@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
+from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, List, Optional
 from email.utils import parsedate_to_datetime
 
@@ -30,7 +31,10 @@ def utc_iso(value: Optional[datetime]) -> Optional[str]:
 def parse_utc(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def content_digest(body: str) -> str:
@@ -52,6 +56,62 @@ def split_extracted_chunks(text: str, fallback: str):
         if value:
             chunks.append((match.group(1).strip() or fallback, value))
     return chunks or [(fallback, text)]
+
+
+def mime_source_inventory(payload):
+    """Return one inspectable record for every supported MIME child."""
+    found = []
+
+    def walk(part, position="0"):
+        if not isinstance(part, dict):
+            return
+        mime = (part.get("mimeType") or "").casefold()
+        filename = part.get("filename") or ""
+        lower = filename.casefold()
+        kind = None
+        if mime == "text/calendar" and not filename:
+            kind = "invitation_card"
+            filename = "invitation card"
+        elif lower.endswith(".ics") or mime in {"text/calendar", "application/ics"}:
+            kind = "ics"
+            filename = filename or "invite.ics"
+        elif (lower.endswith((".pdf", ".docx", ".xlsx"))
+              or mime == "application/pdf"
+              or "wordprocessingml" in mime or "spreadsheetml" in mime
+              or (mime.startswith("image/") and bool(filename))):
+            kind = "attachment"
+            filename = filename or mime or "attachment"
+        if kind:
+            body = part.get("body") or {}
+            found.append({"kind": kind, "locator": body.get("attachmentId") or position,
+                          "title": filename, "mime_type": mime})
+        for index, child in enumerate(part.get("parts") or []):
+            walk(child, f"{position}.{index}")
+
+    walk(payload)
+    return found
+
+
+def html_link_inventory(raw_html, limit=50):
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.values = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag.casefold() != "a":
+                return
+            values = dict(attrs)
+            href = str(values.get("href") or "").strip()
+            if href.startswith(("http://", "https://")):
+                self.values.append(href)
+
+    parser = Links()
+    try:
+        parser.feed(raw_html or "")
+    except Exception:
+        return []
+    return list(dict.fromkeys(parser.values))[:limit]
 
 
 def stable_source_id(source_family_id: str, kind: str, revision: str,
@@ -157,6 +217,95 @@ class IntakeResult:
     sources: List[SourceEnvelope]
     accounts_attempted: List[str]
     unsupported: List[Dict[str, str]] = field(default_factory=list)
+    excluded: List[Dict[str, str]] = field(default_factory=list)
+
+
+def is_google_summary_email(email):
+    sender = _normal_header(email.get("sender"))
+    subject = _normal_header(email.get("subject"))
+    return ("google" in sender and any(term in subject for term in (
+        "summary", "your day", "daily agenda", "weekly agenda")))
+
+
+def _normal_header(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+class GmailMailbox:
+    """Uncapped, paginated root-source iterator over one Gmail account."""
+    def __init__(self, gmail_client):
+        self.gmail_client = gmail_client
+
+    def iter_email_details(self, since: datetime, include_source_parts=True):
+        query = f"after:{int(since.timestamp())}"
+        page_token = None
+        while True:
+            response = self.gmail_client.service.users().messages().list(
+                userId="me", q=query, maxResults=200,
+                pageToken=page_token).execute()
+            for message in response.get("messages") or []:
+                details = self.gmail_client._get_email_details(
+                    message["id"], include_source_parts=include_source_parts)
+                if details:
+                    yield details
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+
+
+class GoogleCalendarMailbox:
+    """Read-only Calendar iterator. It exposes no mutation method."""
+    READ_SCOPES = (
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+    )
+
+    def __init__(self, credentials, scopes):
+        self.credentials = credentials
+        if isinstance(scopes, str):
+            raw = scopes.strip()
+            if raw.startswith("["):
+                try:
+                    scopes = json.loads(raw)
+                except ValueError:
+                    scopes = re.split(r"[\s,]+", raw)
+            else:
+                scopes = re.split(r"[\s,]+", raw)
+        self.scopes = set(scopes or [])
+
+    def can_read_events(self):
+        return self.credentials is not None and bool(
+            self.scopes.intersection(self.READ_SCOPES))
+
+    def iter_events(self, since: datetime, until: datetime):
+        from googleapiclient.discovery import build
+        service = build("calendar", "v3", credentials=self.credentials)
+        calendar_token = None
+        while True:
+            response = service.calendarList().list(
+                pageToken=calendar_token).execute()
+            for calendar in response.get("items") or []:
+                event_token = None
+                while True:
+                    events = service.events().list(
+                        calendarId=calendar["id"],
+                        timeMin=utc_iso(since), timeMax=utc_iso(until),
+                        singleEvents=True, showDeleted=True,
+                        pageToken=event_token).execute()
+                    for event in events.get("items") or []:
+                        item = dict(event)
+                        item["calendar_id"] = calendar["id"]
+                        item["start"] = ((event.get("start") or {}).get("dateTime")
+                                         or (event.get("start") or {}).get("date"))
+                        yield item
+                    event_token = events.get("nextPageToken")
+                    if not event_token:
+                        break
+            calendar_token = response.get("nextPageToken")
+            if not calendar_token:
+                break
 
 
 def _email_observed_at(value: str, fallback: datetime) -> datetime:
@@ -171,7 +320,8 @@ def _email_observed_at(value: str, fallback: datetime) -> datetime:
 
 def collect_household_sources(reader, household_id: str, since: datetime,
                               gmail_factory, now: Optional[datetime] = None,
-                              calendar_factory=None) -> IntakeResult:
+                              calendar_factory=None,
+                              since_for_account=None) -> IntakeResult:
     """Collect every accessible account without imposing a model-batch cap.
 
     Adapters are injected so this module owns no OAuth persistence and tests can
@@ -181,12 +331,20 @@ def collect_household_sources(reader, household_id: str, since: datetime,
     sources: List[SourceEnvelope] = []
     accounts = []
     unsupported = []
+    excluded = []
     for member in reader.household_members(household_id):
         user_id = str(member["id"])
         accounts.append(user_id)
         mailbox = gmail_factory(member)
+        account_since = (since_for_account(user_id)
+                         if since_for_account else since)
         for email in mailbox.iter_email_details(
-                since=since, include_source_parts=True):
+                since=account_since, include_source_parts=True):
+            if is_google_summary_email(email):
+                excluded.append({"user_id": user_id,
+                                 "kind": "google_summary",
+                                 "source_id": str(email.get("id") or "")})
+                continue
             message_id = str(email.get("id") or "")
             if not message_id:
                 continue
@@ -258,5 +416,37 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                         extractor_version="google-calendar-api-v1",
                         metadata={"calendar_id": event.get("calendar_id")},
                     ))
+    calendar_reader = getattr(reader, "published_calendars", None)
+    if calendar_reader is not None:
+        try:
+            published = calendar_reader(household_id) or []
+        except Exception as error:
+            published = []
+            unsupported.append({"user_id": "household",
+                                "kind": "published_calendar",
+                                "reason": type(error).__name__})
+        for calendar in published:
+            events = calendar.get("events") or []
+            body = json.dumps(events, sort_keys=True, default=str)
+            family = f"published-calendar:{calendar['id']}"
+            revision = str(calendar.get("last_fetched_at") or
+                           content_digest(body))
+            source_url = calendar.get("feed_url") or calendar.get("source")
+            sources.append(SourceEnvelope(
+                source_id=stable_source_id(
+                    family, "published_calendar", revision, body),
+                source_family_id=family, parent_source_id=None,
+                household_id=household_id, account_user_id="household",
+                kind="published_calendar", observed_at=now,
+                source_date=None, title=calendar.get("school_name") or
+                "Published calendar", body=body, gmail_id=None,
+                thread_id=None, source_url=(source_url if str(
+                    source_url or "").startswith(("http://", "https://")) else None),
+                content_digest=content_digest(body),
+                extraction_status=("extracted" if events else "failed"),
+                extractor_version="stored-school-calendar-v1",
+                metadata={"calendar_id": calendar["id"],
+                          "status": calendar.get("status")},
+            ))
     return IntakeResult(sources=sources, accounts_attempted=accounts,
-                        unsupported=unsupported)
+                        unsupported=unsupported, excluded=excluded)

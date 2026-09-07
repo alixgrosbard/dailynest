@@ -685,7 +685,8 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
                 continue
             seen_sig.add(sig)
             pieces.append(f"\n\n--- LINKED CAMP CONTENT ({reason}) ---\n\n{text}")
-            outcomes.append({'url': fetch_url, 'reason': reason, 'chars': len(text)})
+            outcomes.append({'url': fetch_url, 'reason': reason,
+                             'chars': len(text), 'text': text})
         except Exception as e:
             outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
     return ('\n'.join(pieces), outcomes)

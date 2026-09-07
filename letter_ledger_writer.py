@@ -18,6 +18,8 @@ OPERATIONS = {
     "add_fact", "correct_field", "relate_fact", "merge_true_duplicate",
     "resolve_fact", "no_relevant_kid_fact", "defer_source",
 }
+PROMPT_VERSION = "household-journal-v1"
+OP_SCHEMA_VERSION = "fact-graph-v1"
 
 
 def _normal(value):
@@ -39,11 +41,90 @@ def build_writer_prompt(sources: Iterable[SourceEnvelope], graph: Dict[str, Any]
             "every_source_requires_decision": True,
             "exact_source_quotes_required_for_factual_fields": True,
             "writer_owns_relevance_identity_relationships_visibility": True,
+            "schemas": {
+                "add_fact": {
+                    "operation": "add_fact", "source_ids": ["src_id"],
+                    "evidence_quotes": {"title": "exact quote",
+                                        "child": "exact quote when named",
+                                        "date": "exact quote when dated",
+                                        "time": "exact quote when timed",
+                                        "location": "exact quote when located"},
+                    "fact": {"fact_type": "event|action|change|requirement|context",
+                             "title": "parent-facing title", "child": "name or null",
+                             "fields": {}},
+                    "occurrences": [{"date": "YYYY-MM-DD or null",
+                                     "time": "HH:MM or null", "location": None,
+                                     "recurrence_source_id": None}],
+                },
+                "correct_field": {
+                    "operation": "correct_field", "source_ids": ["src_id"],
+                    "fact_id": "fact_id", "occurrence_id": "optional exact occurrence",
+                    "field": "title|child|date|time|location|other",
+                    "value": "new value",
+                    "evidence_quotes": {"field name": "exact quote"},
+                },
+                "relate_fact": {
+                    "operation": "relate_fact", "source_ids": ["src_id"],
+                    "from_fact_id": "fact_id", "from_occurrence_id": None,
+                    "to_fact_id": "fact_id", "to_occurrence_id": "occurrence_id",
+                    "relationship_type": "preparation|requirement|change|context",
+                    "evidence_quotes": {"relationship": "exact quote"},
+                },
+                "merge_true_duplicate": {
+                    "operation": "merge_true_duplicate", "source_ids": ["src_id"],
+                    "fact_id": "alias fact", "merged_into": "surviving fact",
+                    "evidence_quotes": {"merge": "exact quote"},
+                },
+                "resolve_fact": {"operation": "resolve_fact",
+                                 "source_ids": ["src_id"], "fact_id": "fact_id",
+                                 "evidence_quotes": {"resolution": "exact quote"}},
+                "no_relevant_kid_fact": {
+                    "operation": "no_relevant_kid_fact",
+                    "source_ids": ["src_id"], "reason": "why",
+                    "evidence_quotes": {}},
+                "defer_source": {"operation": "defer_source",
+                                 "source_ids": ["src_id"], "reason": "why",
+                                 "evidence_quotes": {}},
+            },
         },
         "sources": [source.to_record() for source in sources],
         "open_graph": graph,
     }
     return json.dumps(payload, sort_keys=True, default=str)
+
+
+def request_writer_operations(sources, graph, *, client=None, model=None,
+                              prompt_version=PROMPT_VERSION,
+                              schema_version=OP_SCHEMA_VERSION):
+    """Ask the existing 2.0 model client for one complete decision set."""
+    from llm_client import make_client, response_text, resolve_model
+    model = resolve_model(model or "claude-sonnet-4-6")
+    client = client or make_client(timeout=300.0)
+    contract = build_writer_prompt(sources, graph, prompt_version,
+                                   schema_version)
+    prompt = (
+        "You are DailyNest's only editorial brain. Find every important "
+        "kid-related fact, including school, childcare, activities, sports, "
+        "arts, tutoring, camps, appointments, parties, deadlines, forms, "
+        "payments, changes, cancellations, gear, and supplies. Do not optimize "
+        "for brevity by deleting facts. Return JSON only as "
+        "{\"decisions\":[...]}. Every source_id needs an explicit decision. "
+        "Use exact quotes from its own source. Never infer a child. Relate prep "
+        "to the exact occurrence. Merge only a proven true duplicate.\n\n" +
+        contract)
+    response = client.messages.create(
+        model=model, max_tokens=12000,
+        messages=[{"role": "user", "content": prompt}])
+    raw = response_text(response).strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
+    data = json.loads(raw)
+    decisions = data.get("decisions") if isinstance(data, dict) else None
+    if not isinstance(decisions, list):
+        raise RuntimeError("journal writer returned no complete decisions list")
+    return decisions, {"model": model, "prompt_version": prompt_version,
+                       "schema_version": schema_version,
+                       "prompt_chars": len(prompt)}
 
 
 def validate_writer_response(operations, sources: Iterable[SourceEnvelope]):
@@ -61,25 +142,54 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope]):
             continue
         combined = "\n".join(source_map[source_id].body for source_id in source_ids)
         quotes = operation.get("evidence_quotes") or {}
-        if (name == "add_fact" and (operation.get("fact") or {}).get("child")
-                and not quotes.get("child")):
-            fact = dict(operation.get("fact") or {})
-            fact["child"] = None
-            operation["fact"] = fact
         invalid = []
         for field, quote in quotes.items():
             if quote and _normal(quote) not in _normal(combined):
                 invalid.append(field)
-        if "child" in invalid and name == "add_fact":
-            # Unsupported attribution is removed, never replaced and never used
-            # as a reason to discard the otherwise evidenced fact.
+        if name == "add_fact":
             fact = dict(operation.get("fact") or {})
-            fact["child"] = None
+            removed = []
+            if not quotes.get("title") or "title" in invalid:
+                errors.append({"operation": operation,
+                               "reason": "fact title quote not found"})
+                continue
+            if fact.get("child") and (
+                    not quotes.get("child") or "child" in invalid):
+                fact["child"] = None
+                removed.append("child")
+            fields = dict(fact.get("fields") or {})
+            for field, value in list(fields.items()):
+                if value is not None and (
+                        not quotes.get(field) or field in invalid):
+                    fields.pop(field, None)
+                    removed.append(field)
+            fact["fields"] = fields
             operation["fact"] = fact
-            quotes = dict(quotes)
-            quotes.pop("child", None)
+            occurrences = []
+            for occurrence_value in operation.get("occurrences") or []:
+                occurrence_value = dict(occurrence_value)
+                for field in ("date", "time", "location"):
+                    if occurrence_value.get(field) and (
+                            not quotes.get(field) or field in invalid):
+                        occurrence_value[field] = None
+                        removed.append(field)
+                occurrences.append(occurrence_value)
+            operation["occurrences"] = occurrences
+            quotes = {field: quote for field, quote in quotes.items()
+                      if field not in removed and field not in invalid}
             operation["evidence_quotes"] = quotes
-            invalid.remove("child")
+            operation["validation_removed_fields"] = sorted(set(removed))
+            invalid = []
+        required = {
+            "correct_field": operation.get("field"),
+            "relate_fact": "relationship",
+            "merge_true_duplicate": "merge",
+            "resolve_fact": "resolution",
+        }.get(name)
+        if required and not quotes.get(required):
+            errors.append({"operation": operation,
+                           "reason": f"missing {required} quote"})
+            continue
         if invalid:
             errors.append({"operation": operation,
                            "reason": "quote not found",
@@ -89,8 +199,30 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope]):
     return valid, errors
 
 
-def _decision_id(operation, now):
-    return _stable("dec_", utc_iso(now), json.dumps(operation, sort_keys=True))
+def _decision_id(operation, now, writer_model, prompt_version, schema_version):
+    return _stable("dec_", utc_iso(now), writer_model, prompt_version,
+                   schema_version, json.dumps(operation, sort_keys=True))
+
+
+def _ensure_operation_ids(operation):
+    operation = dict(operation)
+    if operation.get("operation") == "add_fact":
+        fact = operation.get("fact") or {}
+        source_id = operation["source_ids"][0]
+        fact_id = operation.get("fact_id") or _stable(
+            "fact_", source_id, fact.get("fact_type"), fact.get("title"),
+            fact.get("child"),
+            json.dumps(operation.get("occurrences") or [], sort_keys=True))
+        operation["fact_id"] = fact_id
+        occurrences = []
+        for value in operation.get("occurrences") or []:
+            value = dict(value)
+            value["occurrence_id"] = value.get("occurrence_id") or _stable(
+                "occ_", fact_id, value.get("date"), value.get("time"),
+                value.get("location"), source_id)
+            occurrences.append(value)
+        operation["occurrences"] = occurrences
+    return operation
 
 
 def _insert_decision(connection, decision_id, operation, now,
@@ -104,13 +236,23 @@ def _insert_decision(connection, decision_id, operation, now,
     """, (
         decision_id, operation["operation"], writer_model, prompt_version,
         schema_version, json.dumps(operation.get("source_ids") or []),
-        json.dumps([value for key, value in operation.items()
-                    if key.endswith("fact_id") and value]),
-        json.dumps([value for key, value in operation.items()
-                    if key.endswith("occurrence_id") and value]),
+        json.dumps([operation[key] for key in (
+            "fact_id", "from_fact_id", "to_fact_id", "merged_into")
+                    if operation.get(key)]),
+        json.dumps(([operation[key] for key in (
+            "occurrence_id", "from_occurrence_id", "to_occurrence_id")
+                    if operation.get(key)] +
+                   [item["occurrence_id"] for item in
+                    operation.get("occurrences") or []
+                    if item.get("occurrence_id")])),
         json.dumps(quotes, sort_keys=True), json.dumps(operation, sort_keys=True),
         utc_iso(now),
     ))
+    for source_id in operation.get("source_ids") or []:
+        connection.execute("""
+            INSERT OR IGNORE INTO decision_sources(decision_id, source_id)
+            VALUES (?, ?)
+        """, (decision_id, source_id))
 
 
 def _apply_add(connection, operation, decision_id, now):
@@ -134,6 +276,13 @@ def _apply_add(connection, operation, decision_id, now):
     source_id = source_ids[0]
     for field_name, value in (("title", title), ("child", fact.get("child"))):
         if value and quotes.get(field_name):
+            connection.execute("""
+                INSERT INTO field_evidence(fact_id, field_name, value, prior_value,
+                  source_id, quote, decision_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
+            """, (fact_id, field_name, str(value), source_id,
+                  quotes[field_name], decision_id, utc_iso(now)))
+    for field_name, value in fields.items():
+        if value is not None and quotes.get(field_name):
             connection.execute("""
                 INSERT INTO field_evidence(fact_id, field_name, value, prior_value,
                   source_id, quote, decision_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
@@ -204,9 +353,35 @@ def _apply_correction(connection, operation, decision_id, now):
     """, (fact_id, field, str(value) if value is not None else None,
           str(prior) if prior is not None else None, source_id, quote or "",
           decision_id, utc_iso(now)))
+    _attach_sources(connection, fact_id, operation["source_ids"], now)
+
+
+def _attach_sources(connection, fact_id, source_ids, now):
+    row = connection.execute(
+        "SELECT source_ids FROM facts WHERE fact_id=?", (fact_id,)).fetchone()
+    if not row:
+        raise ValueError("fact not found")
+    values = list(json.loads(row["source_ids"] or "[]"))
+    for source_id in source_ids:
+        if source_id not in values:
+            values.append(source_id)
+    connection.execute("UPDATE facts SET source_ids=?, updated_at=? WHERE fact_id=?",
+                       (json.dumps(values), utc_iso(now), fact_id))
 
 
 def _apply_relation(connection, operation, decision_id):
+    for key in ("from_fact_id", "to_fact_id"):
+        if not connection.execute(
+                "SELECT 1 FROM facts WHERE fact_id=?", (operation[key],)).fetchone():
+            raise ValueError(f"unknown {key}")
+    for occurrence_key, fact_key in (
+            ("from_occurrence_id", "from_fact_id"),
+            ("to_occurrence_id", "to_fact_id")):
+        occurrence_id = operation.get(occurrence_key)
+        if occurrence_id and not connection.execute(
+                "SELECT 1 FROM occurrences WHERE occurrence_id=? AND fact_id=?",
+                (occurrence_id, operation[fact_key])).fetchone():
+            raise ValueError(f"{occurrence_key} does not belong to {fact_key}")
     relationship_id = operation.get("relationship_id") or _stable(
         "rel_", operation.get("from_fact_id"), operation.get("from_occurrence_id"),
         operation.get("to_fact_id"), operation.get("to_occurrence_id"),
@@ -224,12 +399,20 @@ def _apply_relation(connection, operation, decision_id):
 def _apply_merge(connection, operation, decision_id, now):
     alias = operation["fact_id"]
     target = operation["merged_into"]
+    if alias == target:
+        raise ValueError("fact cannot merge into itself")
+    for fact_id in (alias, target):
+        if not connection.execute(
+                "SELECT 1 FROM facts WHERE fact_id=?", (fact_id,)).fetchone():
+            raise ValueError("merge fact not found")
     connection.execute("""
         INSERT INTO fact_aliases(alias_fact_id, merged_into, decision_id, created_at)
         VALUES (?, ?, ?, ?)
     """, (alias, target, decision_id, utc_iso(now)))
     connection.execute("UPDATE facts SET visibility='resolved', updated_at=? WHERE fact_id=?",
                        (utc_iso(now), alias))
+    _attach_sources(connection, alias, operation["source_ids"], now)
+    _attach_sources(connection, target, operation["source_ids"], now)
 
 
 def apply_writer_response(journal, operations, batch_sources, now,
@@ -237,9 +420,23 @@ def apply_writer_response(journal, operations, batch_sources, now,
     valid, errors = validate_writer_response(operations, batch_sources)
     source_map = {source.source_id: source for source in batch_sources}
     accounted = set()
+    failed_sources = {
+        source_id
+        for error in errors
+        for source_id in ((error.get("operation") or {}).get("source_ids") or [])
+    }
     applied = 0
     for operation in valid:
-        decision_id = _decision_id(operation, now)
+        operation = _ensure_operation_ids(operation)
+        decision_id = _decision_id(operation, now, writer_model,
+                                   prompt_version, schema_version)
+        existing = journal.connection.execute(
+            "SELECT 1 FROM decisions WHERE decision_id=?", (decision_id,)).fetchone()
+        if existing:
+            for source_id in operation["source_ids"]:
+                journal.finish_source(source_id, decision_id)
+                accounted.add(source_id)
+            continue
         try:
             with journal.connection:
                 _insert_decision(journal.connection, decision_id, operation, now,
@@ -254,9 +451,13 @@ def apply_writer_response(journal, operations, batch_sources, now,
                 elif name == "merge_true_duplicate":
                     _apply_merge(journal.connection, operation, decision_id, now)
                 elif name == "resolve_fact":
-                    journal.connection.execute(
+                    cursor = journal.connection.execute(
                         "UPDATE facts SET visibility='resolved', updated_at=? WHERE fact_id=?",
                         (utc_iso(now), operation["fact_id"]))
+                    if not cursor.rowcount:
+                        raise ValueError("resolve fact not found")
+                    _attach_sources(journal.connection, operation["fact_id"],
+                                    operation["source_ids"], now)
                 for source_id in operation["source_ids"]:
                     journal.connection.execute("""
                         UPDATE source_queue SET status='completed', completed_at=?,
@@ -267,6 +468,7 @@ def apply_writer_response(journal, operations, batch_sources, now,
         except (KeyError, ValueError, TypeError) as error:
             errors.append({"operation": operation,
                            "reason": f"apply failed: {error}"})
+            failed_sources.update(operation.get("source_ids") or [])
     # A source is never consumed merely because it appeared in a prompt.
     # Deferred sources and unmentioned sources return to pending.
     for operation in valid:
@@ -275,20 +477,26 @@ def apply_writer_response(journal, operations, batch_sources, now,
                 journal.requeue_source(source_id)
                 accounted.discard(source_id)
     for source_id in source_map:
-        if source_id not in accounted and journal.queue_status(source_id) == "claimed":
+        if source_id in failed_sources:
+            journal.requeue_source(source_id)
+            accounted.discard(source_id)
+        elif source_id not in accounted and journal.queue_status(source_id) == "claimed":
             journal.release_source(source_id)
     return {"applied": applied, "rejected": len(errors), "errors": errors}
 
 
 def replay_no_fact_decisions(journal, prompt_version, schema_version):
     rows = journal.connection.execute("""
-        SELECT d.source_ids FROM decisions d
+        SELECT ds.source_id FROM decision_sources ds
+        JOIN decisions d ON d.decision_id=ds.decision_id
         WHERE d.operation='no_relevant_kid_fact'
           AND (d.prompt_version<>? OR d.schema_version<>?)
+          AND d.rowid=(
+            SELECT MAX(d2.rowid) FROM decision_sources ds2
+            JOIN decisions d2 ON d2.decision_id=ds2.decision_id
+            WHERE ds2.source_id=ds.source_id)
     """, (prompt_version, schema_version))
-    source_ids = set()
-    for row in rows:
-        source_ids.update(json.loads(row["source_ids"] or "[]"))
+    source_ids = {row["source_id"] for row in rows}
     for source_id in source_ids:
         journal.requeue_source(source_id)
     return len(source_ids)

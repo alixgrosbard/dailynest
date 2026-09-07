@@ -28,6 +28,11 @@ class ShadowCustomerReader:
             (household_id,))
         return [dict(row) for row in rows]
 
+    def user_by_email(self, email):
+        row = self.connection.execute(
+            "SELECT * FROM users WHERE lower(email)=lower(?)", (email,)).fetchone()
+        return dict(row) if row else None
+
     def user(self, user_id):
         row = self.connection.execute(
             "SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
@@ -40,12 +45,60 @@ class ShadowCustomerReader:
 
     def oauth_token(self, user_id):
         row = self.connection.execute(
-            "SELECT * FROM oauth_tokens WHERE user_id=?", (user_id,)).fetchone()
+            "SELECT * FROM user_tokens WHERE user_id=?", (user_id,)).fetchone()
         return dict(row) if row else None
 
-    def published_calendars(self, household_id):
-        rows = self.connection.execute(
-            "SELECT * FROM school_calendars WHERE household_id=? ORDER BY id",
-            (household_id,))
-        return [dict(row) for row in rows]
+    def google_scopes(self, user_id):
+        token = self.oauth_token(user_id) or {}
+        return token.get("scopes") or ""
 
+    def google_credentials(self, user_id):
+        """Build credentials in memory. Refreshes are never persisted."""
+        from datetime import datetime
+        from google.auth.transport.requests import Request
+        from google.oauth2.credentials import Credentials
+        from token_manager import decrypt_token
+        import os
+
+        token = self.oauth_token(user_id)
+        if not token:
+            return None
+        expiry = token.get("token_expiry")
+        if isinstance(expiry, str) and expiry:
+            try:
+                expiry = datetime.fromisoformat(expiry)
+            except ValueError:
+                expiry = None
+        credentials = Credentials(
+            token=decrypt_token(token["access_token"]),
+            refresh_token=(decrypt_token(token["refresh_token"])
+                           if token.get("refresh_token") else None),
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=os.environ.get("GOOGLE_CLIENT_ID"),
+            client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),
+            scopes=None,
+            expiry=expiry,
+        )
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
+        return credentials
+
+    def published_calendars(self, household_id):
+        rows = self.connection.execute("""
+            SELECT DISTINCT sc.* FROM school_calendars sc
+            JOIN children c ON (
+              lower(trim(c.school)) = lower(trim(sc.school_name)) OR
+              lower(trim(c.school)) = lower(trim(sc.school_key)))
+            JOIN users u ON u.id=c.user_id
+            WHERE u.household_id=? ORDER BY sc.id
+        """, (household_id,))
+        result = []
+        for row in rows:
+            calendar = dict(row)
+            events = self.connection.execute("""
+                SELECT * FROM school_calendar_events
+                WHERE calendar_id=? ORDER BY date, title
+            """, (calendar["id"],))
+            calendar["events"] = [dict(item) for item in events]
+            result.append(calendar)
+        return result

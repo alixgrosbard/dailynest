@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 from letter_ledger_sources import (
     ExtractedSource, SourceEnvelope, collect_household_sources,
-    split_extracted_chunks, stable_source_id,
+    GoogleCalendarMailbox, html_link_inventory, mime_source_inventory, split_extracted_chunks,
+    stable_source_id,
 )
 from letter_ledger_journal import Journal
 
@@ -53,6 +54,16 @@ def test_journal_is_idempotent_and_keeps_child_lineage(tmp_path):
         assert row["parent_source_id"] == root.source_id
         assert row["extraction_status"] == "extracted"
         assert row["extractor_version"] == "fixture-v1"
+
+
+def test_failed_extraction_is_visible_but_never_offered_to_writer(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    failed = source(8, kind="attachment")
+    failed = SourceEnvelope(**{
+        **failed.__dict__, "extraction_status": "failed", "body": ""})
+    journal.journal_sources([failed])
+    assert journal.queue_status(failed.source_id) == "failed"
+    assert journal.claim_batch(40, NOW) == []
 
 
 def test_batch_is_half_urgent_and_half_oldest_and_reports_backlog(tmp_path):
@@ -116,6 +127,29 @@ def test_structured_extraction_splits_each_attachment_without_changing_body():
     ]
 
 
+def test_mime_inventory_keeps_failed_attachments_and_invitation_cards():
+    payload = {"parts": [
+        {"mimeType": "application/pdf", "filename": "calendar.pdf",
+         "body": {"attachmentId": "a1"}},
+        {"mimeType": "text/calendar", "filename": "",
+         "body": {"attachmentId": "a2"}},
+    ]}
+    assert mime_source_inventory(payload) == [
+        {"kind": "attachment", "locator": "a1", "title": "calendar.pdf",
+         "mime_type": "application/pdf"},
+        {"kind": "invitation_card", "locator": "a2",
+         "title": "invitation card", "mime_type": "text/calendar"},
+    ]
+
+
+def test_html_link_inventory_records_every_reachable_page_without_interpreting():
+    html = ('<a href="https://school.example/calendar">Calendar</a>'
+            '<a href="mailto:teacher@example.com">Email</a>'
+            '<a href="https://app.example/family">Family app</a>')
+    assert html_link_inventory(html) == [
+        "https://school.example/calendar", "https://app.example/family"]
+
+
 def test_household_intake_reads_every_member_and_paginates():
     class Reader:
         def household_members(self, household_id):
@@ -146,3 +180,33 @@ def test_household_intake_reads_every_member_and_paginates():
         gmail_factory=lambda member: Mailbox(member["id"]), now=NOW)
     assert len(result.sources) == 410
     assert result.accounts_attempted == ["u1", "u2"]
+
+
+def test_google_summary_email_is_excluded_as_evidence():
+    class Reader:
+        def household_members(self, household_id):
+            return [{"id": "u", "email": "p@example.com",
+                     "household_id": household_id}]
+
+    class Mailbox:
+        def iter_email_details(self, since, include_source_parts):
+            yield {"id": "summary", "threadId": "s", "subject": "Your daily agenda summary",
+                   "sender": "Google Calendar <calendar-notification@google.com>",
+                   "date": "Sun, 07 Sep 2026 12:00:00 +0000", "body": "Events",
+                   "source_body": "Events", "source_parts": []}
+
+    result = collect_household_sources(
+        Reader(), "hh", NOW - timedelta(days=1),
+        gmail_factory=lambda member: Mailbox(), now=NOW)
+    assert result.sources == []
+    assert result.excluded == [{"user_id": "u", "kind": "google_summary",
+                                "source_id": "summary"}]
+
+
+def test_calendar_json_scopes_are_read_as_existing_permission():
+    mailbox = GoogleCalendarMailbox(
+        object(), '["https://www.googleapis.com/auth/calendar.events"]')
+    assert mailbox.can_read_events() is True
+    assert not hasattr(mailbox, "insert")
+    assert not hasattr(mailbox, "update")
+    assert not hasattr(mailbox, "delete")

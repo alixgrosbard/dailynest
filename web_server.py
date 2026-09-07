@@ -24640,17 +24640,32 @@ def admin_letter_ledger_run():
         return {'error': 'LETTER_LEDGER_SHADOW_ENABLED is off',
                 'user': raw}, 400
 
-    db = Database()
-    user = db.get_user_by_email(raw)
-    if not user:
-        return {'error': 'no such user', 'user': raw}, 400
     rebuild = request.args.get('rebuild', '') == '1'
     plain = request.args.get('plain', '') == '1'
+    import letter_ledger_shadow as _journal_shadow
+    if plain and _journal_shadow.journal_shadow_enabled_for(raw):
+        from letter_ledger_shadow_reader import ShadowCustomerReader
+        from pathlib import Path as _Path
+        _db_path = _Path(os.environ.get('DATABASE_PATH') or
+                         _Path(__file__).parent / 'data' / 'dailynest.db')
+        with ShadowCustomerReader(_db_path) as _reader:
+            user = _reader.user_by_email(raw)
+    else:
+        db = Database()
+        user = db.get_user_by_email(raw)
+    if not user:
+        return {'error': 'no such user', 'user': raw}, 400
     if request.args.get('execute', '') != '1':
         if plain:
-            would = ('one writer gets the inbox plus yesterday\'s list; '
-                      'render exactly what it returns; no floors, no '
-                      'store copy, no code-admitted calendar rows')
+            if _journal_shadow.journal_shadow_enabled_for(raw):
+                would = ('journal every accessible household source in an '
+                          'isolated SQLite database; one writer creates an '
+                          'evidence-backed fact graph; render without sending '
+                          'or writing customer tables')
+            else:
+                would = ('one writer gets the inbox plus yesterday\'s list; '
+                          'render exactly what it returns; no floors, no '
+                          'store copy, no code-admitted calendar rows')
         elif rebuild:
             would = ('set the saved ledger aside (renamed, not '
                       'deleted) and open a fresh one from a May-1 '

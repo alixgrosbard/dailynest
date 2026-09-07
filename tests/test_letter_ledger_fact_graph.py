@@ -51,6 +51,8 @@ def test_unaddressed_or_invalid_source_stays_pending(tmp_path):
     assert result["applied"] == 1
     assert journal.queue_status(first.source_id) == "completed"
     assert journal.queue_status(second.source_id) == "pending"
+    assert json.loads(journal.decision_rows()[0]["linked_fact_ids"])
+    assert json.loads(journal.decision_rows()[0]["linked_occurrence_ids"])
 
     bad = add_fact(second.source_id)
     bad["evidence_quotes"]["title"] = "Quote not present"
@@ -59,6 +61,24 @@ def test_unaddressed_or_invalid_source_stays_pending(tmp_path):
         prompt_version="p1", schema_version="s1")
     assert result["rejected"] == 1
     assert journal.queue_status(second.source_id) == "pending"
+
+
+def test_one_invalid_operation_keeps_source_replayable_after_valid_fact(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day is September 15")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    good = add_fact(item.source_id, title="Field Day", child="",
+                    date="2026-09-15")
+    bad = add_fact(item.source_id, title="Picture Day", child="",
+                   date="2026-09-15")
+    result = apply_writer_response(
+        journal, [good, bad], [item], NOW, writer_model="m",
+        prompt_version="p", schema_version="s")
+    assert result["applied"] == 1
+    assert result["rejected"] == 1
+    assert journal.queue_status(item.source_id) == "pending"
+    assert [row["title"] for row in journal.fact_rows()] == ["Field Day"]
 
 
 def test_no_relevant_decision_is_versioned_and_replayable(tmp_path):
@@ -78,6 +98,11 @@ def test_no_relevant_decision_is_versioned_and_replayable(tmp_path):
     assert replay_no_fact_decisions(journal, "p1", "s1") == 0
     assert replay_no_fact_decisions(journal, "p2", "s1") == 1
     assert journal.queue_status(item.source_id) == "pending"
+    journal.claim_batch(1, NOW)
+    apply_writer_response(journal, [payload], [item], NOW,
+                          writer_model="m", prompt_version="p2",
+                          schema_version="s1")
+    assert replay_no_fact_decisions(journal, "p2", "s1") == 0
 
 
 def test_quote_verified_correction_preserves_prior_value(tmp_path):

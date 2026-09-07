@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from letter_ledger_shadow_reader import ShadowCustomerReader
+from delivery_guard import assert_delivery_allowed, forbid_delivery
 
 
 SHADOW_MODULES = (
@@ -12,6 +13,8 @@ SHADOW_MODULES = (
     "letter_ledger_sources.py",
     "letter_ledger_shadow_reader.py",
     "letter_ledger_shadow.py",
+    "letter_ledger_writer.py",
+    "letter_ledger_renderer.py",
 )
 
 
@@ -43,3 +46,9 @@ def test_customer_reader_is_query_only(tmp_path):
         with pytest.raises(sqlite3.OperationalError):
             reader.connection.execute("UPDATE users SET email='x'")
 
+
+def test_runtime_delivery_guard_fails_closed():
+    with forbid_delivery():
+        with pytest.raises(RuntimeError, match="delivery call reached"):
+            assert_delivery_allowed()
+    assert_delivery_allowed()
