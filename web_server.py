@@ -21496,6 +21496,82 @@ def admin_feature_announce():
     return result
 
 
+@app.route('/admin/lifecycle/send-welcome')
+def admin_lifecycle_send_welcome():
+    """Send the welcome letter to ONE named customer who missed it.
+
+    Email 1 fires at /onboard/plan, so it only ever reaches someone
+    signing up after the flag went on. Anyone who signed up while it was
+    off got nothing and there is no automatic backfill on purpose — a
+    sweep over "everyone who never got Email 1" is the Aug 31 shape, and
+    the whole point of that incident is that a small number in a log line
+    is not a blast radius. This takes one address and can never touch a
+    second person.
+
+    It routes through lifecycle.maybe_send_welcome, so it claims the same
+    unique lifecycle_sends row the real path does: running it twice sends
+    once. Not a preview -- the customer gets the real letter, with the
+    real subject and the real unsubscribe footer.
+
+    Usage: /admin/lifecycle/send-welcome?key=...&email=her@example.com
+           add &execute=1 to actually send
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'email required'}, 400
+
+    import lifecycle
+    db = Database()
+    user = db.get_user_by_email_ci(email) or db.get_user_by_email(email)
+    if not user:
+        return {'error': 'no customer with that address', 'email': email}, 404
+
+    # maybe_send_welcome stamps onboarding_completed_at, which is what puts
+    # a customer into Emails 3 (texting, day 4) and 4 (household, day 9).
+    # Right for someone who just signed up; wrong for a customer of six
+    # months, who would start receiving a new-customer sequence off today's
+    # date. Old customers are deliberately left NULL, so refuse by default.
+    from datetime import date as _date
+    age_days = None
+    try:
+        created = (user.get('created_at') or '')[:10]
+        if created:
+            age_days = (_date.today() - _date.fromisoformat(created)).days
+    except Exception:
+        age_days = None
+    if (age_days is None or age_days > 30) and request.args.get('force') != '1':
+        return {'error': 'account is not a recent signup (or its age could '
+                         'not be read); sending would enrol it in the '
+                         'new-customer sequence off today. Add &force=1 if '
+                         'that is genuinely what you want.',
+                'email': email, 'account_age_days': age_days}, 400
+
+    already = lifecycle.already_sent(db, user['id'], 'onboarding',
+                                     'onboard_1', lifecycle.ONBOARD_EPISODE)
+    built = lifecycle.build_welcome_email(lifecycle._first_name(user))
+    base = {'email': email, 'subject': built['subject'],
+            'greeting_name': lifecycle._first_name(user),
+            'account_age_days': age_days,
+            'already_sent': bool(already)}
+
+    if not request.args.get('execute') == '1':
+        base['dry_run'] = True
+        base['note'] = ('add &execute=1 to send' if not already
+                        else 'already has this letter; execute would no-op')
+        return base
+
+    result = lifecycle.maybe_send_welcome(db, user)
+    base['dry_run'] = False
+    base['result'] = result
+    print(f"[send-welcome] {email} result={result}")
+    return base
+
+
 @app.route('/admin/preview-founder-checkin')
 def admin_preview_founder_checkin():
     """Render Alix's check-in note. Optional send.
