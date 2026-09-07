@@ -3444,6 +3444,18 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return row[0] if row else None
 
+    def set_digest_history_sent_at(self, history_id, sent_at: str) -> bool:
+        """Re-date one digest_history row — see the SQLite twin. Same
+        contract: the 'YYYY-MM-DD HH:MM:SS' UTC string the column stores."""
+        if not history_id or not sent_at:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_history SET sent_at = %s WHERE id = %s",
+                (sent_at, history_id))
+            return cursor.rowcount > 0
+
     def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
         """Non-null BASE subjects of this user's digests sent in the last
         ``days`` days, newest first. Fail-soft to [] — a read error must
