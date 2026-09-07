@@ -10,5 +10,17 @@
       "mcp__Render__list_services",
       "mcp__Render__list_workspaces"
     ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"$CLAUDE_PROJECT_DIR/.claude/hooks/every-turn.md\""
+          }
+        ]
+      }
+    ]
   }
 }
