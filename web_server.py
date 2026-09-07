@@ -21496,6 +21496,39 @@ def admin_feature_announce():
     return result
 
 
+@app.route('/admin/crm-queue')
+def admin_crm_queue():
+    """What customer mail goes out in the next 7 days, and to whom.
+
+    The page that did not exist on 31 August. Read-only: it sends nothing,
+    writes nothing, and is safe to open at any hour.
+
+    Every audience on it is computed by the same functions that do the real
+    sends, so it cannot show one list while the sender uses another. It
+    names the people who are NOT getting each letter as well, grouped by
+    reason -- an empty exclusion list on a letter that should exclude
+    somebody is the tell.
+
+    Usage: /admin/crm-queue?key=$ADMIN_KEY          (a page to read)
+           /admin/crm-queue?key=$ADMIN_KEY&json=1   (the same, as data)
+           &days=14 to look further out
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import lifecycle
+    try:
+        days = max(1, min(60, int(request.args.get('days') or 7)))
+    except Exception:
+        days = 7
+    data = lifecycle.queue_next_7_days(Database(), horizon_days=days)
+    if request.args.get('json') == '1' or data.get('error'):
+        return data
+    return render_template('admin_crm_queue.html', q=data)
+
+
 @app.route('/admin/lifecycle/send-welcome')
 def admin_lifecycle_send_welcome():
     """Send the welcome letter to ONE named customer who missed it.

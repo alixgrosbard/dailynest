@@ -1,0 +1,129 @@
+"""The page that did not exist on 31 August.
+
+One question: who gets what in the next seven days. The property that
+matters is that the page and the sender cannot disagree — both must ask
+the same function, so a page cannot show a list the sender would not use.
+"""
+from datetime import datetime, timedelta
+
+import pytest
+
+import lifecycle
+
+
+class _DB:
+    def __init__(self, users, recipients=None, sent=None):
+        self._users = users
+        self._recipients = recipients or {}
+        self.sent = sent or set()
+
+    def get_active_users(self):
+        return list(self._users)
+
+    def get_user_recipients(self, uid):
+        return self._recipients.get(uid, [])
+
+    def get_user_children(self, uid):
+        return []
+
+
+def _user(uid, email, days_old=100, **kw):
+    created = (datetime(2026, 9, 8) - timedelta(days=days_old))
+    u = {'id': uid, 'email': email, 'display_name': 'Sarah Jones',
+         'onboarding_complete': 1, 'created_at': created.strftime('%Y-%m-%d %H:%M:%S'),
+         'timezone': 'America/New_York'}
+    u.update(kw)
+    return u
+
+
+@pytest.fixture(autouse=True)
+def no_sent(monkeypatch):
+    monkeypatch.setattr(lifecycle, 'already_sent',
+                        lambda db, uid, c, s, e: (uid, c, s) in getattr(db, 'sent', set()))
+
+
+@pytest.fixture
+def sep7(monkeypatch):
+    """The evening before the first Tuesday letter."""
+    return datetime(2026, 9, 7, 20, 0)
+
+
+def test_the_page_and_the_sender_never_disagree(sep7):
+    """Not a style point. A page computed separately could show one
+    audience while the sender used another, which is the whole gap."""
+    users = [_user('a', 'a@x.com'), _user('b', 'b@x.com', days_old=3)]
+    db = _DB(users)
+    on_page = {p['email'] for p in
+               lifecycle.queue_next_7_days(db, now=sep7)['letters'][0]['going_to']}
+    would_send = {u['email'] for u in lifecycle.announcement_recipients(
+        db, 'dashboard', now=datetime(2026, 9, 8))}
+    assert on_page == would_send
+
+
+def test_names_who_is_left_out_and_why(sep7):
+    users = [
+        _user('a', 'in@x.com'),
+        _user('b', 'new@x.com', days_old=3),
+        _user('c', 'gone@x.com', email_unsubscribed_at='2026-08-01'),
+        _user('d', 'quiet@x.com', digests_stopped_at='2026-08-01'),
+    ]
+    letter = lifecycle.queue_next_7_days(_DB(users), now=sep7)['letters'][0]
+    assert [p['email'] for p in letter['going_to']] == ['in@x.com']
+    reasons = letter['not_going_to']
+    assert reasons['unsubscribed']['who'] == ['gone@x.com']
+    assert reasons['stopped their briefings']['who'] == ['quiet@x.com']
+    joined = [r for r in reasons if 'joined' in r]
+    assert joined and reasons[joined[0]]['who'] == ['new@x.com']
+
+
+def test_a_switched_off_letter_is_listed_but_counted_as_zero(sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'feature_announce_enabled', lambda: False)
+    q = lifecycle.queue_next_7_days(_DB([_user('a', 'a@x.com')]), now=sep7)
+    letter = q['letters'][0]
+    assert letter['count'] == 1
+    assert letter['will_actually_send'] is False
+    assert 'FEATURE_ANNOUNCE_ENABLED' in letter['blocked_by']
+    assert q['people_who_will_actually_get_mail'] == 0, \
+        'the headline number is people who will really be mailed'
+
+
+def test_switched_on_letter_counts_toward_the_headline(sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'feature_announce_enabled', lambda: True)
+    q = lifecycle.queue_next_7_days(_DB([_user('a', 'a@x.com')]), now=sep7)
+    assert q['people_who_will_actually_get_mail'] == 1
+
+
+def test_only_letters_inside_the_window_appear(sep7):
+    """Sep 8 is in a 7-day window from Sep 7; Sep 22 is not."""
+    q = lifecycle.queue_next_7_days(_DB([_user('a', 'a@x.com')]), now=sep7)
+    assert [l['date'] for l in q['letters']] == ['2026-09-08']
+    wide = lifecycle.queue_next_7_days(_DB([_user('a', 'a@x.com')]),
+                                       now=sep7, horizon_days=30)
+    assert [l['date'] for l in wide['letters']] == \
+        ['2026-09-08', '2026-09-15', '2026-09-22']
+
+
+def test_new_customer_letters_show_up_with_their_own_dates(sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'onboarding_lifecycle_enabled', lambda: True)
+    joined = (sep7 - timedelta(days=2)).strftime('%Y-%m-%d %H:%M:%S')
+    u = _user('n', 'newbie@x.com', days_old=2, onboarding_completed_at=joined)
+    q = lifecycle.queue_next_7_days(_DB([u]), now=sep7)
+    kinds = {l['what'] for l in q['letters']}
+    assert 'new customer: texting' in kinds
+    assert 'new customer: household' in kinds
+    texting = [l for l in q['letters'] if l['what'].endswith('texting')][0]
+    assert texting['going_to'][0]['email'] == 'newbie@x.com'
+
+
+def test_reports_the_real_switch_states(sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'catchup_email_enabled', lambda: False)
+    q = lifecycle.queue_next_7_days(_DB([]), now=sep7)
+    assert q['switches']['CRM_CATCHUP_EMAIL_ENABLED'] is False
+
+
+def test_an_unreadable_customer_list_says_so_rather_than_showing_zero(sep7):
+    class _Broken(_DB):
+        def get_active_users(self):
+            raise RuntimeError('db down')
+    out = lifecycle.queue_next_7_days(_Broken([]), now=sep7)
+    assert 'error' in out, 'an outage must never render as a quiet week'

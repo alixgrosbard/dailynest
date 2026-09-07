@@ -1739,41 +1739,193 @@ def announcement_recipients(db, variant: str, now: datetime = None,
     is the authority, so a crashed run resumes without double-sending.
     """
     now = now or _now()
-    step = variant
-    out = []
-    for user in db.get_active_users():
-        if not user.get('onboarding_complete'):
+    return [u for u in db.get_active_users()
+            if announcement_exclusion(db, variant, u, now,
+                                      min_account_age_days) is None]
+
+
+def announcement_exclusion(db, variant: str, user: dict, now: datetime,
+                           min_account_age_days: int = 14):
+    """Why this customer is NOT getting this letter, in plain words, or
+    None if they are.
+
+    This is the single definition of the audience: announcement_recipients
+    is a filter over it, and the queue page reports it. A page computed any
+    other way is decoration -- it could say one thing while the sender did
+    another, which is exactly the gap that let Aug 31 happen.
+    """
+    if not user.get('onboarding_complete'):
+        return 'never finished signing up'
+    if user.get('email_unsubscribed_at'):
+        return 'unsubscribed'
+    if user.get('digests_stopped_at'):
+        return 'stopped their briefings'
+    if _disconnected(user):
+        return 'Gmail is disconnected'
+    created = _parse_dt(user.get('created_at'))
+    if created is not None and (now - created).days < min_account_age_days:
+        return (f'joined {(now - created).days} days ago, still inside the '
+                f'new-customer sequence')
+    if not (user.get('email') or '').strip():
+        return 'no email address on file'
+    # Don't say the same thing twice: onboarding Email 5 is the checkup.
+    # The texting letter is deliberately NOT twinned with Email 3: that
+    # one was a sign-up pitch, this one is a how-to for the fall, and
+    # Alix wants it in front of people who already text us too.
+    if variant == 'recipient':
+        try:
+            if db.get_user_recipients(user['id']):
+                return 'already shares their briefing with someone'
+        except Exception:
+            return 'could not read their recipients, so assumed shared'
+    _twin = {'recipient': 'onboard_4'}.get(variant)
+    if _twin and already_sent(db, user['id'], 'onboarding', _twin,
+                              ONBOARD_EPISODE):
+        return 'already got the same thing as a new customer'
+    if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, variant,
+                    ANNOUNCE_EPISODE):
+        return 'already got this letter'
+    return None
+
+
+# ---------------------------------------------------------------------------
+# THE QUEUE: what goes out in the next seven days, and to whom.
+#
+# On 31 August a letter reached 38 customers and the only thing anyone could
+# have read beforehand was a log line saying n=1. The number was true and
+# useless: it counted people due for that letter and said nothing about the
+# three follow-ons riding off its send date. Nobody could have caught it,
+# because there was nowhere to look.
+#
+# This is the somewhere to look. It answers one question -- who gets what in
+# the next seven days, and why -- and it is built out of the SAME functions
+# that decide the real sends (announcement_exclusion, the Email 3/4 clocks,
+# the flag readers). It cannot report an audience the sender would not use,
+# because it does not have its own idea of the audience.
+#
+# It also reports every person NOT getting each letter, grouped by reason.
+# That half is the point: "why is nobody excluded" is the question that
+# catches a broken filter, and "why is EVERYONE getting this" is the question
+# that would have caught Aug 31.
+#
+# Read-only. It sends nothing and writes nothing.
+# ---------------------------------------------------------------------------
+QUEUE_HORIZON_DAYS = 7
+
+
+def _queue_person(user):
+    return {'email': user.get('email'), 'name': _first_name(user)}
+
+
+def queue_next_7_days(db=None, now: datetime = None,
+                      horizon_days: int = QUEUE_HORIZON_DAYS,
+                      min_account_age_days: int = 14) -> dict:
+    """Every letter due in the window, with its real audience."""
+    from database import Database
+    db = db or Database()
+    now = now or _now()
+    horizon = now + timedelta(days=horizon_days)
+
+    try:
+        users = list(db.get_active_users())
+    except Exception as e:
+        return {'error': f'could not read the customer list: {e}'}
+
+    letters = []
+
+    # ---- the one-off Tuesday letters -------------------------------- #
+    announce_on = feature_announce_enabled()
+    for when, variant in sorted(ANNOUNCE_SCHEDULE.items()):
+        when_dt = datetime(when.year, when.month, when.day)
+        if not (now.date() <= when <= horizon.date()):
             continue
-        if user.get('email_unsubscribed_at'):
-            continue
-        if user.get('digests_stopped_at'):
-            continue
-        if _disconnected(user):
-            continue
-        created = _parse_dt(user.get('created_at'))
-        if created is not None and (now - created).days < min_account_age_days:
-            continue
-        if not (user.get('email') or '').strip():
-            continue
-        # Don't say the same thing twice: onboarding Email 5 is the checkup.
-        # The texting letter is deliberately NOT twinned with Email 3: that
-        # one was a sign-up pitch, this one is a how-to for the fall, and
-        # Alix wants it in front of people who already text us too.
-        if variant == 'recipient':
-            try:
-                if db.get_user_recipients(user['id']):
-                    continue        # somebody already gets it
-            except Exception:
-                continue            # unreadable = assume shared, stay quiet
-        _twin = {'recipient': 'onboard_4'}.get(variant)
-        if _twin and already_sent(db, user['id'], 'onboarding', _twin,
-                                  ONBOARD_EPISODE):
-            continue
-        if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, step,
-                        ANNOUNCE_EPISODE):
-            continue
-        out.append(user)
-    return out
+        going, held = [], {}
+        for user in users:
+            why = announcement_exclusion(db, variant, user, when_dt,
+                                         min_account_age_days)
+            if why is None:
+                going.append(_queue_person(user))
+            else:
+                held.setdefault(why, []).append(user.get('email'))
+        letters.append({
+            'date': when.isoformat(),
+            'what': variant,
+            'subject': _queue_subject(db, variant, going, users),
+            'sends_in_their_morning': '10am-noon, their own timezone',
+            'will_actually_send': announce_on,
+            'blocked_by': None if announce_on else 'FEATURE_ANNOUNCE_ENABLED is off',
+            'going_to': going,
+            'count': len(going),
+            'not_going_to': {k: {'count': len(v), 'who': sorted(v)}
+                             for k, v in sorted(held.items())},
+        })
+
+    # ---- the new-customer letters, per person ----------------------- #
+    onboarding_on = onboarding_lifecycle_enabled()
+    for step, delay, label in (('onboard_3', EMAIL3_DELAY, 'texting'),
+                               ('onboard_4', EMAIL4_DELAY, 'household')):
+        due = []
+        for user in users:
+            if not user.get('onboarding_complete'):
+                continue
+            if _disconnected(user) or user.get('digests_stopped_at'):
+                continue
+            clock = _parse_dt(user.get('onboarding_completed_at'))
+            if clock is None:
+                continue
+            when_dt = clock + delay
+            if not (now <= when_dt <= horizon):
+                continue
+            if already_sent(db, user['id'], 'onboarding', step, ONBOARD_EPISODE):
+                continue
+            person = _queue_person(user)
+            person['date'] = when_dt.date().isoformat()
+            due.append(person)
+        if due:
+            letters.append({
+                'date': min(p['date'] for p in due),
+                'what': f'new customer: {label}',
+                'subject': None,
+                'sends_in_their_morning': '10am-noon, their own timezone',
+                'will_actually_send': onboarding_on,
+                'blocked_by': (None if onboarding_on
+                               else 'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),
+                'going_to': sorted(due, key=lambda p: p['date']),
+                'count': len(due),
+                'not_going_to': {},
+            })
+
+    letters.sort(key=lambda l: l['date'])
+    total = sum(l['count'] for l in letters if l['will_actually_send'])
+    return {
+        'today': now.date().isoformat(),
+        'through': horizon.date().isoformat(),
+        'customers_considered': len(users),
+        'letters_due': len(letters),
+        'people_who_will_actually_get_mail': total,
+        'letters': letters,
+        'switches': {
+            'FEATURE_ANNOUNCE_ENABLED': announce_on,
+            'CRM_ONBOARDING_LIFECYCLE_ENABLED': onboarding_on,
+            'CRM_CATCHUP_EMAIL_ENABLED': catchup_email_enabled(),
+            'FOUNDER_CHECKIN_ENABLED': founder_checkin_enabled(),
+        },
+    }
+
+
+def _queue_subject(db, variant, going, users):
+    """The subject line, built for a real person on the list so it is the
+    one they will actually receive -- the texting letter has two endings."""
+    try:
+        if going:
+            addr = going[0]['email']
+            for u in users:
+                if (u.get('email') or '') == addr:
+                    return build_announcement(db, variant, u)['subject']
+        return build_announcement(db, variant, {'email': 'x@example.com',
+                                                'display_name': 'Sarah'})['subject']
+    except Exception:
+        return None
 
 
 def process_feature_announcement(db=None, variant: str = 'texting',
