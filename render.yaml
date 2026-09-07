@@ -71,13 +71,32 @@ services:
       - key: NOTION_API_KEY
         sync: false
 
-  # Chief of Staff briefing — fires hourly at :05 UTC and asks the
-  # web service to regenerate the briefing. No disk needed: the web
-  # service owns the SQLite database; this job is just a scheduler.
+  # Chief of Staff briefing — intended to fire every 4 hours at :05 UTC
+  # and ask the web service to regenerate the briefing. No disk needed:
+  # the web service owns the SQLite database; this job is just a
+  # scheduler.
+  #
+  # Was hourly (24 Opus-4-7 calls/day for an admin-only card) until
+  # 2026-09-07: item 1.7 of the codebase cleanup. 6 refreshes/day is
+  # plenty for something nobody customer-facing sees.
+  #
+  # FOUND while making this change, worth a founder decision: the live
+  # Render service (dailynest-briefing) is currently SUSPENDED (checked
+  # via the Render API 2026-09-07) — it has not run at all since some
+  # point before 2026-08-06. So there is no live cost to cut right now;
+  # this schedule change only matters once/if someone unsuspends it.
+  # Two options: (a) leave it suspended (the briefing card presumably
+  # already reads as stale/empty on /admin — confirm before assuming
+  # anyone is relying on it), or (b) unsuspend it at this new 4-hour
+  # cadence instead of the old hourly one. Either way, per CLAUDE.md's
+  # documented lesson about the digest-qa cron, a render.yaml schedule
+  # edit does NOT change an already-existing service's live schedule by
+  # itself — resuming/rescheduling this cron needs a Render dashboard
+  # action, not just this merge.
   - type: cron
     name: dailynest-briefing
     runtime: python
-    schedule: "5 * * * *"
+    schedule: "5 */4 * * *"
     buildCommand: pip install requests
     startCommand: python cron_briefing.py
     envVars:
