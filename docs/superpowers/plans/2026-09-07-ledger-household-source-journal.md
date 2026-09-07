@@ -224,7 +224,7 @@ Commit: `git commit -am "feat: render the source journal without editorial mutat
 
 Run: `python -m py_compile letter_ledger_journal.py letter_ledger_shadow_reader.py letter_ledger_sources.py letter_ledger_writer.py letter_ledger_renderer.py letter_ledger_shadow.py`
 
-Run the Task 3 targeted pytest command. Then run the repository's documented full test command from `CLAUDE.md`.
+Run the Task 3 targeted pytest command, using `tests/test_one_brain_two_layer.py` and `tests/test_one_brain_parent_life.py` for the one-brain coverage. Then run the repository's documented full test command from `CLAUDE.md`.
 
 - [ ] **Step 2: Review the diff against the design**
 
@@ -245,3 +245,7 @@ Read back the PR head SHA, draft state, changed files, and checks. Update the ex
 ## Completion definition
 
 Completion means a draft PR contains the isolated journal, replayable one-writer fact graph, passive renderer, and no-send end-to-end proof. It does not mean the architecture is deployed, live, customer-ready, or source-complete against a real inbox. Those claims require a later safe deployment and source-backed shadow grading.
+
+## Execution result
+
+Implemented in the isolated worktree with the three planned code commits. Focused architecture and compatibility verification: 295 passed, 1 skipped. Full repository verification: 16,987 passed, 529 skipped, 17 failures. Fifteen failures reproduced on current main; the two additional signup tests passed against main in isolation and are order-dependent rate-limit contamination. No deployment, flag change, send, or real-household shadow occurred.

@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-07
 
-**Status:** Approved for shadow-only implementation after independent architecture review
+**Status:** Implemented as shadow-only code on `codex/ledger-household-source-queue`; awaiting draft PR review
 
 ## Goal
 
@@ -298,3 +298,10 @@ The PR is ready for review when:
 ## Rollout after merge and deployment
 
 Deployment is a separate founder action. After a later safe deploy, run one shadow per day starting with Alix. Grade the actual saved shadow HTML against source evidence and the real delivered Resend HTML. Add other consented households only after Alix's result is useful and source-complete. No customer receives the shadow until a separate rollout decision is made.
+
+## Code evidence, Sep 7
+
+- The implementation is split into the required three commits: isolated journal and safety boundary; one-writer fact graph; passive renderer and end-to-end proof.
+- The focused architecture and compatibility suite passed 295 tests with one intentional skip.
+- The repository-wide run passed 16,987 tests, skipped 529, and reported 17 failures. Fifteen reproduced on the same current-main commit. The other two were full-suite order-dependent signup rate-limit failures and passed when run against main in isolation. No failure was isolated to this branch.
+- This is repository evidence only. Nothing was merged, deployed, enabled, or run against a real household.
