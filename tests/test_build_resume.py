@@ -147,6 +147,31 @@ def test_each_worker_thread_gets_its_own_client(monkeypatch):
     assert len(clients) == len(threads)
 
 
+def test_one_familys_client_never_serves_another_familys_fetch(monkeypatch):
+    # The one that would actually hurt someone: a cached client outliving
+    # the credentials it was built from, so the second family's window is
+    # fetched with the first family's Gmail connection.
+    monkeypatch.setenv('GATHER_FETCH_WORKERS', '4')
+    used = {}
+
+    def _run(family):
+        def _client():
+            return f'{family}-client'
+
+        def _fetch_it(mid, client):
+            used.setdefault(family, set()).add(client)
+            time.sleep(0.002)
+            return {'gmail_id': mid}
+
+        br.fetch_in_order([f'm{i}' for i in range(40)], _fetch_it,
+                          _client, label=family)
+
+    _run('carly')
+    _run('kristin')
+    assert used['carly'] == {'carly-client'}
+    assert used['kristin'] == {'kristin-client'}
+
+
 def test_a_message_that_raises_is_dropped_not_fatal():
     # Today a body that cannot be read comes back None and is dropped.
     # A concurrent fetch must not turn that into a dead gather.

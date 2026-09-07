@@ -121,24 +121,6 @@ def budget_minutes() -> int:
 
 # ------------------------------------------------------- concurrent fetch
 
-_local = threading.local()
-
-
-def _thread_client(make_client):
-    """One client per worker thread. googleapiclient's httplib2 transport
-    is not thread-safe, and sharing one service object across a pool is
-    the classic way to get truncated bodies and torn responses."""
-    client = getattr(_local, 'client', None)
-    if client is None:
-        client = make_client()
-        _local.client = client
-    return client
-
-
-def _clear_thread_client():
-    _local.client = None
-
-
 def fetch_in_order(ids, fetch_one, make_client, label='', workers=None):
     """`fetch_one(id, client)` for every id, up to `workers` at a time,
     results IN ID ORDER with `None` dropped.
@@ -172,8 +154,24 @@ def fetch_in_order(ids, fetch_one, make_client, label='', workers=None):
 
     from concurrent.futures import ThreadPoolExecutor
 
+    # One client per worker thread: googleapiclient's httplib2 transport is
+    # not thread-safe, and sharing one service object across a pool is the
+    # classic way to get truncated bodies and torn responses.
+    #
+    # The thread-local is created HERE, per call, not at module scope. A
+    # module-level one would be safe only for as long as ThreadPoolExecutor
+    # keeps letting its threads die at shutdown, and the price of that
+    # assumption quietly changing is one family's Gmail client fetching
+    # another family's mail into their letter. Scoped to the call, a client
+    # cannot outlive the credentials it was built from.
+    local = threading.local()
+
     def _one(mid):
-        return fetch_one(mid, _thread_client(make_client))
+        client = getattr(local, 'client', None)
+        if client is None:
+            client = make_client()
+            local.client = client
+        return fetch_one(mid, client)
 
     results = [None] * len(ids)
     failed = 0
