@@ -5443,6 +5443,18 @@ CREATOR_PITCH_NEEDLES = (
     'sponsored post', 'sponsored content', 'gifting campaign',
     'free samples', 'product seeding', 'whitelisting',
     'ad budget behind', 'monthly retainer',
+    # Read off one real creator-parent's stored rows (2026-09-07). The
+    # list above caught 5 of her 14 pitches; these are the other nine.
+    # Each one is vocabulary a school, a camp or a doctor never uses.
+    'spark ad', 'ad authorization', 'usage rights', 'content rights',
+    'product opportunity', 'creator brief', 'campaign brief',
+    'confirm the partnership', 'confirm the partner',
+    'boost your videos', 'videos go live', 'video goes live',
+    'share sizing', 'size and color', 'shipping address',
+    # UGC marketplaces. A brand name is not a pattern, but the platform
+    # that brokers the deal is: nothing in a kid's week is named here.
+    'cohley', 'minisocial', 'aspireiq', 'aspire iq', 'insense',
+    'creator.co', 'trend.io', 'popular pays', 'izea', 'grin.co',
 )
 
 # Boundary-sensitive tokens and money shapes that read as a pitch on
@@ -5482,16 +5494,29 @@ def creator_pitch_floor_enabled():
 def creator_pitch_findings(parsed, children=None):
     """Rows in a one-brain letter that are a brand pitching the parent.
 
-    The kid-shaped exemption is computed from the row's OWN words
-    (title, description, location) and deliberately NOT from
-    `source_subject`, which is the one difference from the parent-life
-    floor. A pitch aimed at a mum-and-teacher creator courts her in her
-    own vocabulary -- "Back To School Content Ideas", "Teacher + Mom of
-    4 UGC Creator for Dailee!" -- so reading the sender's subject line
-    for kid words hands every pitch a free pass. A registered kid in
-    the row's own words, a school-shaped row, or kid vocabulary still
-    exempts, and so does a kid pill the writer put on a row it wrote
-    this morning. Off = no findings.
+    The sender's subject is read in ONE direction only: it can convict
+    a pitch, it can never rescue one. That asymmetry is the whole
+    design, and each half was learned from a real row.
+
+    It cannot rescue, because a pitch aimed at a mum-and-teacher
+    creator courts her in her own vocabulary -- "Back To School Content
+    Ideas", "Teacher + Mom of 4 UGC Creator for Dailee!". Reading the
+    subject for KID words hands every pitch a free pass, so the
+    kid-shaped exemption is computed from the row's OWN words (title,
+    description, location) and nothing else. That is the one difference
+    from the parent-life floor beside it.
+
+    It can convict, because the writer often strips the pitch out of
+    the row while leaving it in the subject: "Enable ad authorization
+    so they can boost your videos" carries no needle of its own, and
+    the mail it came from is "Halara New Product Opportunity". Sixteen
+    of one parent's twenty-four stored to-dos came from five such
+    emails. A subject needle is only allowed to act when the row itself
+    is not kid-shaped, so the exemption still wins.
+
+    A registered kid in the row's own words, a school-shaped row, or
+    kid vocabulary exempts, and so does a kid pill the writer put on a
+    row it wrote this morning. Off = no findings.
     """
     if not creator_pitch_floor_enabled():
         return []
@@ -5515,6 +5540,12 @@ def creator_pitch_findings(parsed, children=None):
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'location'))
             hit = _creator_pitch_hit(own_words)
+            via_subject = False
+            if not hit:
+                hit = _creator_pitch_hit(' '.join(
+                    str(row.get(k) or '')
+                    for k in ('source_subject', 'source_subject_full')))
+                via_subject = bool(hit)
             if not hit:
                 continue
             if _one_brain_row_is_kid_shaped(row, title, own_words, children):
@@ -5523,7 +5554,9 @@ def creator_pitch_findings(parsed, children=None):
                 'kind': kind, 'idx': idx, 'title': title,
                 'cls': 'creator_pitch', 'action': 'hide',
                 'severity': 'fixable',
-                'reason': 'creator-pitch: %s' % hit, 'keep': None,
+                'reason': 'creator-pitch: %s%s' % (
+                    hit, ' (sender)' if via_subject else ''),
+                'keep': None,
             })
     return findings
 

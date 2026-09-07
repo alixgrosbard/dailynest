@@ -261,3 +261,138 @@ def test_every_floor_class_is_stored_hidden():
     it straight back."""
     assert 'parent_life' in od._ONE_BRAIN_FLOOR_CLASSES
     assert 'creator_pitch' in od._ONE_BRAIN_FLOOR_CLASSES
+
+
+# ---------------------------------------------------------------------
+# The sender's subject, read in one direction only.
+#
+# Every row below is a real stored row from the same customer's account,
+# read out of production on 2026-09-07 -- the morning before her first
+# briefing. Sixteen of her twenty-four to-dos were brand pitches, and
+# they came from just five emails: "Halara New Product Opportunity",
+# "You've been accepted!", "minisocial - NEW campaigns are live", and a
+# "Paid UGC opportunity" thread.
+#
+# The needle list as first shipped caught 5 of 14. The other nine had
+# had the pitch written out of the row and left in the subject.
+# ---------------------------------------------------------------------
+
+HALARA = 'Halara New Product Opportunity'
+ACCEPTED = "You've been accepted!"
+MINISOCIAL = 'minisocial - NEW campaigns are live'
+
+# The nine that escaped, with the mail each was minted from.
+ESCAPED_PITCHES = [
+    ('Reply to Halara about trying the SoftlyZero yoga shorts and share '
+     'sizing', HALARA),
+    ('Enable TikTok ad authorization for Halara and share spark ad codes',
+     HALARA),
+    ("Send Jinx a reply in the Cohley brief to confirm you're still moving "
+     'forward', ACCEPTED),
+    ('Enable Halara ad authorization so they can boost your videos', HALARA),
+    ('Share the Spark Ads code with Yuki after the videos go live', HALARA),
+    ('Share full name and shipping address for the approved project',
+     ACCEPTED),
+    ('Reply in the Cohley brief to Outlandish to confirm the partnership',
+     ACCEPTED),
+    ('Reply in the Cohley brief to confirm the Westmore Beauty partnership',
+     ACCEPTED),
+    ('Reply with size and color for any Halara fall products you want',
+     HALARA),
+]
+
+# Her real kid rows, and the mail they came from. None may ever be hidden.
+HER_REAL_KID_ROWS = [
+    ("Volunteer to present about your job for Bodey's preschool Career Week",
+     'Bodey', '(New) Classroom Chat from Joyful Beginnings Child Care, LLC'),
+    ('Tell the school if you will pick Radley up early to take him to the '
+     'dentist', 'Radley',
+     '(New) Classroom Chat from Joyful Beginnings Child Care, LLC'),
+    ('Let school know if Bodey will not attend the field trip', 'Bodey',
+     '(New) Classroom Chat from Joyful Beginnings Child Care, LLC'),
+    ('Open Seesaw to see: Sweetwater Weekly Newsletter', '',
+     'New Message from Kelly Anderson'),
+]
+
+
+def test_every_pitch_that_escaped_the_first_list_is_caught(monkeypatch):
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    rows = [{'task': t, 'child': '', 'source_subject': s}
+            for t, s in ESCAPED_PITCHES]
+    findings = od.creator_pitch_findings(_letter(actions=rows), CHILDREN)
+    assert {f['title'] for f in findings} == {t for t, _ in ESCAPED_PITCHES}
+
+
+def test_the_subject_convicts_a_row_that_carries_no_needle(monkeypatch):
+    """The row says nothing incriminating; the mail it came from does."""
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    row = {'task': 'Reply with your address', 'child': '',
+           'source_subject': HALARA}
+    findings = od.creator_pitch_findings(_letter(actions=[row]), CHILDREN)
+    assert len(findings) == 1
+    assert findings[0]['reason'].endswith('(sender)'), \
+        'a subject-only conviction must be legible in the log'
+
+
+def test_a_subject_needle_cannot_beat_the_kid_exemption(monkeypatch):
+    """One direction only. A pitch subject on a row about a registered
+    kid's own school day leaves the row alone -- otherwise a brand
+    emailing her during picture-day week could delete picture day."""
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    rows = [
+        {'task': "Sign Bodey's field trip form", 'child': 'Bodey',
+         'source_subject': HALARA},
+        {'task': 'Mapleton Elementary: picture day is Thursday', 'child': '',
+         'source_subject': MINISOCIAL},
+    ]
+    assert od.creator_pitch_findings(_letter(actions=rows), CHILDREN) == []
+
+
+def test_her_real_kid_rows_all_survive(monkeypatch):
+    """The row that matters most is the one we must not take."""
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    kids = [{'name': 'Bodey', 'school': 'JB'}, {'name': 'Radley',
+            'school': 'JB'}, {'name': 'Tommy', 'school': 'SW'},
+            {'name': 'Riley', 'school': 'DLHS'}]
+    rows = [{'task': t, 'child': c, 'source_subject': s}
+            for t, c, s in HER_REAL_KID_ROWS]
+    assert od.creator_pitch_findings(_letter(actions=rows), kids) == []
+
+
+def test_the_whole_morning_lands_right(monkeypatch):
+    """Her fourteen pitches and her real rows in one letter: every pitch
+    hidden, every kid row kept."""
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    kids = [{'name': 'Bodey', 'school': 'JB'}, {'name': 'Radley',
+            'school': 'JB'}]
+    pitches = ESCAPED_PITCHES + [
+        ('Review minisocial early-access paid collabs (Kindnature, Ridge)',
+         MINISOCIAL),
+        ('Opt in to StripIt Sleep Strip paid collab ($100 + product)',
+         MINISOCIAL),
+        ('Opt in to Jukebox paid collab ($100 + body mist)', MINISOCIAL),
+        ("Opt in to LL's Kitchen paid collab ($100 + Sprouts product)",
+         MINISOCIAL),
+        ('Opt in to Woodworker Express paid collab ($100 + knife)',
+         MINISOCIAL),
+    ]
+    rows = [{'task': t, 'child': '', 'source_subject': s} for t, s in pitches]
+    rows += [{'task': t, 'child': c, 'source_subject': s}
+             for t, c, s in HER_REAL_KID_ROWS]
+    findings = od.creator_pitch_findings(_letter(actions=rows), kids)
+    assert len(findings) == len(pitches), 'every pitch hidden'
+    kept = {f['title'] for f in findings}
+    for t, _c, _s in HER_REAL_KID_ROWS:
+        assert t not in kept
+
+
+def test_the_subject_is_never_read_for_the_exemption(monkeypatch):
+    """Restated against the widened matcher: a kid-worded subject on a
+    row whose own words are a pitch still hides."""
+    monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
+    row = {'task': 'Send Gorchie the media kit', 'child': '',
+           'source_subject': 'Back To School Content Ideas for Teachers'}
+    findings = od.creator_pitch_findings(_letter(actions=[row]), CHILDREN)
+    assert len(findings) == 1
+    assert not findings[0]['reason'].endswith('(sender)'), \
+        'the row convicted itself; the subject was not needed'
