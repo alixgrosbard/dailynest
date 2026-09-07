@@ -9,9 +9,13 @@
 > BAD: "I investigated and found `_v2_dedup_events` was folding the row. Here's what I did: 1)... 2)..."
 > A `UserPromptSubmit` hook in `.claude/settings.json` re-injects this rule every turn so it can't drift out of context.
 >
+> **Directions for any agent live in `AGENTS.md`** (voice, which model does what, where the truth lives, the handoff). The shared memory for every agent is the DailyNest Notion page: https://app.notion.com/p/34a4f2f99ec5818a8cffec7e8e8fc44b (start with its "How agents work in this workspace" page). Cursor Tasks = live projects, Roadmap = the long to-do list, Production Log = what shipped. Each links back to that page.
+>
+> **Which model does what:** plan and decide with the best model available; write code with Sonnet-class subagents; review and grade with the best model again, never the one that wrote it. `.cursor/rules/models.mdc`.
+>
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
-> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
+> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). **Every Notion card, row, page or event is named in plain English**, e.g. "Updated agent directions for using Notion" (founder 2026-09-06). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
 >
 > **Grade the letter she actually got (2026-08-25):** Resend **HTML** (Gmail). Never the plain-text part of the same send, never `digest_history`, never a local preview. If Resend HTML is missing, say you could not see what shipped. Founder has had to repeat this. Rule file: `.cursor/rules/grade-shipped-letters.mdc`. Same line in `AGENTS.md`.
 
@@ -580,10 +584,10 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 
 **When to write / flip:**
 - Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
-- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
-- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
+- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`. **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy).
+- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`. **This is a sweep by whoever ships**: after any deploy, flip every `Merged — waiting to ship` card to `On the site` and the matching Production Log rows to `Verified`, in one pass.
 
-**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Please do` (`Merge it` / `Ship it` / `Test it` / `Build it` / `Review it` / `Nothing yet`). Plain-English `Name`. A short body with the why is fine.
+**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Link` (PR URL). `Column` options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked` (the old `… please` names and the `Please do` field are gone; fetch the data source before writing). Plain-English `Name`. A short body with the why is fine.
 
 **When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`). Same session: create or update the Cursor Tasks row so the board is not lying.
 
