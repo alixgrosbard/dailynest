@@ -144,7 +144,6 @@ When code work eventually starts, additionally log the branch, PR and full commi
 | Date, ET | Who | Change and result | Evidence | Next action |
 | --- | --- | --- | --- | --- |
 | 2026-09-06 21:05 ET | Codex | Started a documentation-only plan at Alix's request. Shipping remains prohibited. | Current conversation and the repository reference above. | Create the canonical page, linked board rows, and draft PR; present the short plan to Alix. |
-
 | 2026-09-06 21:14 ET | Codex | Opened documentation-only draft PR 343. | [Draft PR](https://github.com/alixgrosbard/dailynest/pull/343). Source-file map and document checks passed; product tests and replay not run. | Finish canonical Notion links. |
 | 2026-09-06 21:23 ET | Codex | Created canonical source and linked Review task plus unfinished Roadmap item. Restored project references accidentally removed by native-app editing and verified connector readback. | Canonical page and tracking links above. No merge, deployment, flag change, or customer send. | Alix reviews the plan. All future Notion work uses the connector only. |
 
