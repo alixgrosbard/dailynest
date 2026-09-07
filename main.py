@@ -6043,7 +6043,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             if creds:
                 from googleapiclient.discovery import build
                 from gmail_client import GmailClient
-                import httplib2
+                import google_auth_httplib2, httplib2
 
                 gmail_client = GmailClient.__new__(GmailClient)
                 gmail_client.credentials_dir = None

@@ -2848,6 +2848,7 @@ def _focused_guide_extract(content, client, model):
             messages=[{'role': 'user',
                        'content': prompt + '\n\nGUIDE:\n' + content}])
         try:
+            from claude_usage import log as _log_claude
             _log_claude(resp, caller='parser_camp_guide', model=model)
         except Exception:
             pass

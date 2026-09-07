@@ -17562,7 +17562,6 @@ class Database:
         except Exception as e:
             print(f"[DB] count_active_household_members failed: {e}")
             return 0
-            return minted
 
     def insert_lifecycle_send(self, *, id: str, user_id: str,
                               household_id: str = None, campaign: str,
