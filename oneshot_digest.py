@@ -5363,12 +5363,23 @@ def one_brain_parent_life_findings(parsed, children=None):
     return findings
 
 
-def _one_brain_apply_parent_life_floor(parsed, children):
-    """Mark parent-life rows hidden (row-level, index-exact) and record
-    them on `parsed['_one_brain_hidden']` for the Hidden footer. Rows
-    stay in their lists so persist can store them hidden and hand the
-    footer a one-tap undo id."""
-    findings = one_brain_parent_life_findings(parsed, children)
+# Every one-brain junk floor that hides rows in the finalizer. A class
+# missing here renders hidden but is NOT stored hidden, so tomorrow's
+# Remember block carries the row back in.
+_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch')
+
+
+def _one_brain_apply_hide_findings(parsed, findings, label, cls):
+    """Mark rows hidden (row-level, index-exact) and record them on
+    `parsed['_one_brain_hidden']` for the Hidden footer. Rows stay in
+    their lists so persist can store them hidden and hand the footer a
+    one-tap undo id.
+
+    Shared by every one-brain junk floor so the never-empty guard has
+    one implementation. Floors run in sequence: the second one counts
+    the first one's hides as already gone, so two floors can never
+    empty a letter between them.
+    """
     if not findings:
         return parsed
     # Never empty the letter: a blank briefing is never mailed (founder
@@ -5380,10 +5391,11 @@ def _one_brain_apply_parent_life_floor(parsed, children):
             if isinstance(row, dict) and not _row_marked_hidden(row):
                 visible += 1
     if len(findings) >= visible:
-        print('[one-brain] parent-life floor skipped: it would empty the '
+        print(f'[one-brain] {label} floor skipped: it would empty the '
               f'letter ({len(findings)} of {visible} rows)')
         return parsed
     hidden = parsed.setdefault('_one_brain_hidden', [])
+    n_before = len(hidden)
     for f in findings:
         rows = (parsed.get('events') if f['kind'] == 'event'
                 else parsed.get('action_items'))
@@ -5394,14 +5406,133 @@ def _one_brain_apply_parent_life_floor(parsed, children):
         if not isinstance(row, dict) or _row_marked_hidden(row):
             continue
         row['_check_hidden'] = f['reason']
-        row['_check_cls'] = 'parent_life'
+        row['_check_cls'] = cls
         hidden.append({'kind': f['kind'], 'title': f['title'],
                        'reason': f['reason'], 'id': ''})
-        print(f"[one-brain] parent-life: hid {f['kind']} "
+        print(f"[one-brain] {label}: hid {f['kind']} "
               f"{f['title'][:90]!r} ({f['reason']})")
-    if hidden:
-        print(f'[one-brain] parent-life floor: {len(hidden)} row(s) hidden')
+    n_hid = len(hidden) - n_before
+    if n_hid:
+        print(f'[one-brain] {label} floor: {n_hid} row(s) hidden')
     return parsed
+
+
+def _one_brain_apply_parent_life_floor(parsed, children):
+    """Hide the parent's own errands. See one_brain_parent_life_findings."""
+    return _one_brain_apply_hide_findings(
+        parsed, one_brain_parent_life_findings(parsed, children),
+        'parent-life', 'parent_life')
+
+
+# A brand pitching a creator. Anchored on the inbox of a customer who
+# signed up 2026-09-06: a teacher and mom of four who does paid UGC, so
+# several hundred of her ~800 recent emails are brands asking for a
+# collab. None of it is her kids' week, and none of it matched the
+# parent-life needles (it is not a hotel, a haircut or a cake order).
+CREATOR_PITCH_NEEDLES = (
+    'brand collab', 'brand collaboration', 'brand deal', 'brand partnership',
+    'paid collab', 'paid partnership', 'paid commission',
+    'collab opportunity', 'collaboration opportunity',
+    'collab invite', 'collaboration invite', 'collab request',
+    'collab with', 'collaborate with',
+    'affiliate program', 'affiliate link', 'affiliate commission',
+    'shop affiliate', 'commission rate', 'high commission',
+    'tiktok shop', 'tiktokshop', 'amazon storefront', 'ltk creator',
+    'creator program', 'creator hub', 'creator partner', 'creator fund',
+    'content creator', 'influencer', 'media kit', 'press kit',
+    'sponsored post', 'sponsored content', 'gifting campaign',
+    'free samples', 'product seeding', 'whitelisting',
+    'ad budget behind', 'monthly retainer',
+)
+
+# Boundary-sensitive tokens and money shapes that read as a pitch on
+# their own. `ugc` is three letters, so it needs a word boundary.
+_CREATOR_PITCH_RE = re.compile(
+    r"(?:\bugc\b"
+    r"|\bcommission\s*(?:rate|structure)\b"
+    r"|\b\d{1,2}(?:\.\d+)?%\s*commission\b"
+    r"|\bcommission\b[^.]{0,20}\b(?:increase[ds]?|bonus(?:es)?)\b)",
+    re.IGNORECASE)
+
+
+def _creator_pitch_hit(text):
+    """The creator-pitch needle this text matched, or None."""
+    blob = text or ''
+    low = blob.lower()
+    for n in CREATOR_PITCH_NEEDLES:
+        if n in low:
+            return n
+    m = _CREATOR_PITCH_RE.search(blob)
+    return m.group(0).lower().strip() if m else None
+
+
+def creator_pitch_floor_enabled():
+    """ONESHOT_CREATOR_PITCH_FLOOR (unset = ON). A brand asking the
+    parent for a paid collab, an affiliate deal or free product is not
+    her kids' week, so it never renders as a to-do. Same recoverable
+    hide as the parent-life floor it sits beside, and a separate switch
+    so it can be rolled back on its own. Set 0 for the pre-floor
+    letter, byte for byte. SUNSET: retire the switch after two clean
+    weeks with no creator-pitch row recovered from the Hidden footer,
+    then fold these needles into the parent-life floor."""
+    raw = (os.environ.get('ONESHOT_CREATOR_PITCH_FLOOR') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def creator_pitch_findings(parsed, children=None):
+    """Rows in a one-brain letter that are a brand pitching the parent.
+
+    The kid-shaped exemption is computed from the row's OWN words
+    (title, description, location) and deliberately NOT from
+    `source_subject`, which is the one difference from the parent-life
+    floor. A pitch aimed at a mum-and-teacher creator courts her in her
+    own vocabulary -- "Back To School Content Ideas", "Teacher + Mom of
+    4 UGC Creator for Dailee!" -- so reading the sender's subject line
+    for kid words hands every pitch a free pass. A registered kid in
+    the row's own words, a school-shaped row, or kid vocabulary still
+    exempts, and so does a kid pill the writer put on a row it wrote
+    this morning. Off = no findings.
+    """
+    if not creator_pitch_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
+            title = str(row.get(title_key) or '').strip()
+            if not title:
+                continue
+            own_words = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'location'))
+            hit = _creator_pitch_hit(own_words)
+            if not hit:
+                continue
+            if _one_brain_row_is_kid_shaped(row, title, own_words, children):
+                continue
+            findings.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'cls': 'creator_pitch', 'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'creator-pitch: %s' % hit, 'keep': None,
+            })
+    return findings
+
+
+def _one_brain_apply_creator_pitch_floor(parsed, children):
+    """Hide brand-to-creator pitches. See creator_pitch_findings."""
+    return _one_brain_apply_hide_findings(
+        parsed, creator_pitch_findings(parsed, children),
+        'creator-pitch', 'creator_pitch')
 
 
 def adult_only_findings(parsed, children=None):
@@ -8955,6 +9086,15 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     except Exception as _pl_e:
         print(f'[one-brain] parent-life floor skipped (non-fatal): {_pl_e}')
 
+    # CREATOR-PITCH FLOOR (2026-09-07): a brand asking the parent for a
+    # paid collab, an affiliate deal or free product is not her kids'
+    # week. Runs after parent-life so the never-empty guard sees those
+    # hides. See creator_pitch_findings.
+    try:
+        _one_brain_apply_creator_pitch_floor(parsed, children)
+    except Exception as _cp_e:
+        print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
+
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
@@ -9202,8 +9342,14 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
 
 
 def _persist_one_brain_hidden(db, user_id, parsed):
-    """Stamp `parent_life` on every stored copy of a floor-hidden row
-    and give the Hidden-footer entry its undo id."""
+    """Stamp its floor's reason on every stored copy of a floor-hidden
+    row and give the Hidden-footer entry its undo id.
+
+    Storing the hide is what stops tomorrow's Remember block carrying
+    the row straight back in -- the Rosenbergs' Paris hotel rode three
+    mornings that way -- so every floor that hides here must be named
+    in `_ONE_BRAIN_FLOOR_CLASSES`.
+    """
     entries = parsed.get('_one_brain_hidden') or []
     if not entries:
         return
@@ -9219,7 +9365,8 @@ def _persist_one_brain_hidden(db, user_id, parsed):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict) or not row.get('_check_hidden'):
                 continue
-            if row.get('_check_cls') != 'parent_life':
+            cls = row.get('_check_cls')
+            if cls not in _ONE_BRAIN_FLOOR_CLASSES:
                 continue
             row_id = row.get(id_key)
             title = str(row.get(title_key) or '').strip()
@@ -9228,7 +9375,7 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             try:
                 fn = getattr(db, marker, None)
                 if fn is not None:
-                    fn(user_id, row_id, 'parent_life')
+                    fn(user_id, row_id, cls)
                 hidden_ids.append((kind, row_id, title))
             except Exception as exc:
                 print(f'[one-brain] {marker} failed (non-fatal): {exc}')
