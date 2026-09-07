@@ -190,6 +190,13 @@ def attach_docs(flags, root=None):
     claude_path = os.path.join(root, 'CLAUDE.md')
     if os.path.isfile(claude_path):
         claude = open(claude_path, errors='ignore').read()
+    # The per-flag ledger moved out of CLAUDE.md into docs/FLAGS.md 2026-09-07
+    # (codebase cleanup item 1.6) -- CLAUDE.md had grown to 24,600 words of
+    # this prose alone. Scan both: a flag's SUNSET: note can live in either
+    # file depending on when it was written.
+    flags_md_path = os.path.join(root, 'docs', 'FLAGS.md')
+    if os.path.isfile(flags_md_path):
+        claude += '\n' + open(flags_md_path, errors='ignore').read()
     rollout = set()
     rollout_path = os.path.join(root, 'flag_rollout.py')
     if os.path.isfile(rollout_path):

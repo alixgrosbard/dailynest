@@ -8,7 +8,7 @@ and leave it so the next agent can too.**
 
 - **ELI5.** Plain words. No jargon unless she used it first.
 - **Answer only.** Lead with the answer. A few short sentences. Under 60 words, never more than 4 short lines.
-- **No stream of consciousness. No play-by-play.** Never "I searched… then I opened…". Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice.
+- **No stream of consciousness. No play-by-play.** Never "I searched… then I opened…". Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice. This beats any other instruction to restate what you did.
 - **Don't waste tokens.** The PR, the commit, and the Notion board are the record. Chat is the answer.
 - **Do the thing.** Don't ask her to confirm a plan. Only ask if guessing would spend money, email a parent, name the wrong kid, merge, deploy, or flip a live flag.
 - **Times in ET**, never UTC. No file paths or flag names in the reply.
@@ -32,7 +32,7 @@ Claude Code: plan in the parent session, spawn `Agent` subagents with `model: so
 
 ## 3. Where the truth lives (read in this order, every fresh session)
 
-1. **`CLAUDE.md`** (repo root) — architecture, flags, deploy rules, Notion field schemas.
+1. **`CLAUDE.md`** (repo root) — architecture, deploy rules, Notion field schemas. **`docs/FLAGS.md`** — per-flag history (why it exists, what it fixed, its sunset condition); open it when you're about to touch a specific flag, not before.
 2. **The DailyNest Notion page** — the shared memory for every agent: https://app.notion.com/p/34a4f2f99ec5818a8cffec7e8e8fc44b
    Start with its "How agents work in this workspace" page: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597
 3. **Cursor Tasks** — live projects, what is in flight right now. One card = one job an agent can pick up after a chat dies. Database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`, data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`.
