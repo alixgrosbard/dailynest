@@ -24491,6 +24491,8 @@ def admin_letter_ledger():
            /admin/letter-ledger/view?key=...&file=NAME.html|NAME.json
            /admin/letter-ledger/run?key=...&user=EMAIL
                dry default; &execute=1 spawns the run.
+               &plain=1 runs the plain shadow instead (its own memory,
+               its own day claim, its own artifacts).
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -24540,6 +24542,31 @@ def admin_letter_ledger():
                 f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
                 for h in recent)) or 'none')
             + '</li>')
+        plain_path = lle.plain_state_path(em)
+        if os.path.exists(plain_path):
+            try:
+                pst = lle.load_state(em, path=plain_path)
+            except lle.LedgerStateCorrupt:
+                # The gated state above already rendered; a corrupt
+                # plain file must not take the whole page down with it.
+                state_rows.append(
+                    f'<li>{html.escape(em)} (plain): '
+                    'ledger quarantined</li>')
+            else:
+                precent = (pst.get('history') or [])[-3:]
+                state_rows.append(
+                    f'<li>{html.escape(em)} (plain): '
+                    f'{len(lle.open_entries(pst))} open rows '
+                    f'({len(lle.due_entries(pst, _today_iso))} due in the next '
+                    f'{lle.DUE_HORIZON_DAYS} days), '
+                    f'{len(pst.get("seen_gmail_ids") or [])} emails read, '
+                    'last days: '
+                    + (html.escape(', '.join(
+                        f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
+                        f"/-{h.get('skipped')}"
+                        f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
+                        for h in precent)) or 'none')
+                    + '</li>')
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -24593,7 +24620,10 @@ def admin_letter_ledger_view():
 @app.route('/admin/letter-ledger/run')
 def admin_letter_ledger_run():
     """Spawn one shadow day. Dry default. Scope cannot be widened here —
-    the engine refuses anyone outside its own allowlist regardless."""
+    the engine refuses anyone outside its own allowlist regardless.
+    Add &plain=1 for the OTHER shadow: the writer plus memory, nothing
+    edits its answer afterward. Separate memory file, separate day
+    claim, separate artifacts — runs alongside the gated shadow."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
@@ -24615,20 +24645,27 @@ def admin_letter_ledger_run():
     if not user:
         return {'error': 'no such user', 'user': raw}, 400
     rebuild = request.args.get('rebuild', '') == '1'
+    plain = request.args.get('plain', '') == '1'
     if request.args.get('execute', '') != '1':
+        if plain:
+            would = ('one writer gets the inbox plus yesterday\'s list; '
+                      'render exactly what it returns; no floors, no '
+                      'store copy, no code-admitted calendar rows')
+        elif rebuild:
+            would = ('set the saved ledger aside (renamed, not '
+                      'deleted) and open a fresh one from a May-1 '
+                      'seed, then render and diff')
+        else:
+            would = ('take yesterday\'s ledger, apply today\'s '
+                      'changes, render to disk, and diff against the '
+                      'shipped letter')
         return {'dry_run': True, 'user': raw, 'user_id': user['id'],
-                'would': ('set the saved ledger aside (renamed, not '
-                          'deleted) and open a fresh one from a May-1 '
-                          'seed, then render and diff' if rebuild else
-                          'take yesterday\'s ledger, apply today\'s '
-                          'changes, render to disk, and diff against the '
-                          'shipped letter'),
-                'rebuild': rebuild,
+                'would': would, 'rebuild': rebuild, 'plain': plain,
                 'sends_email': False, 'writes_customer_tables': False}
     force = request.args.get('force', '') == '1'
     started = lle.spawn_shadow_day(
         user['id'], raw, day=request.args.get('day'), force=force,
-        rebuild=rebuild)
+        rebuild=rebuild, plain=plain)
     if started is None:
         # One run per family per day, and the button is not exempt: a
         # second click would buy a second Gmail fetch and a second model
