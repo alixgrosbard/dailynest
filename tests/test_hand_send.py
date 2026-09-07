@@ -34,13 +34,14 @@ def db(tmp_path):
     return Database(db_path=str(tmp_path / 'hand.db'))
 
 
-def _family(db, email='carlykbraathen@gmail.com', tz='America/Chicago'):
+def _family(db, email='carlykbraathen@gmail.com', tz='America/Chicago',
+            digest_time='07:00'):
     uid = 'u-' + email.split('@')[0]
     with db._connection() as conn:
         conn.execute(
             "INSERT INTO users (id, google_id, email, is_active, timezone, "
-            "digest_time) VALUES (?, ?, ?, 1, ?, '07:00')",
-            (uid, 'g-' + uid, email, tz))
+            "digest_time) VALUES (?, ?, ?, 1, ?, ?)",
+            (uid, 'g-' + uid, email, tz, digest_time))
     return db.get_user(uid)
 
 
@@ -270,6 +271,107 @@ def test_record_external_without_a_time_means_now(db):
     assert abs((datetime.utcnow() - stamp).total_seconds()) < 120
 
 
+# ------------------------------------------------ Bugbot on PR #352
+
+def test_two_slot_family_gets_a_fresh_resend_key_per_slot(db):
+    """A 7am + 7pm family: the morning hand letter and the evening one
+    must NOT share a Resend idempotency key, or the evening send is a
+    silent replay of the morning bytes that the app then records as a
+    second delivered letter."""
+    import pytz
+    user = _family(db, digest_time='07:00,19:00')
+    tz = pytz.timezone('America/Chicago')
+    morning = tz.localize(datetime(2026, 9, 7, 7, 30)).astimezone(timezone.utc)
+    evening = tz.localize(datetime(2026, 9, 7, 19, 30)).astimezone(timezone.utc)
+    send = FakeSend()
+    a = hand_send.send_hand_letter(db, user, SUBJECT, HTML, send=send, now=morning)
+    assert a['status'] == 'sent'
+    # the rows are stamped by the real clock; file them under the morning
+    stamp = morning.strftime('%Y-%m-%d %H:%M:%S')
+    db.set_digest_history_sent_at(a['history_id'], stamp)
+    db.backdate_digest_job(a['job_id'], stamp)
+    # the evening slot has no letter yet, so a second hand send is allowed ...
+    assert hand_send.plan(db, user, SUBJECT, HTML, now=evening)['would_refuse'] is False
+    b = hand_send.send_hand_letter(db, user, SUBJECT, HTML, send=send, now=evening)
+    assert b['status'] == 'sent'
+    # ... and it goes out under its own key
+    ids = [hold['id'] for hold, _ in send.calls]
+    assert len(ids) == 2 and ids[0] != ids[1], ids
+    # a same-slot retry keeps the SAME key (Resend folds a true repeat)
+    again = hand_send.hand_hold(user, SUBJECT, HTML, now=morning)
+    assert again['id'] == ids[0]
+
+
+def test_recording_last_slots_letter_does_not_serve_todays_slot(db):
+    """Recording yesterday's letter after today's send time must leave
+    today's guards saying 'no letter yet' -- the job row is filed under
+    the slot the letter belonged to, not the slot the record was typed in."""
+    import pytz
+    user = _family(db)
+    tz = pytz.timezone('America/Chicago')
+    went = tz.localize(datetime(2026, 9, 6, 7, 5)).astimezone(timezone.utc)
+    now = tz.localize(datetime(2026, 9, 7, 9, 0)).astimezone(timezone.utc)
+    out = hand_send.record_external_letter(
+        db, user, SUBJECT, sent_at=went.isoformat(), now=now)
+    assert out['status'] == 'recorded'
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT created_at, completed_at, status FROM digest_jobs WHERE id = ?",
+            (out['job_id'],)).fetchone()
+    assert str(row[0])[:19] == went.strftime('%Y-%m-%d %H:%M:%S')
+    assert str(row[1])[:19] == went.strftime('%Y-%m-%d %H:%M:%S')
+    assert row[2] == 'success'
+    # yesterday's slot: served. today's slot: still owed.
+    assert digest_recovery.has_letter_today(db, user, went + timedelta(minutes=30)) is True
+    assert digest_recovery.has_letter_today(db, user, now) is False
+
+
+def test_both_backends_can_backdate_a_job_row():
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(ROOT, name), encoding='utf-8').read()
+        assert 'def backdate_digest_job(self, job_id, stamp: str)' in src, name
+        assert 'UPDATE digest_jobs SET created_at' in src, name
+
+
+def test_delivered_but_unrecorded_is_never_a_success(db, monkeypatch):
+    """Resend took the letter, the history write died: the guards are
+    blind (Carly again), so the answer is loud, the job is 'failed' with
+    the repair door in it, and the status is not 'sent'."""
+    user = _family(db)
+    calls = {'n': 0}
+
+    def boom(*a, **k):
+        calls['n'] += 1
+        raise RuntimeError('disk full')
+    monkeypatch.setattr(db, 'log_digest', boom)
+    out = hand_send.send_hand_letter(db, user, SUBJECT, HTML, send=FakeSend())
+    assert out['status'] == 'sent_unrecorded'
+    assert out['history_id'] is None
+    assert out['sent_to'] == [user['email']]
+    assert calls['n'] == 3                      # it tried, then said so
+    assert _status(db, out['job_id']) == 'failed'
+    with db._connection() as conn:
+        err = conn.execute("SELECT error FROM digest_jobs WHERE id = ?",
+                           (out['job_id'],)).fetchone()[0]
+    assert 'record-letter-sent' in err and 'DELIVERED' in err
+
+
+def test_no_job_is_left_running_while_the_letter_is_in_flight(db):
+    """A 'running' admin job that a crash orphans mid-send is a job the
+    watchdog retries as a FULL digest -- a second, different letter. So
+    the job row is opened and closed only after Resend has answered."""
+    user = _family(db)
+    seen = {}
+
+    def send(hold, recipients):
+        seen['job_at_send'] = db.get_latest_digest_job(user['id'])
+        return list(recipients), []
+    out = hand_send.send_hand_letter(db, user, SUBJECT, HTML, send=send)
+    assert out['status'] == 'sent'
+    assert seen['job_at_send'] is None
+    assert _status(db, out['job_id']) == 'success'
+
+
 def test_parse_sent_at_reads_the_shapes_people_type():
     assert hand_send.parse_sent_at('2026-09-07T12:28:54Z') == '2026-09-07 12:28:54'
     assert hand_send.parse_sent_at('2026-09-07T12:28:54+00:00') == '2026-09-07 12:28:54'
@@ -384,6 +486,18 @@ def test_send_letter_reports_a_failed_send(client, wired, db):
     assert r.status_code == 502
     assert r.get_json()['status'] == 'failed'
     assert _history(db, user['id']) == []
+
+
+def test_send_letter_delivered_but_unrecorded_is_a_500(client, wired, db, monkeypatch):
+    user, send = wired
+    monkeypatch.setattr(Database, 'log_digest',
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError('db')))
+    r = _post(client, {'user': user['email'], 'subject': SUBJECT,
+                       'html': HTML, 'execute': True})
+    assert r.status_code == 500
+    body = r.get_json()
+    assert body['status'] == 'sent_unrecorded'
+    assert body['next_step'] == '/admin/record-letter-sent'
 
 
 def test_record_letter_sent_door(client, wired, db):

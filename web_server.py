@@ -41701,7 +41701,10 @@ def admin_send_letter():
     result = hand_send.send_hand_letter(
         db, user, subject, html, text=text, repeat=repeat,
         holder_only=holder_only)
-    code = {'sent': 200, 'refused': 409}.get(result.get('status'), 502)
+    # sent_unrecorded = delivered, history row NOT written: a 500 so the
+    # caller cannot read it as done; the body names the repair door.
+    code = {'sent': 200, 'refused': 409, 'sent_unrecorded': 500}.get(
+        result.get('status'), 502)
     return result, code
 
 
