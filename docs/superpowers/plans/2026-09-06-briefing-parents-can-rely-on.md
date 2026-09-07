@@ -1,6 +1,10 @@
 # Make the briefing parents can rely on
 
 **Draft date:** September 6, 2026, ET.
+**Canonical source:** [Make the briefing parents can rely on](https://app.notion.com/p/3d44f2f99ec581798859d0983b4cc091).
+**Tracking:** [Cursor Tasks](https://app.notion.com/p/3d44f2f99ec581548b12c63afbd36d28) and [Roadmap](https://app.notion.com/p/3d44f2f99ec581e29db1d5cd593fd8af).
+**Source-page snapshot:** September 6, 2026, 9:23 p.m. ET.
+**Notion edits:** Connector only, per Alix on September 6, 2026. Never use the browser or native app to edit Notion.
 **Status:** Draft for Alix. Planning only. Nothing is approved to ship.
 **Goal:** Help a parent finish the briefing knowing what changed, what is handled, and what needs attention, without checking everything elsewhere.
 **Architecture:** Build on the existing writer and memory work. Give the writer reliable source evidence and remembered family decisions. Select the actual implementation change from recurring failures in delivered letters; do not add another downstream editor or parallel customer system.
@@ -140,5 +144,8 @@ When code work eventually starts, additionally log the branch, PR and full commi
 | Date, ET | Who | Change and result | Evidence | Next action |
 | --- | --- | --- | --- | --- |
 | 2026-09-06 21:05 ET | Codex | Started a documentation-only plan at Alix's request. Shipping remains prohibited. | Current conversation and the repository reference above. | Create the canonical page, linked board rows, and draft PR; present the short plan to Alix. |
+
+| 2026-09-06 21:14 ET | Codex | Opened documentation-only draft PR 343. | [Draft PR](https://github.com/alixgrosbard/dailynest/pull/343). Source-file map and document checks passed; product tests and replay not run. | Finish canonical Notion links. |
+| 2026-09-06 21:23 ET | Codex | Created canonical source and linked Review task plus unfinished Roadmap item. Restored project references accidentally removed by native-app editing and verified connector readback. | Canonical page and tracking links above. No merge, deployment, flag change, or customer send. | Alix reviews the plan. All future Notion work uses the connector only. |
 
 **Current handoff:** Planning only. Implementation, source review, replay, and parent feedback collection have not begun. No product code, customer configuration, or production state changes are included. Next work is Alix's review of this draft, followed by an explicitly scoped evidence review using authorized accounts.
