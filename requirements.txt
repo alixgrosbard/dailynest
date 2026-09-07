@@ -72,6 +72,5 @@ notion-client==2.2.1
 # Encryption reuses the `cryptography` package already pinned above.
 boto3==1.34.69
 
-# Testing
-pytest==8.1.1
+# Production WSGI server (render.yaml startCommand).
 gunicorn==23.0.0

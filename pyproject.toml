@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+# Mirrors what the test suite was already relying on implicitly (CI passes
+# `tests/` on the command line; this makes a bare `pytest` invocation from
+# the repo root do the same thing).
+testpaths = ["tests"]

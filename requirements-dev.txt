@@ -1,0 +1,14 @@
+# Dev/CI-only dependencies. Not installed in the Render web service —
+# render.yaml's build only installs requirements.txt.
+#
+# Install both together for local development or CI:
+#   pip install -r requirements.txt -r requirements-dev.txt
+
+-r requirements.txt
+
+pytest==8.1.1
+# Parallel test execution (-n auto in CI and locally). tests/conftest.py's
+# fixtures are function-scoped with their own tempfile.mkdtemp() per test
+# and monkeypatch-scoped env vars, so xdist's process-per-worker model
+# isolates tests safely with no special --dist scheme needed.
+pytest-xdist==3.6.1

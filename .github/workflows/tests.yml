@@ -20,8 +20,14 @@
 # Timeout history (2026-08-15): last green run was 2026-07-31 (~12 min). By
 # 2026-08-15 every job died at timeout-minutes: 15 with pytest around 49% —
 # not a hung test, steady progress. Extrapolated full suite ~30 min. 45 leaves
-# headroom so the gate can actually finish. Sunset: drop back toward 20–25
-# once the suite is sharded or the slowest files are split.
+# headroom so the gate can actually finish.
+#
+# 2026-09-07: switched to pytest-xdist (-n auto) to parallelize across the
+# runner's cores — the serial run was colliding with this same 45-minute
+# wall every time the suite grew. Left the timeout at 30 (down from 45, not
+# all the way to the 6-8 min this should take under xdist) until one real
+# run's duration is observed here; tighten further after that, the same
+# ratchet-down-from-evidence rule the previous number followed.
 
 name: tests
 
@@ -40,7 +46,7 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: Checkout
         # Full history on purpose. tests/test_production_log_audit.py asks a
@@ -61,16 +67,19 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        # pytest currently ships in prod requirements.txt (pytest==8.1.1);
-        # installing that file is sufficient for the suite. Dep restructuring
-        # (moving pytest to a dev-requirements file) is a separate task.
+        # pytest (and pytest-xdist) now live in requirements-dev.txt, not
+        # the prod requirements.txt Render actually installs.
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Run test suite
-        # Fails the job on any non-xfail failure. -q keeps the log readable;
-        # --tb=short gives enough traceback to triage a new red without noise.
-        # --durations=25 prints the slowest tests so the next timeout has a
-        # named culprit instead of another 15-minute guess.
-        run: python3 -m pytest tests/ -q --tb=short --durations=25
+        # Fails the job on any non-xfail failure. -n auto parallelizes
+        # across the runner's cores (each xdist worker is its own process,
+        # and every fixture here is already function-scoped with its own
+        # tempfile.mkdtemp() DB + monkeypatch'd env vars, so no --dist
+        # scheme is needed for isolation). -q keeps the log readable;
+        # --tb=short gives enough traceback to triage a new red without
+        # noise. --durations=25 prints the slowest tests so the next
+        # timeout has a named culprit instead of another guess.
+        run: python3 -m pytest tests/ -n auto -q --tb=short --durations=25
