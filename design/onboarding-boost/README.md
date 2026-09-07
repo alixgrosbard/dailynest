@@ -30,3 +30,11 @@ The server binds to localhost and serves only this prototype directory plus the 
 ## Review routes
 
 The selector covers the homepage, family form, Gmail boundary, building, slow, reconnect, quiet, failed, full sample preview, plan choice, checkout boundary, welcome settings, email return, and Instagram entry.
+
+## Revision log
+
+September 6, 2026:
+
+- Changed the new-child action from “Add child” to “Save child.” Editing still uses “Save changes.”
+- Rewrote the welcome screen as customer-facing setup copy while keeping the time, partner, texting, and skip choices in place.
+- Rewrote the Instagram return as a Gmail continuation flow with “Email me a link.” The private review note and submission confirmation state that no email is actually sent.
