@@ -1,4 +1,6 @@
-"""GRADE_GUARD_NAMELIST_FULL (2026-08-04) — a kid with NO grade on file must be
+"""Full kid namelist for the named-kid fail-open (shipped 2026-08-04 behind
+GRADE_GUARD_NAMELIST_FULL, ON in prod since, made permanent 2026-09-06 — the
+flag is retired and the OFF path is gone) — a kid with NO grade on file must be
 VISIBLE to the named-kid fail-open.
 
 The bug: every site that builds the guard's name->grade map filtered with
@@ -37,14 +39,6 @@ from grade_utils import (apply_grade_mismatch_guard,
 REPO = os.path.join(os.path.dirname(__file__), '..')
 
 
-def _flag_on(monkeypatch):
-    monkeypatch.setenv('GRADE_GUARD_NAMELIST_FULL', '1')
-
-
-def _flag_off(monkeypatch):
-    monkeypatch.delenv('GRADE_GUARD_NAMELIST_FULL', raising=False)
-
-
 def _kid(name, grade='', school='', legacy=None):
     return {'name': name, 'current_grade': grade, 'grade': legacy,
             'school': school}
@@ -68,7 +62,7 @@ def _reference_context(children):
 
 
 def _fixed_context(children):
-    """The builder as it is now: reference, then the flag-gated namelist pass."""
+    """The builder as it is now: reference, then the namelist pass."""
     reg, kid_grades = _reference_context(children)
     include_gradeless_kid_names(kid_grades, children)
     return reg, kid_grades
@@ -139,34 +133,13 @@ def _run(children, items, kind, fixed):
     return [i['_cid'] for i in kept], [i['_cid'] for i in filt]
 
 
-# ------------------------------------------------- (1) OFF is byte-identical
-
-@pytest.mark.parametrize('hh', sorted(HOUSEHOLDS))
-@pytest.mark.parametrize('kind', ['event', 'action'])
-def test_flag_off_identical_to_pre_fix_builder(hh, kind, monkeypatch):
-    _flag_off(monkeypatch)
-    children = HOUSEHOLDS[hh]
-    ref = _run(children, _corpus_items(kind), kind, fixed=False)
-    new = _run(children, _corpus_items(kind), kind, fixed=True)
-    assert new == ref
-
-
-def test_flag_off_helper_does_not_touch_the_map(monkeypatch):
-    _flag_off(monkeypatch)
-    children = HOUSEHOLDS['three_kids_two_blank']
-    _, ref = _reference_context(children)
-    _, new = _fixed_context(children)
-    assert new == ref == {'Nora': '5th grade'}
-
-
 # ------------------------------------------- (1b) the chain to the fail-open
 
 @pytest.mark.parametrize('hh', sorted(HOUSEHOLDS))
 @pytest.mark.parametrize('kind', ['event', 'action'])
-def test_flag_on_but_failopen_off_is_identical(hh, kind, monkeypatch):
+def test_failopen_off_is_identical_to_reference(hh, kind, monkeypatch):
     # Chained: the namelist feeds nothing but the named-kid fail-open, so with
     # the parent off the new behavior must be provably unreachable.
-    _flag_on(monkeypatch)
     monkeypatch.setenv('GRADE_GUARD_NAMED_FAILOPEN', '0')
     children = HOUSEHOLDS[hh]
     ref = _run(children, _corpus_items(kind), kind, fixed=False)
@@ -175,7 +148,6 @@ def test_flag_on_but_failopen_off_is_identical(hh, kind, monkeypatch):
 
 
 def test_namelist_helper_is_chained(monkeypatch):
-    _flag_on(monkeypatch)
     monkeypatch.setenv('GRADE_GUARD_NAMED_FAILOPEN', 'off')
     _, kg = _fixed_context(HOUSEHOLDS['one_graded_one_blank'])
     assert kg == {'Nora': '2nd grade'}
@@ -185,22 +157,18 @@ def test_namelist_helper_is_chained(monkeypatch):
 
 @pytest.mark.parametrize('hh', sorted(HOUSEHOLDS))
 @pytest.mark.parametrize('kind', ['event', 'action'])
-def test_flag_on_never_introduces_a_hide(hh, kind, monkeypatch):
+def test_namelist_never_introduces_a_hide(hh, kind, monkeypatch):
     children = HOUSEHOLDS[hh]
-    _flag_off(monkeypatch)
-    off_kept, off_filt = _run(children, _corpus_items(kind), kind, fixed=True)
-    _flag_on(monkeypatch)
+    off_kept, off_filt = _run(children, _corpus_items(kind), kind, fixed=False)
     on_kept, on_filt = _run(children, _corpus_items(kind), kind, fixed=True)
     assert set(off_kept) <= set(on_kept)
     assert set(on_filt) <= set(off_filt)
 
 
-def test_flag_on_actually_flips_rows(monkeypatch):
+def test_namelist_actually_flips_rows(monkeypatch):
     # Not a vacuous keep-only test: the corpus must contain real flips.
     children = HOUSEHOLDS['one_graded_one_blank']
-    _flag_off(monkeypatch)
-    off_kept, _ = _run(children, _corpus_items('event'), 'event', fixed=True)
-    _flag_on(monkeypatch)
+    off_kept, _ = _run(children, _corpus_items('event'), 'event', fixed=False)
     on_kept, _ = _run(children, _corpus_items('event'), 'event', fixed=True)
     assert len(set(on_kept) - set(off_kept)) >= 5
 
@@ -208,17 +176,14 @@ def test_flag_on_actually_flips_rows(monkeypatch):
 def test_grade_less_kid_no_longer_judged_against_a_sibling(monkeypatch):
     children = HOUSEHOLDS['one_graded_one_blank']   # Nora 2nd, Wren blank
     items = [{'title': '7th Grade Placements', 'child_name': 'Wren'}]
-    _flag_off(monkeypatch)
-    kept, filt = _run(children, [dict(items[0], _cid='x')], 'event', fixed=True)
+    kept, filt = _run(children, [dict(items[0], _cid='x')], 'event', fixed=False)
     assert kept == [] and filt == ['x']
-    _flag_on(monkeypatch)
     kept, filt = _run(children, [dict(items[0], _cid='x')], 'event', fixed=True)
     assert kept == ['x'] and filt == []
 
 
-def test_graded_sibling_row_still_hides_with_the_flag_on(monkeypatch):
+def test_graded_sibling_row_still_hides(monkeypatch):
     # The guard must keep working for the kid we DO have a grade for.
-    _flag_on(monkeypatch)
     children = HOUSEHOLDS['one_graded_one_blank']
     kept, filt = _run(children,
                       [{'title': '7th Grade Placements', 'child_name': 'Nora',
@@ -227,7 +192,6 @@ def test_graded_sibling_row_still_hides_with_the_flag_on(monkeypatch):
 
 
 def test_multi_kid_attribution_with_a_blank_kid_fails_open(monkeypatch):
-    _flag_on(monkeypatch)
     children = HOUSEHOLDS['one_graded_one_blank']
     kept, filt = _run(children,
                       [{'title': '7th Grade Placements',
@@ -236,9 +200,8 @@ def test_multi_kid_attribution_with_a_blank_kid_fails_open(monkeypatch):
     assert kept == ['nw'] and filt == []
 
 
-def test_unregistered_name_still_hides_with_the_flag_on(monkeypatch):
+def test_unregistered_name_still_hides(monkeypatch):
     # The fail-open keys on the REGISTRY, not on any name being present.
-    _flag_on(monkeypatch)
     children = HOUSEHOLDS['one_graded_one_blank']
     kept, filt = _run(children,
                       [{'title': '7th Grade Placements', 'child_name': 'Sasha',
@@ -249,7 +212,6 @@ def test_unregistered_name_still_hides_with_the_flag_on(monkeypatch):
 def test_blank_kid_adds_no_sibling_rescue_token(monkeypatch):
     # '' must not become a rescue token: an unattributed out-of-grade row must
     # not be reattributed onto the grade-less kid.
-    _flag_on(monkeypatch)
     children = HOUSEHOLDS['one_graded_one_blank']
     items = [{'title': '7th Grade Placements', 'child_name': 'Family',
               '_cid': 'f'}]
@@ -270,11 +232,9 @@ def test_magnus_league_class(monkeypatch):
     children = [_kid('Wren', '', 'Dalton'), _kid('Nora', '2nd grade', 'Dalton')]
     row = {'title': MAGNUS, 'child_name': 'Wren', '_cid': 'magnus'}
 
-    _flag_off(monkeypatch)
-    kept, filt = _run(children, [dict(row)], 'event', fixed=True)
-    assert kept == [] and filt == ['magnus'], 'pre-fix behavior must still hide'
+    kept, filt = _run(children, [dict(row)], 'event', fixed=False)
+    assert kept == [] and filt == ['magnus'], 'pre-fix builder must still hide'
 
-    _flag_on(monkeypatch)
     kept, filt = _run(children, [dict(row)], 'event', fixed=True)
     assert kept == ['magnus'] and filt == []
 
@@ -283,9 +243,7 @@ def test_magnus_league_as_action(monkeypatch):
     children = [_kid('Wren', '', 'Dalton'), _kid('Nora', '2nd grade', 'Dalton')]
     row = {'task': f'Register for {MAGNUS}', 'child_name': 'Wren',
            '_cid': 'magnus-a'}
-    _flag_off(monkeypatch)
-    assert _run(children, [dict(row)], 'action', fixed=True)[1] == ['magnus-a']
-    _flag_on(monkeypatch)
+    assert _run(children, [dict(row)], 'action', fixed=False)[1] == ['magnus-a']
     assert _run(children, [dict(row)], 'action', fixed=True)[0] == ['magnus-a']
 
 
@@ -311,10 +269,6 @@ def test_regrade_context_call_site(monkeypatch):
                  'school': 'Dalton'},
                 {'name': 'Nora', 'current_grade': '2nd grade', 'grade': None,
                  'school': 'Dalton'}]
-    _flag_off(monkeypatch)
-    reg, kg, ks, meta = web_server._grade_regrade_context(children)
-    assert kg == {'Nora': '2nd grade'}
-    _flag_on(monkeypatch)
     reg, kg, ks, meta = web_server._grade_regrade_context(children)
     assert kg == {'Nora': '2nd grade', 'Wren': ''}
     assert reg == ['2nd grade']
