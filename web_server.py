@@ -513,6 +513,18 @@ def run_watchdog_sweep() -> dict:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
 
+        # Expire the paused-drip backlog (founder 2026-09-07). One-shot on
+        # DRIP_BACKLOG_EXPIRE_NOW; does nothing at all without a fresh
+        # token. It can only mark rows 'skipped', never send, so the worst
+        # case is that a letter nobody is waiting for stays unsent. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import drip_scheduler as _dbe
+            out['drip_backlog'] = _dbe.expire_backlog_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] drip-backlog expire error (non-fatal): {e}")
+            out['drip_backlog'] = {'error': str(e)}
+
         # First-letter freeze (FIRST_LETTER_FREEZE, default OFF, founder
         # 2026-08-30): build a new family's first letters hours before
         # their slot, park the exact bytes for hand review, send the
@@ -25595,28 +25607,46 @@ def admin_drips_skip_overdue():
     Without it, every pending drip whose scheduled_at fell during the
     pause window would fire at once on the next 15-min tick.
 
-    Usage: GET /admin/drips/skip-overdue?key=$ADMIN_KEY
-    Returns the count of rows updated.
+    DRY-RUN BY DEFAULT as of 2026-09-07. It used to act on a bare GET, so
+    there was no way to see the size of the thing before doing it, and the
+    number it returned afterwards could not be checked against anything.
+    Add &execute=1 to act. The same work also runs unattended from the
+    watchdog sweep on the DRIP_BACKLOG_EXPIRE_NOW token, which is the path
+    that does not need this key pasted by hand.
+
+    Usage: GET /admin/drips/skip-overdue?key=$ADMIN_KEY[&execute=1]
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    execute = request.args.get('execute') == '1'
     db = Database()
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """UPDATE user_drips
-               SET status = 'skipped'
-               WHERE status = 'pending'
-                 AND scheduled_at <= datetime('now')"""
-        )
-        skipped = cursor.rowcount
-        conn.commit()
 
-    print(f"[skip-overdue] Marked {skipped} overdue pending drip(s) as skipped")
-    return {'skipped': skipped}
+    if not execute:
+        with db._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT drip_number, count(*), min(scheduled_at)
+                   FROM user_drips
+                   WHERE status = 'pending'
+                     AND scheduled_at <= datetime('now')
+                   GROUP BY drip_number ORDER BY drip_number"""
+            )
+            rows = cursor.fetchall()
+        return {
+            'dry_run': True,
+            'would_skip': sum(int(r[1]) for r in rows),
+            'by_drip': {int(r[0]): {'count': int(r[1]), 'oldest_due': r[2]}
+                        for r in rows},
+            'note': 'add &execute=1 to act',
+        }
+
+    import drip_scheduler as _dbe
+    out = _dbe.expire_backlog(db)
+    return {'dry_run': False, 'skipped': out['expired'],
+            'by_drip': out['by_drip']}
 
 
 @app.route('/admin/refresher/queue')
