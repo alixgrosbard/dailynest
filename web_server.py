@@ -46229,6 +46229,12 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    # Household Source Journal replacement shadow. Both values default dark.
+    # The CSV scope is shown as a count only so /admin/flags never exposes
+    # customer addresses.
+    ('LETTER_LEDGER_JOURNAL_SHADOW_ENABLED', 'bool', None),
+    ('LETTER_LEDGER_JOURNAL_SHADOW_EMAILS', 'csv',
+     'LETTER_LEDGER_JOURNAL_SHADOW_ENABLED'),
     #   LETTER_LEDGER_LIVE_ENABLED (2026-09-01) — founder-only live W4.
     #     The first advance build seeds a permanent family fact list from
     #     the one-brain writer. Later builds apply only evidence-backed ops
@@ -47343,6 +47349,12 @@ def admin_flags():
             # lie this kind exists to prevent.
             state[name] = _enum_flag_state(name, raw_set)
             continue
+        if kind == 'csv':
+            values = [value.strip() for value in
+                      (os.environ.get(name) or '').split(',') if value.strip()]
+            state[name] = {'set': raw_set, 'count': len(values),
+                           'effective': bool(values)}
+            continue
         on = _on(name, kind)
         state[name] = {'set': raw_set, 'on': on, 'effective': on,
                        'default': 'on' if kind == 'killsw' else 'off'}
@@ -47357,6 +47369,10 @@ def admin_flags():
             state[name]['chained_to'] = chain
             if not parent_live:
                 state[name]['effective_value'] = f'none (killed by {chain})'
+            continue
+        if kind == 'csv':
+            state[name]['effective'] = bool(state[name].get('count')) and parent_live
+            state[name]['chained_to'] = chain
             continue
         eff = bool(state[name].get('on')) and parent_live
         state[name]['effective'] = eff

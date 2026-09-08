@@ -1,7 +1,7 @@
 """Transactional SQLite state for the isolated Letter Ledger shadow."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -23,7 +23,7 @@ class OpenResult:
 
 
 class Journal:
-    def __init__(self, path):
+    def __init__(self, path, household_id=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(str(self.path))
@@ -31,11 +31,32 @@ class Journal:
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
         self._create_schema()
+        if household_id:
+            existing = self.connection.execute(
+                "SELECT value FROM journal_meta WHERE key='household_id'").fetchone()
+            if existing and existing["value"] != str(household_id):
+                self.close()
+                raise ValueError("journal belongs to a different household")
+            with self.connection:
+                self.connection.execute(
+                    "INSERT OR IGNORE INTO journal_meta(key, value) VALUES ('household_id', ?)",
+                    (str(household_id),))
 
     @classmethod
-    def open_checked(cls, path, now=None):
+    def open_checked(cls, path, now=None, *, allow_rebuild=False,
+                     household_id=None):
         path = Path(path)
         now = now or datetime.now(timezone.utc)
+        marker = Path(f"{path}.quarantined.json")
+        if marker.exists() and not allow_rebuild:
+            return OpenResult(None, {
+                "code": "quarantined_shadow_journal",
+                "detail": "explicit rebuild required",
+                "marker_path": str(marker),
+            })
+        if marker.exists() and allow_rebuild:
+            stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            os.replace(marker, Path(f"{marker}.cleared-{stamp}"))
         if path.exists():
             try:
                 conn = sqlite3.connect(str(path))
@@ -47,12 +68,23 @@ class Journal:
                 stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 corrupt = Path(f"{path}.corrupt-{stamp}")
                 os.replace(path, corrupt)
-                return OpenResult(None, {
+                sidecars = []
+                for suffix in ("-wal", "-shm"):
+                    sidecar = Path(f"{path}{suffix}")
+                    if sidecar.exists():
+                        moved = Path(f"{corrupt}{suffix}")
+                        os.replace(sidecar, moved)
+                        sidecars.append(str(moved))
+                failure = {
                     "code": "corrupt_shadow_journal",
                     "detail": f"{type(error).__name__}: {error}",
                     "quarantined_path": str(corrupt),
-                })
-        return OpenResult(cls(path))
+                    "sidecars": sidecars,
+                }
+                marker.write_text(json.dumps(failure, sort_keys=True),
+                                  encoding="utf-8")
+                return OpenResult(None, failure)
+        return OpenResult(cls(path, household_id=household_id))
 
     def close(self):
         self.connection.close()
@@ -78,6 +110,14 @@ class Journal:
           extractor_version TEXT NOT NULL,
           metadata TEXT NOT NULL DEFAULT '{}'
         );
+        CREATE TABLE IF NOT EXISTS journal_meta (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS source_checkpoints (
+          account_user_id TEXT NOT NULL, kind TEXT NOT NULL,
+          enumerated_through TEXT NOT NULL,
+          PRIMARY KEY(account_user_id, kind)
+        );
         CREATE TABLE IF NOT EXISTS source_queue (
           source_id TEXT PRIMARY KEY REFERENCES source_records(source_id),
           status TEXT NOT NULL DEFAULT 'pending',
@@ -95,7 +135,8 @@ class Journal:
         CREATE TABLE IF NOT EXISTS occurrences (
           occurrence_id TEXT PRIMARY KEY, fact_id TEXT NOT NULL REFERENCES facts(fact_id),
           date TEXT, time TEXT, location TEXT, recurrence_source_id TEXT,
-          source_ids TEXT NOT NULL DEFAULT '[]'
+          source_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active',
+          recurrence_rule TEXT, recurrence_end TEXT, exception_of TEXT
         );
         CREATE TABLE IF NOT EXISTS relationships (
           relationship_id TEXT PRIMARY KEY,
@@ -112,6 +153,7 @@ class Journal:
           field_name TEXT NOT NULL, value TEXT, prior_value TEXT,
           source_id TEXT NOT NULL REFERENCES source_records(source_id),
           quote TEXT NOT NULL,
+          occurrence_id TEXT REFERENCES occurrences(occurrence_id),
           decision_id TEXT NOT NULL REFERENCES decisions(decision_id),
           created_at TEXT NOT NULL
         );
@@ -141,8 +183,33 @@ class Journal:
           batch_count INTEGER NOT NULL DEFAULT 0, stop_reason TEXT,
           report TEXT NOT NULL DEFAULT '{}'
         );
+        CREATE TABLE IF NOT EXISTS household_day_claims (
+          household_id TEXT NOT NULL, day TEXT NOT NULL,
+          run_id TEXT NOT NULL, claimed_at TEXT NOT NULL,
+          PRIMARY KEY(household_id, day)
+        );
+        CREATE TABLE IF NOT EXISTS writer_attempts (
+          attempt_id TEXT PRIMARY KEY, run_id TEXT,
+          source_ids TEXT NOT NULL, writer_model TEXT NOT NULL,
+          prompt_version TEXT NOT NULL, schema_version TEXT NOT NULL,
+          prompt TEXT NOT NULL, raw_response TEXT NOT NULL,
+          validated_ops TEXT NOT NULL, rejected_ops TEXT NOT NULL,
+          graph_revision TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         """)
+        self._ensure_column("occurrences", "status", "TEXT NOT NULL DEFAULT 'active'")
+        self._ensure_column("occurrences", "recurrence_rule", "TEXT")
+        self._ensure_column("occurrences", "recurrence_end", "TEXT")
+        self._ensure_column("occurrences", "exception_of", "TEXT")
+        self._ensure_column("field_evidence", "occurrence_id", "TEXT")
         self.connection.commit()
+
+    def _ensure_column(self, table, name, declaration):
+        columns = {row["name"] for row in self.connection.execute(
+            f"PRAGMA table_info({table})")}
+        if name not in columns:
+            self.connection.execute(
+                f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
     def journal_sources(self, sources: Iterable[SourceEnvelope]) -> int:
         inserted = 0
@@ -158,7 +225,7 @@ class Journal:
                     inserted += 1
                     queue_status = (
                         source.extraction_status
-                        if source.extraction_status in {"failed", "unsupported"}
+                        if source.extraction_status in {"failed", "unsupported", "excluded"}
                         else "pending")
                     self.connection.execute(
                         "INSERT INTO source_queue(source_id, status) VALUES (?, ?)",
@@ -251,10 +318,19 @@ class Journal:
 
     def source_cursor(self, account_user_id, kind="gmail"):
         row = self.connection.execute("""
-            SELECT MAX(observed_at) value FROM source_records
+            SELECT enumerated_through value FROM source_checkpoints
             WHERE account_user_id=? AND kind=?
         """, (account_user_id, kind)).fetchone()
         return parse_utc(row["value"]) if row and row["value"] else None
+
+    def set_source_checkpoint(self, account_user_id, kind, enumerated_through):
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO source_checkpoints(account_user_id, kind, enumerated_through)
+                VALUES (?, ?, ?)
+                ON CONFLICT(account_user_id, kind) DO UPDATE SET
+                  enumerated_through=excluded.enumerated_through
+            """, (account_user_id, kind, utc_iso(enumerated_through)))
 
     def requeue_source(self, source_id):
         with self.connection:
@@ -263,13 +339,19 @@ class Journal:
                 (source_id,))
 
     def claim_batch(self, limit: int, now: datetime,
-                    exclude_source_ids=None) -> List[SourceEnvelope]:
+                    exclude_source_ids=None, lease_seconds=900) -> List[SourceEnvelope]:
         if limit <= 0:
             return []
         now_text = utc_iso(now)
         half = limit // 2
         excluded = set(exclude_source_ids or [])
         with self.connection:
+            lease_cutoff = utc_iso(now - timedelta(seconds=max(1, lease_seconds)))
+            self.connection.execute("""
+                UPDATE source_queue SET status='pending', claimed_at=NULL,
+                  last_error='expired claim recovered'
+                WHERE status='claimed' AND claimed_at < ?
+            """, (lease_cutoff,))
             candidates = [
                 SourceEnvelope.from_record(dict(row))
                 for row in self.connection.execute("""
@@ -312,7 +394,8 @@ class Journal:
             "SELECT status, COUNT(*) n FROM source_queue GROUP BY status")}
         oldest = self.connection.execute("""
             SELECT MIN(s.observed_at) oldest FROM source_records s
-            JOIN source_queue q USING(source_id) WHERE q.status='pending'
+            JOIN source_queue q USING(source_id)
+            WHERE q.status IN ('pending', 'claimed')
         """).fetchone()["oldest"]
         pending = counts.get("pending", 0)
         return {
@@ -321,6 +404,7 @@ class Journal:
             "completed": counts.get("completed", 0),
             "failed": counts.get("failed", 0),
             "unsupported": counts.get("unsupported", 0),
+            "excluded": counts.get("excluded", 0),
             "oldest_pending_age_seconds": (
                 max(0, int((now - parse_utc(oldest)).total_seconds()))
                 if oldest else None),
@@ -354,10 +438,17 @@ class Journal:
 
     def start_run(self, run_id, household_id, day, now):
         with self.connection:
+            claim = self.connection.execute("""
+                INSERT OR IGNORE INTO household_day_claims(
+                  household_id, day, run_id, claimed_at) VALUES (?, ?, ?, ?)
+            """, (household_id, day, run_id, utc_iso(now)))
+            if not claim.rowcount:
+                return False
             self.connection.execute("""
                 INSERT INTO runs(run_id, household_id, day, status, started_at)
                 VALUES (?, ?, ?, 'running', ?)
             """, (run_id, household_id, day, utc_iso(now)))
+        return True
 
     def finish_run(self, run_id, status, now, batch_count, stop_reason, report):
         with self.connection:
@@ -370,3 +461,24 @@ class Journal:
     def run_rows(self):
         return [dict(row) for row in self.connection.execute(
             "SELECT * FROM runs ORDER BY started_at, run_id")]
+
+    def record_writer_attempt(self, *, attempt_id, run_id, source_ids,
+                              writer_model, prompt_version, schema_version,
+                              prompt, raw_response, validated_ops, rejected_ops,
+                              graph_revision, created_at):
+        with self.connection:
+            self.connection.execute("""
+                INSERT OR REPLACE INTO writer_attempts(
+                  attempt_id, run_id, source_ids, writer_model, prompt_version,
+                  schema_version, prompt, raw_response, validated_ops,
+                  rejected_ops, graph_revision, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (attempt_id, run_id, json.dumps(list(source_ids)), writer_model,
+                  prompt_version, schema_version, prompt, raw_response,
+                  json.dumps(validated_ops, sort_keys=True, default=str),
+                  json.dumps(rejected_ops, sort_keys=True, default=str),
+                  graph_revision, utc_iso(created_at)))
+
+    def writer_attempt_rows(self):
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM writer_attempts ORDER BY created_at, attempt_id")]

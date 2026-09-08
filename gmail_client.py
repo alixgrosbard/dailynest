@@ -318,12 +318,11 @@ class GmailClient:
             if include_source_parts:
                 parts = []
                 from letter_ledger_sources import (
-                    html_link_inventory, mime_source_inventory,
+                    html_link_inventory, ics_event_inventory, mime_source_inventory,
                     split_extracted_chunks)
                 inventory = mime_source_inventory(payload)
                 for kind, text, version, fallback in (
                     ('attachment', pdf_text, 'pypdf+ocr-v1', 'attachment.pdf'),
-                    ('ics', ics_text, 'ics-parser-v1', 'invite.ics'),
                     ('attachment', docx_text, 'python-docx-v1', 'document.docx'),
                     ('attachment', xlsx_text, 'openpyxl-v1', 'spreadsheet.xlsx'),
                     ('attachment', image_text, 'image-ocr-v1', 'image'),
@@ -349,6 +348,28 @@ class GmailClient:
                             'extractor_version': version,
                             'source_url': None,
                             'metadata': {},
+                        })
+                for raw_part in getattr(self, '_last_ics_raw_parts', []):
+                    locator = raw_part['locator']
+                    inventory_item = next((item for item in inventory
+                                           if item['locator'] == locator), None)
+                    if inventory_item:
+                        inventory.remove(inventory_item)
+                    parts.append({
+                        'kind': 'ics', 'locator': locator,
+                        'title': raw_part['title'], 'body': raw_part['body'],
+                        'extraction_status': 'extracted',
+                        'extractor_version': 'ics-raw-v2', 'source_url': None,
+                        'metadata': {'locator': locator, 'format': 'raw-ics'},
+                    })
+                    for event in ics_event_inventory(raw_part['body'], locator):
+                        parts.append({
+                            'kind': 'ics_event', 'locator': event['locator'],
+                            'title': event['summary'], 'body': event['raw'],
+                            'extraction_status': 'extracted',
+                            'extractor_version': 'ics-vevent-v2',
+                            'source_url': None,
+                            'metadata': event,
                         })
                 # Extraction failure is itself durable information. Ensure
                 # every supported MIME child has a row even if its extractor
@@ -681,6 +702,7 @@ class GmailClient:
         whatever the human-readable email body says — often just
         'See attached invite.'
         """
+        self._last_ics_raw_parts = []
         try:
             from ics_parser import parse_ics_to_prose
         except ImportError as e:
@@ -697,7 +719,7 @@ class GmailClient:
         # this. Cap before decode (mirrors the image path) so a pathological
         # multi-MB attachment can't blow up memory / the hand-rolled parser.
         MAX_ICS_SIZE = 2 * 1024 * 1024  # 2 MB — anything larger we skip
-        for part in ics_parts:
+        for index, part in enumerate(ics_parts):
             try:
                 body = part.get('body', {}) or {}
                 size = body.get('size') or 0
@@ -726,9 +748,13 @@ class GmailClient:
                     ics_text = raw_bytes.decode('utf-8')
                 except UnicodeDecodeError:
                     ics_text = raw_bytes.decode('utf-8', errors='replace')
+                filename = part.get('filename') or 'invite.ics'
+                locator = (body.get('attachmentId') or
+                           f"ics:{filename}:{index}")
+                self._last_ics_raw_parts.append({
+                    'locator': locator, 'title': filename, 'body': ics_text})
                 prose = parse_ics_to_prose(ics_text)
                 if prose:
-                    filename = part.get('filename') or 'invite.ics'
                     chunks.append(f'[{filename}]\n{prose}')
             except Exception as e:
                 print(f"[Gmail] .ics extraction failed for one part: {e}")
@@ -1230,6 +1256,8 @@ class GmailClient:
 
     def send_email(self, to: str, subject: str, html_body: str, text_body: str = None, extra_headers: dict = None):
         """Send an email (used for the digest)."""
+        from delivery_guard import assert_delivery_allowed
+        assert_delivery_allowed()
         try:
             message = MIMEMultipart('alternative')
             message['to'] = to

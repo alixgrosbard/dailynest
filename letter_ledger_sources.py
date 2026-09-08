@@ -15,7 +15,7 @@ from email.utils import parsedate_to_datetime
 
 
 SOURCE_KINDS = {
-    "gmail", "attachment", "invitation_card", "ics", "linked_page",
+    "gmail", "attachment", "invitation_card", "ics", "ics_event", "linked_page",
     "google_calendar", "published_calendar",
 }
 
@@ -46,7 +46,9 @@ def split_extracted_chunks(text: str, fallback: str):
     text = (text or "").strip()
     if not text:
         return []
-    matches = list(re.finditer(r"(?m)^\[([^\]\n]+)\]\s*\n?", text))
+    matches = list(re.finditer(
+        r"(?mi)^\[([^\]\n]+\.(?:pdf|ics|docx|xlsx|xls|png|jpe?g|gif|webp))\]\s*\n?",
+        text))
     if not matches:
         return [(fallback, text)]
     chunks = []
@@ -56,6 +58,32 @@ def split_extracted_chunks(text: str, fallback: str):
         if value:
             chunks.append((match.group(1).strip() or fallback, value))
     return chunks or [(fallback, text)]
+
+
+def ics_event_inventory(raw_text, parent_locator):
+    """Preserve VEVENT records, including cancellations and exceptions."""
+    unfolded = re.sub(r"\r?\n[ \t]", "", str(raw_text or ""))
+    events = []
+    for index, match in enumerate(re.finditer(
+            r"(?ms)^BEGIN:VEVENT\r?\n(.*?)^END:VEVENT\s*$", unfolded)):
+        raw = "BEGIN:VEVENT\n" + match.group(1).rstrip() + "\nEND:VEVENT"
+        fields = {}
+        for line in raw.splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                fields[key.split(";", 1)[0].upper()] = value.strip()
+        events.append({
+            "locator": f"{parent_locator}:event:{index}",
+            "parent_locator": parent_locator,
+            "uid": fields.get("UID"),
+            "recurrence_id": fields.get("RECURRENCE-ID"),
+            "recurrence_rule": fields.get("RRULE"),
+            "excluded_dates": fields.get("EXDATE"),
+            "status": fields.get("STATUS") or "CONFIRMED",
+            "summary": fields.get("SUMMARY") or "Calendar event",
+            "raw": raw,
+        })
+    return events
 
 
 def mime_source_inventory(payload):
@@ -180,13 +208,16 @@ class SourceEnvelope:
 def child_envelopes(parent: SourceEnvelope,
                     parts: Iterable[ExtractedSource]) -> List[SourceEnvelope]:
     children = []
-    for part in parts:
-        family = f"{parent.source_family_id}:{part.kind}:{part.locator}"
-        children.append(SourceEnvelope(
+    by_locator = {}
+
+    def build(part, actual_parent):
+        family = (f"{parent.source_family_id}:{actual_parent.source_id}:"
+                  f"{part.kind}:{part.locator}")
+        child = SourceEnvelope(
             source_id=stable_source_id(family, part.kind, part.locator,
                                        part.body),
             source_family_id=family,
-            parent_source_id=parent.source_id,
+            parent_source_id=actual_parent.source_id,
             household_id=parent.household_id,
             account_user_id=parent.account_user_id,
             kind=part.kind,
@@ -201,7 +232,18 @@ def child_envelopes(parent: SourceEnvelope,
             extraction_status=part.extraction_status,
             extractor_version=part.extractor_version,
             metadata=part.metadata,
-        ))
+        )
+        children.append(child)
+        by_locator[part.locator] = child
+
+    parts = list(parts)
+    for part in parts:
+        if not part.metadata.get("parent_locator"):
+            build(part, parent)
+    for part in parts:
+        parent_locator = part.metadata.get("parent_locator")
+        if parent_locator:
+            build(part, by_locator.get(parent_locator, parent))
     return children
 
 
@@ -218,6 +260,7 @@ class IntakeResult:
     accounts_attempted: List[str]
     unsupported: List[Dict[str, str]] = field(default_factory=list)
     excluded: List[Dict[str, str]] = field(default_factory=list)
+    completed_gmail_accounts: List[str] = field(default_factory=list)
 
 
 def is_google_summary_email(email):
@@ -248,6 +291,9 @@ class GmailMailbox:
                     message["id"], include_source_parts=include_source_parts)
                 if details:
                     yield details
+                else:
+                    yield {"id": str(message["id"]),
+                           "_detail_error": "detail_fetch_failed"}
             page_token = response.get("nextPageToken")
             if not page_token:
                 break
@@ -260,6 +306,12 @@ class GoogleCalendarMailbox:
         "https://www.googleapis.com/auth/calendar.readonly",
         "https://www.googleapis.com/auth/calendar.events",
         "https://www.googleapis.com/auth/calendar.events.readonly",
+    )
+    LIST_SCOPES = (
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/calendar.calendarlist",
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     )
 
     def __init__(self, credentials, scopes):
@@ -282,30 +334,38 @@ class GoogleCalendarMailbox:
     def iter_events(self, since: datetime, until: datetime):
         from googleapiclient.discovery import build
         service = build("calendar", "v3", credentials=self.credentials)
+        if not self.scopes.intersection(self.LIST_SCOPES):
+            calendars = [{"id": "primary"}]
+            yield from self._iter_calendar_events(service, calendars, since, until)
+            return
         calendar_token = None
         while True:
             response = service.calendarList().list(
                 pageToken=calendar_token).execute()
-            for calendar in response.get("items") or []:
-                event_token = None
-                while True:
-                    events = service.events().list(
-                        calendarId=calendar["id"],
-                        timeMin=utc_iso(since), timeMax=utc_iso(until),
-                        singleEvents=True, showDeleted=True,
-                        pageToken=event_token).execute()
-                    for event in events.get("items") or []:
-                        item = dict(event)
-                        item["calendar_id"] = calendar["id"]
-                        item["start"] = ((event.get("start") or {}).get("dateTime")
-                                         or (event.get("start") or {}).get("date"))
-                        yield item
-                    event_token = events.get("nextPageToken")
-                    if not event_token:
-                        break
+            yield from self._iter_calendar_events(
+                service, response.get("items") or [], since, until)
             calendar_token = response.get("nextPageToken")
             if not calendar_token:
                 break
+
+    @staticmethod
+    def _iter_calendar_events(service, calendars, since, until):
+        for calendar in calendars:
+            event_token = None
+            while True:
+                events = service.events().list(
+                    calendarId=calendar["id"], timeMin=utc_iso(since),
+                    timeMax=utc_iso(until), singleEvents=True, showDeleted=True,
+                    pageToken=event_token).execute()
+                for event in events.get("items") or []:
+                    item = dict(event)
+                    item["calendar_id"] = calendar["id"]
+                    item["start"] = ((event.get("start") or {}).get("dateTime")
+                                     or (event.get("start") or {}).get("date"))
+                    yield item
+                event_token = events.get("nextPageToken")
+                if not event_token:
+                    break
 
 
 def _email_observed_at(value: str, fallback: datetime) -> datetime:
@@ -321,7 +381,8 @@ def _email_observed_at(value: str, fallback: datetime) -> datetime:
 def collect_household_sources(reader, household_id: str, since: datetime,
                               gmail_factory, now: Optional[datetime] = None,
                               calendar_factory=None,
-                              since_for_account=None) -> IntakeResult:
+                              since_for_account=None,
+                              on_sources=None) -> IntakeResult:
     """Collect every accessible account without imposing a model-batch cap.
 
     Adapters are injected so this module owns no OAuth persistence and tests can
@@ -332,19 +393,47 @@ def collect_household_sources(reader, household_id: str, since: datetime,
     accounts = []
     unsupported = []
     excluded = []
+    completed_gmail_accounts = []
     for member in reader.household_members(household_id):
         user_id = str(member["id"])
         accounts.append(user_id)
-        mailbox = gmail_factory(member)
+        try:
+            mailbox = gmail_factory(member)
+        except Exception as error:
+            unsupported.append({"user_id": user_id, "kind": "gmail",
+                                "reason": type(error).__name__})
+            continue
         account_since = (since_for_account(user_id)
                          if since_for_account else since)
-        for email in mailbox.iter_email_details(
-                since=account_since, include_source_parts=True):
+        iterator = iter(mailbox.iter_email_details(
+            since=account_since, include_source_parts=True))
+        gmail_incomplete = False
+        while True:
+            try:
+                email = next(iterator)
+            except StopIteration:
+                break
+            except Exception as error:
+                gmail_incomplete = True
+                unsupported.append({"user_id": user_id, "kind": "gmail",
+                                    "reason": type(error).__name__})
+                break
+            excluded_reason = None
             if is_google_summary_email(email):
+                excluded_reason = "google_summary"
                 excluded.append({"user_id": user_id,
                                  "kind": "google_summary",
                                  "source_id": str(email.get("id") or "")})
-                continue
+            else:
+                try:
+                    from letter_ledger_engine import is_own_letter
+                    if is_own_letter(email):
+                        excluded_reason = "dailynest_letter"
+                        excluded.append({"user_id": user_id,
+                                         "kind": "dailynest_letter",
+                                         "source_id": str(email.get("id") or "")})
+                except ImportError:
+                    pass
             message_id = str(email.get("id") or "")
             if not message_id:
                 continue
@@ -365,13 +454,27 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 body=body,
                 gmail_id=message_id,
                 thread_id=thread_id,
-                source_url=f"https://mail.google.com/mail/u/0/#search/rfc822msgid:{message_id}",
+                source_url=("https://mail.google.com/mail/u/0/#all/" +
+                            message_id),
                 content_digest=content_digest(body),
-                extraction_status="extracted",
+                extraction_status=(
+                    "failed" if email.get("_detail_error") else
+                    ("excluded" if excluded_reason else "extracted")),
                 extractor_version="gmail-body-v1",
-                metadata={"sender": email.get("sender") or ""},
+                metadata={"sender": email.get("sender") or "",
+                          **({"excluded_reason": excluded_reason}
+                             if excluded_reason else {}),
+                          **({"retry_reason": email.get("_detail_error")}
+                             if email.get("_detail_error") else {})},
             )
             sources.append(root)
+            emitted = [root]
+            if excluded_reason or email.get("_detail_error"):
+                if email.get("_detail_error"):
+                    gmail_incomplete = True
+                if on_sources:
+                    on_sources(emitted)
+                continue
             extracted = []
             for item in email.get("source_parts") or []:
                 extracted.append(ExtractedSource(
@@ -384,38 +487,60 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     source_url=item.get("source_url"),
                     metadata=item.get("metadata") or {},
                 ))
-            sources.extend(child_envelopes(root, extracted))
+            children = child_envelopes(root, extracted)
+            sources.extend(children)
+            emitted.extend(children)
+            if on_sources:
+                on_sources(emitted)
+        if not gmail_incomplete:
+            completed_gmail_accounts.append(user_id)
 
         if calendar_factory is not None:
-            calendar = calendar_factory(member)
-            if calendar is None or not calendar.can_read_events():
+            calendar_error = False
+            try:
+                calendar = calendar_factory(member)
+            except Exception as error:
+                calendar = None
+                calendar_error = True
+                unsupported.append({"user_id": user_id,
+                                    "kind": "google_calendar",
+                                    "reason": type(error).__name__})
+            if calendar is None:
+                if not calendar_error:
+                    unsupported.append({"user_id": user_id,
+                                        "kind": "google_calendar"})
+            elif not calendar.can_read_events():
                 unsupported.append({"user_id": user_id,
                                     "kind": "google_calendar"})
             else:
-                for event in calendar.iter_events(since=since, until=now + timedelta(days=365)):
-                    event_id = str(event["id"])
-                    updated = str(event.get("updated") or event_id)
-                    body = json.dumps(event, sort_keys=True, default=str)
-                    family = f"gcal:{user_id}:{event_id}"
-                    sources.append(SourceEnvelope(
-                        source_id=stable_source_id(family, "google_calendar", updated, body),
-                        source_family_id=family,
-                        parent_source_id=None,
-                        household_id=household_id,
-                        account_user_id=user_id,
-                        kind="google_calendar",
-                        observed_at=now,
-                        source_date=parse_utc(event.get("start")),
-                        title=event.get("summary") or "Calendar event",
-                        body=body,
-                        gmail_id=None,
-                        thread_id=None,
-                        source_url=event.get("htmlLink"),
-                        content_digest=content_digest(body),
-                        extraction_status="extracted",
-                        extractor_version="google-calendar-api-v1",
-                        metadata={"calendar_id": event.get("calendar_id")},
-                    ))
+                try:
+                    for event in calendar.iter_events(
+                            since=since, until=now + timedelta(days=365)):
+                        event_id = str(event["id"])
+                        updated = str(event.get("updated") or event_id)
+                        body = json.dumps(event, sort_keys=True, default=str)
+                        family = f"gcal:{user_id}:{event_id}"
+                        item = SourceEnvelope(
+                            source_id=stable_source_id(
+                                family, "google_calendar", updated, body),
+                            source_family_id=family, parent_source_id=None,
+                            household_id=household_id, account_user_id=user_id,
+                            kind="google_calendar", observed_at=now,
+                            source_date=parse_utc(event.get("start")),
+                            title=event.get("summary") or "Calendar event",
+                            body=body, gmail_id=None, thread_id=None,
+                            source_url=event.get("htmlLink"),
+                            content_digest=content_digest(body),
+                            extraction_status="extracted",
+                            extractor_version="google-calendar-api-v1",
+                            metadata={"calendar_id": event.get("calendar_id")})
+                        sources.append(item)
+                        if on_sources:
+                            on_sources([item])
+                except Exception as error:
+                    unsupported.append({"user_id": user_id,
+                                        "kind": "google_calendar",
+                                        "reason": type(error).__name__})
     calendar_reader = getattr(reader, "published_calendars", None)
     if calendar_reader is not None:
         try:
@@ -446,7 +571,11 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 extraction_status=("extracted" if events else "failed"),
                 extractor_version="stored-school-calendar-v1",
                 metadata={"calendar_id": calendar["id"],
-                          "status": calendar.get("status")},
+                          "status": calendar.get("status"),
+                          "authority": "derived_cache",
+                          "original_source_archived": False,
+                          "coverage": "unknown"},
             ))
     return IntakeResult(sources=sources, accounts_attempted=accounts,
-                        unsupported=unsupported, excluded=excluded)
+                        unsupported=unsupported, excluded=excluded,
+                        completed_gmail_accounts=completed_gmail_accounts)

@@ -52,3 +52,19 @@ def test_runtime_delivery_guard_fails_closed():
         with pytest.raises(RuntimeError, match="delivery call reached"):
             assert_delivery_allowed()
     assert_delivery_allowed()
+
+
+def test_gmail_transport_is_blocked_by_shadow_guard():
+    import importlib.util
+    path = Path(__file__).parent.parent / "gmail_client.py"
+    spec = importlib.util.spec_from_file_location("gmail_client_guard_test", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except ImportError as error:
+        pytest.skip(f"real Gmail client dependencies unavailable: {error}")
+
+    client = object.__new__(module.GmailClient)
+    with forbid_delivery():
+        with pytest.raises(RuntimeError, match="delivery call reached"):
+            client.send_email("x@example.com", "subject", "<p>body</p>")
