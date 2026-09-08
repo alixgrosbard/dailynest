@@ -73,6 +73,7 @@ Update the Cursor Tasks card with: plain-English outcome; branch, PR, commit; te
 - **A merge is not live.** Auto-deploy is off; deploys are batched. Never deploy inside a send window (11:00–12:00 or 23:00–00:00 UTC). Check `https://dailynest.io/deploy-safety` first. `CLAUDE.md` → "How deploys work".
 - **Alix taps merge, ship, and flags.** Say what is ready; don't do it silently.
 - **Grade the letter she actually got:** Resend **HTML** (what Gmail shows). Never the plain-text part, never a stored snapshot, never a local preview. If you can't pull it, say unmeasured. `.cursor/rules/grade-shipped-letters.mdc`.
+- **Never mail a customer outside the app** (Carly, 2026-09-07: a hand-built letter sent straight through Resend left no record, so the app mailed her a second one at 2:20pm ET). A hand-built letter goes through `POST /admin/send-letter` (exact HTML, same footers and idempotency as a release, writes the history row every duplicate guard reads). If one already went out some other way, run `/admin/record-letter-sent` with the real send time **immediately**. Never call the Resend API directly for a customer letter.
 - **Flags:** `/admin/flags?key=$ADMIN_KEY` is the only truth for what is on. Never read a flag's live state off its code default. Can't reach it? Say so.
 - **No `git stash`, `git reset`, or tree-wide `git checkout --`** in the shared checkout.
 - **Never write secrets, tokens, or customer data into Notion, chat, or git.**

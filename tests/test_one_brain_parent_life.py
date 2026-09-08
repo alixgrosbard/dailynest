@@ -219,3 +219,89 @@ def test_renderer_drops_hidden_rows_and_offers_one_tap_undo(monkeypatch):
     assert '/digest/unhide/action/' in footer
     assert '/digest/unhide/event/' in footer
     assert footer.count('>Undo</a>') == 8
+
+
+# --- Sunday 2026-09-06, first morning live, graded off delivered HTML ---
+
+def test_store_carried_row_pilled_to_a_kid_still_hides(monkeypatch):
+    """The Rosenbergs' Paris rows rode out of the store pilled 'Reid'
+    with no kid in their words and stayed visible. The pill on a
+    store-carried row is an earlier morning's guess, not evidence."""
+    monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
+    parsed = {
+        'summary': '', 'events': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'action_items': [
+            {'task': 'Book the Paris hotel for June 19-24', 'deadline': None,
+             'child': 'Reid', '_from_store': True},
+            {'task': 'Secure Eiffel Tower tickets for the Paris trip',
+             'deadline': None, 'child': 'Reid', '_conserved': True},
+            {'task': 'Check passport validity for the Paris trip',
+             'deadline': None, 'child': 'Reid', '_from_store': True},
+            # The writer wrote this one this morning and pilled it: the
+            # writer is still the editor for fresh rows.
+            {'task': 'Pick up the cake order', 'deadline': '2026-09-06',
+             'child': 'Lucie'},
+            {'task': 'Complete the Introducing Your Child form',
+             'deadline': '2026-09-08', 'child': 'Reid'},
+        ],
+    }
+    parsed = od.finalize_one_brain_letter(parsed, CHILDREN, today_iso=TODAY)
+    hidden = _hidden_titles(parsed)
+    assert hidden == {
+        'Book the Paris hotel for June 19-24',
+        'Secure Eiffel Tower tickets for the Paris trip',
+        'Check passport validity for the Paris trip',
+    }
+
+
+def test_league_proof_of_age_is_kid_paperwork_not_a_passport(monkeypatch):
+    """Emily Schiller: 'Submit proof of age' for a youth league was
+    hidden because its description said a passport is accepted."""
+    monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
+    parsed = {
+        'summary': '', 'events': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'action_items': [
+            {'task': 'Submit proof of age', 'deadline': '2026-09-10',
+             'child': '', 'description': 'Upload a birth certificate or '
+             'passport to the White Hawks player pack.'},
+            {'task': 'Check passport validity for the Paris trip',
+             'deadline': None, 'child': ''},
+        ],
+    }
+    findings = od.one_brain_parent_life_findings(parsed, CHILDREN)
+    assert {f['title'] for f in findings} == {
+        'Check passport validity for the Paris trip'}
+
+
+def test_flights_and_crib_rentals_are_needles(monkeypatch):
+    """Himmel: a cancelled Tradewind flight led the subject. Julie
+    Gessin: a BabyQuip crib rental sat in the to-dos."""
+    monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
+    parsed = {
+        'summary': '', 'schedule_changes': [], 'items_to_bring': [],
+        'coming_up': [],
+        'events': [
+            {'title': 'Tradewind Aviation: TJ2015 cancelled',
+             'date': '2026-09-06', 'child': ''},
+            {'title': 'Horace Mann: first day of school', 'date': '2026-09-08',
+             'child': 'Reid'},
+        ],
+        'action_items': [
+            {'task': 'Rebook cancelled Tradewind flight TJ2015',
+             'deadline': '2026-09-06', 'child': ''},
+            {'task': 'Follow up with BabyQuip provider Yanjiao W. to '
+                     'confirm which crib to rent', 'deadline': None,
+             'child': ''},
+            # A kid's flight for a school trip carries kid vocabulary.
+            {'task': 'Rebook the flight for the 8th grade class trip',
+             'deadline': None, 'child': ''},
+        ],
+    }
+    findings = od.one_brain_parent_life_findings(parsed, CHILDREN)
+    assert {f['title'] for f in findings} == {
+        'Tradewind Aviation: TJ2015 cancelled',
+        'Rebook cancelled Tradewind flight TJ2015',
+        'Follow up with BabyQuip provider Yanjiao W. to confirm which crib to rent',
+    }
