@@ -41633,6 +41633,144 @@ def admin_freeze_build():
     return {'status': 'building', 'job_id': job_id, **plan}
 
 
+def _admin_key_ok():
+    """Header or query-string admin key; fail-closed when unset."""
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    return bool(expected_key) and admin_key == expected_key
+
+
+@app.route('/admin/send-letter', methods=['POST'])
+def admin_send_letter():
+    """Mail a hand-built letter THROUGH the app, so the app knows.
+
+    Carly Braathen, 2026-09-07: an agent hand-built her first letter and
+    mailed it straight through Resend. No digest_history row was written,
+    so the dup-send guard, the watchdog and the catch-up loop all believed
+    she had never been mailed, and the app sent her a second, weaker
+    letter at 2:20pm ET. This door is the ONLY sanctioned way to mail a
+    customer by hand (AGENTS.md hard rule): it sends the exact HTML via
+    the same path a released hold uses (co-parent footers, Resend
+    idempotency), writes the history row a normal send writes, and closes
+    a digest_jobs row, so every guard sees the letter the moment it goes.
+
+    Refuses (409) when the family already has this slot's letter, unless
+    "repeat": true — the deliberate second copy. Honours account off /
+    paused / stopped. Dry run unless "execute": true.
+
+    POST JSON:
+      {"user": EMAIL, "subject": "...", "html": "<html>...",
+       "text": "optional plain text", "holder_only": false,
+       "repeat": false, "execute": false}
+    Key: X-Admin-Key header or ?key=.
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    if not request.is_json:
+        return {'error': 'application/json required'}, 415
+    data = request.get_json(silent=True) or {}
+    target = str(data.get('user') or '').strip().lower()
+    subject = str(data.get('subject') or '').strip()
+    subject = subject.replace('\r', ' ').replace('\n', ' ')[:300]
+    html = data.get('html') or ''
+    text = data.get('text') or None
+    if not target or not subject or not str(html).strip():
+        return {'error': 'user, subject and html are required'}, 400
+
+    def _flag(name):
+        v = data.get(name)
+        if isinstance(v, bool):
+            return v
+        return str(v or request.args.get(name) or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import hand_send
+    repeat = _flag('repeat')
+    holder_only = _flag('holder_only')
+    if not _flag('execute'):
+        p = hand_send.plan(db, user, subject, html, repeat=repeat,
+                           holder_only=holder_only)
+        return {'status': 'dry_run',
+                'note': 'add "execute": true to send', **p}
+    result = hand_send.send_hand_letter(
+        db, user, subject, html, text=text, repeat=repeat,
+        holder_only=holder_only)
+    # sent_unrecorded = delivered, history row NOT written: a 500 so the
+    # caller cannot read it as done; the body names the repair door.
+    code = {'sent': 200, 'refused': 409, 'sent_unrecorded': 500}.get(
+        result.get('status'), 502)
+    return result, code
+
+
+@app.route('/admin/record-letter-sent', methods=['GET', 'POST'])
+def admin_record_letter_sent():
+    """A letter ALREADY went to a customer outside the app: record it, so
+    the same-day guards stop believing she was never mailed.
+
+    This is the repair for a broken rule (see /admin/send-letter), not a
+    plan. Writes the digest_history row dated when the letter really
+    went and a closed digest_jobs row. Dry run by default.
+
+      /admin/record-letter-sent?key=...&user=EMAIL&subject=...
+          &sent_at=2026-09-07T12:28:54Z[&note=...][&execute=1]
+    POST JSON with the same names (plus optional "html") also works.
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    data = request.get_json(silent=True) if request.is_json else None
+    data = data or {}
+
+    def _get(name, default=''):
+        v = data.get(name)
+        if v is None or v == '':
+            v = request.args.get(name, default)
+        return v
+
+    target = str(_get('user') or '').strip().lower()
+    subject = str(_get('subject') or '').strip()
+    subject = subject.replace('\r', ' ').replace('\n', ' ')[:300]
+    sent_at = str(_get('sent_at') or '').strip()
+    note = str(_get('note') or '').strip()[:500]
+    html = data.get('html') or ''
+    if not target:
+        return {'error': "missing 'user'"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import hand_send
+    import digest_recovery as _dr
+    from datetime import datetime as _dt, timezone as _tz
+    stamp = hand_send.parse_sent_at(sent_at)
+    if stamp is None:
+        return {'error': f'sent_at not understood: {sent_at!r} '
+                         f'(use ISO, e.g. 2026-09-07T12:28:54Z)'}, 400
+    now = _dt.now(_tz.utc)
+    before = _dr.has_letter_today(db, user, now)
+    plan = {'user': target, 'subject': subject or None,
+            'sent_at_utc': stamp, 'note': note or None,
+            'guards_saw_a_letter_before': bool(before)}
+    if str(_get('execute') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return {'status': 'dry_run',
+                'note': 'add &execute=1 to record it', **plan}
+    result = hand_send.record_external_letter(
+        db, user, subject, sent_at=sent_at, html=html, note=note)
+    if result.get('status') != 'recorded':
+        return result, 400
+    result['guards_see_a_letter_now'] = bool(
+        _dr.has_letter_today(db, user, now))
+    return {**plan, **result}
+
+
 @app.route('/admin/digest-gate/release')
 def admin_digest_gate_release():
     """One-click release of a held digest: sends the EXACT held HTML snapshot
