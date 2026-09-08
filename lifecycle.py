@@ -1021,7 +1021,8 @@ TOUR_FROM_NAME = "Alix at DailyNest"
 TOUR_SIGN_OFF = "Alix"
 
 TOUR_THINGS = [
-    "Turn on texting if you haven't",
+    "Turn on texting, so you can send us a photo of a flyer or the class "
+    "WhatsApp thread",
     "Upload a schedule you want in your briefings",
     "Update your kids, their schools and grades",
     "Change the time your briefing arrives",
@@ -1041,13 +1042,21 @@ def build_welcome_email(first_name: str, returning: bool = False) -> dict:
     read-only Gmail line. That reassurance belongs at the moment somebody
     hands us their inbox, and the tour is now that moment.
     """
-    lead = "A few things worth knowing to get the most out of DailyNest."
+    # Alix, 2026-09-07: an existing customer should hear that we know
+    # they are not new -- "we made some updates and improved DailyNest
+    # over the summer." A brand-new customer keeps the shorter opener.
+    if returning:
+        lead = ("We made some updates and improved DailyNest over the "
+                "summer. A few things worth knowing to get the most out "
+                "of it.")
+    else:
+        lead = "A few things worth knowing to get the most out of DailyNest."
     where = ("Everything about your account lives in your Dashboard. You can "
              "access it anytime by logging in at DailyNest.io or clicking the "
              "link at the bottom of every daily briefing.")
     html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in TOUR_THINGS)
     text_list = '\n'.join(f"- {t}" for t in TOUR_THINGS)
-    more = "And more."
+    # "And more." was cut 2026-09-07: the list already implies it.
     privacy = ("DailyNest has read-only access to Gmail, and your data is "
                "never sold.")
     if returning:
@@ -1060,10 +1069,10 @@ def build_welcome_email(first_name: str, returning: bool = False) -> dict:
     return {
         'subject': 'DailyNest Tour' if returning else 'Welcome to DailyNest',
         'html_body': _shell_html(
-            first_name, [lead, where, html_list, more, privacy, close],
+            first_name, [lead, where, html_list, privacy, close],
             'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
         'text_body': _shell_text(
-            first_name, [lead, where, text_list, more, privacy, close],
+            first_name, [lead, where, text_list, privacy, close],
             'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
     }
 
@@ -1778,7 +1787,12 @@ def announcement_exclusion(db, variant: str, user: dict, now: datetime,
                 return 'already shares their briefing with someone'
         except Exception:
             return 'could not read their recipients, so assumed shared'
-    _twin = {'recipient': 'onboard_4'}.get(variant)
+    # The welcome IS the tour (Alix, 2026-09-07: "make sure users who get
+    # the new welcome email don't get the tour"). The 14-day age rule
+    # already keeps most of them out; this is the explicit one, so a
+    # customer who got the welcome on day 1 never sees the same letter
+    # again under a second subject, however old the account gets.
+    _twin = {'recipient': 'onboard_4', 'dashboard': 'onboard_1'}.get(variant)
     if _twin and already_sent(db, user['id'], 'onboarding', _twin,
                               ONBOARD_EPISODE):
         return 'already got the same thing as a new customer'

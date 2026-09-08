@@ -127,3 +127,15 @@ def test_an_unreadable_customer_list_says_so_rather_than_showing_zero(sep7):
             raise RuntimeError('db down')
     out = lifecycle.queue_next_7_days(_Broken([]), now=sep7)
     assert 'error' in out, 'an outage must never render as a quiet week'
+
+
+def test_someone_who_got_the_welcome_never_gets_the_tour(sep7):
+    """Alix 2026-09-07: the welcome IS the tour. Same words, second
+    subject, a month later, is the exact thing a customer notices."""
+    u = _user('w', 'welcomed@x.com', days_old=200)
+    db = _DB([u], sent={('w', 'onboarding', 'onboard_1')})
+    letter = lifecycle.queue_next_7_days(db, now=sep7)['letters'][0]
+    assert letter['what'] == 'dashboard'
+    assert letter['going_to'] == []
+    assert 'welcomed@x.com' in letter['not_going_to'][
+        'already got the same thing as a new customer']['who']

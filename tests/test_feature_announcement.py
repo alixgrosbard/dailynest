@@ -398,7 +398,13 @@ def test_the_tour_is_one_letter_with_two_subjects():
     # A brand-new customer has no briefing to reply to yet.
     assert 'Your first briefing arrives' in new['text_body']
     assert 'Your first briefing arrives' not in old['text_body']
-    assert "Turn on texting if you haven&#x27;t" in new['html_body']
+    assert "Turn on texting, so you can send us a photo" in new['html_body']
+    # Cut 2026-09-07: the list already implies it.
+    assert 'And more.' not in new['text_body']
+    assert 'And more.' not in old['text_body']
+    # An existing customer hears that we know they are not new.
+    assert 'improved DailyNest over the summer' in old['text_body']
+    assert 'improved DailyNest over the summer' not in new['text_body']
 
 
 def test_the_tuesday_letter_is_the_same_tour():
