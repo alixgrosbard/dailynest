@@ -5283,6 +5283,13 @@ def _one_brain_parent_life_hit(text):
     return None
 
 
+def _one_brain_row_is_store_carried(row):
+    """A row the store (Remember / conserve / empty-letter fill) put in
+    today's letter, not one the writer wrote from this morning's mail."""
+    return bool(row.get('_from_store') or row.get('_conserved')
+                or row.get('_empty_fill'))
+
+
 def _one_brain_row_is_kid_shaped(row, title, blob, children):
     """Registered kid anywhere in the row's WORDS, school-shaped text,
     or kid vocabulary. The kid PILL alone never exempts a row: the

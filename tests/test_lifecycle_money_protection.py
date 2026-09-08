@@ -481,53 +481,6 @@ def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
 # ---------------------------------------------------------------------------
 
 PRICE = {'amount': '$240', 'period': 'one year'}
-
-
-def test_email_14_only_if_no_payment_method(db, flag_on):
-    rec = Recorder()
-    no_card = _trial_user(db, 'nocard@example.com', days=6.5)
-    has_card = _trial_user(db, 'card@example.com', days=6.5,
-                           subscription='sub_live')
-    out = lifecycle.process_trial_conversion_emails(
-        db, sender=rec, price_terms=PRICE)
-    assert out.get('sent') == 1
-    assert rec.subjects == ['Add a payment method to keep DailyNest']
-    assert rec.calls[0]['to'] == no_card['email']
-    assert '$240' in rec.calls[0]['text_body']
-    assert db.get_user(no_card['id'])['trial_ending_email_sent_at']
-    assert not db.get_user(has_card['id'])['trial_ending_email_sent_at']
-
-
-def test_email_15_only_if_card_on_file_and_one_day_out(db, flag_on, monkeypatch):
-    rec = Recorder()
-    monkeypatch.setattr(drip_scheduler, '_trial_ending_charge_label',
-                        lambda sub_id: '$20 a month, billed annually as one payment of $240')
-    too_early = _trial_user(db, 'earlycard@example.com', days=6.5,
-                            subscription='sub_early')
-    due = _trial_user(db, 'card1d@example.com', days=0.5,
-                      subscription='sub_due')
-    no_card_due = _trial_user(db, 'nocard1d@example.com', days=0.5)
-    lifecycle.process_trial_conversion_emails(
-        db, sender=rec, price_terms=PRICE)
-    by_to = {c['to']: c['subject'] for c in rec.calls}
-    assert too_early['email'] not in by_to
-    assert by_to[due['email']] == 'Your DailyNest membership starts tomorrow'
-    assert by_to[no_card_due['email']] == 'Add a payment method to keep DailyNest'
-    assert db.get_user(due['id'])['trial_ending_courtesy_sent_at']
-    assert not db.get_user(due['id'])['trial_ending_email_sent_at']
-
-
-def test_email_15_skips_when_charge_label_unreadable(db, flag_on, monkeypatch):
-    rec = Recorder()
-    monkeypatch.setattr(drip_scheduler, '_trial_ending_charge_label',
-                        lambda sub_id: None)
-    _trial_user(db, 'opaque@example.com', days=0.5, subscription='sub_x')
-    out = lifecycle.process_trial_conversion_emails(
-        db, sender=rec, price_terms=PRICE)
-    assert rec.calls == []
-    assert out.get('skip_no_charge_label') == 1
-
-
 def test_email_14_skips_when_list_price_unreadable(db, flag_on):
     rec = Recorder()
     _trial_user(db, 'noprice@example.com', days=6.5)
@@ -708,3 +661,14 @@ def test_copy_has_no_emdash():
         blob = pay['html_body'] + pay['text_body']
         for ch in ('—', '&mdash;'):
             assert ch not in blob
+
+
+def test_email_15_is_gone(db, flag_on):
+    """Alix 2026-09-06: a customer with a card on file already agreed to
+    the charge, and Stripe's receipt lands the next day. Deleted."""
+    assert not hasattr(lifecycle, 'build_trial_card_email')
+    user = _user(db, trial_ends_at=(datetime.utcnow() + timedelta(days=1)).isoformat(),
+                 stripe_subscription_id='sub_live')
+    rec = Recorder()
+    lifecycle.process_trial_conversion_emails(db, sender=rec)
+    assert rec.calls == []

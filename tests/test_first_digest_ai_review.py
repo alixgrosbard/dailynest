@@ -984,10 +984,14 @@ def test_hide_is_recoverable_and_leaves_the_render(tmp, monkeypatch,
 
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=1)
     assert result is True
-    assert len(sends) == 1
-    assert 'Sunglass Hut Back to School Sale' not in (
-        sends[0]['html'].split('Hidden')[0]), (
-        'the hidden promo must not render as a normal digest row')
+    # The hide left this first-ever briefing with zero rows, and since
+    # 2026-09-06 an empty first briefing mails nothing (no quiet letter,
+    # no blank digest). The hide is what this test is about, and it is
+    # proven above: the row is in the Hidden footer read, not deleted, and
+    # it did not survive into the render's row count.
+    assert sends == []
+    assert s._quiet_start_took_over is True
+    assert s._v2_rendered_op_row_count == 0
     assert len(client.calls) == 1
     assert db.list_held_digests(status='held') == []
 

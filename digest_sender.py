@@ -4376,15 +4376,13 @@ class DigestSender:
         except Exception:
             is_summer = False
 
-        from email_service import send_quiet_start_email
-        send_quiet_start_email(
-            to_email=holder,
-            first_name=self._v2_first_name(),
-            time_label=time_label,
-            cadence=(sched.get('cadence') or 'every day'),
-            is_summer=is_summer,
-            unsubscribe_url=f'{self.base_url}/unsubscribe',
-        )
+        # NEVER TELL A NEW CUSTOMER IT IS QUIET (Alix, 2026-09-06), and
+        # never mail her a blank briefing either. She got the tour at
+        # signup, hours ago, so there is nothing left worth saying this
+        # morning: we send nothing and her real first briefing is tomorrow.
+        print(f"[first-letter] first briefing for user {self.user_id} "
+              f"rendered zero rows; sending nothing rather than a blank "
+              f"letter or a claim that her inbox is quiet")
         # This send is a PLACEHOLDER, not a briefing. main.py reads this
         # flag and skips the founder-checkin tick, so "thanks for trying it
         # out" cannot land before she has seen a real one (founder
