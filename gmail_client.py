@@ -321,6 +321,33 @@ class GmailClient:
                     html_link_inventory, ics_event_inventory, mime_source_inventory,
                     split_extracted_chunks)
                 inventory = mime_source_inventory(payload)
+                def extraction_metadata(title, extracted, outcome=None,
+                                        mime_type=''):
+                    lower = (title or '').lower()
+                    mime = (mime_type or '').lower()
+                    limits = ({'max_text_chars': 60_000}
+                              if outcome is not None else {})
+                    if lower.endswith('.xlsx') or 'spreadsheetml' in mime:
+                        limits = {'max_rows_per_sheet': 100}
+                    elif lower.endswith('.pdf') or 'pdf' in mime:
+                        if outcome is not None:
+                            limits = {'max_pdf_pages': 50,
+                                      'max_text_chars': 60_000}
+                        else:
+                            limits = {'max_ocr_pages': self._PDF_OCR_MAX_PAGES,
+                                      'max_ocr_images': self._PDF_OCR_MAX_IMAGES}
+                    coverage = 'unknown'
+                    if ('[truncated ' in (extracted or '').lower() or
+                            (outcome or {}).get('coverage') == 'partial' or
+                            (outcome is not None and
+                             len(extracted or '') >= 60_000)):
+                        coverage = 'partial'
+                    return {
+                        'representation': 'extracted_text',
+                        'original_source_archived': False,
+                        'coverage': coverage,
+                        'extraction_limits': limits,
+                    }
                 for kind, text, version, fallback in (
                     ('attachment', pdf_text, 'pypdf+ocr-v1', 'attachment.pdf'),
                     ('attachment', docx_text, 'python-docx-v1', 'document.docx'),
@@ -347,7 +374,7 @@ class GmailClient:
                             'extraction_status': 'extracted',
                             'extractor_version': version,
                             'source_url': None,
-                            'metadata': {},
+                            'metadata': extraction_metadata(title, extracted),
                         })
                 for raw_part in getattr(self, '_last_ics_raw_parts', []):
                     locator = raw_part['locator']
@@ -381,7 +408,10 @@ class GmailClient:
                         'extraction_status': 'failed',
                         'extractor_version': 'gmail-attachment-inventory-v1',
                         'source_url': None,
-                        'metadata': {'mime_type': item['mime_type']},
+                        'metadata': dict(
+                            extraction_metadata(item['title'], '',
+                                                mime_type=item['mime_type']),
+                            mime_type=item['mime_type']),
                     })
                 if link_outcomes:
                     for index, outcome in enumerate(link_outcomes):
@@ -390,16 +420,20 @@ class GmailClient:
                                 'kind': 'linked_page',
                                 'locator': outcome.get('url') or f'link:{index}',
                                 'title': outcome.get('url') or 'Linked page',
-                                'body': outcome.get('text') or linked_text,
+                                'body': outcome.get('text') or '',
                                 'extraction_status': (
-                                    'extracted' if outcome.get('chars') else
+                                    'extracted' if outcome.get('text') else
                                     ('unsupported' if 'unsupported' in str(
                                         outcome.get('reason') or '') else 'failed')),
                                 'extractor_version': 'camp-link-fetcher-v1',
                                 'source_url': outcome.get('url'),
-                                'metadata': {'outcome': {
-                                    key: value for key, value in outcome.items()
-                                    if key != 'text'}},
+                                'metadata': dict(
+                                    extraction_metadata(
+                                        outcome.get('url') or 'Linked page',
+                                        outcome.get('text') or '', outcome),
+                                    outcome={
+                                        key: value for key, value in outcome.items()
+                                        if key != 'text'}),
                             })
                 recorded_urls = {part.get('source_url') for part in parts
                                  if part.get('source_url')}

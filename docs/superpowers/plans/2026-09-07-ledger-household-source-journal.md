@@ -12,6 +12,36 @@
 
 ## Global Constraints
 
+### Review remediation, September 8
+
+The implementation at `513e5149` did not yet satisfy its own contracts. Apply
+these changes to the existing draft PR #353, then review independently:
+
+- Validate complete date/time components, explicit years, and complete child
+  and location values. A roster-based child claim must cite the same school's
+  grade notice and an unambiguous current roster match; code never picks a child.
+- Give replayed decisions the same completion conditions as first application.
+  Preserve occurrence evidence and refuse merges that would hide an unmapped
+  occurrence. A passing conservation test cannot establish source completeness.
+- Render dated actions chronologically with every deadline and occurrence.
+  Nest only at an actual rendered target while retaining nested dates, times,
+  locations, and field labels. Empty output is a diagnostic, not an all-clear.
+- Preserve oversized source bodies and durable segment lineage. Keep incomplete
+  interpretation pending across retries. Explicitly report graph capacity
+  exhaustion rather than silently trimming facts or marking sources complete.
+- Isolate provider failures, preserve the complete link inventory, namespace
+  Calendar identity by account and calendar, and serialize household writers
+  across processes and dates. Keep delivery prohibited and customer reads only.
+- Compare focused regressions and the full suite with the exact same current
+  main commit and environment. Fix new failures; record existing failures by
+  exact test name. Do not infer baseline status from a filename or category.
+
+Merge readiness here means dark code readiness only. Original-inbox completeness,
+semantic accuracy, correct browser mailbox navigation, and real founder shadow
+quality remain separate measurements. Existing delivered-letter and derived-row
+fixtures are not original-source completeness evidence. No merge, deployment,
+flag change, real household run, or send is authorized by this remediation.
+
 - This is the upgraded existing plain shadow, not a third experiment.
 - It runs at most once per approved household per day unless an explicit rebuild is requested.
 - It sends no email, writes no customer tables, and changes no production flag, schedule, OAuth grant, or configuration.

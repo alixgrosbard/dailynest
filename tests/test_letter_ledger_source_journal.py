@@ -2,6 +2,7 @@ import os
 import sqlite3
 import base64
 import importlib.util
+import pytest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +11,7 @@ from letter_ledger_sources import (
     collect_household_sources,
     GoogleCalendarMailbox, html_link_inventory, ics_event_inventory,
     mime_source_inventory, split_extracted_chunks,
-    stable_source_id,
+    stable_source_id, segment_source,
 )
 from letter_ledger_journal import Journal
 
@@ -219,6 +220,14 @@ def test_mime_inventory_keeps_failed_attachments_and_invitation_cards():
     ]
 
 
+def test_mime_inventory_keeps_unnamed_images_for_failed_extraction_rows():
+    payload = {"mimeType": "multipart/related", "parts": [{
+        "mimeType": "image/png", "filename": "", "body": {"attachmentId": "img1"}}]}
+    assert mime_source_inventory(payload) == [{
+        "kind": "attachment", "locator": "img1", "title": "image/png",
+        "mime_type": "image/png"}]
+
+
 def test_html_link_inventory_records_every_reachable_page_without_interpreting():
     html = ('<a href="https://school.example/calendar">Calendar</a>'
             '<a href="mailto:teacher@example.com">Email</a>'
@@ -319,6 +328,180 @@ def test_child_observation_identity_keeps_each_parent_revision():
     assert second_child.parent_source_id == second.source_id
 
 
+def test_source_segments_are_bounded_lossless_and_revision_specific():
+    parent = SourceEnvelope(**{**source(1).__dict__,
+        "body": "first paragraph\n\n" + "x" * 31 + "\n\nlast paragraph",
+        "content_digest": ""})
+    segments = segment_source(parent, 20)
+    assert segments
+    assert all(len(item.body) <= 20 for item in segments)
+    assert "".join(item.body for item in segments) == parent.body
+    assert [(item.metadata["core_start"], item.metadata["core_end"])
+            for item in segments] == [(0, len(segments[0].body)),
+                                      *[(sum(len(x.body) for x in segments[:i]),
+                                         sum(len(x.body) for x in segments[:i + 1]))
+                                        for i in range(1, len(segments))]]
+    assert all(item.parent_source_id == parent.source_id for item in segments)
+    changed = SourceEnvelope(**{**parent.__dict__, "source_id": "revision-2"})
+    assert [x.source_id for x in segment_source(changed, 20)] != [
+        x.source_id for x in segments]
+
+
+def test_parent_completes_only_after_every_segment_and_retry_survives_restart(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    journal = Journal(path)
+    parent = SourceEnvelope(**{**source(1).__dict__, "body": "a" * 45,
+                               "content_digest": ""})
+    journal.journal_sources([parent])
+    segments = journal.segment_pending_source(parent.source_id, 20)
+    assert journal.queue_status(parent.source_id) == "segmented"
+    journal.finish_source(segments[0].source_id, "d1")
+    journal.release_source(segments[1].source_id, "invalid decision")
+    journal.close()
+    journal = Journal(path)
+    assert journal.queue_status(parent.source_id) == "segmented"
+    assert journal.queue_status(segments[1].source_id) == "pending"
+    for index, item in enumerate(segments[1:], 2):
+        journal.finish_source(item.source_id, f"d{index}")
+    assert journal.queue_status(parent.source_id) == "completed"
+
+
+def test_segmentation_parent_and_manifest_are_one_transaction(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    parent = SourceEnvelope(**{**source(1).__dict__, "body": "a" * 45,
+                               "content_digest": ""})
+    journal.journal_sources([parent])
+    journal.connection.execute("""
+        CREATE TRIGGER fail_second_segment BEFORE INSERT ON source_records
+        WHEN json_extract(NEW.metadata, '$.segment_index') = 1
+        BEGIN SELECT RAISE(ABORT, 'simulated crash'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError):
+        journal.segment_pending_source(parent.source_id, 20)
+    assert journal.queue_status(parent.source_id) == "pending"
+    assert [row for row in journal.source_rows()
+            if row["parent_source_id"] == parent.source_id] == []
+
+
+def test_nested_segment_parents_reconcile_to_fixed_point(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    parent = SourceEnvelope(**{**source(1).__dict__, "body": "a" * 100,
+                               "content_digest": ""})
+    journal.journal_sources([parent])
+    children = journal.segment_pending_source(parent.source_id, 40)
+    leaves = journal.segment_pending_source(children[0].source_id, 15)
+    for item in leaves + children[1:]:
+        journal.finish_source(item.source_id, "valid")
+    assert journal.queue_status(children[0].source_id) == "completed"
+    assert journal.queue_status(parent.source_id) == "completed"
+
+
+def test_html_link_inventory_does_not_silently_cap_sources():
+    html = "".join(f'<a href="https://example.com/{i}">{i}</a>' for i in range(75))
+    assert len(html_link_inventory(html)) == 75
+
+
+def test_gmail_link_targets_the_owning_mailbox_and_exact_internal_id():
+    class Reader:
+        def household_members(self, household_id):
+            return [{"id": "u", "email": "parent+school@example.com"}]
+    class Mailbox:
+        def iter_email_details(self, **kwargs):
+            yield {"id": "id/with?chars", "subject": "School", "body": "Body"}
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW)
+    assert result.sources[0].source_url == (
+        "https://mail.google.com/mail/u/?authuser=parent%2Bschool%40example.com"
+        "#all/id%2Fwith%3Fchars")
+
+
+def test_calendar_survives_gmail_failure_and_calendar_identity_includes_calendar():
+    class Reader:
+        def household_members(self, household_id):
+            return [{"id": "u", "email": "p@example.com"}]
+    class Calendar:
+        def can_read_events(self): return True
+        def iter_events(self, **kwargs):
+            for calendar_id in ("one", "two"):
+                yield {"id": "same", "calendar_id": calendar_id,
+                       "updated": "2026-09-01T10:00:00Z", "summary": "Event"}
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: (_ for _ in ()).throw(RuntimeError()),
+        now=NOW, calendar_factory=lambda member: Calendar())
+    calendars = [x for x in result.sources if x.kind == "google_calendar"]
+    assert len({x.source_id for x in calendars}) == 2
+    assert all(x.observed_at == datetime(2026, 9, 1, 10, tzinfo=timezone.utc)
+               for x in calendars)
+
+
+def test_missing_gmail_message_id_marks_account_incomplete():
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        def iter_email_details(self, **kwargs): yield {"subject": "lost"}
+    result = collect_household_sources(Reader(), "hh", NOW,
+                                       lambda member: Mailbox(), now=NOW)
+    assert result.completed_gmail_accounts == []
+    assert result.unsupported[-1]["reason"] == "missing_message_id"
+
+
+def test_failed_gmail_detail_does_not_collide_with_later_empty_body_recovery(tmp_path):
+    class Reader:
+        def household_members(self, household_id):
+            return [{"id": "u", "email": "p@example.com"}]
+    class Mailbox:
+        def __init__(self, failed): self.failed = failed
+        def iter_email_details(self, **kwargs):
+            if self.failed:
+                yield {"id": "same", "_detail_error": "detail_fetch_failed"}
+            else:
+                yield {"id": "same", "threadId": "same", "subject": "Field Day",
+                       "date": "Tue, 08 Sep 2026 12:00:00 +0000", "body": "",
+                       "source_body": "", "source_parts": []}
+    journal = Journal(tmp_path / "journal.sqlite")
+    failed = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(True), now=NOW).sources[0]
+    recovered = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(False), now=NOW).sources[0]
+    assert failed.source_id != recovered.source_id
+    journal.journal_sources([failed])
+    journal.journal_sources([recovered])
+    assert journal.queue_status(failed.source_id) == "superseded"
+    assert journal.queue_status(recovered.source_id) == "pending"
+    assert len(journal.source_rows()) == 2
+
+
+def test_recovered_gmail_root_does_not_supersede_failed_attachment(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    failed_root = SourceEnvelope(**{**source(1).__dict__,
+        "gmail_id": "same", "extraction_status": "failed",
+        "metadata": {"retry_reason": "detail_fetch_failed"}})
+    failed_pdf = SourceEnvelope(**{**source(2, parent=failed_root.source_id,
+                                                kind="attachment").__dict__,
+        "gmail_id": "same", "extraction_status": "failed"})
+    recovered = SourceEnvelope(**{**failed_root.__dict__,
+        "source_id": "recovered-root", "body": "Recovered body",
+        "content_digest": "", "extraction_status": "extracted", "metadata": {}})
+    journal.journal_sources([failed_root, failed_pdf])
+    journal.journal_sources([recovered])
+    assert journal.queue_status(failed_root.source_id) == "superseded"
+    assert journal.queue_status(failed_pdf.source_id) == "failed"
+    assert journal.queue_status(recovered.source_id) == "pending"
+
+
+def test_reobserved_existing_success_supersedes_later_failure(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    success = SourceEnvelope(**{**source(1).__dict__, "gmail_id": "same"})
+    failed = SourceEnvelope(**{**success.__dict__, "source_id": "failed-revision",
+        "extraction_status": "failed", "metadata": {
+            "retry_reason": "detail_fetch_ValueError"}})
+    journal.journal_sources([success])
+    journal.journal_sources([failed])
+    assert journal.queue_status(failed.source_id) == "failed"
+    assert journal.journal_sources([success]) == 0
+    assert journal.queue_status(failed.source_id) == "superseded"
+
+
 def test_expired_claim_is_recovered_and_not_reported_as_empty(tmp_path):
     journal = Journal(tmp_path / "journal.sqlite")
     item = source(1)
@@ -371,6 +554,28 @@ def test_gmail_detail_failure_is_returned_as_durable_retry_work():
             return None
     rows = list(GmailMailbox(Client()).iter_email_details(NOW, True))
     assert rows == [{"id": "lost", "_detail_error": "detail_fetch_failed"}]
+
+
+def test_gmail_detail_exception_keeps_failed_id_and_continues_later_messages():
+    class Messages:
+        def list(self, **kwargs):
+            class Call:
+                def execute(self): return {"messages": [{"id": "bad"}, {"id": "good"}]}
+            return Call()
+    class Users:
+        def messages(self): return Messages()
+    class Service:
+        def users(self): return Users()
+    class Client:
+        service = Service()
+        def _get_email_details(self, message_id, include_source_parts):
+            if message_id == "bad": raise ValueError("private parser detail")
+            return {"id": "good", "body": "School"}
+    rows = list(GmailMailbox(Client()).iter_email_details(NOW, True))
+    assert rows == [
+        {"id": "bad", "_detail_error": "detail_fetch_ValueError"},
+        {"id": "good", "body": "School"},
+    ]
 
 
 def test_intake_persists_each_account_before_a_later_account_fails():

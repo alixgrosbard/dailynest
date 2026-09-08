@@ -288,6 +288,24 @@ def extract_from_blob(raw: bytes, content_type: str = '', url: str = '') -> str:
         return ''
 
 
+def _extraction_coverage(raw: bytes, content_type: str, url: str,
+                         text: str) -> str:
+    """Report only truncation we can prove from an enforced extractor cap."""
+    if len(text or '') >= MAX_EXTRACT_CHARS:
+        return 'partial'
+    ct = (content_type or '').lower()
+    ext = _path_ext(urlparse(url).path) if url else ''
+    if 'pdf' not in ct and ext != '.pdf' and raw[:5] != b'%PDF-':
+        return 'unknown'
+    try:
+        from pypdf import PdfReader
+        if len(PdfReader(io.BytesIO(raw)).pages) > MAX_PDF_PAGES:
+            return 'partial'
+    except Exception:
+        pass
+    return 'unknown'
+
+
 # ===================== safe fetch =====================================
 
 def _header(headers, name):
@@ -686,7 +704,9 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
             seen_sig.add(sig)
             pieces.append(f"\n\n--- LINKED CAMP CONTENT ({reason}) ---\n\n{text}")
             outcomes.append({'url': fetch_url, 'reason': reason,
-                             'chars': len(text), 'text': text})
+                             'chars': len(text), 'text': text,
+                             'coverage': _extraction_coverage(
+                                 data, ct, fetch_url, text)})
         except Exception as e:
             outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
     return ('\n'.join(pieces), outcomes)

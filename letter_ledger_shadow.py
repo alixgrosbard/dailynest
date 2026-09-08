@@ -1,14 +1,16 @@
 """Coordinator for the no-send, query-only household source journal."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import time
+import uuid
 from typing import Callable, Optional
 
 from letter_ledger_journal import Journal
@@ -72,6 +74,7 @@ def run_household_journal(*, journal: Journal, household_id: str,
         "processed": processed,
         "stop_reason": stop_reason,
         "proof": {"email_sent": False, "customer_tables_written": False},
+        "source_completeness_verified": False,
         **progress,
     }
 
@@ -109,9 +112,30 @@ def _graph_revision(graph):
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+def _household_children(reader, household_id):
+    children = []
+    seen = set()
+    for member in reader.household_members(household_id):
+        try:
+            member_children = reader.children(member["id"])
+        except (AttributeError, sqlite3.Error):
+            member_children = []
+        for child in member_children:
+            identity = (("id", str(child["id"])) if child.get("id") is not None
+                        else ("name", str(child.get("name") or "").casefold(),
+                              str(child.get("school") or "").casefold()))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            children.append({key: child.get(key) for key in (
+                "id", "name", "grade", "current_grade", "school", "school_year")
+                if child.get(key) is not None and child.get(key) != ""})
+    return children
+
+
 def _fit_writer_batch(batch, graph):
     fitted = list(batch)
-    while len(fitted) > 1:
+    while fitted:
         contract = build_writer_prompt(
             fitted, graph, PROMPT_VERSION, OP_SCHEMA_VERSION)
         if len(contract) <= MAX_WRITER_PROMPT_CHARS:
@@ -120,11 +144,58 @@ def _fit_writer_batch(batch, graph):
     return fitted
 
 
+def _source_body_budget(source, graph):
+    """Return a serialized-prompt-safe prefix length, including JSON escaping."""
+    target = MAX_WRITER_PROMPT_CHARS - 2048
+
+    def fits(length):
+        candidate = replace(source, body=(source.body or "")[:length],
+                            content_digest="")
+        return len(build_writer_prompt(
+            [candidate], graph, PROMPT_VERSION, OP_SCHEMA_VERSION)) <= target
+
+    if not fits(0):
+        return 0
+    low, high = 0, len(source.body or "")
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _source_coverage_issues(journal):
+    issues = []
+    for row in journal.source_rows():
+        metadata = json.loads(row.get("metadata") or "{}")
+        reasons = []
+        if metadata.get("coverage") in {"partial", "unknown"}:
+            reasons.append(f"coverage_{metadata['coverage']}")
+        if metadata.get("original_source_archived") is False:
+            reasons.append("original_source_not_archived")
+        if row.get("extraction_status") in {"failed", "unsupported"}:
+            reasons.append(f"extraction_{row['extraction_status']}")
+        if reasons:
+            issues.append({"source_id": row["source_id"], "reasons": reasons})
+    return issues
+
+
+def _processing_complete(progress, intake_unsupported, capacity_errors):
+    return not (progress.get("pending") or progress.get("claimed") or
+                progress.get("failed") or progress.get("unsupported") or
+                intake_unsupported or capacity_errors)
+
+
 def _artifact(email, day, suffix, body):
     folder = _root_dir() / "runs"
     folder.mkdir(parents=True, exist_ok=True)
-    clock = datetime.now().strftime("%H%M%S")
-    path = folder / f"{day}_{clock}_{_local(email)}.plain.{suffix}"
+    clock = datetime.now().strftime("%H%M%S%f")
+    email_digest = hashlib.sha256(email.casefold().encode("utf-8")).hexdigest()[:10]
+    unique = uuid.uuid4().hex[:12]
+    path = folder / (f"{day}_{clock}_{_local(email)}_{email_digest}_{unique}"
+                     f".plain.{suffix}")
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(body, encoding="utf-8")
     os.replace(temporary, path)
@@ -149,35 +220,71 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
         if not target:
             return {"ok": False, "day": day, "email": user_email,
                     "mode": "journal", "claim_consumed": False,
-                    "status": "refused", "error": "target user unavailable"}
+                    "status": "refused", "error": "target user unavailable",
+                    "source_completeness_verified": False}
         household_id = str(target.get("household_id") or user_id)
     journal_path = (_root_dir() / "journal" /
                     f"{_household_key(household_id)}.sqlite")
-    journal_existed = journal_path.exists()
-    opened = Journal.open_checked(journal_path, now=now,
-                                  allow_rebuild=rebuild,
-                                  household_id=household_id)
-    if opened.journal is None:
+    lock_path = Path(f"{journal_path}.writer.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    writer_lock = lock_path.open("a+")
+    try:
+        fcntl.flock(writer_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        writer_lock.close()
+        return {"ok": False, "day": day, "email": user_email,
+                "mode": "journal", "claim_consumed": False,
+                "status": "skipped", "stop_reason": "household_writer_active",
+                "source_completeness_verified": False,
+                "proof": {"email_sent": False,
+                          "customer_tables_written": False}}
+    journal = None
+    try:
+        journal_existed = journal_path.exists()
+        opened = Journal.open_checked(journal_path, now=now,
+                                      allow_rebuild=rebuild,
+                                      household_id=household_id)
+        if opened.journal is None:
+            report = {"ok": False, "day": day, "email": user_email,
+                      "mode": "journal", "claim_consumed": True,
+                      "state_corrupt": True, "source_completeness_verified": False,
+                      "status": "failed", "failure": opened.failure,
+                      "proof": {"email_sent": False,
+                                "customer_tables_written": False}}
+            try:
+                report["json_path"] = _artifact(
+                    user_email, day, "json", json.dumps(report, indent=2))
+                return report
+            finally:
+                writer_lock.close()
+        journal = opened.journal
+        rebuilt_from = None
+        if rebuild and journal_existed:
+            rebuilt_from = journal.preserve_for_rebuild(now)
+            journal = None
+            journal = Journal(journal_path, household_id=household_id)
+        old_json = _root_dir() / f"{_local(user_email)}.plain.json"
+        preserved = journal.preserve_plain_artifact(old_json, now)
+    except Exception as error:
+        if journal is not None:
+            journal.close()
         report = {"ok": False, "day": day, "email": user_email,
-                  "mode": "journal", "claim_consumed": True,
-                  "state_corrupt": True,
-                  "status": "failed", "failure": opened.failure,
+                  "mode": "journal", "claim_consumed": False,
+                  "status": "failed", "source_completeness_verified": False,
+                  "error": f"{type(error).__name__}: {error}",
                   "proof": {"email_sent": False,
                             "customer_tables_written": False}}
-        report["json_path"] = _artifact(
-            user_email, day, "json", json.dumps(report, indent=2))
-        return report
-    journal = opened.journal
-    rebuilt_from = None
-    if rebuild and journal_existed:
-        rebuilt_from = journal.preserve_for_rebuild(now)
-        journal = Journal(journal_path, household_id=household_id)
-    old_json = _root_dir() / f"{_local(user_email)}.plain.json"
-    preserved = journal.preserve_plain_artifact(old_json, now)
+        try:
+            report["json_path"] = _artifact(
+                user_email, day, "json", json.dumps(report, indent=2))
+            return report
+        finally:
+            writer_lock.close()
     writer = writer or request_writer_operations
     report = {"ok": False, "day": day, "email": user_email,
               "mode": "journal", "claim_consumed": True,
-              "flavor": "plain-journal", "preserved_plain_artifact": preserved}
+              "flavor": "plain-journal", "preserved_plain_artifact": preserved,
+              "source_completeness_verified": False}
     report["rebuilt_from"] = rebuilt_from
     delivery_guard = forbid_delivery()
     delivery_guard.__enter__()
@@ -193,21 +300,14 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                 report.update({
                     "ok": True, "household_id": household_id,
                     "status": "skipped", "stop_reason": "household_day_already_claimed",
+                    "source_completeness_verified": False,
                     "proof": {"email_sent": False,
                               "customer_tables_written": False},
                 })
                 report["json_path"] = _artifact(
                     user_email, day, "json", json.dumps(report, indent=2))
                 return report
-            children = []
-            for member in reader.household_members(household_id):
-                try:
-                    member_children = reader.children(member["id"])
-                except (AttributeError, sqlite3.Error):
-                    member_children = []
-                for child in member_children:
-                    children.append({key: child.get(key) for key in (
-                        "name", "grade", "school") if child.get(key)})
+            children = _household_children(reader, household_id)
             household_context = {
                 "as_of": day,
                 "timezone": user.get("timezone") or "America/New_York",
@@ -249,6 +349,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                                     or "claude-sonnet-4-6")
         replayed = replay_no_fact_decisions(
             journal, PROMPT_VERSION, OP_SCHEMA_VERSION, current_writer_model)
+        journal.reconcile_segment_parents()
         seen = set()
         batches = []
         for _ in range(ShadowRunBudget().max_batches):
@@ -260,12 +361,36 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
             if not batch:
                 break
             seen.update(source.source_id for source in batch)
+            claimed_batch = batch
             writer_graph = journal.visible_graph()
             writer_graph["household_context"] = household_context
-            fitted = _fit_writer_batch(batch, writer_graph)
-            for source in batch[len(fitted):]:
+            fitted = _fit_writer_batch(claimed_batch, writer_graph)
+            for source in claimed_batch[len(fitted):]:
                 journal.release_source(source.source_id, "deferred by prompt budget")
+            seen.difference_update(
+                source.source_id for source in claimed_batch[len(fitted):])
             batch = fitted
+            if not batch:
+                source = claimed_batch[0]
+                # Let the remaining released sources compete again this run; one
+                # pathological source must not consume the household's whole budget.
+                seen.add(source.source_id)
+                body_budget = _source_body_budget(source, writer_graph)
+                if body_budget and len(source.body) > body_budget:
+                    journal.segment_pending_source(source.source_id, body_budget)
+                    batches.append({"source_count": 0, "applied": 0,
+                                    "rejected": 0,
+                                    "capacity": "source_losslessly_segmented",
+                                    "parent_source_id": source.source_id})
+                else:
+                    journal.release_source(
+                        source.source_id,
+                        "semantic context capacity exceeded; source remains pending")
+                    batches.append({"source_count": 0, "applied": 0,
+                                    "rejected": 1,
+                                    "capacity_error": "semantic_context_capacity_exceeded",
+                                    "source_id": source.source_id})
+                continue
             try:
                 operations, meta = writer(batch, writer_graph)
             except Exception as error:
@@ -294,28 +419,38 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                         graph_revision=_graph_revision(writer_graph),
                         created_at=datetime.now(timezone.utc))
                 break
+            attempt_id = "attempt_" + hashlib.sha256(
+                (run_id + "\x1f" + "\x1f".join(
+                    source.source_id for source in batch)).encode("utf-8")
+            ).hexdigest()[:24]
+            audit_prompt = meta.get("_audit_prompt") or build_writer_prompt(
+                batch, writer_graph, meta["prompt_version"], meta["schema_version"])
+            audit_response = meta.get("_audit_response") or json.dumps(
+                {"decisions": operations}, sort_keys=True, default=str)
+            journal.record_writer_attempt(
+                attempt_id=attempt_id, run_id=run_id,
+                source_ids=[source.source_id for source in batch],
+                writer_model=meta["model"], prompt_version=meta["prompt_version"],
+                schema_version=meta["schema_version"], prompt=audit_prompt,
+                raw_response=audit_response, validated_ops=[],
+                rejected_ops=[{"reason": "application_pending"}],
+                graph_revision=_graph_revision(writer_graph),
+                created_at=datetime.now(timezone.utc))
             result = apply_writer_response(
                 journal, operations, batch, now,
                 writer_model=meta["model"],
                 prompt_version=meta["prompt_version"],
                 schema_version=meta["schema_version"],
                 household_context=household_context)
+            journal.reconcile_segment_parents()
             graph_revision = _graph_revision(journal.visible_graph())
-            attempt_id = "attempt_" + hashlib.sha256(
-                (run_id + "\x1f" + "\x1f".join(
-                    source.source_id for source in batch)).encode("utf-8")
-            ).hexdigest()[:24]
             journal.record_writer_attempt(
                 attempt_id=attempt_id, run_id=run_id,
                 source_ids=[source.source_id for source in batch],
                 writer_model=meta["model"],
                 prompt_version=meta["prompt_version"],
                 schema_version=meta["schema_version"],
-                prompt=meta.get("_audit_prompt") or build_writer_prompt(
-                    batch, writer_graph, meta["prompt_version"],
-                    meta["schema_version"]),
-                raw_response=meta.get("_audit_response") or json.dumps(
-                    {"decisions": operations}, sort_keys=True, default=str),
+                prompt=audit_prompt, raw_response=audit_response,
                 validated_ops=result["applied_operations"],
                 rejected_ops=result["errors"], graph_revision=graph_revision,
                 created_at=datetime.now(timezone.utc))
@@ -328,8 +463,14 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
         graph = journal.visible_graph()
         html, text = render_journal_letter(graph, as_of=day)
         progress = journal.queue_progress(now)
+        capacity_errors = [batch["capacity_error"] for batch in batches
+                           if batch.get("capacity_error")]
+        coverage_issues = _source_coverage_issues(journal)
+        processing_complete = _processing_complete(
+            progress, intake.unsupported, capacity_errors)
         report.update({
-            "ok": True, "household_id": household_id,
+            "ok": not capacity_errors, "household_id": household_id,
+            "status": "complete" if processing_complete else "incomplete",
             "accounts_attempted": intake.accounts_attempted,
             "sources_discovered": len(intake.sources),
             "sources_new": discovered, "unsupported": intake.unsupported,
@@ -338,6 +479,11 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
             "source_kind_counts": journal.source_kind_counts(),
             "decision_counts": journal.decision_counts(),
             "batch_count": len(batches), **progress,
+            "processing_complete": processing_complete,
+            "capacity_errors": capacity_errors,
+            "source_coverage_issues": coverage_issues,
+            "source_coverage_issue_count": len(coverage_issues),
+            "source_completeness_verified": False,
             "stop_reason": ("queue_empty" if progress["pending"] == 0
                             else "run_budget_or_unaddressed_sources"),
             "proof": {"email_sent": False,
@@ -345,7 +491,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
         })
         report["html_path"] = _artifact(user_email, day, "html", html)
         report["text_path"] = _artifact(user_email, day, "txt", text)
-        journal.finish_run(run_id, "complete", datetime.now(timezone.utc),
+        journal.finish_run(run_id, report["status"], datetime.now(timezone.utc),
                            len(batches), report["stop_reason"], report)
         report["json_path"] = _artifact(
             user_email, day, "json", json.dumps(report, indent=2, default=str))
@@ -363,3 +509,4 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
     finally:
         delivery_guard.__exit__(None, None, None)
         journal.close()
+        writer_lock.close()

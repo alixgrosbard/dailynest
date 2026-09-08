@@ -12,11 +12,12 @@ import re
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, List, Optional
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 
 
 SOURCE_KINDS = {
     "gmail", "attachment", "invitation_card", "ics", "ics_event", "linked_page",
-    "google_calendar", "published_calendar",
+    "google_calendar", "published_calendar", "source_segment",
 }
 
 
@@ -106,9 +107,9 @@ def mime_source_inventory(payload):
         elif (lower.endswith((".pdf", ".docx", ".xlsx"))
               or mime == "application/pdf"
               or "wordprocessingml" in mime or "spreadsheetml" in mime
-              or (mime.startswith("image/") and bool(filename))):
+              or mime.startswith("image/")):
             kind = "attachment"
-            filename = filename or mime or "attachment"
+            filename = filename or mime or "unnamed image"
         if kind:
             body = part.get("body") or {}
             found.append({"kind": kind, "locator": body.get("attachmentId") or position,
@@ -120,7 +121,7 @@ def mime_source_inventory(payload):
     return found
 
 
-def html_link_inventory(raw_html, limit=50):
+def html_link_inventory(raw_html, limit=None):
     class Links(HTMLParser):
         def __init__(self):
             super().__init__()
@@ -139,7 +140,8 @@ def html_link_inventory(raw_html, limit=50):
         parser.feed(raw_html or "")
     except Exception:
         return []
-    return list(dict.fromkeys(parser.values))[:limit]
+    values = list(dict.fromkeys(parser.values))
+    return values[:limit] if limit is not None else values
 
 
 def stable_source_id(source_family_id: str, kind: str, revision: str,
@@ -203,6 +205,47 @@ class SourceEnvelope:
         values["metadata"] = (json.loads(metadata)
                               if isinstance(metadata, str) else metadata)
         return cls(**values)
+
+
+def segment_source(parent: SourceEnvelope, max_body_chars: int) -> List[SourceEnvelope]:
+    """Create durable, non-overlapping children whose cores exactly reassemble parent."""
+    if max_body_chars <= 0:
+        raise ValueError("max_body_chars must be positive")
+    body = parent.body or ""
+    if len(body) <= max_body_chars:
+        return []
+    spans = []
+    start = 0
+    while start < len(body):
+        hard_end = min(len(body), start + max_body_chars)
+        end = hard_end
+        if hard_end < len(body):
+            boundary = body.rfind("\n\n", start + 1, hard_end + 1)
+            if boundary > start:
+                end = boundary + 2
+        spans.append((start, end))
+        start = end
+    result = []
+    for index, (start, end) in enumerate(spans):
+        value = body[start:end]
+        revision = f"{parent.source_id}:{start}:{end}"
+        family = f"{parent.source_family_id}:segment:{parent.source_id}"
+        result.append(SourceEnvelope(
+            source_id=stable_source_id(family, "source_segment", revision, value),
+            source_family_id=family, parent_source_id=parent.source_id,
+            household_id=parent.household_id,
+            account_user_id=parent.account_user_id, kind="source_segment",
+            observed_at=parent.observed_at, source_date=parent.source_date,
+            title=parent.title,
+            body=value, gmail_id=parent.gmail_id, thread_id=parent.thread_id,
+            source_url=None, content_digest=content_digest(value),
+            extraction_status="extracted", extractor_version="lossless-segment-v1",
+            metadata={"parent_source_id": parent.source_id,
+                      "parent_content_digest": parent.content_digest,
+                      "core_start": start, "core_end": end,
+                      "segment_index": index, "segment_count": len(spans),
+                      "overlap_chars": 0, "source_completeness": "unverified"}))
+    return result
 
 
 def child_envelopes(parent: SourceEnvelope,
@@ -287,8 +330,13 @@ class GmailMailbox:
                 userId="me", q=query, maxResults=200,
                 pageToken=page_token).execute()
             for message in response.get("messages") or []:
-                details = self.gmail_client._get_email_details(
-                    message["id"], include_source_parts=include_source_parts)
+                try:
+                    details = self.gmail_client._get_email_details(
+                        message["id"], include_source_parts=include_source_parts)
+                except Exception as error:
+                    yield {"id": str(message["id"]),
+                           "_detail_error": f"detail_fetch_{type(error).__name__}"}
+                    continue
                 if details:
                     yield details
                 else:
@@ -400,14 +448,15 @@ def collect_household_sources(reader, household_id: str, since: datetime,
         try:
             mailbox = gmail_factory(member)
         except Exception as error:
+            mailbox = None
             unsupported.append({"user_id": user_id, "kind": "gmail",
                                 "reason": type(error).__name__})
-            continue
         account_since = (since_for_account(user_id)
                          if since_for_account else since)
-        iterator = iter(mailbox.iter_email_details(
+        iterator = (iter(mailbox.iter_email_details(
             since=account_since, include_source_parts=True))
-        gmail_incomplete = False
+                    if mailbox is not None else iter(()))
+        gmail_incomplete = mailbox is None
         while True:
             try:
                 email = next(iterator)
@@ -436,13 +485,18 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     pass
             message_id = str(email.get("id") or "")
             if not message_id:
+                gmail_incomplete = True
+                unsupported.append({"user_id": user_id, "kind": "gmail",
+                                    "reason": "missing_message_id"})
                 continue
             thread_id = str(email.get("threadId") or message_id)
             body = email.get("source_body", email.get("body") or "")
             observed = _email_observed_at(email.get("date") or "", now)
             family = f"gmail:{user_id}:{thread_id}"
+            revision = (f"{message_id}:detail-failed"
+                        if email.get("_detail_error") else message_id)
             root = SourceEnvelope(
-                source_id=stable_source_id(family, "gmail", message_id, body),
+                source_id=stable_source_id(family, "gmail", revision, body),
                 source_family_id=family,
                 parent_source_id=None,
                 household_id=household_id,
@@ -454,8 +508,9 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 body=body,
                 gmail_id=message_id,
                 thread_id=thread_id,
-                source_url=("https://mail.google.com/mail/u/0/#all/" +
-                            message_id),
+                source_url=("https://mail.google.com/mail/u/?authuser=" +
+                            quote(str(member.get("email") or ""), safe="") +
+                            "#all/" + quote(message_id, safe="")),
                 content_digest=content_digest(body),
                 extraction_status=(
                     "failed" if email.get("_detail_error") else
@@ -519,13 +574,15 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                         event_id = str(event["id"])
                         updated = str(event.get("updated") or event_id)
                         body = json.dumps(event, sort_keys=True, default=str)
-                        family = f"gcal:{user_id}:{event_id}"
+                        calendar_id = str(event.get("calendar_id") or "primary")
+                        family = f"gcal:{user_id}:{calendar_id}:{event_id}"
                         item = SourceEnvelope(
                             source_id=stable_source_id(
                                 family, "google_calendar", updated, body),
                             source_family_id=family, parent_source_id=None,
                             household_id=household_id, account_user_id=user_id,
-                            kind="google_calendar", observed_at=now,
+                            kind="google_calendar",
+                            observed_at=parse_utc(event.get("updated")) or now,
                             source_date=parse_utc(event.get("start")),
                             title=event.get("summary") or "Calendar event",
                             body=body, gmail_id=None, thread_id=None,

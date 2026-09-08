@@ -185,6 +185,9 @@ def test_only_explicit_merge_creates_inspectable_alias(tmp_path):
         "fact_id": facts[1]["fact_id"], "merged_into": facts[0]["fact_id"],
         "evidence_quotes": {"merge": "Register for fall soccer on September 9"},
     }
+    merge["occurrence_map"] = {
+        journal.occurrence_rows(facts[1]["fact_id"])[0]["occurrence_id"]:
+        journal.occurrence_rows(facts[0]["fact_id"])[0]["occurrence_id"]}
     apply_writer_response(journal, [merge], [two], NOW,
                           writer_model="m", prompt_version="p", schema_version="s")
     assert journal.alias_rows() == [{
@@ -343,7 +346,10 @@ def test_merge_cycle_is_rejected(tmp_path):
     first, second = [row["fact_id"] for row in journal.fact_rows()]
     merge = {"operation": "merge_true_duplicate", "source_ids": [other.source_id],
              "fact_id": second, "merged_into": first,
-             "occurrence_map": {}, "evidence_quotes": {"merge": "Soccer sign-up"},
+             "occurrence_map": {
+                 journal.occurrence_rows(second)[0]["occurrence_id"]:
+                 journal.occurrence_rows(first)[0]["occurrence_id"]},
+             "evidence_quotes": {"merge": "Soccer sign-up"},
              "source_complete": True}
     apply_writer_response(journal, [merge], [other], NOW, writer_model="m",
                           prompt_version="p", schema_version="s")
@@ -367,6 +373,8 @@ def test_writer_prompt_has_household_and_time_context_but_only_open_graph():
     payload = json.loads(build_writer_prompt([item], graph, "p", "s"))
     assert payload["household_context"]["children"][0]["name"] == "Lucie"
     assert [row["fact_id"] for row in payload["open_graph"]["facts"]] == ["open"]
+    assert [row["fact_id"] for row in payload["inactive_graph"]["facts"]] == ["old"]
+    assert payload["contract"]["evidence_record"]["source_field"] == "body|title"
     schemas = payload["contract"]["schemas"]
     assert schemas["add_fact"]["temp_id"] == "temporary response-local id"
     assert schemas["add_fact"]["source_complete"] is True
@@ -431,18 +439,487 @@ def test_merge_requires_and_applies_occurrence_relationship_mapping(tmp_path):
 
 
 def test_writer_can_verify_unique_grade_match_without_literal_child_name():
-    item = source(1, "Dear 2nd Grade Families: half day September 10")
+    item = source(1, "ECFS 2nd Grade Families: half day September 10")
     op = add_fact(item.source_id, title="2nd Grade half day", child="Lucie",
                   date="2026-09-10")
     op["evidence_quotes"]["title"] = "2nd Grade Families: half day"
     op["evidence_quotes"]["child"] = {
-        "source_id": item.source_id, "quote": "2nd Grade",
-        "basis": "unique_grade_match",
+        "source_id": item.source_id, "quote": "ECFS 2nd Grade",
+        "basis": "household_school_grade_match",
     }
     valid, errors = validate_writer_response([op], [item], household_context={
         "children": [{"name": "Lucie", "grade": "2", "school": "ECFS"}]})
     assert errors == []
     assert valid[0]["fact"]["child"] == "Lucie"
+
+
+def test_typed_evidence_requires_full_date_time_child_and_location_values():
+    item = source(1, "September 18, 2026 at 4 PM for Ann at North Campus")
+    op = add_fact(item.source_id, title="September 18, 2026", child="Anna",
+                  date="2030-09-08")
+    op["evidence_quotes"] = {
+        "title": "September 18, 2026", "child": "Ann",
+        "date": "September 18, 2026", "time": "4 PM",
+        "location": "North",
+    }
+    op["occurrences"][0].update(time="16:30", location="North Campus West")
+    valid, errors = validate_writer_response([op], [item], household_context={
+        "as_of": "2026-09-07",
+    })
+    assert errors == []
+    assert valid[0]["fact"]["child"] is None
+    occurrence_quotes = valid[0]["occurrences"][0]["evidence_quotes"]
+    assert valid[0]["occurrences"][0] == {
+        "date": None, "time": None, "location": None, "evidence_quotes": {
+            "date": occurrence_quotes["date"],
+            "time": occurrence_quotes["time"],
+            "location": occurrence_quotes["location"],
+        }}
+    assert set(valid[0]["validation_removed_fields"]) == {
+        "child", "date", "location", "time"}
+
+
+def test_yearless_date_uses_as_of_year_and_malformed_date_does_not_crash_batch():
+    item = source(1, "Field Day is September 8")
+    good = add_fact(item.source_id, title="Field Day", child="", date="2026-09-08")
+    malformed = add_fact(item.source_id, title="Field Day", child="", date="2026-99-99")
+    valid, errors = validate_writer_response(
+        [good, malformed], [item], household_context={"as_of": "2026-09-07"})
+    assert len(valid) == 2
+    assert valid[0]["occurrences"][0]["date"] == "2026-09-08"
+    assert valid[1]["occurrences"][0]["date"] is None
+    assert "date" in valid[1]["validation_removed_fields"]
+    assert errors == []
+
+
+def test_yearless_date_cannot_claim_a_year_outside_context():
+    item = source(1, "Field Day is September 8")
+    op = add_fact(item.source_id, title="Field Day", child="", date="2030-09-08")
+    valid, errors = validate_writer_response(
+        [op], [item], household_context={"as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] is None
+
+
+def test_date_year_must_bind_to_the_same_month_day_and_invalid_copy_is_stripped():
+    item = source(1, "September 8, 2026; September 10, 2030; typo 2026-99-99")
+    wrong_year = add_fact(item.source_id, title="September 8", child="",
+                          date="2030-09-08")
+    wrong_year["evidence_quotes"]["title"] = "September 8"
+    invalid = add_fact(item.source_id, title="typo", child="", date="2026-99-99")
+    invalid["evidence_quotes"]["title"] = "typo"
+    invalid["evidence_quotes"]["date"] = "2026-99-99"
+    valid, errors = validate_writer_response([wrong_year, invalid], [item])
+    assert errors == []
+    assert [op["occurrences"][0]["date"] for op in valid] == [None, None]
+
+
+def test_typed_date_and_time_formats_fail_closed_without_losing_valid_forms():
+    item = source(1, "ISO 2026-09-08; September 8th, 2026; starts 9:30pm; typo tomorrow whenever")
+    for date_quote in ("2026-09-08", "September 8th, 2026"):
+        op = add_fact(item.source_id, title="ISO", child="", date="2026-09-08")
+        op["evidence_quotes"]["date"] = date_quote
+        valid, errors = validate_writer_response([op], [item])
+        assert errors == []
+        assert valid[0]["occurrences"][0]["date"] == "2026-09-08"
+    op = add_fact(item.source_id, title="ISO", child="", date="2026-09-08")
+    op["occurrences"][0]["date"] = "tomorrow"
+    op["evidence_quotes"]["date"] = "tomorrow"
+    op["occurrences"][0]["time"] = "whenever"
+    op["evidence_quotes"]["time"] = "whenever"
+    valid, errors = validate_writer_response([op], [item])
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] is None
+    assert valid[0]["occurrences"][0]["time"] is None
+
+
+def test_time_am_pm_must_match_the_submitted_24_hour_value():
+    item = source(1, "Morning 09:30 PM typo; actual starts 9:30pm")
+    wrong = add_fact(item.source_id, title="Morning", child="", date="2026-09-08")
+    wrong["occurrences"][0]["time"] = "09:30"
+    wrong["evidence_quotes"]["time"] = "09:30 PM"
+    right = add_fact(item.source_id, title="actual starts", child="", date="2026-09-08")
+    right["occurrences"][0]["time"] = "21:30"
+    right["evidence_quotes"]["time"] = "9:30pm"
+    valid, errors = validate_writer_response([wrong, right], [item])
+    assert errors == []
+    assert valid[0]["occurrences"][0]["time"] is None
+    assert valid[1]["occurrences"][0]["time"] == "21:30"
+
+
+def test_calendar_iso_datetime_normalizes_to_household_timezone():
+    item = source(1, '{"summary":"Late event","start":{"dateTime":"2026-09-08T00:30:00Z"}}')
+    op = add_fact(item.source_id, title="Late event", child="", date="2026-09-07")
+    iso = "2026-09-08T00:30:00Z"
+    op["evidence_quotes"]["date"] = iso
+    op["evidence_quotes"]["time"] = iso
+    op["occurrences"][0]["time"] = "20:30"
+    valid, errors = validate_writer_response([op], [item], {
+        "timezone": "America/New_York", "as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] == "2026-09-07"
+    assert valid[0]["occurrences"][0]["time"] == "20:30"
+    wrong = add_fact(item.source_id, title="Late event", child="", date="2026-09-08")
+    wrong["evidence_quotes"]["date"] = iso
+    wrong["evidence_quotes"]["time"] = iso
+    wrong["occurrences"][0]["time"] = "00:30"
+    valid, errors = validate_writer_response([wrong], [item], {
+        "timezone": "America/New_York", "as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] is None
+    assert valid[0]["occurrences"][0]["time"] is None
+
+
+def test_time_with_plain_iso_seconds_preserves_minutes():
+    item = source(1, "Starts 16:30:00")
+    op = add_fact(item.source_id, title="Starts", child="", date="2026-09-08")
+    op["occurrences"][0]["time"] = "16:30"
+    op["evidence_quotes"]["time"] = "16:30:00"
+    valid, errors = validate_writer_response([op], [item])
+    assert errors == []
+    assert valid[0]["occurrences"][0]["time"] == "16:30"
+
+
+def test_contextual_child_requires_matching_school_grade_and_unique_roster():
+    item = source(1, "OtherSchool 2nd Grade Families: half day September 10")
+    op = add_fact(item.source_id, title="2nd Grade half day", child="Lucie",
+                  date="2026-09-10")
+    op["evidence_quotes"]["title"] = "2nd Grade Families: half day"
+    op["evidence_quotes"]["child"] = {
+        "source_id": item.source_id, "quote": "OtherSchool 2nd Grade",
+        "basis": "household_school_grade_match",
+    }
+    context = {"as_of": "2026-09-07", "children": [
+        {"name": "Lucie", "current_grade": "2", "school": "ECFS"},
+    ]}
+    valid, errors = validate_writer_response([op], [item], context)
+    assert errors == []
+    assert valid[0]["fact"]["child"] is None
+    assert "child" in valid[0]["validation_removed_fields"]
+
+    twins = {"as_of": "2026-09-07", "children": [
+        {"name": "Lucie", "current_grade": "2", "school": "ECFS"},
+        {"name": "Vivi", "current_grade": "2", "school": "ECFS"},
+    ]}
+    item2 = source(2, "ECFS 2nd Grade Families: half day September 10")
+    op2 = add_fact(item2.source_id, title="2nd Grade half day", child="Lucie",
+                   date="2026-09-10")
+    op2["evidence_quotes"]["title"] = "2nd Grade Families: half day"
+    op2["evidence_quotes"]["child"] = {
+        "source_id": item2.source_id, "quote": "ECFS 2nd Grade",
+        "basis": "household_school_grade_match",
+    }
+    valid, errors = validate_writer_response([op2], [item2], twins)
+    assert errors == []
+    assert valid[0]["fact"]["child"] is None
+
+
+def test_contextual_child_rejects_grade_zero_and_child_name_as_basis():
+    context = {"as_of": "2026-09-07", "children": [
+        {"name": "Lucie", "current_grade": "0", "school": "ECFS"},
+    ]}
+    for number, body, quote in (
+            (1, "ECFS 0 Grade update September 10", "ECFS 0 Grade"),
+            (2, "Lucie update September 10", "Lucie")):
+        item = source(number, body)
+        op = add_fact(item.source_id, title="update", child="Lucie",
+                      date="2026-09-10")
+        op["evidence_quotes"]["title"] = "update"
+        op["evidence_quotes"]["child"] = {
+            "source_id": item.source_id, "quote": quote,
+            "basis": "household_school_grade_match",
+        }
+        valid, errors = validate_writer_response([op], [item], context)
+        assert errors == []
+        assert valid[0]["fact"]["child"] is None
+
+
+def test_contextual_child_requires_an_explicit_grade_phrase_and_current_year():
+    context = {"as_of": "2026-09-07", "school_year": "2026-2027", "children": [
+        {"name": "Lucie", "current_grade": "2", "school": "ECFS"},
+    ]}
+    for number, body, quote in (
+            (1, "ECFS notice September 2", "ECFS notice September 2"),
+            (2, "ECFS 2nd Grade 2025 notice", "ECFS 2nd Grade 2025")):
+        item = source(number, body)
+        op = add_fact(item.source_id, title="notice", child="Lucie",
+                      date="2026-09-10")
+        op["evidence_quotes"]["title"] = "notice"
+        op["evidence_quotes"]["child"] = {
+            "source_id": item.source_id, "quote": quote,
+            "basis": "household_school_grade_match"}
+        valid, errors = validate_writer_response([op], [item], context)
+        assert errors == []
+        assert valid[0]["fact"]["child"] is None
+
+
+def test_contextual_child_uses_roster_school_year_not_old_source_timestamp():
+    context = {"as_of": "2026-09-07", "school_year": "2026-27", "children": [
+        {"name": "Lucie", "current_grade": "2", "school": "ECFS",
+         "school_year": "2026-27"},
+    ]}
+    cases = (
+        ("ECFS 2nd Grade 2025", False),
+        ("ECFS 2nd Grade 2025-26", False),
+        ("ECFS 2nd Grade 2026-27", True),
+    )
+    for number, (quote, accepted) in enumerate(cases, 1):
+        item = source(number, f"{quote} notice September 10")
+        item = SourceEnvelope(**{**item.__dict__,
+            "observed_at": datetime(2025, 9, 1, tzinfo=timezone.utc)})
+        op = add_fact(item.source_id, title="notice", child="Lucie",
+                      date="2026-09-10")
+        op["evidence_quotes"]["title"] = "notice"
+        op["evidence_quotes"]["child"] = {
+            "source_id": item.source_id, "quote": quote,
+            "basis": "household_school_grade_match"}
+        valid, errors = validate_writer_response([op], [item], context)
+        assert errors == []
+        assert (valid[0]["fact"]["child"] == "Lucie") is accepted
+
+
+def test_correct_field_requires_typed_value_support():
+    item = source(1, "Correction: Field Day is September 18, 2026 at 4 PM")
+    correction = {
+        "operation": "correct_field", "source_ids": [item.source_id],
+        "fact_id": "fact", "field": "time", "value": "16:30",
+        "evidence_quotes": {"time": "4 PM"},
+    }
+    valid, errors = validate_writer_response([correction], [item], {
+        "as_of": "2026-09-07",
+    })
+    assert valid == []
+    assert errors[0]["reason"] == "submitted value not supported by quote"
+
+
+def test_evidence_can_explicitly_select_source_title_but_cannot_mix_fields():
+    item = source(1, "Body says nothing dated", title="Field Day September 10")
+    op = add_fact(item.source_id, title="Field Day", child="", date="2026-09-10")
+    op["evidence_quotes"] = {
+        "title": {"source_id": item.source_id, "source_field": "title",
+                  "quote": "Field Day"},
+        "date": {"source_id": item.source_id, "source_field": "title",
+                 "quote": "September 10"},
+    }
+    valid, errors = validate_writer_response([op], [item], {"as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["evidence_quotes"]["date"]["source_field"] == "title"
+    op["evidence_quotes"]["date"]["quote"] = "Field Day Body says"
+    valid, errors = validate_writer_response([op], [item], {"as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] is None
+    assert "date" in valid[0]["validation_removed_fields"]
+
+
+def test_replayed_partial_decision_keeps_source_pending(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day September 15. Bring shoes.")
+    journal.journal_sources([item])
+    op = add_fact(item.source_id, title="Field Day", child="", date="2026-09-15")
+    op["source_complete"] = False
+    for when in (NOW, NOW.replace(hour=13)):
+        journal.requeue_source(item.source_id)
+        journal.claim_batch(1, when)
+        apply_writer_response(journal, [op], [item], when, writer_model="m",
+                              prompt_version="p", schema_version="s",
+                              household_context={"as_of": "2026-09-07"})
+        assert journal.queue_status(item.source_id) == "pending"
+
+
+def test_string_source_complete_does_not_complete_source(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day September 15")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    op = add_fact(item.source_id, title="Field Day", child="", date="2026-09-15")
+    op["source_complete"] = "false"
+    apply_writer_response(journal, [op], [item], NOW, writer_model="m",
+                          prompt_version="p", schema_version="s")
+    assert journal.queue_status(item.source_id) == "pending"
+
+
+def test_source_completes_only_after_every_operation_succeeds_cleanly(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day September 15. Soccer September 16.")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    good = add_fact(item.source_id, title="Field Day", child="", date="2026-09-15")
+    good["source_complete"] = True
+    stripped = add_fact(item.source_id, title="Soccer", child="", date="2030-09-16")
+    stripped["evidence_quotes"]["date"] = "September 16"
+    stripped["source_complete"] = True
+    result = apply_writer_response(journal, [good, stripped], [item], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 0
+    assert journal.queue_status(item.source_id) == "pending"
+
+
+def test_later_apply_failure_prevents_earlier_terminal_completion(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day September 15")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    good = add_fact(item.source_id, title="Field Day", child="", date="2026-09-15")
+    good["source_complete"] = True
+    bad = {"operation": "resolve_fact", "source_ids": [item.source_id],
+           "fact_id": "missing", "evidence_quotes": {
+               "resolution": "Field Day"}, "source_complete": True}
+    result = apply_writer_response(journal, [good, bad], [item], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 1
+    assert journal.queue_status(item.source_id) == "pending"
+
+
+def test_defer_source_never_completes_even_with_true_coverage(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Needs another source")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    defer = {"operation": "defer_source", "source_ids": [item.source_id],
+             "reason": "waiting", "evidence_quotes": {},
+             "source_complete": True}
+    apply_writer_response(journal, [defer], [item], NOW, writer_model="m",
+                          prompt_version="p", schema_version="s")
+    assert journal.queue_status(item.source_id) == "pending"
+
+
+def test_quote_source_must_be_declared_by_operation():
+    declared = source(1, "Unsubscribe")
+    evidence = source(2, "Field Day September 15")
+    op = add_fact(declared.source_id, title="Field Day", child="", date="2026-09-15")
+    op["evidence_quotes"] = {
+        "title": {"source_id": evidence.source_id, "quote": "Field Day"},
+        "date": {"source_id": evidence.source_id, "quote": "September 15"},
+    }
+    valid, errors = validate_writer_response([op], [declared, evidence])
+    assert valid == []
+    assert errors[0]["reason"] == "fact title quote not found"
+
+
+def test_reserved_custom_field_cannot_override_fact_title_validation():
+    item = source(1, "Real title September 15")
+    op = add_fact(item.source_id, title="Invented title", child="", date="2026-09-15")
+    op["evidence_quotes"]["title"] = "Real title"
+    op["fact"]["fields"] = {"title": "Real title"}
+    valid, errors = validate_writer_response([op], [item])
+    assert valid == []
+    assert errors[0]["reason"] == "reserved fact field"
+
+
+def test_add_occurrence_rejects_id_collision_and_records_field_evidence(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    first = source(1, "Soccer September 8")
+    later = source(2, "Soccer September 15 at 4:30 PM")
+    journal.journal_sources([first, later])
+    journal.claim_batch(2, NOW)
+    apply_writer_response(journal, [add_fact(first.source_id, title="Soccer", child="",
+                                             date="2026-09-08")], [first], NOW,
+                          writer_model="m", prompt_version="p", schema_version="s",
+                          household_context={"as_of": "2026-09-07"})
+    fact_id = journal.fact_rows()[0]["fact_id"]
+    existing_id = journal.occurrence_rows(fact_id)[0]["occurrence_id"]
+    collision = {"operation": "add_occurrence", "source_ids": [later.source_id],
+                 "fact_id": fact_id, "occurrence": {"occurrence_id": existing_id,
+                 "date": "2026-09-15", "time": "16:30", "location": None},
+                 "evidence_quotes": {"date": "September 15", "time": "4:30 PM"},
+                 "source_complete": True}
+    result = apply_writer_response(journal, [collision], [later], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s",
+                                   household_context={"as_of": "2026-09-07"})
+    assert result["rejected"] == 1
+    assert journal.queue_status(later.source_id) == "pending"
+    collision["occurrence"]["occurrence_id"] = "new-occurrence"
+    result = apply_writer_response(journal, [collision], [later], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s",
+                                   household_context={"as_of": "2026-09-07"})
+    evidence = journal.evidence_rows(fact_id)
+    assert {(row["field_name"], row["occurrence_id"]) for row in evidence} >= {
+        ("date", "new-occurrence"), ("time", "new-occurrence")}
+
+
+def test_reused_fact_id_cannot_silently_drop_a_new_occurrence(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    first = source(1, "Field Day September 10")
+    later = source(2, "Field Day September 12")
+    journal.journal_sources([first, later])
+    journal.claim_batch(2, NOW)
+    initial = add_fact(first.source_id, title="Field Day", child="", date="2026-09-10")
+    apply_writer_response(journal, [initial], [first], NOW, writer_model="m",
+                          prompt_version="p", schema_version="s")
+    replay = add_fact(later.source_id, title="Field Day", child="", date="2026-09-12")
+    replay["fact_id"] = journal.fact_rows()[0]["fact_id"]
+    result = apply_writer_response(journal, [replay], [later], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 1
+    assert journal.queue_status(later.source_id) == "pending"
+    assert [row["date"] for row in journal.occurrence_rows(
+        journal.fact_rows()[0]["fact_id"])] == ["2026-09-10"]
+
+
+def test_merge_requires_mapping_for_every_alias_occurrence(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    one = source(1, "Soccer September 8")
+    two = source(2, "Soccer practice September 8 and September 15")
+    journal.journal_sources([one, two])
+    journal.claim_batch(2, NOW)
+    first = add_fact(one.source_id, title="Soccer", child="", date="2026-09-08")
+    alias = add_fact(two.source_id, title="Soccer practice", child="", date="2026-09-08")
+    alias["occurrences"].append({"date": "2026-09-15", "time": None,
+                                 "location": None,
+                                 "evidence_quotes": {"date": "September 15"}})
+    apply_writer_response(journal, [first, alias], [one, two], NOW,
+                          writer_model="m", prompt_version="p", schema_version="s",
+                          household_context={"as_of": "2026-09-07"})
+    facts = {row["title"]: row for row in journal.fact_rows()}
+    target_occ = journal.occurrence_rows(facts["Soccer"]["fact_id"])[0]
+    alias_occs = journal.occurrence_rows(facts["Soccer practice"]["fact_id"])
+    merge = {"operation": "merge_true_duplicate", "source_ids": [two.source_id],
+             "fact_id": facts["Soccer practice"]["fact_id"],
+             "merged_into": facts["Soccer"]["fact_id"],
+             "occurrence_map": {alias_occs[0]["occurrence_id"]:
+                                target_occ["occurrence_id"]},
+             "evidence_quotes": {"merge": "Soccer"}}
+    result = apply_writer_response(journal, [merge], [two], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 1
+    assert journal.queue_status(two.source_id) == "pending"
+
+
+def test_merge_rejects_conflicting_child_and_custom_fields(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    one = source(1, "Alice soccer September 8 red team")
+    two = source(2, "Bob soccer practice September 8 blue team")
+    journal.journal_sources([one, two])
+    journal.claim_batch(2, NOW)
+    first = add_fact(one.source_id, title="soccer", child="Alice", date="2026-09-08")
+    first["fact"]["fields"] = {"team": "red"}
+    first["evidence_quotes"].update(child="Alice", team="red")
+    alias = add_fact(two.source_id, title="soccer practice", child="Bob",
+                     date="2026-09-08")
+    alias["fact"]["fields"] = {"team": "blue"}
+    alias["evidence_quotes"].update(child="Bob", team="blue")
+    apply_writer_response(journal, [first, alias], [one, two], NOW,
+                          writer_model="m", prompt_version="p", schema_version="s")
+    facts = {row["title"]: row for row in journal.fact_rows()}
+    merge = {"operation": "merge_true_duplicate", "source_ids": [two.source_id],
+             "fact_id": facts["soccer practice"]["fact_id"],
+             "merged_into": facts["soccer"]["fact_id"],
+             "occurrence_map": {
+                 journal.occurrence_rows(facts["soccer practice"]["fact_id"])[0]["occurrence_id"]:
+                 journal.occurrence_rows(facts["soccer"]["fact_id"])[0]["occurrence_id"]},
+             "evidence_quotes": {"merge": "soccer practice"},
+             "source_complete": True}
+    result = apply_writer_response(journal, [merge], [two], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 1
+    assert journal.queue_status(two.source_id) == "pending"
 
 
 def test_later_occurrence_and_single_instance_cancellation_are_durable(tmp_path):

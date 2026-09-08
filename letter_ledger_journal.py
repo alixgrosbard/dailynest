@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional
 
-from letter_ledger_sources import SourceEnvelope, is_urgent, parse_utc, utc_iso
+from letter_ledger_sources import SourceEnvelope, is_urgent, parse_utc, segment_source, utc_iso
 
 
 SCHEMA_VERSION = 1
@@ -230,6 +230,21 @@ class Journal:
                     self.connection.execute(
                         "INSERT INTO source_queue(source_id, status) VALUES (?, ?)",
                         (source.source_id, queue_status))
+                if (source.kind == "gmail" and
+                        source.extraction_status == "extracted" and
+                        source.gmail_id):
+                    self.connection.execute("""
+                        UPDATE source_queue SET status='superseded',
+                          last_error='recovered by later source revision'
+                        WHERE source_id IN (
+                          SELECT source_id FROM source_records
+                          WHERE account_user_id=? AND gmail_id=?
+                            AND kind='gmail' AND extraction_status='failed'
+                            AND json_extract(metadata, '$.retry_reason') IS NOT NULL
+                            AND source_id != ?
+                        ) AND status='failed'
+                    """, (source.account_user_id, source.gmail_id,
+                          source.source_id))
         return inserted
 
     def source_rows(self):
@@ -337,6 +352,50 @@ class Journal:
             self.connection.execute(
                 "UPDATE source_queue SET status='pending', claimed_at=NULL, completed_at=NULL, decision_id=NULL WHERE source_id=?",
                 (source_id,))
+            current = self.source_by_id(source_id)
+            while (current and current.kind == "source_segment" and
+                   current.parent_source_id):
+                self.connection.execute("""
+                    UPDATE source_queue SET status='segmented', completed_at=NULL,
+                      decision_id=NULL WHERE source_id=? AND status='completed'
+                """, (current.parent_source_id,))
+                current = self.source_by_id(current.parent_source_id)
+
+    def segment_pending_source(self, source_id, max_body_chars):
+        """Persist lossless children and remove their parent from writer eligibility."""
+        parent = self.source_by_id(source_id)
+        if parent is None:
+            raise ValueError("source unavailable")
+        existing = [SourceEnvelope.from_record(dict(row)) for row in
+                    self.connection.execute("""
+                        SELECT s.* FROM source_records s
+                        WHERE s.parent_source_id=? AND s.kind='source_segment'
+                        ORDER BY CAST(json_extract(s.metadata, '$.segment_index') AS INTEGER)
+                    """, (source_id,))]
+        if existing:
+            return existing
+        segments = segment_source(parent, max_body_chars)
+        if not segments:
+            return []
+        with self.connection:
+            status = self.queue_status(source_id)
+            if status not in {"pending", "claimed", "segmented"}:
+                raise ValueError(f"source cannot be segmented from {status}")
+            for segment in segments:
+                record = segment.to_record()
+                columns = ",".join(record)
+                marks = ",".join("?" for _ in record)
+                self.connection.execute(
+                    f"INSERT INTO source_records ({columns}) VALUES ({marks})",
+                    tuple(record.values()))
+                self.connection.execute(
+                    "INSERT INTO source_queue(source_id, status) VALUES (?, 'pending')",
+                    (segment.source_id,))
+            self.connection.execute(
+                "UPDATE source_queue SET status='segmented', claimed_at=NULL, "
+                "last_error='losslessly segmented for writer capacity' WHERE source_id=?",
+                (source_id,))
+        return segments
 
     def claim_batch(self, limit: int, now: datetime,
                     exclude_source_ids=None, lease_seconds=900) -> List[SourceEnvelope]:
@@ -382,6 +441,55 @@ class Journal:
             self.connection.execute(
                 "UPDATE source_queue SET status='completed', completed_at=?, decision_id=? WHERE source_id=?",
                 (utc_iso(datetime.now(timezone.utc)), decision_id, source_id))
+        self.reconcile_segment_parents()
+
+    def reconcile_segment_parents(self):
+        """Complete segmented parents after transactional writer updates."""
+        with self.connection:
+            changed = True
+            while changed:
+                changed = False
+                parents = self.connection.execute("""
+                    SELECT s.* FROM source_records s JOIN source_queue q USING(source_id)
+                    WHERE q.status='segmented'
+                """).fetchall()
+                for parent_row in parents:
+                    parent = SourceEnvelope.from_record(dict(parent_row))
+                    children = []
+                    for row in self.connection.execute("""
+                            SELECT s.*, q.status queue_status FROM source_records s
+                            JOIN source_queue q USING(source_id)
+                            WHERE s.parent_source_id=? AND s.kind='source_segment'
+                            ORDER BY CAST(json_extract(s.metadata, '$.segment_index') AS INTEGER)
+                        """, (parent.source_id,)):
+                        record = dict(row)
+                        status = record.pop("queue_status")
+                        children.append((SourceEnvelope.from_record(record), status))
+                    if not children or any(status != "completed"
+                                           for _, status in children):
+                        continue
+                    expected_count = children[0][0].metadata.get("segment_count")
+                    offsets = [(child.metadata.get("core_start"),
+                                child.metadata.get("core_end"))
+                               for child, _ in children]
+                    valid_manifest = (
+                        expected_count == len(children) and
+                        all(child.metadata.get("segment_count") == expected_count
+                            and child.metadata.get("parent_content_digest") ==
+                            parent.content_digest for child, _ in children) and
+                        offsets and offsets[0][0] == 0 and
+                        offsets[-1][1] == len(parent.body) and
+                        all(offsets[index][1] == offsets[index + 1][0]
+                            for index in range(len(offsets) - 1)) and
+                        "".join(child.body for child, _ in children) == parent.body)
+                    if not valid_manifest:
+                        continue
+                    cursor = self.connection.execute("""
+                        UPDATE source_queue SET status='completed', completed_at=?,
+                          decision_id='segmented:all-decisions-complete'
+                        WHERE source_id=? AND status='segmented'
+                    """, (utc_iso(datetime.now(timezone.utc)), parent.source_id))
+                    changed = changed or bool(cursor.rowcount)
 
     def release_source(self, source_id: str, error: Optional[str] = None):
         with self.connection:
@@ -397,7 +505,7 @@ class Journal:
             JOIN source_queue q USING(source_id)
             WHERE q.status IN ('pending', 'claimed')
         """).fetchone()["oldest"]
-        pending = counts.get("pending", 0)
+        pending = counts.get("pending", 0) + counts.get("segmented", 0)
         return {
             "pending": pending,
             "claimed": counts.get("claimed", 0),
@@ -405,6 +513,7 @@ class Journal:
             "failed": counts.get("failed", 0),
             "unsupported": counts.get("unsupported", 0),
             "excluded": counts.get("excluded", 0),
+            "superseded": counts.get("superseded", 0),
             "oldest_pending_age_seconds": (
                 max(0, int((now - parse_utc(oldest)).total_seconds()))
                 if oldest else None),

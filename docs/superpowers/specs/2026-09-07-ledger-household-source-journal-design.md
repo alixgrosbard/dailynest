@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-07
 
-**Status:** Implemented as shadow-only code on `codex/ledger-household-source-queue`; awaiting draft PR review
+**Status:** Shadow-only implementation on `codex/ledger-household-source-queue`, draft PR #353. Review remediation is being verified. Merge readiness and founder activation are separate decisions.
 
 ## Goal
 
@@ -299,9 +299,43 @@ The PR is ready for review when:
 
 Deployment is a separate founder action. After a later safe deploy, run one shadow per day starting with Alix. Grade the actual saved shadow HTML against source evidence and the real delivered Resend HTML. Add other consented households only after Alix's result is useful and source-complete. No customer receives the shadow until a separate rollout decision is made.
 
-## Code evidence, Sep 7
+## Review evidence and limits
 
-- The implementation is split into the required three commits: isolated journal and safety boundary; one-writer fact graph; passive renderer and end-to-end proof.
-- The focused architecture and compatibility suite passed 295 tests with one intentional skip.
-- The repository-wide run passed 16,987 tests, skipped 529, and reported 17 failures. Fifteen reproduced on the same current-main commit. The other two were full-suite order-dependent signup rate-limit failures and passed when run against main in isolation. No failure was isolated to this branch.
-- This is repository evidence only. Nothing was merged, deployed, enabled, or run against a real household.
+### Implementation review additions, Sep 8
+
+- Oversized source bodies are retained as immutable parents and split into durable,
+  non-overlapping child records. Core offsets and the parent content digest prove
+  exact reassembly. A parent is complete only after a valid, complete child
+  manifest and every child decision are complete.
+- Prompt fitting measures the serialized prompt, including escaped Unicode. If the
+  full fact graph leaves no room for even an empty source, the source remains
+  pending with an explicit capacity error. The graph is never silently shortened.
+- One writer process may mutate a household journal at a time. The household lock
+  covers open, integrity checks, rebuild, writing, reporting, and close.
+- Run completion now includes pending and claimed work, failed or unsupported
+  sources, provider intake failures, and capacity errors. Source coverage remains
+  separately and explicitly unverified, even after all journaled work is decided.
+
+### Known limitations
+
+- A large accumulated fact graph can exceed the writer prompt capacity. This dark
+  implementation reports that state and leaves work pending; retrieval or graph
+  partitioning must be designed and reviewed before customer activation.
+- Deciding every journaled source does not prove that every original provider item
+  was discovered or fully extracted. Reports surface partial or unknown coverage
+  metadata and missing original archives, and never claim source completeness.
+- Source-link tests prove URL construction only. They do not prove an authenticated
+  browser can open the link for every customer mailbox.
+- Exact quotes and typed field checks cannot prove semantic entailment, correct
+  relevance, or complete admission. The writer can still misunderstand a genuine
+  source or omit a fact while claiming it finished. Independently grade an
+  original-source inventory against the journal, decisions, graph, and rendered
+  output before judging founder shadow quality.
+- Extracted attachment text is not an archive of the original binary. Existing
+  extraction limits and failures remain visible in per-source coverage metadata.
+  Unknown coverage must not be scored as a fully read source.
+
+Current test counts, baseline commit, exact failing names, and the merge verdict
+belong in the PR's latest verification comment. Earlier test totals are historical
+and do not certify this revision. No merge, deployment, flag change, real household
+run, or delivery is part of this remediation.
