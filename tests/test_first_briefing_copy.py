@@ -333,25 +333,24 @@ QUIET_SUBJECT = "Quiet so far. That won't last."
 
 
 class TestQuietStartSubstitution:
-    def test_an_empty_first_briefing_is_replaced(self, db, mail):
+    """Since 2026-09-06 the substitution is SILENCE (Alix: never tell a
+    customer it is quiet, and never mail a blank briefing). She had the
+    tour at signup; her real first briefing is tomorrow."""
+
+    def test_an_empty_first_briefing_sends_nothing(self, db, mail):
         uid = _user(db)
         s = _sender(db, uid)
         assert s.generate_and_send(['parent@example.com'], _empty(), 0) is True
-        assert mail.subjects == [QUIET_SUBJECT]
-        assert 'Nothing needs you yet, Alix.' in _strip(mail.sent[0]['html'])
-        # Summer, from the frozen July clock, not from the wall clock.
-        assert "Summer's quiet" in mail.sent[0]['text']
-        assert 'arrives at 7 AM each morning' in mail.sent[0]['text']
+        assert mail.sent == [], mail.subjects
+        assert s._quiet_start_took_over is True
 
-    def test_the_season_comes_from_her_clock_not_from_the_copy(self, db, mail):
-        """A November signup with an empty first briefing must not be told
-        summer is quiet."""
+    def test_no_season_no_quiet_claim_in_any_month(self, db, mail):
+        """A November signup with an empty first briefing used to be told
+        summer was quiet. Now nobody is told anything."""
         uid = _user(db)
         s = _sender(db, uid, now=NOW_WINTER)
         s.generate_and_send(['parent@example.com'], _empty(), 0)
-        assert mail.subjects == [QUIET_SUBJECT]
-        assert 'Summer' not in mail.sent[0]['text']
-        assert "There wasn't much in the last 30 days." in mail.sent[0]['text']
+        assert mail.sent == []
 
     def test_a_populated_first_briefing_is_left_alone(self, db, mail):
         uid = _user(db)
@@ -372,12 +371,18 @@ class TestQuietStartSubstitution:
         s.generate_and_send(['parent@example.com'], _empty(), 0)
         assert QUIET_SUBJECT not in mail.subjects
 
-    def test_it_is_sent_once_ever(self, db, mail):
+    def test_the_takeover_happens_once_ever(self, db, mail):
+        """The once-ever claim still guards it: the first empty briefing is
+        swallowed, and a later empty send falls through to the ordinary
+        (empty) digest rather than being swallowed forever."""
         uid = _user(db)
+        took = []
         for _ in range(3):
             s = _sender(db, uid)          # fresh sender = no cached answer
             s.generate_and_send(['parent@example.com'], _empty(), 0)
-        assert mail.subjects.count(QUIET_SUBJECT) == 1
+            took.append(getattr(s, '_quiet_start_took_over', False))
+        assert took.count(True) == 1
+        assert QUIET_SUBJECT not in mail.subjects
 
     def test_the_kill_switch_restores_the_old_behavior(self, db, mail,
                                                        monkeypatch):
@@ -396,15 +401,14 @@ class TestQuietStartSubstitution:
         s.generate_and_send(['someone.else@example.com'], _empty(), 0)
         assert QUIET_SUBJECT not in mail.subjects
 
-    def test_a_send_failure_does_not_take_down_the_pipeline(self, db,
-                                                            monkeypatch):
+    def test_a_dead_mailer_does_not_matter_because_nothing_is_mailed(
+            self, db, monkeypatch):
         def _boom(**kw):
             raise RuntimeError('resend is down')
 
         monkeypatch.setattr(email_service, 'send_email', _boom)
         uid = _user(db)
         s = _sender(db, uid)
-        # Fail-open: the quiet-start raise is swallowed and the ordinary
-        # digest send is attempted (and also fails, which the caller handles).
-        with pytest.raises(Exception):
-            s.generate_and_send(['parent@example.com'], _empty(), 0)
+        # The takeover touches no mailer, so an outage cannot surface here.
+        assert s.generate_and_send(['parent@example.com'], _empty(), 0) is True
+        assert s._quiet_start_took_over is True

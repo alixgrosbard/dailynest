@@ -458,8 +458,10 @@ def test_quiet_start_HIJACKS_a_real_first_digest_with_the_flag_off(
         monkeypatch, tmp_path):
     """The customer-visible harm, reproduced end-to-end through the canonical
     send path. A first-ever digest carrying six real operational rows is
-    replaced by the "nothing needs you yet" email because the collapsed count
-    told `_maybe_send_quiet_start` the body was empty."""
+    SWALLOWED because the collapsed count told `_maybe_send_quiet_start`
+    the body was empty. Since 2026-09-06 the takeover mails nothing, so
+    the OFF path now loses her a real first letter outright -- which is
+    why this flag is ON in prod and must stay there."""
     monkeypatch.setenv(FLAG, '0')
     monkeypatch.setenv('QUIET_START_EMAIL', '1')       # its prod state
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
@@ -467,10 +469,11 @@ def test_quiet_start_HIJACKS_a_real_first_digest_with_the_flag_off(
 
     assert state['sent'] is True
     assert s._v2_rendered_op_row_count == 0
-    assert seen['quiet'] == 1, (
-        'this is the defect: the quiet-start email took over a digest that '
-        'had rows in it')
-    assert seen['digest'] == 0
+    assert s._quiet_start_took_over is True, (
+        'this is the defect: the takeover swallowed a digest that had rows '
+        'in it')
+    assert seen['quiet'] == 0 and seen['digest'] == 0, 'nothing mailed'
+
 
 
 def test_quiet_start_does_NOT_hijack_that_same_digest_with_the_flag_on(
