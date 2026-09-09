@@ -259,8 +259,6 @@ def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
     temp_db.add_pending_event('trip', 'Field trip, pack lunch',
                               '2026-09-10', user_id=uid,
                               child_name='Mia', source_email_id='invite')
-    temp_db.register_briefing_item_source(uid, 'event', 'trip', {
-        'gmail_id': 'invite', 'date': '2026-09-08 12:00:00'})
     monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
     monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
     monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
@@ -287,10 +285,220 @@ def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
     source = {'gmail_id': 'cancel-mail', 'sender': 'School',
               'subject': 'Trip update', 'date': '2026-09-09 15:00:00',
               'body': QUOTE}
+    original = {'gmail_id': 'invite', 'sender': 'School',
+                'subject': 'Field trip', 'date': '2026-09-08 12:00:00',
+                'body': 'Field trip is September 10 at 3 PM.'}
 
     out = oneshot_digest.run_oneshot_digest(
-        temp_db, uid, emails=[source], persist=True, client=client,
+        temp_db, uid, emails=[source, original], persist=True, client=client,
         model='claude-sonnet-4-6', as_of='2026-09-09', check=False)
     assert out['_state_update_result']['accepted'][0]['item_id'] == 'trip'
     assert out['events'][0]['event_id'] == 'trip'
     assert out['events'][0]['_state_status'] == 'canceled'
+    with temp_db._connection() as conn:
+        assert conn.execute('SELECT count(*) FROM pending_events').fetchone()[0] == 1
+    html, _, _ = oneshot_digest.render_oneshot_html(
+        temp_db, uid, out, now=__import__('datetime').datetime(
+            2026, 9, 9, 7, 0))
+    assert 'Canceled' in html
+    assert '+ Calendar' not in html
+    from briefing_changes import extract_snapshot
+    snapshot = extract_snapshot(html)
+    assert snapshot['items'][0]['values']['status'] == 'canceled'
+
+
+def test_normal_writer_reschedule_reuses_old_id_across_days(temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('pilot2@example.com', 'google-pilot2', 'Pat')
+    temp_db.add_child(uid, 'Mia')
+    temp_db.add_pending_event('old-id', 'Field trip', '2026-09-10 15:00:00',
+                              user_id=uid, child_name='Mia',
+                              source_email_id='invite')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot2@example.com')
+    monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
+                        lambda *a, **k: True)
+    moved_quote = 'The field trip moved to September 11'
+    reply = json.dumps({
+        'summary': 'The field trip moved.',
+        'events': [{'item_id': 'old-id', 'title': 'Field trip',
+                    'date': '2026-09-11', 'time': '3:00 PM', 'child': 'Mia',
+                    'location': '', 'description': '', 'layer': 'must_know',
+                    'source_subject': 'Trip moved', 'source_email_num': 1,
+                    'source_quote': moved_quote}],
+        'action_items': [],
+        'state_updates': [{'kind': 'event', 'item_id': 'old-id',
+                           'status': '',
+                           'values': {'start_time': '2026-09-11 15:00:00'},
+                           'linked_event_id': '', 'source_email_nums': [1],
+                           'evidence_quote': moved_quote}],
+    })
+    client = MagicMock(); response = MagicMock(); block = MagicMock()
+    block.text = reply; response.content = [block]
+    response.usage.input_tokens = 1; response.usage.output_tokens = 1
+    client.messages.create.return_value = response
+    update = {'gmail_id': 'update', 'sender': 'School', 'subject': 'Trip moved',
+              'date': '2026-09-09 15:00:00', 'body': moved_quote}
+    original = {'gmail_id': 'invite', 'sender': 'School', 'subject': 'Field trip',
+                'date': '2026-09-08 12:00:00',
+                'body': 'The field trip is September 10 at 3 PM.'}
+
+    out = oneshot_digest.run_oneshot_digest(
+        temp_db, uid, emails=[update, original], persist=True, client=client,
+        model='claude-sonnet-4-6', as_of='2026-09-09', check=False)
+    assert out['events'][0]['event_id'] == 'old-id'
+    assert out['events'][0]['date'] == '2026-09-11 15:00:00'
+    with temp_db._connection() as conn:
+        rows = conn.execute('SELECT event_id,start_time FROM pending_events').fetchall()
+    assert [tuple(row) for row in rows] == [('old-id', '2026-09-11 15:00:00')]
+
+
+def test_nonpilot_prompt_has_no_upgrade_schema(monkeypatch):
+    import oneshot_digest
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'outside@example.com'}, [], [], '2026-09-09',
+        one_brain_override=True)
+    assert 'state_updates' not in prompt
+    assert 'source_series_key' not in prompt
+
+
+def test_nonpilot_persistence_keeps_legacy_date_only(temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('outside@example.com', 'google-outside', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
+    parsed = {'events': [{'title': 'Pickup', 'date': '2026-09-10',
+                          'time': '3:00 PM', 'child': 'Mia'}],
+              'action_items': []}
+    oneshot_digest.persist_one_brain_letter(temp_db, uid, parsed,
+                                            'https://dailynest.io')
+    assert temp_db.get_pending_event(parsed['events'][0]['event_id'])[
+        'start_time'] == '2026-09-10'
+
+
+def test_parent_corrected_clock_overlays_stale_writer_row(temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('clock@example.com', 'google-clock', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'clock@example.com')
+    temp_db.add_pending_event(
+        'pickup', 'Pickup', '2026-09-10 15:00', user_id=uid,
+        child_name='Mia', source_email_id='invite')
+    assert temp_db.save_parent_item_correction(
+        uid, 'event', 'pickup', new_date='2026-09-10 14:00:00')
+    parsed = {'events': [{'title': 'Pickup', 'date': '2026-09-10',
+                          'time': '3:00 PM', 'child': 'Mia',
+                          'gmail_id': 'invite'}], 'action_items': []}
+    out = oneshot_digest.persist_one_brain_letter(
+        temp_db, uid, parsed, 'https://dailynest.io')
+    assert out['events'][0]['date'] == '2026-09-10 14:00:00'
+    assert out['events'][0]['time'] == ''
+    assert temp_db.get_pending_event('pickup')['start_time'] == \
+        '2026-09-10 14:00:00'
+    out['_one_brain_two_layer'] = True
+    _, text, _ = oneshot_digest.render_oneshot_html(
+        temp_db, uid, out, now=__import__('datetime').datetime(2026, 9, 9, 7))
+    assert '3:00 PM' not in text
+
+
+def test_parent_conflict_returns_saved_occurrence_with_visible_marker(
+        temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('conflict@example.com', 'google-conflict', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'conflict@example.com')
+    temp_db.add_pending_event(
+        'pickup', 'Pickup', '2026-09-10 15:00', user_id=uid,
+        child_name='Mia', source_email_id='invite')
+    original = {'gmail_id': 'invite', 'date': '2026-09-08 12:00:00',
+                'body': 'Pickup is September 10 at 3 PM.'}
+    assert temp_db.register_briefing_item_source(uid, 'event', 'pickup', original)
+    assert temp_db.save_parent_item_correction(
+        uid, 'event', 'pickup', new_date='2026-09-10 14:00')
+    quote = 'Pickup moved to September 10 at 4 PM.'
+    parsed = {'events': [{'_state_item_id': 'pickup', 'title': 'Pickup',
+                          'date': '2026-09-10', 'time': '4:00 PM',
+                          'child': 'Mia', 'gmail_id': 'new'}],
+              'action_items': [], '_state_updates': [{
+                  'kind': 'event', 'item_id': 'pickup', 'status': '',
+                  'values': {'start_time': '2026-09-10 16:00'},
+                  'source_email_ids': ['new'], 'evidence_quote': quote}]}
+    out = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, parsed,
+        [{'gmail_id': 'new', 'date': '2026-09-09 12:00:00', 'body': quote}])
+    assert out['_state_update_result']['conflicts']
+    assert out['events'][0]['date'] == '2026-09-10 14:00'
+    assert out['events'][0]['time'] == ''
+    assert out['events'][0]['_changed_since_parent_edit'] is True
+
+
+def test_series_child_correction_overlays_future_writer_row(temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('series@example.com', 'google-series', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'series@example.com')
+    key = 'https://league.example/series/soccer-8'
+    temp_db.add_pending_event(
+        'soccer-1', 'Soccer', '2026-09-10 15:00:00', user_id=uid,
+        child_name='Lily', source_email_id='week-1', source_series_key=key,
+        series_key_evidence='Enrollment URL in source')
+    assert temp_db.save_parent_item_correction(
+        uid, 'event', 'soccer-1', new_child='Max', scope='series')
+    parsed = {'events': [{'title': 'Soccer', 'date': '2026-09-17',
+                          'time': '3:00 PM', 'child': 'Lily',
+                          'gmail_id': 'week-2', 'source_series_key': key,
+                          'series_key_evidence': 'Enrollment URL in source'}],
+              'action_items': []}
+    out = oneshot_digest.persist_one_brain_letter(
+        temp_db, uid, parsed, 'https://dailynest.io')
+    assert out['events'][0]['child'] == 'Max'
+    assert temp_db.get_pending_event(out['events'][0]['event_id'])[
+        'child_name'] == 'Max'
+
+
+def test_series_child_correction_overlays_future_action_row(temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('series-action@example.com', 'google-sa', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'series-action@example.com')
+    key = 'https://league.example/series/soccer-8'
+    temp_db.add_action_item(
+        'gear-1', 'Bring cleats', uid, deadline='2026-09-10',
+        child_name='Lily', source_email_id='week-1', source_series_key=key,
+        series_key_evidence='Enrollment URL in source')
+    assert temp_db.save_parent_item_correction(
+        uid, 'action', 'gear-1', new_child='Max', scope='series')
+    parsed = {'events': [], 'action_items': [{
+        'task': 'Bring cleats', 'deadline': '2026-09-17', 'child': 'Lily',
+        'gmail_id': 'week-2', 'source_series_key': key,
+        'series_key_evidence': 'Enrollment URL in source'}]}
+    out = oneshot_digest.persist_one_brain_letter(
+        temp_db, uid, parsed, 'https://dailynest.io')
+    assert out['action_items'][0]['child'] == 'Max'
+    assert temp_db.get_action_item(out['action_items'][0]['_action_id'])[
+        'child_name'] == 'Max'
+
+
+def test_read_only_normal_run_does_not_register_source_baselines(
+        temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('preview@example.com', 'google-preview', 'Pat')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'preview@example.com')
+    monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
+                        lambda *a, **k: True)
+    called = []
+    monkeypatch.setattr(oneshot_digest, 'register_fetched_source_baselines',
+                        lambda *a, **k: called.append(True))
+    client = MagicMock(); response = MagicMock(); block = MagicMock()
+    block.text = json.dumps({'summary': 'Nothing new.', 'events': [],
+                             'action_items': [], 'state_updates': []})
+    response.content = [block]
+    response.usage.input_tokens = 1; response.usage.output_tokens = 1
+    client.messages.create.return_value = response
+    oneshot_digest.run_oneshot_digest(
+        temp_db, uid, emails=[], persist=False, client=client,
+        model='claude-sonnet-4-6', as_of='2026-09-09', check=False)
+    assert called == []
