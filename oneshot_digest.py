@@ -2714,20 +2714,61 @@ def _school_user_ctx(db, user_id):
         return None
 
 
-def recover_published_school_days(parsed, children, today_iso, user_ctx=None):
+def recover_published_school_days(parsed, children, today_iso, user_ctx=None,
+                                  db=None, user_id=None, user_email=None):
     """Put published closed days in the letter from the school name.
 
     The brief is bad at finding a calendar in email. The kids already
     have the school on file. Fail-open if the lookup misses. A generic
     preset (Eisenhower) needs `user_ctx` or it adds nothing.
+
+    With `db` / `user_id` (2026-09-09) the family's STORED year rides in
+    too — a calendar the lookup found, a district's year, an admin-set
+    ICS — as rows, not only as a Remember line the writer may drop.
+    Gated on the same `enabled_for` every stored-calendar consumer reads.
     """
     try:
         import school_calendar as _sc
-        return _sc.merge_published_school_days(
+        parsed = _sc.merge_published_school_days(
             parsed, children, today_iso, user_ctx=user_ctx)
     except Exception as e:
         print('[oneshot] published school days skipped (non-fatal): %s' % e)
-        return parsed or {}
+        parsed = parsed or {}
+    if db is not None and user_id:
+        try:
+            import school_calendar as _sc
+            if _sc.enabled_for(user_email):
+                parsed = _sc.merge_stored_school_days(
+                    db, user_id, parsed, children, today_iso)
+        except Exception as e:
+            print('[oneshot] stored school days skipped (non-fatal): %s' % e)
+    return parsed or {}
+
+
+def look_for_school_calendars(db, user_id, user_email, children, today_iso,
+                              persist=True, strict_shadow=False):
+    """A live build LOOKS for a published year its schools lack.
+
+    Runs after the preset seed and before the gather, so a first letter's
+    Remember block and its rows both carry what it finds. A shadow or a
+    dual-trial build (persist=False) never spends network or model calls
+    on it. Never raises.
+    """
+    if not persist or strict_shadow:
+        return None
+    try:
+        import school_calendar as _sc
+        summary = _sc.ensure_calendars_for_user(
+            db, user_id, user_email, children, as_of=today_iso)
+        if summary and summary.get('looked'):
+            print('[oneshot] school-calendar lookup uid=%s looked=%s stored=%s '
+                  'budget_hit=%s' % (user_id, summary.get('looked'),
+                                     summary.get('stored'),
+                                     summary.get('budget_hit')))
+        return summary
+    except Exception as e:
+        print(f'[oneshot] school-calendar lookup skipped (non-fatal): {e}')
+        return None
 
 
 def recover_calendar_alerts(parsed, emails, children, today_iso=None):
@@ -3435,7 +3476,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 '_email_count': 0, '_model': model or _config_model(),
             }
             parsed = recover_published_school_days(
-                parsed, children, today_iso, user_ctx=school_ctx)
+                parsed, children, today_iso, user_ctx=school_ctx,
+                db=db, user_id=user_id, user_email=user.get('email'))
             if one_brain:
                 return finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
@@ -3464,7 +3506,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = apply_shared_school_family_floor(parsed, children)
             parsed = apply_unsure_family_blank(parsed, children)
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user.get('email'))
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
             parsed = finalize_one_brain_letter(
@@ -10004,6 +10047,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 _sc.seed_presets_for_user(db, user_id, children)
         except Exception as e:
             print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
+        look_for_school_calendars(
+            db, user_id, user_email, children, today_iso,
+            persist=persist, strict_shadow=strict_shadow)
 
         emails_injected = emails is not None
         gathered_via_may1 = False
@@ -10151,7 +10197,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         school_ctx = _school_user_ctx(db, user_id)
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
 
         run_lookback = should_run_school_start_lookback(
             gathered_via_may1, parsed, children, emails, today_iso,
@@ -10179,7 +10226,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 narrow=True)
             if not one_brain:
                 parsed = recover_published_school_days(
-                    parsed, children, today_iso, user_ctx=school_ctx)
+                    parsed, children, today_iso, user_ctx=school_ctx,
+                    db=db, user_id=user_id, user_email=user_email)
 
         if one_brain:
             parsed, emails = ensure_one_brain_letter_has_row(
@@ -12061,7 +12109,8 @@ def ensure_one_brain_letter_has_row(
         db, user_id, user_email, parsed, today_iso)
     if not letter_has_any_row(parsed):
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
         parsed = fill_empty_letter_from_store(
             parsed, open_actions, open_events, children=children,
             today_iso=today_iso)
@@ -12279,6 +12328,14 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        try:
+            import school_calendar as _sc
+            if persist and _sc.enabled_for(user_email):
+                _sc.seed_presets_for_user(db, user_id, children)
+        except Exception as e:
+            print(f'[oneshot] deep-scan preset seed skipped (non-fatal): {e}')
+        look_for_school_calendars(
+            db, user_id, user_email, children, today_iso, persist=persist)
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
         gathered = _stamp_calendar_facts(gathered, today_iso, children)
@@ -12290,7 +12347,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
             parsed = recover_published_school_days(
-                parsed, children, today_iso, user_ctx=school_ctx)
+                parsed, children, today_iso, user_ctx=school_ctx,
+                db=db, user_id=user_id, user_email=user_email)
             return parsed
 
         if client is None:
@@ -12318,7 +12376,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
 
         hide_flags = []
         deep_check_client, deep_check_model = None, None

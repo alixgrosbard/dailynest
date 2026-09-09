@@ -95,7 +95,10 @@ def _clean_env():
 
 
 def _spine_on():
+    # Spine on, fleet OFF. Since 2026-09-09 both are kill switches
+    # (unset = ON), so 'fleet off' has to be said out loud.
     os.environ[SPINE] = '1'
+    os.environ[FLEET] = '0'
 
 
 def _fleet_on():
@@ -289,7 +292,7 @@ def test_fleet_gates_the_prompt_rule_that_makes_closures_untrimmable():
     rules_on = oneshot_digest._extra_prompt_rules(FAMILY)
     assert 'SCHOOL CALENDAR rows' in rules_on
     assert 'never noise to trim' in rules_on
-    os.environ.pop(FLEET, None)
+    os.environ[FLEET] = '0'
     assert oneshot_digest._extra_prompt_rules(FAMILY) == rules_off
 
 
@@ -463,7 +466,7 @@ def test_fleet_on_makes_a_real_familys_closure_days_visible_to_the_trim():
         assert s._v2_school_calendar_protected_dates() == set()
         _fleet_on()
         assert s._v2_school_calendar_protected_dates() == {PROTECTED_DAY}
-        os.environ.pop(FLEET, None)
+        os.environ[FLEET] = '0'
         assert s._v2_school_calendar_protected_dates() == set()
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -866,10 +869,17 @@ def test_founder_still_reads_her_own_calendar_when_fleet_narrows_to_her():
 
 
 # --------------------------------------------------------------------------
-# The flag itself: default OFF stays OFF.
+# The flag itself: a kill switch since 2026-09-09. Unset = every family.
 # --------------------------------------------------------------------------
 
-def test_default_is_off_even_with_the_spine_on():
+def test_default_is_on_for_every_family():
+    os.environ[SPINE] = '1'
+    assert sc.school_calendar_fleet_enabled() is True
+    assert sc.enabled_for(FAMILY) is True
+
+
+def test_zero_turns_the_fleet_off_and_keeps_the_founder():
     _spine_on()
     assert sc.school_calendar_fleet_enabled() is False
     assert sc.enabled_for(FAMILY) is False
+    assert sc.enabled_for(FOUNDER) is True
