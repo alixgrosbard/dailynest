@@ -39,4 +39,6 @@ Also in `AGENTS.md`. Keep the copies in sync.
 
 ## 3. Roadmap
 
-Still required. Tick `Done` on finished items; add a row for to-dos we name and do not do now. Schema in `CLAUDE.md`.
+Alix's project list. One row per project (Postgres, signup, letters that arrive), not every bug inside it. Title in words she would say. Put the full story on a Source page under Important Projects and paste that URL in `Source page`. Finished work is already hidden (`Done`); she only looks at P0 / P1 / P2 / Urgent.
+
+Search first. If the work is a piece of an existing project, append it to that Source page or put it on Cursor Tasks. Do not add another P0/P1/P2. Tick `Done` when the whole project is finished. Schema in `CLAUDE.md`.
