@@ -743,3 +743,257 @@ def test_payment_dunning_episode(db):
     assert db.list_open_payment_dunning() == []
     db.set_payment_dunning('', 'x')
     db.clear_payment_dunning('')
+
+
+# ---------------------------------------------------------------------------
+# Batch C: inbound SMS corrections
+# ---------------------------------------------------------------------------
+
+def _sms_rows(db, uid, src='sms-abc'):
+    db.add_pending_event(event_id=uuid.uuid4().hex, title='Tie-dye day',
+                         start_time='2026-10-01', user_id=uid,
+                         source_email_id=src, child_name='Family')
+    db.add_action_item(item_id=uuid.uuid4().hex, task='Bring a white shirt',
+                       user_id=uid, deadline='2026-09-30',
+                       source_email_id=src, child_name='Jack')
+
+
+def test_sms_source_items_attribute_rename_undo(db):
+    uid = _make_user(db)
+    _sms_rows(db, uid)
+    items = db.get_sms_source_items(uid, 'sms-abc')
+    assert {(i['kind'], i['title']) for i in items} == {
+        ('event', 'Tie-dye day'), ('action', 'Bring a white shirt')}
+    assert db.get_sms_source_items(uid, 'other') == []
+    # Fill-blanks-only: the Family event is relabelled, Jack's to-do is not.
+    assert db.attribute_sms_items_to_kid(uid, 'sms-abc', 'Lucie') == 1
+    # overwrite=True also replaces the real prior name.
+    assert db.attribute_sms_items_to_kid(uid, 'sms-abc', 'Lucie', overwrite=True) == 2
+    kids = {i['child_name'] for i in db.get_sms_source_items(uid, 'sms-abc')}
+    assert kids == {'Lucie'}
+    assert _fetch_val(db, "SELECT kid_write_source FROM action_items WHERE user_id = ?",
+                      (uid,)) == 'user'
+    assert db.attribute_sms_items_to_kid(uid, 'sms-abc', '  ') == 0
+    assert db.rename_sms_source_title(uid, 'sms-abc', 'Spirit day') == 2
+    assert {i['title'] for i in db.get_sms_source_items(uid, 'sms-abc')} == {'Spirit day'}
+    assert db.undo_sms_source(uid, 'sms-abc') == 2
+    assert db.undo_sms_source(uid, 'sms-abc') == 0
+    assert db.get_sms_source_items(uid, 'sms-abc') == []
+    assert db.rename_sms_source_title(uid, 'sms-abc', 'x') == 0   # hidden rows untouched
+    assert _fetch_val(db, "SELECT hidden_reason FROM pending_events WHERE user_id = ?",
+                      (uid,)) == 'user_undo'
+
+
+# ---------------------------------------------------------------------------
+# Batch C: weekly number snapshots
+# ---------------------------------------------------------------------------
+
+def test_weekly_number_snapshot_lifecycle(db):
+    first = db.save_weekly_number_snapshot()
+    assert isinstance(first, int)
+    assert db.get_latest_weekly_number_snapshot()['run_status'] == 'running'
+    assert db.get_latest_weekly_number_snapshot(complete_only=True) is None
+    assert db.finish_weekly_number_snapshot(first, run_status='complete',
+                                            window_label='sept', recall=0.5,
+                                            detail_json='{}') is True
+    assert db.finish_weekly_number_snapshot(first) is False
+    with pytest.raises(ValueError):
+        db.finish_weekly_number_snapshot(first, not_a_column=1)
+    with pytest.raises(ValueError):
+        db.save_weekly_number_snapshot(not_a_column=1)
+    second = db.save_weekly_number_snapshot(run_status='running', window_label='sept')
+    assert second > first
+    latest = db.get_latest_weekly_number_snapshot(window_label='sept')
+    assert latest['id'] == second
+    prev = db.get_previous_weekly_number_snapshot(
+        'sept', (datetime.utcnow() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S'))
+    assert prev['id'] == first and float(prev['recall']) == 0.5
+    assert db.get_previous_weekly_number_snapshot('other', '2099-01-01') is None
+    assert db.get_latest_weekly_number_snapshot(window_label='sept',
+                                                complete_only=True)['id'] == first
+
+
+# ---------------------------------------------------------------------------
+# Batch C: grade-ask stamps, texting beta, account audits
+# ---------------------------------------------------------------------------
+
+def test_grade_ask_stamps(db):
+    uid = _make_user(db)
+    assert db.mark_grade_ask_sent(uid) is True
+    assert db.mark_grade_ask_sent(uid) is False
+    assert db.mark_grade_prompt_dismissed(uid) is True
+    assert db.mark_grade_prompt_dismissed('missing') is False
+
+
+def test_has_texting_beta_request(db):
+    assert db.has_texting_beta_request('nobody@example.com') is False
+    assert db.has_texting_beta_request('') is False
+    db.record_texting_beta_request('Beta@Example.com', '+15555550100')
+    assert db.has_texting_beta_request(' beta@example.com ') is True
+
+
+def test_account_status_for_emails(db):
+    owner = _make_user(db)
+    owner_email = db.get_user(owner)['email']
+    db.add_child(owner, 'Jack')
+    db.add_recipient(owner, 'karina@example.com', 'Karina', relationship='co-parent')
+    rows = db.get_account_status_for_emails(
+        ['', owner_email.upper(), 'karina@example.com', 'nobody@example.com'])
+    assert [r['email'] for r in rows] == [
+        owner_email, 'karina@example.com', 'nobody@example.com']
+    own = rows[0]
+    assert own['own_user']['id'] == owner
+    assert own['own_children_count'] == 1
+    assert own['own_has_token'] is False
+    assert own['own_total_digests_sent'] == 0
+    rec = rows[1]
+    assert rec['own_user'] is None
+    assert len(rec['recipient_of']) == 1
+    assert rec['recipient_of'][0]['owner_email'] == owner_email
+    assert rows[2] == {'email': 'nobody@example.com', 'own_user': None,
+                       'own_children_count': 0, 'own_has_token': False,
+                       'own_total_digests_sent': 0,
+                       'own_household_other_members': [], 'recipient_of': []}
+
+
+def test_gmail_broken_users_audit_shape(db):
+    live = _make_user(db)
+    pending = _make_user(db, google_id='pending:abc')
+    rows = db.get_gmail_broken_users_audit()
+    ids = {r['id'] for r in rows}
+    assert live in ids and pending not in ids
+    row = next(r for r in rows if r['id'] == live)
+    assert not row['has_access_token']
+    assert row['total_digests_sent'] == 0
+    assert row['last_job_status'] is None
+    assert {'refresh_token_raw', 'token_updated_at', 'last_digest_at',
+            'skipped_reauth_count', 'last_reconnect_lifecycle_sent_at',
+            'pause_until'} <= set(row)
+
+
+# ---------------------------------------------------------------------------
+# Batch C: orphaned references + remediation sweeps
+# ---------------------------------------------------------------------------
+
+def test_orphaned_user_refs_scan_and_cleanup(db):
+    uid = _make_user(db)
+    inviter = _make_user(db)
+    assert db.find_orphaned_user_refs() == {}
+    db.update_user(uid, invited_by_user_id=inviter)
+    # The inviter's row goes away underneath the self-reference.
+    if _is_pg(db):
+        # Postgres would refuse the dangling FK; detach the column's
+        # constraint for this scenario the way a legacy row would sit
+        # (the constraint is restored by TRUNCATE ... CASCADE on teardown).
+        _exec(db, "UPDATE users SET invited_by_user_id = NULL WHERE id = ?", (uid,))
+        _exec(db, "UPDATE users SET household_id = NULL WHERE id = ?", (inviter,))
+        _exec(db, "DELETE FROM households WHERE primary_user_id = ?", (inviter,))
+        _exec(db, "DELETE FROM users WHERE id = ?", (inviter,))
+        _exec(db, "ALTER TABLE users DISABLE TRIGGER ALL")
+        try:
+            _exec(db, "UPDATE users SET invited_by_user_id = ? WHERE id = ?",
+                  (inviter, uid))
+        finally:
+            _exec(db, "ALTER TABLE users ENABLE TRIGGER ALL")
+    else:
+        _exec(db, "DELETE FROM users WHERE id = ?", (inviter,))
+    found = db.find_orphaned_user_refs()
+    assert found['users']['count'] == 1
+    assert found['users']['action'] == 'null_invited_by_user_id'
+    assert found['users']['sample'][0]['id'] == uid
+    assert db.cleanup_orphaned_user_refs() == {'users': 1}
+    assert db.find_orphaned_user_refs() == {}
+    assert db.cleanup_orphaned_user_refs() == {}
+    assert db.get_user(uid)['invited_by_user_id'] is None
+
+
+def test_unhide_judge_relevance_rows_guards(db):
+    uid = _make_user(db)
+    ev_ok = db.add_pending_event(event_id=uuid.uuid4().hex, title='Field day',
+                                 start_time='2026-10-01', user_id=uid)
+    ev_other = db.add_pending_event(event_id=uuid.uuid4().hex, title='Gala',
+                                    start_time='2026-10-02', user_id=uid)
+    ev_dismissed = db.add_pending_event(event_id=uuid.uuid4().hex, title='Bake sale',
+                                        start_time='2026-10-03', user_id=uid)
+    ev_clear = db.add_pending_event(event_id=uuid.uuid4().hex, title='Recital',
+                                    start_time='2026-10-04', user_id=uid)
+    db.mark_event_hidden(uid, ev_ok, 'judge_relevance')
+    db.mark_event_hidden(uid, ev_other, 'marketing_sender')
+    db.mark_event_hidden(uid, ev_dismissed, 'judge_relevance')
+    db.dismiss_event(uid, ev_dismissed)
+    targets = [
+        {'kind': 'event', 'id': ev_ok, 'user_id': uid, 'title': 'Field day', 'reason': 'kid named'},
+        {'kind': 'event', 'id': ev_other, 'user_id': uid},
+        {'kind': 'event', 'id': ev_dismissed, 'user_id': uid},
+        {'kind': 'event', 'id': ev_clear, 'user_id': uid},
+        {'kind': 'event', 'id': 'missing', 'user_id': uid},
+        {'kind': 'bogus', 'id': ev_ok, 'user_id': uid},
+    ]
+    res = db.unhide_judge_relevance_rows(targets, chunk=2)
+    assert res['requested'] == 6
+    assert res['unhidden'] == 1
+    assert res['skipped_wrong_reason'] == 1
+    assert res['wrong_reason_breakdown'] == {'marketing_sender': 1}
+    assert res['skipped_dismissed'] == 1
+    assert res['skipped_already_clear'] == 1
+    assert res['skipped_not_found'] == 2
+    assert res['errors'] == 0
+    assert res['rows'][0]['id'] == ev_ok and res['rows'][0]['signal'] == 'kid named'
+    assert _fetch_val(db, "SELECT hidden_reason FROM pending_events WHERE event_id = ?",
+                      (ev_ok,)) is None
+    assert _fetch_val(db, "SELECT user_unhidden_source FROM pending_events WHERE event_id = ?",
+                      (ev_ok,)) == 'machine'
+    # Idempotent re-run.
+    again = db.unhide_judge_relevance_rows(targets[:1])
+    assert again['unhidden'] == 0 and again['skipped_already_clear'] == 1
+
+
+def test_unhide_user_submitted_judge_drops(db):
+    uid = _make_user(db)
+    other = _make_user(db)
+    sms_ev = db.add_pending_event(event_id=uuid.uuid4().hex, title='Last day of camp',
+                                  start_time='2026-08-14', user_id=uid,
+                                  source_email_id='sms-1')
+    mail_ev = db.add_pending_event(event_id=uuid.uuid4().hex, title='Newsletter',
+                                   start_time='2026-08-15', user_id=uid,
+                                   source_email_id='gmail-1')
+    fwd_act = db.add_action_item(item_id=uuid.uuid4().hex, task='Sign form',
+                                 user_id=uid, source_email_id='fwd-1')
+    other_ev = db.add_pending_event(event_id=uuid.uuid4().hex, title='Other kid',
+                                    start_time='2026-08-16', user_id=other,
+                                    source_email_id='sms-9')
+    for ev, u in ((sms_ev, uid), (mail_ev, uid), (other_ev, other)):
+        db.mark_event_hidden(u, ev, 'judge_relevance')
+    db.mark_action_hidden(uid, fwd_act, 'judge_relevance:topic_rematch')
+    dry = db.unhide_user_submitted_judge_drops()
+    assert dry['executed'] is False
+    assert dry['count'] == 3 and dry['events'] == 2 and dry['actions'] == 1
+    assert {s['title'] for s in dry['sample']} == {'Last day of camp', 'Sign form', 'Other kid'}
+    scoped = db.unhide_user_submitted_judge_drops(execute=True, user_id=uid)
+    assert scoped['count'] == 2 and 'error' not in scoped
+    assert _fetch_val(db, "SELECT hidden_at FROM pending_events WHERE event_id = ?",
+                      (sms_ev,)) is None
+    assert _fetch_val(db, "SELECT hidden_at FROM action_items WHERE item_id = ?",
+                      (fwd_act,)) is None
+    # The mail-sourced hide and the other user's row are untouched.
+    assert _fetch_val(db, "SELECT hidden_reason FROM pending_events WHERE event_id = ?",
+                      (mail_ev,)) == 'judge_relevance'
+    assert _fetch_val(db, "SELECT hidden_reason FROM pending_events WHERE event_id = ?",
+                      (other_ev,)) == 'judge_relevance'
+    assert db.unhide_user_submitted_judge_drops(user_id=uid)['count'] == 0
+
+
+def test_repair_availability_actionable_guards(db):
+    uid = _make_user(db)
+    undated = db.add_action_item(item_id=uuid.uuid4().hex, task='Pick a slot',
+                                 user_id=uid, deadline='')
+    dated = db.add_action_item(item_id=uuid.uuid4().hex, task='Pay fee',
+                               user_id=uid, deadline='2026-10-01')
+    _exec(db, "UPDATE action_items SET parent_actionable = NULL WHERE user_id = ?",
+          (uid,))
+    assert db.repair_availability_actionable(uid, undated) is True
+    assert db.repair_availability_actionable(uid, undated) is False   # now non-NULL
+    assert db.repair_availability_actionable(uid, dated) is False     # has a date
+    assert db.repair_availability_actionable(uid, 'missing') is False
+    assert int(_fetch_val(db, "SELECT parent_actionable FROM action_items WHERE item_id = ?",
+                          (undated,))) == 1

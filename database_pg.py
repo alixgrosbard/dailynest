@@ -13398,6 +13398,551 @@ class PostgresDatabase:
             print(f"[DB] list_open_payment_dunning failed: {e}")
             return []
 
+    # ============ 2026-09-09 TRANSLATION SESSION, BATCH C ============
+    # The texting channel's correction paths, the weekly number, the grade
+    # ask stamps, the founder-only account audits, and the one-time
+    # remediation sweeps. Same rules as batches A and B above.
+
+    # ---- inbound SMS corrections (sms_inbound.py) ----
+
+    def attribute_sms_items_to_kid(self, user_id: str, source_email_id: str,
+                                   kid_name: str,
+                                   overwrite: bool = False) -> int:
+        """Set child_name on the rows minted from ONE inbound SMS; returns
+        rows updated. Default targets only kid-less rows."""
+        if not (user_id and source_email_id and (kid_name or '').strip()):
+            return 0
+        kid = kid_name.strip()
+        n = 0
+        blank_filter = ("AND (child_name IS NULL OR child_name = '' "
+                        "     OR lower(child_name) IN "
+                        "        ('family','unknown','both'))")
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for table in ('pending_events', 'action_items'):
+                    cursor.execute(
+                        f"UPDATE {table} SET child_name = %s, "
+                        f"kid_write_source = 'user' "
+                        f"WHERE user_id = %s AND source_email_id = %s "
+                        f"{'' if overwrite else blank_filter}",
+                        (kid, user_id, source_email_id))
+                    n += cursor.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] kid attribution failed (non-fatal): {e}")
+            return 0
+        return n
+
+    def undo_sms_source(self, user_id: str, source_email_id: str,
+                        reason: str = 'user_undo') -> int:
+        """Recoverably HIDE every row minted from ONE inbound message."""
+        if not (user_id and source_email_id):
+            return 0
+        n = 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for table in ('pending_events', 'action_items'):
+                    cursor.execute(
+                        f"UPDATE {table} SET hidden_at = CURRENT_TIMESTAMP, "
+                        f"hidden_reason = %s "
+                        f"WHERE user_id = %s AND source_email_id = %s "
+                        f"AND hidden_at IS NULL",
+                        (reason, user_id, source_email_id))
+                    n += cursor.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] undo failed (non-fatal): {e}")
+            return 0
+        return n
+
+    def rename_sms_source_title(self, user_id: str, source_email_id: str,
+                                new_title: str) -> int:
+        """Rewrite the title/task of every un-hidden row from ONE SMS."""
+        new_title = (new_title or '').strip()
+        if not (user_id and source_email_id and new_title):
+            return 0
+        n = 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for table, col in (('pending_events', 'title'),
+                                   ('action_items', 'task')):
+                    cursor.execute(
+                        f"UPDATE {table} SET {col} = %s "
+                        f"WHERE user_id = %s AND source_email_id = %s "
+                        f"AND hidden_at IS NULL",
+                        (new_title, user_id, source_email_id))
+                    n += cursor.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] rename failed (non-fatal): {e}")
+            return 0
+        return n
+
+    def get_sms_source_items(self, user_id: str,
+                             source_email_id: str) -> List[Dict]:
+        """Un-hidden rows from ONE inbound SMS, normalized to
+        kind/title/date/child_name."""
+        if not (user_id and source_email_id):
+            return []
+        out = []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT title, start_time AS date, child_name "
+                    "FROM pending_events "
+                    "WHERE user_id = %s AND source_email_id = %s "
+                    "AND hidden_at IS NULL",
+                    (user_id, source_email_id))
+                for row in cursor.fetchall():
+                    d = dict(row)
+                    d['kind'] = 'event'
+                    out.append(d)
+                cursor.execute(
+                    "SELECT task AS title, deadline AS date, child_name "
+                    "FROM action_items "
+                    "WHERE user_id = %s AND source_email_id = %s "
+                    "AND hidden_at IS NULL",
+                    (user_id, source_email_id))
+                for row in cursor.fetchall():
+                    d = dict(row)
+                    d['kind'] = 'action'
+                    out.append(d)
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] source items lookup failed (non-fatal): {e}")
+            return []
+        return out
+
+    # ---- THE WEEKLY NUMBER snapshots (weekly_number.py) ----
+
+    _WEEKLY_NUMBER_COLUMNS = _SQLiteDatabase._WEEKLY_NUMBER_COLUMNS
+
+    def save_weekly_number_snapshot(self, **fields) -> int:
+        """INSERT a snapshot row and return its id (RETURNING id in place
+        of lastrowid — §2.21 identity PK)."""
+        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
+        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
+        if unknown:
+            raise ValueError(
+                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if not cols:
+                cursor.execute(
+                    "INSERT INTO weekly_number_snapshots (run_status) "
+                    "VALUES ('running') RETURNING id")
+                return cursor.fetchone()[0]
+            cursor.execute(
+                f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
+                f"VALUES ({', '.join('%s' for _ in cols)}) RETURNING id",
+                tuple(fields[c] for c in cols),
+            )
+            return cursor.fetchone()[0]
+
+    def finish_weekly_number_snapshot(self, snapshot_id: int, **fields) -> bool:
+        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
+        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
+        if unknown:
+            raise ValueError(
+                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        if not cols:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE weekly_number_snapshots SET "
+                f"{', '.join(c + ' = %s' for c in cols)} WHERE id = %s",
+                tuple(fields[c] for c in cols) + (snapshot_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_previous_weekly_number_snapshot(self, window_label: str,
+                                            before: str) -> Optional[Dict]:
+        """Newest COMPLETE snapshot for this label created before `before`
+        (an ISO string; Postgres coerces it against the timestamp)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM weekly_number_snapshots "
+                "WHERE window_label = %s AND run_status = 'complete' "
+                "AND created_at < %s ORDER BY created_at DESC LIMIT 1",
+                (window_label, before),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_latest_weekly_number_snapshot(self,
+                                          window_label: str = None,
+                                          complete_only: bool = False
+                                          ) -> Optional[Dict]:
+        sql = "SELECT * FROM weekly_number_snapshots"
+        clauses, params = [], []
+        if window_label:
+            clauses.append("window_label = %s")
+            params.append(window_label)
+        if complete_only:
+            clauses.append("run_status = 'complete'")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(sql, tuple(params))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    # ---- grade-ask one-shots + texting beta (web_server) ----
+
+    def mark_grade_ask_sent(self, user_id: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_ask_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND grade_ask_sent_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def mark_grade_prompt_dismissed(self, user_id: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_prompt_dismissed_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def has_texting_beta_request(self, email: str) -> bool:
+        """True if this email has an unapproved texting-beta request."""
+        if not (email or '').strip():
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM texting_beta_requests "
+                    "WHERE email = %s AND approved_at IS NULL LIMIT 1",
+                    ((email or '').strip().lower(),),
+                )
+                return cursor.fetchone() is not None
+        except Exception:
+            return False
+
+    # ---- founder-only account audits (web_server admin) ----
+
+    def get_gmail_broken_users_audit(self) -> List[Dict]:
+        """Every active user whose Gmail connection is broken or missing,
+        with the raw fields the caller classifies on. `has_access_token`
+        comes back as a real boolean here (SQLite renders the same
+        expression as 0/1); both are truthy the same way. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute("""
+                    SELECT
+                        u.id, u.email, u.display_name, u.created_at,
+                        u.is_active, u.google_id,
+                        u.reauth_required_at, u.reauth_email_sent_at,
+                        u.reconnect_episode_id,
+                        u.digests_stopped_at, u.pause_until,
+                        u.grandfathered, u.stripe_customer_id,
+                        u.stripe_subscription_id, u.trial_ends_at,
+                        t.access_token IS NOT NULL AS has_access_token,
+                        t.refresh_token AS refresh_token_raw,
+                        t.updated_at AS token_updated_at,
+                        (SELECT MAX(sent_at) FROM digest_history dh
+                          WHERE dh.user_id = u.id) AS last_digest_at,
+                        (SELECT COUNT(*) FROM digest_history dh2
+                          WHERE dh2.user_id = u.id) AS total_digests_sent,
+                        (SELECT dj.status FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_status,
+                        (SELECT dj.error FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_error,
+                        (SELECT dj.created_at FROM digest_jobs dj
+                          WHERE dj.user_id = u.id
+                          ORDER BY dj.created_at DESC LIMIT 1) AS last_job_at,
+                        (SELECT COUNT(*) FROM digest_jobs dj4
+                          WHERE dj4.user_id = u.id
+                            AND dj4.status = 'skipped_reauth') AS skipped_reauth_count,
+                        (SELECT MAX(ls.created_at) FROM lifecycle_sends ls
+                          WHERE ls.user_id = u.id AND ls.campaign = 'reconnect'
+                            AND ls.send_status = 'sent') AS last_reconnect_lifecycle_sent_at
+                    FROM users u
+                    LEFT JOIN user_tokens t ON t.user_id = u.id
+                    WHERE u.is_active = 1
+                      AND (u.google_id IS NULL OR u.google_id NOT LIKE 'pending:%%')
+                """, [])
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_gmail_broken_users_audit failed: {e}")
+            return []
+
+    def get_account_status_for_emails(self, emails: List[str]) -> List[Dict]:
+        """Read-only account-cleanup lookup, one row of raw facts per
+        email (own account, household co-members, recipient-of rows).
+        Fail-safe -> []."""
+        out = []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                for raw_email in emails:
+                    email = (raw_email or '').strip().lower()
+                    if not email:
+                        continue
+                    row = {'email': email, 'own_user': None,
+                           'own_children_count': 0, 'own_has_token': False,
+                           'own_total_digests_sent': 0,
+                           'own_household_other_members': [],
+                           'recipient_of': []}
+                    cursor.execute(
+                        "SELECT id, email, is_active, created_at, "
+                        "household_id, role, stripe_subscription_id, "
+                        "grandfathered, trial_ends_at, reauth_required_at "
+                        "FROM users WHERE lower(email) = %s", (email,))
+                    own = cursor.fetchone()
+                    if own:
+                        own = dict(own)
+                        row['own_user'] = own
+                        cursor.execute(
+                            "SELECT COUNT(*) AS n FROM children WHERE user_id = %s",
+                            (own['id'],))
+                        row['own_children_count'] = cursor.fetchone()['n']
+                        cursor.execute(
+                            "SELECT 1 AS one FROM user_tokens WHERE user_id = %s",
+                            (own['id'],))
+                        row['own_has_token'] = cursor.fetchone() is not None
+                        cursor.execute(
+                            "SELECT COUNT(*) AS n FROM digest_history WHERE user_id = %s",
+                            (own['id'],))
+                        row['own_total_digests_sent'] = cursor.fetchone()['n']
+                        if own.get('household_id'):
+                            cursor.execute(
+                                "SELECT id, email, role, is_active FROM users "
+                                "WHERE household_id = %s AND id != %s",
+                                (own['household_id'], own['id']))
+                            row['own_household_other_members'] = [
+                                dict(r) for r in cursor.fetchall()]
+                    cursor.execute("""
+                        SELECT dr.id, dr.is_active AS recipient_is_active,
+                               dr.relationship,
+                               u.id AS owner_user_id, u.email AS owner_email,
+                               u.is_active AS owner_is_active,
+                               u.stripe_subscription_id AS owner_stripe_sub,
+                               u.grandfathered AS owner_grandfathered
+                        FROM digest_recipients dr
+                        JOIN users u ON u.id = dr.user_id
+                        WHERE lower(dr.email) = %s
+                    """, (email,))
+                    row['recipient_of'] = [dict(r) for r in cursor.fetchall()]
+                    out.append(row)
+        except Exception as e:
+            print(f"[DB] get_account_status_for_emails failed: {e}")
+            return []
+        return out
+
+    # ---- orphaned user references (admin cleanup) ----
+
+    # The table list and the spec builder are pure Python on the SQLite
+    # side (they only read self.USER_ID_CLEANUP_TABLES); shared by name.
+    USER_ID_CLEANUP_TABLES = _SQLiteDatabase.USER_ID_CLEANUP_TABLES
+    _orphan_scan_specs = _SQLiteDatabase._orphan_scan_specs
+
+    def _existing_tables(self, cursor) -> set:
+        """sqlite_master's table list, Postgres edition."""
+        cursor.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")
+        return {r[0] for r in cursor.fetchall()}
+
+    def find_orphaned_user_refs(self, sample_cap: int = 10) -> Dict:
+        """READ-ONLY scan; {table: {count, action, sample}} for tables with
+        orphans. On Postgres most of these are impossible by foreign key,
+        which is exactly what this scan should then report as empty."""
+        with self._connection() as conn:
+            plain = conn.cursor()
+            existing = self._existing_tables(plain)
+            cursor = self._dict_cursor(conn)
+            out = {}
+            for spec in self._orphan_scan_specs(existing):
+                table = spec['table']
+                where = spec['where']
+                plain.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}")
+                count = plain.fetchone()[0]
+                if not count:
+                    continue
+                cursor.execute(
+                    f"SELECT * FROM {table} WHERE {where} LIMIT %s",
+                    (int(sample_cap),))
+                out[table] = {
+                    'count': count,
+                    'action': spec['action'],
+                    'sample': [dict(r) for r in cursor.fetchall()],
+                }
+        return out
+
+    def cleanup_orphaned_user_refs(self) -> Dict:
+        """Apply find_orphaned_user_refs()'s plan in one transaction."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            existing = self._existing_tables(cursor)
+            results = {}
+            for spec in self._orphan_scan_specs(existing):
+                table = spec['table']
+                where = spec['where']
+                action = spec['action']
+                if action == 'delete':
+                    cursor.execute(f"DELETE FROM {table} WHERE {where}")
+                elif action == 'null_converted_user_id':
+                    cursor.execute(
+                        f"UPDATE demo_funnel_leads SET converted_user_id = NULL WHERE {where}"
+                    )
+                elif action == 'null_invited_by_user_id':
+                    cursor.execute(
+                        f"UPDATE users SET invited_by_user_id = NULL WHERE {where}"
+                    )
+                else:
+                    continue
+                if cursor.rowcount:
+                    results[table] = cursor.rowcount
+        return results
+
+    # ---- one-time remediation sweeps (admin endpoints) ----
+
+    _JUDGE_UNHIDE_TABLES = _SQLiteDatabase._JUDGE_UNHIDE_TABLES
+
+    def unhide_judge_relevance_rows(self, targets: list, chunk: int = 200) -> dict:
+        """Clear the machine hide on an EXPLICIT list of rows; every guard
+        re-checked inside the UPDATE's own WHERE. Chunked, fail-open per
+        chunk. Same result dict as database.py."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_already_clear': 0,
+               'errors': 0, 'wrong_reason_breakdown': {}, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    cur = self._dict_cursor(conn)
+                    for t in batch:
+                        kind = (t.get('kind') or '').strip()
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        spec = self._JUDGE_UNHIDE_TABLES.get(kind)
+                        if not spec or not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        table, idcol = spec
+                        cur.execute(
+                            f"SELECT hidden_at, hidden_reason, dismissed_at "
+                            f"FROM {table} WHERE {idcol} = %s AND user_id = %s",
+                            (rid, uid))
+                        row = cur.fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance':
+                            res['skipped_wrong_reason'] += 1
+                            _k = row['hidden_reason'] or 'NULL'
+                            res['wrong_reason_breakdown'][_k] = \
+                                res['wrong_reason_breakdown'].get(_k, 0) + 1
+                            continue
+                        cur.execute(
+                            f"UPDATE {table} SET hidden_at = NULL, "
+                            f"hidden_reason = NULL, user_unhidden_at = %s, "
+                            f"user_unhidden_source = %s "
+                            f"WHERE {idcol} = %s AND user_id = %s "
+                            f"  AND hidden_reason = 'judge_relevance' "
+                            f"  AND dismissed_at IS NULL",
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'kind': kind, 'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'signal': t.get('reason')})
+                            print(f"[participant-unhide] un-hid {kind}:{rid} "
+                                  f"user={uid} signal={t.get('reason')} "
+                                  f"{(t.get('title') or '')[:70]}")
+                        else:
+                            res['skipped_wrong_reason'] += 1
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[participant-unhide] chunk failed (rows unchanged): {e}")
+        return res
+
+    def unhide_user_submitted_judge_drops(self, execute: bool = False,
+                                          user_id: str = None) -> dict:
+        """Clear judge hides on rows the PARENT sent us herself (sms-/fwd-
+        sources), never overriding her own dismissal. Dry-run by default.
+        LIKE wildcards are doubled for psycopg2's own %-interpolation."""
+        res = {'count': 0, 'events': 0, 'actions': 0, 'sample': [],
+               'executed': bool(execute)}
+        _src = ("(source_email_id LIKE 'sms-%%' "
+                "OR source_email_id LIKE 'fwd-%%')")
+        _where = (f"hidden_at IS NOT NULL "
+                  f"AND hidden_reason LIKE 'judge_relevance%%' "
+                  f"AND dismissed_at IS NULL AND {_src}")
+        try:
+            _uf = " AND user_id = %s" if user_id else ""
+            _args = [user_id] if user_id else []
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                for table, title_col, date_col, kind in (
+                        ('pending_events', 'title', 'start_time', 'event'),
+                        ('action_items', 'task', 'deadline', 'action')):
+                    cursor.execute(
+                        f"SELECT {title_col} AS title, {date_col} AS d, "
+                        f"hidden_reason FROM {table} "
+                        f"WHERE {_where}{_uf}", _args)
+                    rows = cursor.fetchall()
+                    res['count'] += len(rows)
+                    res['events' if kind == 'event' else 'actions'] = len(rows)
+                    for r in rows[:20]:
+                        res['sample'].append(
+                            {'kind': kind, 'title': r['title'],
+                             'date': r['d'], 'reason': r['hidden_reason']})
+                    if execute and rows:
+                        cursor.execute(
+                            f"UPDATE {table} SET hidden_at = NULL, "
+                            f"hidden_reason = NULL "
+                            f"WHERE {_where}{_uf}", _args)
+        except Exception as e:                        # noqa: BLE001
+            print(f"[unhide-user-submitted] failed (non-fatal): {e}")
+            res['error'] = str(e)
+        return res
+
+    def repair_availability_actionable(self, user_id: str,
+                                       item_id: str) -> bool:
+        """Force parent_actionable = 1 on ONE undated, untouched action
+        item; every guard inside the UPDATE's WHERE. Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET parent_actionable = 1 "
+                    "WHERE item_id = %s AND user_id = %s "
+                    "  AND parent_actionable IS NULL "
+                    "  AND (deadline IS NULL OR TRIM(deadline) = '') "
+                    "  AND dismissed_at IS NULL "
+                    "  AND (done IS NULL OR done = 0) "
+                    "  AND hidden_at IS NULL",
+                    (item_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] repair_availability_actionable failed: {e}")
+            return False
+
 # ============ Phase 1 vertical-slice status: METHOD TRANSLATION COMPLETE ============
 #
 # 373 of database.py's 377 methods translated (~99%). The only methods
