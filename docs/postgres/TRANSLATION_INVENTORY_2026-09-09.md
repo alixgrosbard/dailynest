@@ -242,3 +242,149 @@ Baseline on `main` before this session, same Postgres: `test_database_dual`
 (`add_action_item` stage-1 dedup, `has_running_digest_job`, `delete_user`
 invite handling, the orphaned-household repair set). They are listed in
 `CHECKPOINT_2.md` and were re-run unchanged after the last commit.
+
+## 2026-09-09, later the same day — raw-SQL file pass (migration step 3b)
+
+Second session on the same date. Re-measured before touching anything, per
+the charter's own instruction that a count is only good for the session
+that ran it.
+
+**Re-measured file counts, same four filters as above:**
+
+| Filter | Start of this pass | End of this pass |
+|---|---:|---:|
+| `_connection()`, excl. backends/tests/scripts | 34 | **27** |
+| Same, incl. `scripts/` | 43 | **36** |
+| `_connection()` OR `import sqlite3`, excl. scripts | 39 | **32** |
+| Same union, incl. `scripts/` | 69 | **62** |
+
+Every count dropped by exactly 7 — the seven letter-send-path **Core**
+files from the table above (`digest_sender.py`, `first_letter_freeze.py`,
+`scheduler.py`, `main.py`, `oneshot_digest.py`, `digest_recovery.py`,
+`missed_digest_watchdog.py`) now contain **zero** raw SQLite calls. All
+7 of 7 fixed. One measurement wrinkle worth recording: right after the
+fix, the naive grep still listed 6 of these 7 files, because the comments
+left behind to explain the fix (`"was inline SQL against
+self.db._connection()..."`) contained the literal string being grepped
+for. Reworded every such comment to say "a raw SQLite handle" instead of
+repeating the `._connection()` call shape, so the measurement is honest
+without the comments losing their meaning — a lesson for the next session
+grepping this codebase: a fixed file can still show up in a naive text
+search if its own changelog comment names what it used to do.
+
+**The two flagged id-generation hazards, both fixed at the root cause, not
+just for the audit's detection regex:**
+
+- `mint_connect_token` gained an optional `raw_token: str = None` override
+  on both backends (default `None` still draws `secrets.token_urlsafe(32)`
+  internally, so every existing caller and the SQLite bytes are
+  unchanged). This is the real fix dual_write.py's own docstring already
+  asks for on the documented 28: "each needs an optional id= (or
+  equivalent) override parameter... defaulting to today's auto-generate
+  behavior." A future dual-write shim can now capture the primary's raw
+  token and pass it into the secondary call so both stores agree on one
+  token, instead of drawing two different ones.
+- `save_weekly_number_snapshot` gained an optional `id: int = None`
+  override, same shape. Real Postgres caught a genuine dialect gap this
+  session that a plain code review would have missed: the column is
+  `GENERATED ALWAYS AS IDENTITY`, and Postgres refuses an explicit `id`
+  value in that case unless the INSERT says `OVERRIDING SYSTEM VALUE` --
+  SQLite's `INTEGER PRIMARY KEY AUTOINCREMENT` has no such restriction and
+  silently accepts an explicit value, so this would have shipped broken
+  without a real Postgres run to catch it. Fixed and re-verified against
+  the local Postgres: explicit `id=` inserts correctly, the default path
+  (no `id`) still auto-generates via `RETURNING id` untouched.
+- **Neither was added to `dual_write.WRITE_METHODS`** -- that stays a
+  Checkpoint 3 decision. **The audit's blind spot itself is not fixed**
+  (its script lives on the other PR branch and was not touched here, per
+  the standing instruction not to touch that branch): `ID_GEN_PATTERNS`
+  only regexes `database.py`'s source text for `uuid\.uuid4\(\)` and
+  `RETURNING\s+id`. `mint_connect_token`'s `secrets.token_urlsafe(...)`
+  and `save_weekly_number_snapshot`'s `cursor.lastrowid` are both
+  different shapes the regex never sees, and `RETURNING id` only appears
+  in the *Postgres* twin's source, which the script never reads. A future
+  audit re-run will keep calling both of these "safe to add" until the
+  regex itself is widened (add `cursor\.lastrowid` and a
+  `secrets\.token_urlsafe` name-list, or an explicit deny-list entry) --
+  noted here so the next session doesn't have to rediscover it.
+
+**`lifecycle.py:734`'s `trial_ends_at[:10]` slice:** wrapped in `str(...)`
+first. `str()` on the SQLite TEXT value is a no-op (already a string);
+`str()` on the Postgres twin's `datetime` renders
+`'YYYY-MM-DD HH:MM:SS'`, and `[:10]` reads the same `'YYYY-MM-DD'` off
+either shape, so the episode id this builds is unchanged on SQLite and
+now actually works instead of raising on the dark Postgres twin.
+
+**New shared methods added to both `database.py` and `database_pg.py`**
+(each with its own dual-backend behavior verified against the local
+Postgres, several with a positive-and-negative-path smoke test beyond
+what the test suite covers -- see below): `count_digest_jobs_since`
+(gained an `exclude_status` param for `first_letter_freeze`'s use),
+`has_digest_history`, `has_digest_history_for_any`, `count_digest_history`,
+`has_running_initial_scan_job`, `has_successful_initial_scan`,
+`get_latest_sending_digest_job`, `household_earliest_active_member_created_at`,
+`first_letters_candidate_user_ids`, `active_onboarded_user_ids`,
+`get_pipeline_stored_since`, `is_item_hidden_and_not_recovered`,
+`get_pending_activation_footer_patterns`, `get_today_safety_net_events`,
+`get_today_safety_net_actions`, `get_pending_events_sender_cohort_raw`,
+`get_past_event_anchors`. 17 new methods, all following the existing
+placeholder-translation (`?` -> `%s`), row-shape (`sqlite3.Row` + `dict()`
+-> `self._dict_cursor`), and §2.4 relative-date (`datetime('now', ?)` /
+`date('now', ?)` -> `(NOW() AT TIME ZONE 'UTC') + %s::interval` /
+`(NOW() AT TIME ZONE 'UTC')::date + %s::interval`) conventions already
+established in `database_pg.py`.
+
+**The TODAY SAFETY NET (`digest_sender.py`, the May 8 2026 incident) is
+now dual-backend.** This is the single highest-risk block touched this
+session -- CLAUDE.md itself calls it "the single most important guarantee
+of this product" -- so it got the most caution: the two raw SELECTs (one
+each for `pending_events` and `action_items`, with a HIDE_AUTHORITY_ENABLED
+conditional count-then-select shape) moved into
+`get_today_safety_net_events` / `get_today_safety_net_actions`, and every
+line of the surrounding re-injection, intentional-drop, and dedup logic
+in `digest_sender.py` was left untouched -- only the read moved. Verified
+against real Postgres with positive-path data (an event inserted, read
+back through the new method, hidden, re-verified excluded, unhidden,
+re-verified included; same for an action) in addition to the full existing
+test suite (`test_today_safety_net.py`, `test_hide_authority.py`, and 8
+other render-path test files, 276 passed).
+
+**Real Postgres ran for all of it**, same local instance as the first
+session today (`pg_lsclusters` confirmed running; `alembic upgrade head`
+already at 0043 from the earlier session, re-verified). Every new/changed
+method was smoke-tested directly against it beyond the pytest suite,
+specifically to catch dialect gaps a mocked test would miss (this is how
+the `OVERRIDING SYSTEM VALUE` gap was actually found, not from reading the
+DDL -- the first attempt at the fix looked correct and only failed when
+actually run).
+
+**Regression, same Postgres, run twice** (once mid-session, once after
+the comment-wording cleanup): `test_database_dual.py` + `test_dual_write.py`
++ `test_schema_drift.py` + `test_gate_selectors_dual_variant.py` +
+`test_database_dual_translation.py` = **1172 passed, 9 failed** both times
+-- the identical 9 named in the earlier session's entry above, confirmed
+unchanged (verified directly by running the single most suspicious one,
+`test_first_digest_on_schedule.py::TestWatchdogFirstDigestPending::
+test_flag_off_same_shape_keeps_todays_taxonomy`, against a git-stashed copy
+of this session's changes: it fails identically on the pre-session tree, so
+it is not something this session introduced). Additionally, `test_dual_write.py`
++ `test_database_dual_translation.py` alone: 104/104 passed, confirming the
+17 new methods and the two id-generation fixes broke nothing already
+covered there. A broader sweep of every test file touching the 7 core
+files plus their downstream renderers (49 files, ~1,400 test functions)
+also ran clean modulo the same one pre-existing failure.
+
+**What remains after this pass:**
+- The ~27-32 remaining non-core raw-SQL files (`web_server.py`'s ~220
+  admin-diagnostic sites dominate; the rest are single-purpose cron/admin
+  helpers). None of these sit on the letter-send path per the ranking
+  above -- the worker-split design's own priority call
+  ("`web_server.py`'s 226 admin-diagnostic sites... can reasonably 500 on
+  Postgres for a while post-cutover without customer impact") still holds
+  and was not re-litigated here. Given the "quality over count" framing,
+  this session stopped at the 7 core files rather than beginning a partial
+  pass on the founder-only admin surface.
+- The audit script's blind spot (see above) -- a note for whoever next
+  reconciles this branch with the PR branch's `scripts/dual_write_audit.py`.
+- The `Database(` construction-site wiring gap (539 sites, no shared
+  factory) is unchanged; not in scope for a raw-SQL translation pass.
