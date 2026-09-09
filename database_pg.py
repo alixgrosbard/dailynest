@@ -12520,6 +12520,884 @@ class PostgresDatabase:
                 (send_key, owner))
             return cursor.rowcount > 0
 
+    # ============ 2026-09-09 TRANSLATION SESSION, BATCH B ============
+    # Billing webhooks, the CRM money-protection and onboarding lifecycle,
+    # the trial-ending notice, connect tokens, the card-before-trial
+    # experiment, partner rewards and the onboarding funnel. Same rules as
+    # batch A above.
+
+    # ---- Google identity attach (auth.py) ----
+
+    def attach_google_identity(self, user_id: str, google_id: str) -> bool:
+        """Bind a Google account to an account that has none (or the same
+        one). UNIQUE(google_id) is the second guard: a collision raises
+        psycopg2.IntegrityError, reported as a refusal, not a crash."""
+        if not user_id or not google_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users "
+                    "   SET google_id = %s, last_login = CURRENT_TIMESTAMP "
+                    " WHERE id = %s "
+                    "   AND (google_id IS NULL OR google_id = '' "
+                    "        OR google_id LIKE 'pending:%%' OR google_id = %s)",
+                    (google_id, user_id, google_id),
+                )
+                return cursor.rowcount > 0
+        except psycopg2.IntegrityError as e:
+            print(f"[DB] attach_google_identity refused for {user_id}: {e}")
+            return False
+
+    # ---- connect tokens (magic-link Gmail connect) ----
+
+    CONNECT_TOKEN_TTL_DAYS = _SQLiteDatabase.CONNECT_TOKEN_TTL_DAYS
+    _hash_connect_token = staticmethod(_SQLiteDatabase._hash_connect_token)
+
+    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
+        """Create a connect link and return the RAW token, once. Generates
+        the token internally (secrets.token_urlsafe) — an id-generator in
+        dual_write.py's sense, so it must never be mirrored blindly."""
+        if not user_id:
+            raise ValueError("mint_connect_token requires a user_id")
+        ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
+        raw = secrets.token_urlsafe(32)
+        token_hash = self._hash_connect_token(raw)
+        expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
+            '%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO connect_tokens (user_id, token_hash, expires_at) "
+                "VALUES (%s, %s, %s)",
+                (user_id, token_hash, expires_at),
+            )
+        return raw
+
+    def fetch_connect_token(self, raw_token: str):
+        """The row for a raw token whatever its state, or None."""
+        if not raw_token:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM connect_tokens WHERE token_hash = %s",
+                (self._hash_connect_token(raw_token),),
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def verify_connect_token(self, raw_token: str):
+        """user_id this token grants a connection for, or None. Pure read.
+        expires_at is a datetime here (a text 'YYYY-MM-DD HH:MM:SS' on
+        SQLite); str()[:19] reads both the same way."""
+        row = self.fetch_connect_token(raw_token)
+        if not row:
+            return None
+        if row.get('consumed_at') or row.get('revoked_at'):
+            return None
+        expires_at = row.get('expires_at')
+        if expires_at:
+            try:
+                if datetime.strptime(str(expires_at)[:19],
+                                     '%Y-%m-%d %H:%M:%S') < datetime.utcnow():
+                    return None
+            except (ValueError, TypeError):
+                return None
+        return row.get('user_id')
+
+    def consume_connect_token(self, raw_token: str) -> bool:
+        """Stamp consumed_at; True only for the call that consumed it."""
+        if not raw_token:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE connect_tokens SET consumed_at = CURRENT_TIMESTAMP "
+                " WHERE token_hash = %s AND consumed_at IS NULL AND revoked_at IS NULL",
+                (self._hash_connect_token(raw_token),),
+            )
+            return cursor.rowcount > 0
+
+    def revoke_connect_tokens_for_user(self, user_id: str) -> int:
+        """Revoke every live connect token for a user; returns how many."""
+        if not user_id:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE connect_tokens SET revoked_at = CURRENT_TIMESTAMP "
+                " WHERE user_id = %s AND consumed_at IS NULL AND revoked_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount
+
+    # ---- card-before-trial experiment (trial_experiment.py) ----
+
+    _TRIAL_EXPERIMENT_FIELDS = _SQLiteDatabase._TRIAL_EXPERIMENT_FIELDS
+
+    def set_trial_card_arm(self, user_id: str, arm: str) -> bool:
+        """Persist the arm on the user row + open the funnel log row. Sticky:
+        the UPDATE only lands on a NULL/empty arm and the log insert is
+        ON CONFLICT (user_id) DO NOTHING."""
+        if arm not in ('card', 'no_card'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET trial_card_arm = %s WHERE id = %s "
+                "AND (trial_card_arm IS NULL OR trial_card_arm = '')",
+                (arm, user_id),
+            )
+            stuck = cursor.rowcount > 0
+            if stuck:
+                cursor.execute(
+                    """INSERT INTO trial_experiment_log
+                       (user_id, experiment, arm, assigned_at,
+                        gmail_connected_at)
+                       VALUES (%s, 'trial_card_required', %s,
+                               CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                       ON CONFLICT (user_id) DO NOTHING""",
+                    (user_id, arm),
+                )
+            return stuck
+
+    def sync_trial_force_quota(self, applied_value: str, n: int) -> None:
+        """Load a force-no-card burst once per distinct applied_value."""
+        try:
+            n = max(0, int(n))
+        except (TypeError, ValueError):
+            n = 0
+        applied_value = applied_value or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO trial_experiment_meta "
+                "(experiment, force_remaining, force_applied_value) "
+                "VALUES ('trial_card_required', 0, '') "
+                "ON CONFLICT (experiment) DO NOTHING")
+            cursor.execute(
+                "SELECT force_applied_value FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+            current = row[0] if row else ''
+            if current == applied_value:
+                return
+            cursor.execute(
+                "UPDATE trial_experiment_meta "
+                "SET force_remaining = %s, force_applied_value = %s "
+                "WHERE experiment = 'trial_card_required' "
+                "AND force_applied_value = %s",
+                (n, applied_value, current),
+            )
+
+    def get_trial_force_remaining(self) -> int:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT force_remaining FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+            try:
+                return max(0, int(row[0])) if row else 0
+            except (TypeError, ValueError):
+                return 0
+
+    def get_trial_force_state(self) -> Dict:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT force_remaining, force_applied_value "
+                "FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+        if not row:
+            return {'remaining': 0, 'applied_value': ''}
+        try:
+            remaining = max(0, int(row['force_remaining']))
+        except (TypeError, ValueError):
+            remaining = 0
+        return {
+            'remaining': remaining,
+            'applied_value': row['force_applied_value'] or '',
+        }
+
+    def assign_trial_card_arm(self, user_id: str, hashed_arm: str):
+        """Persist hashed_arm, or no_card if a force slot is claimed.
+        Returns (arm, forced); a sticky existing arm is (existing, False)."""
+        if hashed_arm not in ('card', 'no_card'):
+            return None, False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT trial_card_arm FROM users WHERE id = %s", (user_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None, False
+            existing = (row[0] or '').strip().lower()
+            if existing in ('card', 'no_card'):
+                return existing, False
+            cursor.execute(
+                "UPDATE trial_experiment_meta "
+                "SET force_remaining = force_remaining - 1 "
+                "WHERE experiment = 'trial_card_required' "
+                "AND force_remaining > 0")
+            forced = cursor.rowcount > 0
+            arm = 'no_card' if forced else hashed_arm
+            cursor.execute(
+                "UPDATE users SET trial_card_arm = %s WHERE id = %s "
+                "AND (trial_card_arm IS NULL OR trial_card_arm = '')",
+                (arm, user_id),
+            )
+            if cursor.rowcount <= 0:
+                if forced:
+                    cursor.execute(
+                        "UPDATE trial_experiment_meta "
+                        "SET force_remaining = force_remaining + 1 "
+                        "WHERE experiment = 'trial_card_required'")
+                return None, False
+            cursor.execute(
+                """INSERT INTO trial_experiment_log
+                   (user_id, experiment, arm, assigned_at,
+                    gmail_connected_at, forced_no_card)
+                   VALUES (%s, 'trial_card_required', %s,
+                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, %s)
+                   ON CONFLICT (user_id) DO NOTHING""",
+                (user_id, arm, 1 if forced else 0),
+            )
+            return arm, forced
+
+    def mark_trial_experiment_event(self, user_id: str, field: str) -> bool:
+        """Stamp one funnel timestamp, once (WHERE field IS NULL)."""
+        if field not in self._TRIAL_EXPERIMENT_FIELDS:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE trial_experiment_log SET {field} = CURRENT_TIMESTAMP "
+                f"WHERE user_id = %s AND {field} IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_trial_experiment_log(self, user_id: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM trial_experiment_log WHERE user_id = %s",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_trial_experiment_funnel(self) -> List[Dict]:
+        """Counts by arm for the admin readout."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT arm,
+                       COUNT(*) AS assigned,
+                       COUNT(gmail_connected_at) AS gmail_connected,
+                       COUNT(trial_started_at) AS trial_started,
+                       COUNT(card_collected_at) AS card_collected,
+                       COUNT(paid_at) AS paid,
+                       COUNT(canceled_at) AS canceled,
+                       COUNT(expired_at) AS expired,
+                       COALESCE(SUM(forced_no_card), 0) AS forced_no_card
+                FROM trial_experiment_log
+                WHERE experiment = 'trial_card_required'
+                GROUP BY arm
+                ORDER BY arm
+            """)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def list_trial_experiment_open_trials(self) -> List[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT user_id, arm, trial_started_at
+                FROM trial_experiment_log
+                WHERE experiment = 'trial_card_required'
+                  AND trial_started_at IS NOT NULL
+                  AND paid_at IS NULL
+                  AND canceled_at IS NULL
+                  AND expired_at IS NULL
+            """)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def get_trial_experiment_retention(self) -> List[Dict]:
+        """Stay-rate after the free month, by arm. The Python fold is
+        identical to database.py's (it already accepts a datetime
+        trial_ends_at)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT l.arm, l.trial_started_at, l.paid_at, l.canceled_at,
+                       l.expired_at, u.trial_ends_at
+                FROM trial_experiment_log l
+                JOIN users u ON u.id = l.user_id
+                WHERE l.experiment = 'trial_card_required'
+            """)
+            rows = [dict(r) for r in cursor.fetchall()]
+        now = datetime.now()
+        by_arm = {}
+        for r in rows:
+            arm = r.get('arm') or ''
+            bucket = by_arm.setdefault(arm, {
+                'arm': arm, 'started': 0, 'still_in_trial': 0,
+                'ended': 0, 'paid': 0, 'canceled': 0, 'expired': 0,
+            })
+            if not r.get('trial_started_at'):
+                continue
+            bucket['started'] += 1
+            clock_over = False
+            raw = r.get('trial_ends_at')
+            if raw:
+                try:
+                    s = raw if isinstance(raw, datetime) else str(raw)
+                    if isinstance(s, str):
+                        s = s.strip().replace('Z', '+00:00')
+                        end = datetime.fromisoformat(s)
+                    else:
+                        end = s
+                    if getattr(end, 'tzinfo', None) is not None:
+                        end = end.replace(tzinfo=None)
+                    clock_over = now >= end
+                except Exception:
+                    clock_over = False
+            ended = bool(
+                r.get('paid_at') or r.get('canceled_at')
+                or r.get('expired_at') or clock_over)
+            if not ended:
+                bucket['still_in_trial'] += 1
+                continue
+            bucket['ended'] += 1
+            if r.get('paid_at'):
+                bucket['paid'] += 1
+            elif r.get('canceled_at'):
+                bucket['canceled'] += 1
+            else:
+                bucket['expired'] += 1
+        out = []
+        for arm in sorted(by_arm):
+            b = by_arm[arm]
+            ended = b['ended']
+            b['stay_rate_pct'] = (
+                round(100.0 * b['paid'] / ended, 1) if ended else None)
+            out.append(b)
+        return out
+
+    # ---- onboarding funnel (web_server) ----
+
+    ONBOARDING_STEPS = _SQLiteDatabase.ONBOARDING_STEPS
+
+    def log_onboarding_step(self, user_id: str, step: str) -> None:
+        """One row per visit; best-effort, never blocks the page."""
+        if step not in self.ONBOARDING_STEPS:
+            print(f"[log_onboarding_step] unknown step={step!r}")
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO onboarding_step_events (user_id, step) "
+                    "VALUES (%s, %s)",
+                    (user_id, step),
+                )
+        except Exception as e:
+            print(f"[log_onboarding_step] failed: {e}")
+
+    def get_onboarding_funnel_by_step(self, days: int = 14) -> dict:
+        """Distinct visitors who reached each onboarding screen in `days`."""
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for step in self.ONBOARDING_STEPS:
+                    cursor.execute(
+                        "SELECT COUNT(DISTINCT user_id) FROM onboarding_step_events "
+                        "WHERE step = %s AND created_at >= "
+                        "(NOW() AT TIME ZONE 'UTC') - (%s * interval '1 day')",
+                        (step, int(days)),
+                    )
+                    out[step] = (cursor.fetchone() or [0])[0]
+        except Exception as e:
+            print(f"[get_onboarding_funnel_by_step] failed: {e}")
+            out = {s: None for s in self.ONBOARDING_STEPS}
+        return out
+
+    # ---- partner deals (partner_deals.py) ----
+
+    def claim_partner_reward(self, partner_slug: str, referred_user_id: str) -> bool:
+        """Reserve the one credit slot for this partner + new user. Mints
+        its own row id (an id-generator for dual_write.py's purposes).
+        INSERT OR IGNORE -> ON CONFLICT DO NOTHING on the (partner_slug,
+        referred_user_id) unique index."""
+        reward_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO partner_rewards
+                   (id, partner_slug, referred_user_id)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (partner_slug, referred_user_id) DO NOTHING""",
+                (reward_id, partner_slug, referred_user_id),
+            )
+            return cursor.rowcount == 1
+
+    def mark_partner_reward_granted(self, partner_slug: str, referred_user_id: str,
+                                    grant_kind: str, grant_ref: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE partner_rewards
+                   SET granted_at = CURRENT_TIMESTAMP,
+                       grant_kind = %s, grant_ref = %s
+                   WHERE partner_slug = %s AND referred_user_id = %s""",
+                (grant_kind, grant_ref, partner_slug, referred_user_id),
+            )
+
+    def count_partner_rewards(self, partner_slug: str, granted_only: bool = False) -> int:
+        sql = "SELECT COUNT(*) FROM partner_rewards WHERE partner_slug = %s"
+        if granted_only:
+            sql += " AND granted_at IS NOT NULL"
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (partner_slug,))
+            return cursor.fetchone()[0]
+
+    def list_promo_price_exposure(self, promo_start: str, promo_cutoff: str,
+                                  limit: int = 500) -> list:
+        """Accounts promised a promo price whose checkout lands after it
+        ends. DATE(col) >= DATE(?) -> col::date >= %s::date."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT email, created_at, trial_ends_at, trial_card_arm,
+                          signup_cohort, is_active, stripe_customer_id
+                   FROM users
+                   WHERE COALESCE(grandfathered, 0) = 0
+                     AND (stripe_subscription_id IS NULL
+                          OR stripe_subscription_id = '')
+                     AND created_at::date >= %s::date
+                     AND created_at::date <= %s::date
+                     AND trial_ends_at IS NOT NULL
+                     AND trial_ends_at::date > %s::date
+                   ORDER BY trial_ends_at ASC
+                   LIMIT %s""",
+                (promo_start, promo_cutoff, promo_cutoff, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'free_time_ends': row[2],
+                    'arm': row[3] or 'unassigned',
+                    'cohort': row[4] or '',
+                    'active': bool(row[5]),
+                    'started_checkout': bool(row[6]),
+                })
+            return out
+
+    def list_partner_signups(self, cohort: str, partner_slug: str = None,
+                             limit: int = 200) -> list:
+        """Who came through a partner's link, keyed off users.signup_cohort."""
+        if not cohort:
+            return []
+        slug = partner_slug or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT u.email, u.created_at, u.trial_ends_at,
+                          u.stripe_customer_id, u.stripe_subscription_id,
+                          u.is_active, r.granted_at, r.grant_kind
+                   FROM users u
+                   LEFT JOIN partner_rewards r
+                     ON r.referred_user_id = u.id AND r.partner_slug = %s
+                   WHERE LOWER(COALESCE(u.signup_cohort, '')) = LOWER(%s)
+                   ORDER BY u.created_at DESC
+                   LIMIT %s""",
+                (slug, cohort, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'trial_ends': row[2],
+                    'reached_checkout': bool(row[3]),
+                    'is_paying': bool(row[4]),
+                    'active': bool(row[5]),
+                    'partner_credited': bool(row[6]),
+                    'credit_kind': row[7],
+                })
+            return out
+
+    # ---- trial-ending notice (drip_scheduler, lifecycle) ----
+
+    TRIAL_ENDING_LEAD_DAYS = _SQLiteDatabase.TRIAL_ENDING_LEAD_DAYS
+    TRIAL_ENDING_FINAL_LEAD_DAYS = _SQLiteDatabase.TRIAL_ENDING_FINAL_LEAD_DAYS
+    TRIAL_ENDING_MIN_GAP_HOURS = _SQLiteDatabase.TRIAL_ENDING_MIN_GAP_HOURS
+
+    def _trial_ending_candidates(self, sent_column: str, lead_days: int,
+                                 now: datetime = None) -> List[Dict]:
+        """Shared body for the trial-ending notices. The SQLite side narrows
+        on substr(trial_ends_at, 1, 10) because that column is text there;
+        here it is a real timestamp, so the same one-day-widened date band
+        is trial_ends_at::date BETWEEN lo AND hi, and Python does the exact
+        (now, now+lead] comparison on both backends via _parse_naive_dt."""
+        if sent_column not in ('trial_ending_email_sent_at',
+                               'trial_ending_final_email_sent_at',
+                               'trial_ending_courtesy_sent_at'):
+            raise ValueError(f"unexpected column {sent_column!r}")
+        extra = ('AND trial_ending_courtesy_sent_at IS NULL'
+                 if sent_column == 'trial_ending_email_sent_at' else '')
+        now = now or datetime.now()
+        horizon = now + timedelta(days=lead_days)
+        lo = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+        hi = (horizon + timedelta(days=1)).strftime('%Y-%m-%d')
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(f"""
+                SELECT id, email, display_name, timezone, trial_ends_at,
+                       stripe_customer_id, stripe_subscription_id,
+                       digests_stopped_at, grandfathered,
+                       trial_ending_email_sent_at,
+                       trial_ending_final_email_sent_at,
+                       trial_ending_courtesy_sent_at
+                FROM users
+                WHERE is_active = 1
+                  AND onboarding_complete = 1
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND trial_ends_at IS NOT NULL
+                  AND {sent_column} IS NULL
+                  {extra}
+                  AND trial_ends_at::date >= %s::date
+                  AND trial_ends_at::date <= %s::date
+            """, (lo, hi))
+            rows = [dict(r) for r in cursor.fetchall()]
+        out = []
+        for row in rows:
+            ends = self._parse_naive_dt(row.get('trial_ends_at'))
+            if ends is None:
+                print(f"[TrialEnding] unparseable trial_ends_at for "
+                      f"{row.get('email')}, skipping")
+                continue
+            if not (now < ends <= horizon):
+                continue
+            row['trial_end_dt'] = ends
+            out.append(row)
+        return out
+
+    def get_trial_ending_eligible_users(self, lead_days: int = None,
+                                        now: datetime = None) -> List[Dict]:
+        lead = self.TRIAL_ENDING_LEAD_DAYS if lead_days is None else lead_days
+        return self._trial_ending_candidates(
+            'trial_ending_email_sent_at', lead, now=now)
+
+    def get_trial_courtesy_eligible_users(self, lead_days: int = None,
+                                          now: datetime = None) -> List[Dict]:
+        lead = (self.TRIAL_ENDING_FINAL_LEAD_DAYS if lead_days is None
+                else lead_days)
+        return self._trial_ending_candidates(
+            'trial_ending_courtesy_sent_at', lead, now=now)
+
+    def get_trial_ending_final_eligible_users(self, lead_days: int = None,
+                                              now: datetime = None) -> List[Dict]:
+        lead = (self.TRIAL_ENDING_FINAL_LEAD_DAYS if lead_days is None
+                else lead_days)
+        now = now or datetime.now()
+        cutoff = now - timedelta(hours=self.TRIAL_ENDING_MIN_GAP_HOURS)
+        out = []
+        for row in self._trial_ending_candidates(
+                'trial_ending_final_email_sent_at', lead, now=now):
+            first = self._parse_naive_dt(row.get('trial_ending_email_sent_at'))
+            if first is None or first > cutoff:
+                continue
+            out.append(row)
+        return out
+
+    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False,
+                                     courtesy: bool = False):
+        """Stamp the one-shot tracker for whichever notice just went out."""
+        if courtesy:
+            col = 'trial_ending_courtesy_sent_at'
+        else:
+            col = ('trial_ending_final_email_sent_at' if final
+                   else 'trial_ending_email_sent_at')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE users SET {col} = %s WHERE id = %s",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def mark_connect_stall_alerted(self, user_id: str):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET connect_stall_alerted_at = %s WHERE id = %s",
+                (datetime.now(), user_id))
+
+    # ---- reconnect episodes, onboarding stamp, household count (lifecycle) ----
+
+    def get_reauth_paused_users(self) -> List[Dict]:
+        """Every currently-paused active user. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute("""
+                    SELECT id, email, display_name, household_id, is_active,
+                           google_id,
+                           reconnect_episode_id, reauth_required_at,
+                           reauth_email_sent_at
+                    FROM users
+                    WHERE is_active = 1
+                      AND reauth_required_at IS NOT NULL
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_reauth_paused_users failed: {e}")
+            return []
+
+    def ensure_reconnect_episode(self, user_id: str) -> str:
+        """Return the current reconnect episode id, minting one if empty.
+        Mints a uuid internally (an id-generator for dual_write.py's
+        purposes, same as mark_reauth_required)."""
+        minted = str(uuid.uuid4())
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT reconnect_episode_id FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+                existing = ''
+                if row:
+                    existing = (row['reconnect_episode_id'] or '').strip()
+                if existing:
+                    return existing
+                cursor.execute(
+                    "UPDATE users SET reconnect_episode_id = %s "
+                    "WHERE id = %s AND (reconnect_episode_id IS NULL "
+                    "OR reconnect_episode_id = '')",
+                    (minted, user_id))
+                cursor.execute(
+                    "SELECT reconnect_episode_id FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+                if row and (row['reconnect_episode_id'] or '').strip():
+                    return row['reconnect_episode_id']
+                return minted
+        except Exception as e:
+            print(f"[DB] ensure_reconnect_episode failed: {e}")
+        return minted
+
+    def stamp_onboarding_completed(self, user_id: str, when=None) -> bool:
+        """Set onboarding_completed_at once; True if this call wrote."""
+        stamp = when.isoformat() if hasattr(when, 'isoformat') else (
+            when or datetime.utcnow().isoformat())
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET onboarding_completed_at = %s "
+                    "WHERE id = %s AND onboarding_completed_at IS NULL",
+                    (stamp, user_id))
+                return cursor.rowcount == 1
+        except Exception as e:
+            print(f"[DB] stamp_onboarding_completed failed: {e}")
+            return False
+
+    def count_active_household_members(self, household_id: str) -> int:
+        if not household_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM users WHERE household_id = %s "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id,))
+                return int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            print(f"[DB] count_active_household_members failed: {e}")
+            return 0
+
+    # ---- lifecycle send log (lifecycle.py) ----
+
+    def insert_lifecycle_send(self, *, id: str, user_id: str,
+                              household_id: str = None, campaign: str,
+                              step: str, trigger: str = None,
+                              template_version: str = None,
+                              eligibility: str = None,
+                              suppression_reason: str = None,
+                              send_status: str, provider_message_id: str = None,
+                              episode_id: str = '',
+                              created_at: str = None) -> bool:
+        """Claim the unique (user_id, campaign, step, episode_id) slot.
+        Same rules as database.py: a 'sent' row refuses; a fresh (< 15 min)
+        'claimed' row refuses; a failed or stale-claimed row is retaken by
+        compare-and-swap on the exact (send_status, created_at) just read.
+        lifecycle_sends.created_at is TEXT on both backends (the isoformat
+        string the writer supplies), so the lexical compares are the same
+        here. IntegrityError on the INSERT race reads as a duplicate."""
+        episode_id = episode_id or ''
+        now = created_at or datetime.utcnow().isoformat()
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT send_status, created_at FROM lifecycle_sends "
+                    "WHERE user_id = %s AND campaign = %s AND step = %s "
+                    "AND episode_id = %s",
+                    (user_id, campaign, step, episode_id))
+                existing = cursor.fetchone()
+                if existing:
+                    prior_status = (existing['send_status'] or '')
+                    prior_created_at = (existing['created_at'] or '')
+                    if prior_status == 'sent':
+                        return False
+                    if prior_status == 'claimed':
+                        claim_cutoff = (datetime.utcnow()
+                                        - timedelta(minutes=15)).isoformat()
+                        if prior_created_at > claim_cutoff:
+                            return False
+                    cursor.execute(
+                        "UPDATE lifecycle_sends SET send_status = %s, "
+                        "trigger = %s, template_version = %s, eligibility = %s, "
+                        "suppression_reason = %s, provider_message_id = NULL, "
+                        "created_at = %s "
+                        "WHERE user_id = %s AND campaign = %s AND step = %s "
+                        "AND episode_id = %s AND COALESCE(send_status, '') = %s "
+                        "AND COALESCE(created_at, '') = %s",
+                        (send_status, trigger, template_version, eligibility,
+                         suppression_reason, now, user_id, campaign, step,
+                         episode_id, prior_status, prior_created_at))
+                    return cursor.rowcount > 0
+                cursor.execute(
+                    """INSERT INTO lifecycle_sends (
+                           id, user_id, household_id, campaign, step, trigger,
+                           template_version, eligibility, suppression_reason,
+                           send_status, provider_message_id, episode_id,
+                           created_at
+                       ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (id, user_id, household_id, campaign, step, trigger,
+                     template_version, eligibility, suppression_reason,
+                     send_status, provider_message_id, episode_id, now))
+                return True
+        except psycopg2.IntegrityError:
+            return False
+        except Exception as e:
+            print(f"[DB] insert_lifecycle_send failed: {e}")
+            return False
+
+    def update_lifecycle_send_status(self, user_id: str, campaign: str,
+                                     step: str, episode_id: str,
+                                     send_status: str,
+                                     provider_message_id: str = None):
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE lifecycle_sends SET send_status = %s, "
+                    "provider_message_id = COALESCE(%s, provider_message_id) "
+                    "WHERE user_id = %s AND campaign = %s AND step = %s "
+                    "AND episode_id = %s",
+                    (send_status, provider_message_id, user_id, campaign,
+                     step, episode_id or ''))
+        except Exception as e:
+            print(f"[DB] update_lifecycle_send_status failed: {e}")
+
+    def get_lifecycle_send(self, user_id: str, campaign: str, step: str,
+                           episode_id: str) -> Optional[Dict]:
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT * FROM lifecycle_sends "
+                    "WHERE user_id = %s AND campaign = %s AND step = %s "
+                    "AND episode_id = %s",
+                    (user_id, campaign, step, episode_id or ''))
+                row = cursor.fetchone()
+                return dict(row) if row else None
+        except Exception as e:
+            print(f"[DB] get_lifecycle_send failed: {e}")
+            return None
+
+    def lifecycle_send_exists(self, user_id: str, campaign: str, step: str,
+                              episode_id: str) -> bool:
+        row = self.get_lifecycle_send(user_id, campaign, step, episode_id)
+        return bool(row and (row.get('send_status') or '') == 'sent')
+
+    def list_lifecycle_sends(self, user_id: str, campaign: str,
+                             step: str) -> list:
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT * FROM lifecycle_sends "
+                    "WHERE user_id = %s AND campaign = %s AND step = %s "
+                    "AND send_status = 'sent' "
+                    "ORDER BY created_at ASC",
+                    (user_id, campaign, step))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_lifecycle_sends failed: {e}")
+            return []
+
+    # ---- payment dunning episodes (billing webhooks via lifecycle.py) ----
+
+    def set_payment_dunning(self, user_id: str, episode_id: str):
+        """Open (or keep) a payment-failure episode; the start stamp is
+        kept across Stripe retries of the same invoice."""
+        if not user_id or not episode_id:
+            return
+        now = datetime.utcnow().isoformat()
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET payment_dunning_episode_id = %s, "
+                    "payment_dunning_started_at = COALESCE("
+                    "payment_dunning_started_at, %s) WHERE id = %s",
+                    (episode_id, now, user_id))
+        except Exception as e:
+            print(f"[DB] set_payment_dunning failed: {e}")
+
+    def clear_payment_dunning(self, user_id: str):
+        if not user_id:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET payment_dunning_episode_id = NULL, "
+                    "payment_dunning_started_at = NULL WHERE id = %s",
+                    (user_id,))
+        except Exception as e:
+            print(f"[DB] clear_payment_dunning failed: {e}")
+
+    def list_open_payment_dunning(self) -> List[Dict]:
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute("""
+                    SELECT id, email, display_name, household_id, is_active,
+                           payment_dunning_episode_id,
+                           payment_dunning_started_at,
+                           stripe_subscription_id, stripe_customer_id
+                    FROM users
+                    WHERE payment_dunning_episode_id IS NOT NULL
+                      AND payment_dunning_episode_id != ''
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_open_payment_dunning failed: {e}")
+            return []
+
 # ============ Phase 1 vertical-slice status: METHOD TRANSLATION COMPLETE ============
 #
 # 373 of database.py's 377 methods translated (~99%). The only methods

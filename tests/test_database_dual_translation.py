@@ -421,3 +421,325 @@ def test_claim_code_test_send_ttl_and_owner_release(db):
     assert db.claim_code_test_send_ttl('k2', 'worker-b', ttl_seconds=600) is True
     assert _fetch_val(db, "SELECT email FROM code_test_sends WHERE send_key = ?",
                       ('k2',)) == 'worker-b'
+
+
+# ---------------------------------------------------------------------------
+# Batch B: entitlement warning evidence (needs mark_trial_ending_email_sent)
+# ---------------------------------------------------------------------------
+
+def test_entitlement_warning_evidence_bounds(db):
+    uid = _make_user(db)
+    ends = datetime.now() + timedelta(days=2)
+    db.update_user(uid, trial_ends_at=ends.isoformat())
+    # No stamp yet -> not warned.
+    ev = db.entitlement_warning_evidence(uid)
+    assert ev == {'warned': False, 'at': None, 'email': None}
+    db.mark_trial_ending_email_sent(uid)
+    ev = db.entitlement_warning_evidence(uid)
+    assert ev['warned'] is True
+    assert ev['email'] == db.get_user(uid)['email']
+    assert isinstance(ev['at'], str) and datetime.fromisoformat(ev['at'])
+    # The household form finds the same member.
+    hh = db.get_user(uid)['household_id']
+    assert db.entitlement_warning_evidence(uid, household_id=hh)['warned'] is True
+    # A checkout means the lapse is not a trial expiry: stamp ignored.
+    db.update_user_billing(uid, stripe_customer_id='cus_1')
+    assert db.entitlement_warning_evidence(uid)['warned'] is False
+
+
+def test_entitlement_warning_evidence_ignores_stale_stamp(db):
+    uid = _make_user(db)
+    db.mark_trial_ending_email_sent(uid)
+    # Trial pushed a year out: the old stamp is about a different lapse.
+    far = datetime.now() + timedelta(days=365)
+    db.update_user(uid, trial_ends_at=far.isoformat())
+    assert db.entitlement_warning_evidence(uid)['warned'] is False
+    # The courtesy stamp alone is never evidence.
+    uid2 = _make_user(db)
+    db.update_user(uid2, trial_ends_at=(datetime.now() + timedelta(days=1)).isoformat())
+    db.mark_trial_ending_email_sent(uid2, courtesy=True)
+    assert db.entitlement_warning_evidence(uid2)['warned'] is False
+
+
+# ---------------------------------------------------------------------------
+# Batch B: identity attach + connect tokens
+# ---------------------------------------------------------------------------
+
+def test_attach_google_identity_guards(db):
+    uid = _make_user(db, google_id='pending:abc')
+    assert db.attach_google_identity(uid, 'g-real') is True
+    # Re-attaching the same id is idempotent; a different one is refused.
+    assert db.attach_google_identity(uid, 'g-real') is True
+    assert db.attach_google_identity(uid, 'g-other') is False
+    assert db.get_user(uid)['google_id'] == 'g-real'
+    # A google_id already owned by another account is a refusal, not a crash.
+    other = _make_user(db, google_id='pending:xyz')
+    assert db.attach_google_identity(other, 'g-real') is False
+    assert db.attach_google_identity('', 'g') is False
+
+
+def test_connect_token_lifecycle(db):
+    uid = _make_user(db)
+    raw = db.mint_connect_token(uid)
+    assert isinstance(raw, str) and len(raw) > 20
+    assert db.fetch_connect_token(raw)['user_id'] == uid
+    assert db.fetch_connect_token('nope') is None
+    assert db.verify_connect_token(raw) == uid
+    # A second mint does not revoke the first.
+    raw2 = db.mint_connect_token(uid)
+    assert db.verify_connect_token(raw) == uid
+    # Consume is single-use.
+    assert db.consume_connect_token(raw) is True
+    assert db.consume_connect_token(raw) is False
+    assert db.verify_connect_token(raw) is None
+    # Revoke the rest.
+    assert db.revoke_connect_tokens_for_user(uid) == 1
+    assert db.verify_connect_token(raw2) is None
+    assert db.revoke_connect_tokens_for_user(uid) == 0
+    with pytest.raises(ValueError):
+        db.mint_connect_token('')
+
+
+def test_connect_token_expiry(db):
+    uid = _make_user(db)
+    raw = db.mint_connect_token(uid, ttl_days=0)
+    # ttl_days=0 stamps expires_at = now, which is already in the past.
+    assert db.verify_connect_token(raw) is None
+    assert db.fetch_connect_token(raw) is not None
+
+
+# ---------------------------------------------------------------------------
+# Batch B: card-before-trial experiment
+# ---------------------------------------------------------------------------
+
+def test_set_trial_card_arm_is_sticky(db):
+    uid = _make_user(db)
+    assert db.set_trial_card_arm(uid, 'bogus') is False
+    assert db.set_trial_card_arm(uid, 'card') is True
+    assert db.set_trial_card_arm(uid, 'no_card') is False
+    log = db.get_trial_experiment_log(uid)
+    assert log['arm'] == 'card' and log['assigned_at'] is not None
+    assert db.get_trial_experiment_log('missing') is None
+
+
+def test_assign_trial_card_arm_with_force_quota(db):
+    db.sync_trial_force_quota('burst-1', 1)
+    assert db.get_trial_force_remaining() == 1
+    assert db.get_trial_force_state() == {'remaining': 1, 'applied_value': 'burst-1'}
+    # Same env string on restart: no refill.
+    db.sync_trial_force_quota('burst-1', 5)
+    assert db.get_trial_force_remaining() == 1
+    a, b = _make_user(db), _make_user(db)
+    assert db.assign_trial_card_arm(a, 'card') == ('no_card', True)
+    assert db.get_trial_force_remaining() == 0
+    assert db.assign_trial_card_arm(b, 'card') == ('card', False)
+    # Sticky: a re-assign returns the existing arm without spending a slot.
+    assert db.assign_trial_card_arm(a, 'card') == ('no_card', False)
+    assert db.assign_trial_card_arm('missing', 'card') == (None, False)
+    assert db.assign_trial_card_arm(b, 'bogus') == (None, False)
+    assert int(db.get_trial_experiment_log(a)['forced_no_card']) == 1
+    # A new env string replaces the quota; unset cancels it.
+    db.sync_trial_force_quota('burst-2', 3)
+    assert db.get_trial_force_remaining() == 3
+    db.sync_trial_force_quota('', 0)
+    assert db.get_trial_force_state() == {'remaining': 0, 'applied_value': ''}
+
+
+def test_trial_experiment_events_funnel_and_retention(db):
+    a, b = _make_user(db), _make_user(db)
+    db.set_trial_card_arm(a, 'card')
+    db.set_trial_card_arm(b, 'no_card')
+    assert db.mark_trial_experiment_event(a, 'trial_started_at') is True
+    assert db.mark_trial_experiment_event(a, 'trial_started_at') is False
+    assert db.mark_trial_experiment_event(a, 'not_a_field') is False
+    db.mark_trial_experiment_event(b, 'trial_started_at')
+    db.mark_trial_experiment_event(b, 'paid_at')
+    open_trials = db.list_trial_experiment_open_trials()
+    assert [r['user_id'] for r in open_trials] == [a]
+    funnel = {r['arm']: r for r in db.get_trial_experiment_funnel()}
+    assert int(funnel['card']['trial_started']) == 1
+    assert int(funnel['no_card']['paid']) == 1
+    assert int(funnel['card']['forced_no_card']) == 0
+    # a is still in trial (no end clock); b ended paid.
+    db.update_user(a, trial_ends_at=(datetime.now() + timedelta(days=10)).isoformat())
+    ret = {r['arm']: r for r in db.get_trial_experiment_retention()}
+    assert ret['card']['still_in_trial'] == 1 and ret['card']['stay_rate_pct'] is None
+    assert ret['no_card']['ended'] == 1 and ret['no_card']['stay_rate_pct'] == 100.0
+    # An expired clock with no stamp counts as expired.
+    db.update_user(a, trial_ends_at=(datetime.now() - timedelta(days=1)).isoformat())
+    ret = {r['arm']: r for r in db.get_trial_experiment_retention()}
+    assert ret['card']['expired'] == 1 and ret['card']['stay_rate_pct'] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Batch B: onboarding funnel + partner rewards
+# ---------------------------------------------------------------------------
+
+def test_onboarding_steps_count_distinct_visitors(db):
+    db.log_onboarding_step('anon:1', 'landing')
+    db.log_onboarding_step('anon:1', 'landing')
+    db.log_onboarding_step('anon:2', 'landing')
+    db.log_onboarding_step('anon:2', 'kids')
+    db.log_onboarding_step('anon:2', 'not-a-step')
+    funnel = db.get_onboarding_funnel_by_step(days=1)
+    assert funnel['landing'] == 2 and funnel['kids'] == 1 and funnel['plan'] == 0
+    assert set(funnel) == set(db.ONBOARDING_STEPS)
+
+
+def test_partner_rewards_claim_grant_count_list(db):
+    uid = _make_user(db, signup_cohort='partner:lindsay')
+    assert db.claim_partner_reward('lindsay', uid) is True
+    assert db.claim_partner_reward('lindsay', uid) is False
+    assert db.count_partner_rewards('lindsay') == 1
+    assert db.count_partner_rewards('lindsay', granted_only=True) == 0
+    db.mark_partner_reward_granted('lindsay', uid, 'coupon', 'cpn_1')
+    assert db.count_partner_rewards('lindsay', granted_only=True) == 1
+    rows = db.list_partner_signups('partner:lindsay', partner_slug='lindsay')
+    assert len(rows) == 1
+    assert rows[0]['partner_credited'] is True and rows[0]['credit_kind'] == 'coupon'
+    assert rows[0]['is_paying'] is False and rows[0]['active'] is True
+    assert db.list_partner_signups('') == []
+    assert db.list_partner_signups('partner:nobody') == []
+
+
+def test_list_promo_price_exposure(db):
+    uid = _make_user(db, signup_cohort='promo')
+    db.update_user(uid, trial_ends_at=(datetime.now() + timedelta(days=20)).isoformat())
+    today = datetime.now().strftime('%Y-%m-%d')
+    cutoff = (datetime.now() + timedelta(days=5)).strftime('%Y-%m-%d')
+    rows = db.list_promo_price_exposure(today, cutoff)
+    assert [r['email'] for r in rows] == [db.get_user(uid)['email']]
+    assert rows[0]['arm'] == 'unassigned' and rows[0]['started_checkout'] is False
+    # A subscription already prices the account: excluded.
+    db.update_user_billing(uid, stripe_subscription_id='sub_1')
+    assert db.list_promo_price_exposure(today, cutoff) == []
+
+
+# ---------------------------------------------------------------------------
+# Batch B: trial-ending notice eligibility
+# ---------------------------------------------------------------------------
+
+def _trial_user(db, days_out, **kw):
+    uid = _make_user(db)
+    db.update_user(uid, onboarding_complete=1,
+                   trial_ends_at=(datetime.now() + timedelta(days=days_out)).isoformat(),
+                   **kw)
+    return uid
+
+
+def test_trial_ending_eligibility_window(db):
+    inside = _trial_user(db, 3)
+    outside = _trial_user(db, 10)
+    past = _trial_user(db, -1)
+    grand = _trial_user(db, 3, grandfathered=1)
+    rows = db.get_trial_ending_eligible_users()
+    assert [r['id'] for r in rows] == [inside]
+    assert isinstance(rows[0]['trial_end_dt'], datetime)
+    assert {'email', 'timezone', 'stripe_customer_id', 'digests_stopped_at'} <= set(rows[0])
+    # The 4-day stamp closes the door; so does the courtesy stamp.
+    db.mark_trial_ending_email_sent(inside)
+    assert db.get_trial_ending_eligible_users() == []
+    courtesy = _trial_user(db, 3)
+    db.mark_trial_ending_email_sent(courtesy, courtesy=True)
+    assert db.get_trial_ending_eligible_users() == []
+    # The courtesy notice has its OWN stamp: `inside` (4-day warning sent,
+    # no courtesy stamp) is still courtesy-eligible; `courtesy` is not.
+    assert [r['id'] for r in db.get_trial_courtesy_eligible_users(lead_days=4)] == [inside]
+    with pytest.raises(ValueError):
+        db._trial_ending_candidates('trial_ends_at', 4)
+
+
+def test_trial_ending_final_requires_gap_after_first(db):
+    uid = _trial_user(db, 1)
+    assert db.get_trial_ending_final_eligible_users() == []   # no first notice
+    db.mark_trial_ending_email_sent(uid)
+    assert db.get_trial_ending_final_eligible_users() == []   # too soon
+    old = (datetime.now() - timedelta(hours=30)).isoformat()
+    _exec(db, "UPDATE users SET trial_ending_email_sent_at = ? WHERE id = ?",
+          (old, uid))
+    assert [r['id'] for r in db.get_trial_ending_final_eligible_users()] == [uid]
+    db.mark_trial_ending_email_sent(uid, final=True)
+    assert db.get_trial_ending_final_eligible_users() == []
+
+
+def test_mark_connect_stall_alerted(db):
+    uid = _make_user(db)
+    db.mark_connect_stall_alerted(uid)
+    assert _fetch_val(db, "SELECT connect_stall_alerted_at FROM users WHERE id = ?",
+                      (uid,)) is not None
+
+
+# ---------------------------------------------------------------------------
+# Batch B: lifecycle send log, reconnect episodes, dunning
+# ---------------------------------------------------------------------------
+
+def test_insert_lifecycle_send_claim_rules(db):
+    uid = _make_user(db)
+    key = dict(user_id=uid, campaign='reconnect', step='2', episode_id='ep1')
+    assert db.insert_lifecycle_send(id='s1', send_status='claimed', **key) is True
+    # A fresh claim is in flight: refuse.
+    assert db.insert_lifecycle_send(id='s2', send_status='claimed', **key) is False
+    db.update_lifecycle_send_status(uid, 'reconnect', '2', 'ep1', 'sent',
+                                    provider_message_id='msg-1')
+    row = db.get_lifecycle_send(uid, 'reconnect', '2', 'ep1')
+    assert row['send_status'] == 'sent' and row['provider_message_id'] == 'msg-1'
+    assert db.lifecycle_send_exists(uid, 'reconnect', '2', 'ep1') is True
+    assert db.insert_lifecycle_send(id='s3', send_status='claimed', **key) is False
+    assert len(db.list_lifecycle_sends(uid, 'reconnect', '2')) == 1
+    # A failed row is retaken in place (no second row).
+    db.update_lifecycle_send_status(uid, 'reconnect', '2', 'ep1', 'failed')
+    assert db.lifecycle_send_exists(uid, 'reconnect', '2', 'ep1') is False
+    assert db.insert_lifecycle_send(id='s4', send_status='claimed',
+                                    trigger='retry', **key) is True
+    assert _fetch_val(db, "SELECT COUNT(*) FROM lifecycle_sends") == 1
+    assert db.get_lifecycle_send(uid, 'reconnect', '2', 'ep1')['trigger'] == 'retry'
+    # A stale claim (older than 15 minutes) is retryable.
+    stale = (datetime.utcnow() - timedelta(minutes=20)).isoformat()
+    _exec(db, "UPDATE lifecycle_sends SET created_at = ? WHERE id = ?", (stale, 's1'))
+    assert db.insert_lifecycle_send(id='s5', send_status='claimed', **key) is True
+    assert db.get_lifecycle_send(uid, 'nope', '2', 'ep1') is None
+    assert db.list_lifecycle_sends(uid, 'reconnect', '2') == []
+
+
+def test_reconnect_episode_and_reauth_paused(db):
+    uid = _make_user(db)
+    ep = db.ensure_reconnect_episode(uid)
+    assert ep and db.ensure_reconnect_episode(uid) == ep
+    assert db.get_user(uid)['reconnect_episode_id'] == ep
+    assert db.get_reauth_paused_users() == []
+    db.mark_reauth_required(uid)
+    paused = db.get_reauth_paused_users()
+    assert [r['id'] for r in paused] == [uid]
+    assert paused[0]['reauth_required_at'] is not None
+    assert {'google_id', 'reconnect_episode_id', 'reauth_email_sent_at'} <= set(paused[0])
+
+
+def test_stamp_onboarding_completed_and_household_count(db):
+    uid = _make_user(db)
+    assert db.stamp_onboarding_completed(uid) is True
+    assert db.stamp_onboarding_completed(uid) is False
+    hh = db.get_user(uid)['household_id']
+    assert db.count_active_household_members(hh) == 1
+    partner = _make_user(db)
+    db.update_user(partner, household_id=hh, role='partner')
+    assert db.count_active_household_members(hh) == 2
+    db.update_user(partner, is_active=0)
+    assert db.count_active_household_members(hh) == 1
+    assert db.count_active_household_members('') == 0
+
+
+def test_payment_dunning_episode(db):
+    uid = _make_user(db)
+    assert db.list_open_payment_dunning() == []
+    db.set_payment_dunning(uid, 'inv_1')
+    rows = db.list_open_payment_dunning()
+    assert [r['id'] for r in rows] == [uid]
+    started = rows[0]['payment_dunning_started_at']
+    assert started is not None
+    # A Stripe retry of the same episode keeps the original start stamp.
+    db.set_payment_dunning(uid, 'inv_1')
+    assert db.list_open_payment_dunning()[0]['payment_dunning_started_at'] == started
+    db.clear_payment_dunning(uid)
+    assert db.list_open_payment_dunning() == []
+    db.set_payment_dunning('', 'x')
+    db.clear_payment_dunning('')
