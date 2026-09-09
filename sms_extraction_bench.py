@@ -339,7 +339,8 @@ def _restore_env(name, prior):
 
 
 def run_bench(db, user, only=None, parser_factory=None,
-             force_dedicated_prompt=None, force_event_vs_task=None) -> dict:
+             force_dedicated_prompt=None, force_event_vs_task=None,
+             force_oneshot=None) -> dict:
     """Parse every case with the REAL user-submitted parser and report
     pass/fail per case. parser_factory is an injectable seam so the unit
     test can run offline; production passes None and gets the real one.
@@ -354,12 +355,27 @@ def run_bench(db, user, only=None, parser_factory=None,
     deadline-vs-occurrence bucket rule, default OFF). With it off, the
     save_the_date_is_an_event case is EXPECTED to fail — that failure is
     the reproduction of the founder's bug. Force it on to prove the fix
-    before the flag is flipped for real traffic."""
+    before the flag is flipped for real traffic.
+
+    force_oneshot: same seam for SUBMITTED_ONESHOT_EXTRACT (Phase 2.1). The
+    flag swaps ONLY the extraction call inside claude_parser._parse_batch_
+    single onto the 2.0 writer client (submitted_extract.
+    extract_submitted_buckets); the entire post-extraction contract
+    (routing, promoters, audience veto, dedup, past-date filter, urgency
+    recompute, summary) runs unchanged either way, since the real parser
+    this bench builds owns all of it. True forces the 2.0 extraction
+    engine before flipping the flag for real traffic; False forces the 1.0
+    dedicated-prompt extraction for an honest A/B even after the flag is
+    on in prod; None reads whatever is actually set. Because the rest of
+    the pipeline is held constant, this is a clean A/B on the extraction
+    engine alone."""
     results = []
     _restore_flag = _override_env('SMS_DEDICATED_EXTRACTION_PROMPT',
                                   force_dedicated_prompt)
     _restore_rule = _override_env('DEADLINE_VS_OCCURRENCE_RULE',
                                   force_event_vs_task)
+    _restore_oneshot = _override_env('SUBMITTED_ONESHOT_EXTRACT',
+                                     force_oneshot)
     for case in CASES:
         if only and case['name'] != only:
             continue
@@ -442,12 +458,14 @@ def run_bench(db, user, only=None, parser_factory=None,
 
     _restore_env('SMS_DEDICATED_EXTRACTION_PROMPT', _restore_flag)
     _restore_env('DEADLINE_VS_OCCURRENCE_RULE', _restore_rule)
+    _restore_env('SUBMITTED_ONESHOT_EXTRACT', _restore_oneshot)
 
     passed = sum(1 for r in results if r.get('passed'))
     return {
         'ok': True,
         'dedicated_prompt_forced': force_dedicated_prompt,
         'event_vs_task_rule_forced': force_event_vs_task,
+        'oneshot_forced': force_oneshot,
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',
