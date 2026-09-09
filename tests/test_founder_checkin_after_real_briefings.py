@@ -88,7 +88,7 @@ def test_quiet_start_marks_the_takeover(db, mail):
     uid = _user(db)
     s = _sender(db, uid)
     assert s.generate_and_send(['parent@example.com'], _empty(), 0) is True
-    assert mail == [QUIET_SUBJECT]
+    assert mail == [], 'since 2026-09-06 the takeover sends nothing'
     assert getattr(s, '_quiet_start_took_over', False) is True
 
 

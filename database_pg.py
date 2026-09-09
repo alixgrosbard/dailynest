@@ -3444,6 +3444,34 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return row[0] if row else None
 
+    def set_digest_history_sent_at(self, history_id, sent_at: str) -> bool:
+        """Re-date one digest_history row — see the SQLite twin. Same
+        contract: the 'YYYY-MM-DD HH:MM:SS' UTC string the column stores."""
+        if not history_id or not sent_at:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_history SET sent_at = %s WHERE id = %s",
+                (sent_at, history_id))
+            return cursor.rowcount > 0
+
+
+    def backdate_digest_job(self, job_id, stamp: str) -> bool:
+        """Re-date one digest_jobs row (created_at AND completed_at) to
+        the instant a letter really went. Only hand_send.record_external_letter
+        uses this, so a letter mailed outside the app is filed under the
+        send slot it belonged to, not the slot the record was typed in.
+        `stamp` is the 'YYYY-MM-DD HH:MM:SS' UTC string the columns store."""
+        if not job_id or not stamp:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_jobs SET created_at = %s, completed_at = %s "
+                "WHERE id = %s",
+                (stamp, stamp, job_id))
+            return cursor.rowcount > 0
     def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
         """Non-null BASE subjects of this user's digests sent in the last
         ``days`` days, newest first. Fail-soft to [] — a read error must

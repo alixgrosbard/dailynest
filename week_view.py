@@ -25,6 +25,8 @@ Sunday shape for every 2.0 family.
 import os
 from datetime import datetime, timedelta
 
+from stored_clock import clock_hhmm
+
 WEEK_VIEW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 # Rendered marker so tests and graders can find the shape without parsing.
@@ -99,15 +101,27 @@ def store_rows_for_preview(open_events, open_actions):
     The admin preview has no letter to read from, so it looks at what the
     family has saved. Same field names the letter rows use; a store row
     keeps its own clock on `start_time` and its kid on `child_name`. No
-    ids are carried, so the preview renders no working Hide link."""
+    ids are carried, so the preview renders no working Hide link.
+
+    A stored midnight is no time stated (Cursor Bugbot on PR #351: 1.0-era
+    rows and all-day notices carry '00:00' often enough that it is the
+    common case). `stored_clock.clock_hhmm`, imported by name so the two
+    paths cannot drift, returns '' for a zero clock; the row then carries
+    the bare day and the letter prints no time, the same as it does
+    everywhere else."""
     events, actions = [], []
     for row in open_events or []:
         if not isinstance(row, dict) or not str(row.get('title') or '').strip():
             continue
+        raw_start = str(row.get('start_time') or row.get('date') or '').strip()
+        hhmm = clock_hhmm(row.get('time') or raw_start)
+        spoken = ''
+        if hhmm:
+            spoken = datetime.strptime(hhmm, '%H:%M').strftime('%-I:%M %p')
         events.append({
             'title': str(row.get('title') or '').strip(),
-            'date': str(row.get('start_time') or row.get('date') or '').strip(),
-            'time': row.get('time') or '',
+            'date': raw_start[:10],
+            'time': spoken,
             'child': row.get('child_name') or row.get('child') or '',
             'location': row.get('location') or '',
             'description': row.get('description') or '',

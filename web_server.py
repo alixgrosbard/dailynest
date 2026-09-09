@@ -513,6 +513,18 @@ def run_watchdog_sweep() -> dict:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
 
+        # Expire the paused-drip backlog (founder 2026-09-07). One-shot on
+        # DRIP_BACKLOG_EXPIRE_NOW; does nothing at all without a fresh
+        # token. It can only mark rows 'skipped', never send, so the worst
+        # case is that a letter nobody is waiting for stays unsent. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import drip_scheduler as _dbe
+            out['drip_backlog'] = _dbe.expire_backlog_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] drip-backlog expire error (non-fatal): {e}")
+            out['drip_backlog'] = {'error': str(e)}
+
         # First-letter freeze (FIRST_LETTER_FREEZE, default OFF, founder
         # 2026-08-30): build a new family's first letters hours before
         # their slot, park the exact bytes for hand review, send the
@@ -21484,6 +21496,115 @@ def admin_feature_announce():
     return result
 
 
+@app.route('/admin/crm-queue')
+def admin_crm_queue():
+    """What customer mail goes out in the next 7 days, and to whom.
+
+    The page that did not exist on 31 August. Read-only: it sends nothing,
+    writes nothing, and is safe to open at any hour.
+
+    Every audience on it is computed by the same functions that do the real
+    sends, so it cannot show one list while the sender uses another. It
+    names the people who are NOT getting each letter as well, grouped by
+    reason -- an empty exclusion list on a letter that should exclude
+    somebody is the tell.
+
+    Usage: /admin/crm-queue?key=$ADMIN_KEY          (a page to read)
+           /admin/crm-queue?key=$ADMIN_KEY&json=1   (the same, as data)
+           &days=14 to look further out
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import lifecycle
+    try:
+        days = max(1, min(60, int(request.args.get('days') or 7)))
+    except Exception:
+        days = 7
+    data = lifecycle.queue_next_7_days(Database(), horizon_days=days)
+    if request.args.get('json') == '1' or data.get('error'):
+        return data
+    return render_template('admin_crm_queue.html', q=data)
+
+
+@app.route('/admin/lifecycle/send-welcome')
+def admin_lifecycle_send_welcome():
+    """Send the welcome letter to ONE named customer who missed it.
+
+    Email 1 fires at /onboard/plan, so it only ever reaches someone
+    signing up after the flag went on. Anyone who signed up while it was
+    off got nothing and there is no automatic backfill on purpose — a
+    sweep over "everyone who never got Email 1" is the Aug 31 shape, and
+    the whole point of that incident is that a small number in a log line
+    is not a blast radius. This takes one address and can never touch a
+    second person.
+
+    It routes through lifecycle.maybe_send_welcome, so it claims the same
+    unique lifecycle_sends row the real path does: running it twice sends
+    once. Not a preview -- the customer gets the real letter, with the
+    real subject and the real unsubscribe footer.
+
+    Usage: /admin/lifecycle/send-welcome?key=...&email=her@example.com
+           add &execute=1 to actually send
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'email required'}, 400
+
+    import lifecycle
+    db = Database()
+    user = db.get_user_by_email_ci(email) or db.get_user_by_email(email)
+    if not user:
+        return {'error': 'no customer with that address', 'email': email}, 404
+
+    # maybe_send_welcome stamps onboarding_completed_at, which is what puts
+    # a customer into Emails 3 (texting, day 4) and 4 (household, day 9).
+    # Right for someone who just signed up; wrong for a customer of six
+    # months, who would start receiving a new-customer sequence off today's
+    # date. Old customers are deliberately left NULL, so refuse by default.
+    from datetime import date as _date
+    age_days = None
+    try:
+        created = (user.get('created_at') or '')[:10]
+        if created:
+            age_days = (_date.today() - _date.fromisoformat(created)).days
+    except Exception:
+        age_days = None
+    if (age_days is None or age_days > 30) and request.args.get('force') != '1':
+        return {'error': 'account is not a recent signup (or its age could '
+                         'not be read); sending would enrol it in the '
+                         'new-customer sequence off today. Add &force=1 if '
+                         'that is genuinely what you want.',
+                'email': email, 'account_age_days': age_days}, 400
+
+    already = lifecycle.already_sent(db, user['id'], 'onboarding',
+                                     'onboard_1', lifecycle.ONBOARD_EPISODE)
+    built = lifecycle.build_welcome_email(lifecycle._first_name(user))
+    base = {'email': email, 'subject': built['subject'],
+            'greeting_name': lifecycle._first_name(user),
+            'account_age_days': age_days,
+            'already_sent': bool(already)}
+
+    if not request.args.get('execute') == '1':
+        base['dry_run'] = True
+        base['note'] = ('add &execute=1 to send' if not already
+                        else 'already has this letter; execute would no-op')
+        return base
+
+    result = lifecycle.maybe_send_welcome(db, user)
+    base['dry_run'] = False
+    base['result'] = result
+    print(f"[send-welcome] {email} result={result}")
+    return base
+
+
 @app.route('/admin/preview-founder-checkin')
 def admin_preview_founder_checkin():
     """Render Alix's check-in note. Optional send.
@@ -24707,17 +24828,32 @@ def admin_letter_ledger_run():
         return {'error': 'LETTER_LEDGER_SHADOW_ENABLED is off',
                 'user': raw}, 400
 
-    db = Database()
-    user = db.get_user_by_email(raw)
-    if not user:
-        return {'error': 'no such user', 'user': raw}, 400
     rebuild = request.args.get('rebuild', '') == '1'
     plain = request.args.get('plain', '') == '1'
+    import letter_ledger_shadow as _journal_shadow
+    if plain and _journal_shadow.journal_shadow_enabled_for(raw):
+        from letter_ledger_shadow_reader import ShadowCustomerReader
+        from pathlib import Path as _Path
+        _db_path = _Path(os.environ.get('DATABASE_PATH') or
+                         _Path(__file__).parent / 'data' / 'dailynest.db')
+        with ShadowCustomerReader(_db_path) as _reader:
+            user = _reader.user_by_email(raw)
+    else:
+        db = Database()
+        user = db.get_user_by_email(raw)
+    if not user:
+        return {'error': 'no such user', 'user': raw}, 400
     if request.args.get('execute', '') != '1':
         if plain:
-            would = ('one writer gets the inbox plus yesterday\'s list; '
-                      'render exactly what it returns; no floors, no '
-                      'store copy, no code-admitted calendar rows')
+            if _journal_shadow.journal_shadow_enabled_for(raw):
+                would = ('journal every accessible household source in an '
+                          'isolated SQLite database; one writer creates an '
+                          'evidence-backed fact graph; render without sending '
+                          'or writing customer tables')
+            else:
+                would = ('one writer gets the inbox plus yesterday\'s list; '
+                          'render exactly what it returns; no floors, no '
+                          'store copy, no code-admitted calendar rows')
         elif rebuild:
             would = ('set the saved ledger aside (renamed, not '
                       'deleted) and open a fresh one from a May-1 '
@@ -25699,28 +25835,46 @@ def admin_drips_skip_overdue():
     Without it, every pending drip whose scheduled_at fell during the
     pause window would fire at once on the next 15-min tick.
 
-    Usage: GET /admin/drips/skip-overdue?key=$ADMIN_KEY
-    Returns the count of rows updated.
+    DRY-RUN BY DEFAULT as of 2026-09-07. It used to act on a bare GET, so
+    there was no way to see the size of the thing before doing it, and the
+    number it returned afterwards could not be checked against anything.
+    Add &execute=1 to act. The same work also runs unattended from the
+    watchdog sweep on the DRIP_BACKLOG_EXPIRE_NOW token, which is the path
+    that does not need this key pasted by hand.
+
+    Usage: GET /admin/drips/skip-overdue?key=$ADMIN_KEY[&execute=1]
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    execute = request.args.get('execute') == '1'
     db = Database()
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """UPDATE user_drips
-               SET status = 'skipped'
-               WHERE status = 'pending'
-                 AND scheduled_at <= datetime('now')"""
-        )
-        skipped = cursor.rowcount
-        conn.commit()
 
-    print(f"[skip-overdue] Marked {skipped} overdue pending drip(s) as skipped")
-    return {'skipped': skipped}
+    if not execute:
+        with db._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT drip_number, count(*), min(scheduled_at)
+                   FROM user_drips
+                   WHERE status = 'pending'
+                     AND scheduled_at <= datetime('now')
+                   GROUP BY drip_number ORDER BY drip_number"""
+            )
+            rows = cursor.fetchall()
+        return {
+            'dry_run': True,
+            'would_skip': sum(int(r[1]) for r in rows),
+            'by_drip': {int(r[0]): {'count': int(r[1]), 'oldest_due': r[2]}
+                        for r in rows},
+            'note': 'add &execute=1 to act',
+        }
+
+    import drip_scheduler as _dbe
+    out = _dbe.expire_backlog(db)
+    return {'dry_run': False, 'skipped': out['expired'],
+            'by_drip': out['by_drip']}
 
 
 @app.route('/admin/refresher/queue')
@@ -41700,6 +41854,144 @@ def admin_freeze_build():
     return {'status': 'building', 'job_id': job_id, **plan}
 
 
+def _admin_key_ok():
+    """Header or query-string admin key; fail-closed when unset."""
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    return bool(expected_key) and admin_key == expected_key
+
+
+@app.route('/admin/send-letter', methods=['POST'])
+def admin_send_letter():
+    """Mail a hand-built letter THROUGH the app, so the app knows.
+
+    Carly Braathen, 2026-09-07: an agent hand-built her first letter and
+    mailed it straight through Resend. No digest_history row was written,
+    so the dup-send guard, the watchdog and the catch-up loop all believed
+    she had never been mailed, and the app sent her a second, weaker
+    letter at 2:20pm ET. This door is the ONLY sanctioned way to mail a
+    customer by hand (AGENTS.md hard rule): it sends the exact HTML via
+    the same path a released hold uses (co-parent footers, Resend
+    idempotency), writes the history row a normal send writes, and closes
+    a digest_jobs row, so every guard sees the letter the moment it goes.
+
+    Refuses (409) when the family already has this slot's letter, unless
+    "repeat": true — the deliberate second copy. Honours account off /
+    paused / stopped. Dry run unless "execute": true.
+
+    POST JSON:
+      {"user": EMAIL, "subject": "...", "html": "<html>...",
+       "text": "optional plain text", "holder_only": false,
+       "repeat": false, "execute": false}
+    Key: X-Admin-Key header or ?key=.
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    if not request.is_json:
+        return {'error': 'application/json required'}, 415
+    data = request.get_json(silent=True) or {}
+    target = str(data.get('user') or '').strip().lower()
+    subject = str(data.get('subject') or '').strip()
+    subject = subject.replace('\r', ' ').replace('\n', ' ')[:300]
+    html = data.get('html') or ''
+    text = data.get('text') or None
+    if not target or not subject or not str(html).strip():
+        return {'error': 'user, subject and html are required'}, 400
+
+    def _flag(name):
+        v = data.get(name)
+        if isinstance(v, bool):
+            return v
+        return str(v or request.args.get(name) or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import hand_send
+    repeat = _flag('repeat')
+    holder_only = _flag('holder_only')
+    if not _flag('execute'):
+        p = hand_send.plan(db, user, subject, html, repeat=repeat,
+                           holder_only=holder_only)
+        return {'status': 'dry_run',
+                'note': 'add "execute": true to send', **p}
+    result = hand_send.send_hand_letter(
+        db, user, subject, html, text=text, repeat=repeat,
+        holder_only=holder_only)
+    # sent_unrecorded = delivered, history row NOT written: a 500 so the
+    # caller cannot read it as done; the body names the repair door.
+    code = {'sent': 200, 'refused': 409, 'sent_unrecorded': 500}.get(
+        result.get('status'), 502)
+    return result, code
+
+
+@app.route('/admin/record-letter-sent', methods=['GET', 'POST'])
+def admin_record_letter_sent():
+    """A letter ALREADY went to a customer outside the app: record it, so
+    the same-day guards stop believing she was never mailed.
+
+    This is the repair for a broken rule (see /admin/send-letter), not a
+    plan. Writes the digest_history row dated when the letter really
+    went and a closed digest_jobs row. Dry run by default.
+
+      /admin/record-letter-sent?key=...&user=EMAIL&subject=...
+          &sent_at=2026-09-07T12:28:54Z[&note=...][&execute=1]
+    POST JSON with the same names (plus optional "html") also works.
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    data = request.get_json(silent=True) if request.is_json else None
+    data = data or {}
+
+    def _get(name, default=''):
+        v = data.get(name)
+        if v is None or v == '':
+            v = request.args.get(name, default)
+        return v
+
+    target = str(_get('user') or '').strip().lower()
+    subject = str(_get('subject') or '').strip()
+    subject = subject.replace('\r', ' ').replace('\n', ' ')[:300]
+    sent_at = str(_get('sent_at') or '').strip()
+    note = str(_get('note') or '').strip()[:500]
+    html = data.get('html') or ''
+    if not target:
+        return {'error': "missing 'user'"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import hand_send
+    import digest_recovery as _dr
+    from datetime import datetime as _dt, timezone as _tz
+    stamp = hand_send.parse_sent_at(sent_at)
+    if stamp is None:
+        return {'error': f'sent_at not understood: {sent_at!r} '
+                         f'(use ISO, e.g. 2026-09-07T12:28:54Z)'}, 400
+    now = _dt.now(_tz.utc)
+    before = _dr.has_letter_today(db, user, now)
+    plan = {'user': target, 'subject': subject or None,
+            'sent_at_utc': stamp, 'note': note or None,
+            'guards_saw_a_letter_before': bool(before)}
+    if str(_get('execute') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return {'status': 'dry_run',
+                'note': 'add &execute=1 to record it', **plan}
+    result = hand_send.record_external_letter(
+        db, user, subject, sent_at=sent_at, html=html, note=note)
+    if result.get('status') != 'recorded':
+        return result, 400
+    result['guards_see_a_letter_now'] = bool(
+        _dr.has_letter_today(db, user, now))
+    return {**plan, **result}
+
+
 @app.route('/admin/digest-gate/release')
 def admin_digest_gate_release():
     """One-click release of a held digest: sends the EXACT held HTML snapshot
@@ -46281,6 +46573,12 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    # Household Source Journal replacement shadow. Both values default dark.
+    # The CSV scope is shown as a count only so /admin/flags never exposes
+    # customer addresses.
+    ('LETTER_LEDGER_JOURNAL_SHADOW_ENABLED', 'bool', None),
+    ('LETTER_LEDGER_JOURNAL_SHADOW_EMAILS', 'csv',
+     'LETTER_LEDGER_JOURNAL_SHADOW_ENABLED'),
     #   LETTER_LEDGER_LIVE_ENABLED (2026-09-01) — founder-only live W4.
     #     The first advance build seeds a permanent family fact list from
     #     the one-brain writer. Later builds apply only evidence-backed ops
@@ -47404,6 +47702,12 @@ def admin_flags():
             # lie this kind exists to prevent.
             state[name] = _enum_flag_state(name, raw_set)
             continue
+        if kind == 'csv':
+            values = [value.strip() for value in
+                      (os.environ.get(name) or '').split(',') if value.strip()]
+            state[name] = {'set': raw_set, 'count': len(values),
+                           'effective': bool(values)}
+            continue
         on = _on(name, kind)
         state[name] = {'set': raw_set, 'on': on, 'effective': on,
                        'default': 'on' if kind == 'killsw' else 'off'}
@@ -47418,6 +47722,10 @@ def admin_flags():
             state[name]['chained_to'] = chain
             if not parent_live:
                 state[name]['effective_value'] = f'none (killed by {chain})'
+            continue
+        if kind == 'csv':
+            state[name]['effective'] = bool(state[name].get('count')) and parent_live
+            state[name]['chained_to'] = chain
             continue
         eff = bool(state[name].get('on')) and parent_live
         state[name]['effective'] = eff

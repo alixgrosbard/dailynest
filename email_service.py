@@ -269,6 +269,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
     won't deliver twice. Recommended shape: deterministic hash of
     (user_id, ymd_local_send_date, recipient_email, trigger_source).
     """
+    from delivery_guard import assert_delivery_allowed
+    assert_delivery_allowed()
     api_key = os.environ.get('RESEND_API_KEY')
     if not api_key:
         raise RuntimeError(

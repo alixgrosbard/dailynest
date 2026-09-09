@@ -199,13 +199,36 @@ def test_preview_force_renders_on_any_day_without_the_flag(monkeypatch):
     assert wv.WEEK_VIEW_MARKER in html and 'Tuesday, Sep 8' in html
 
 
+def test_a_stored_midnight_is_no_time_stated(monkeypatch):
+    """A school-closed day stored as midnight must not print '12 am'.
+
+    Cursor Bugbot on PR #351. `stored_clock` already reads a zero clock as
+    "no time stated", and a store row's `start_time` carries one often
+    enough that the preview would otherwise open the day with an invented
+    midnight. The preview hands the renderer a bare day, so the letter
+    prints no time, and the row sorts with the all-day rows."""
+    events, _actions = wv.store_rows_for_preview(
+        [{'title': 'No school', 'start_time': '2026-09-09 00:00:00'},
+         {'title': 'Dentist', 'start_time': '2026-09-09 08:15'}], [])
+    assert [(e['title'], e['date'], e['time']) for e in events] == [
+        ('No school', '2026-09-09', ''), ('Dentist', '2026-09-09', '8:15 AM')]
+    sender = _sender()
+    sender._v2_local_now_cache = SUNDAY
+    parsed = _letter()
+    parsed['_force_week_view'] = True
+    parsed['events'], parsed['action_items'] = events, []
+    html = sender._generate_html_v2(parsed, 2)
+    assert '12:00 AM' not in html and '12 am' not in html.lower()
+    assert html.index('Dentist') < html.index('No school')
+
+
 def test_store_rows_read_the_store_field_names():
     events, actions = wv.store_rows_for_preview(
         [{'title': 'Swim', 'start_time': '2026-09-09 16:00',
           'child_name': 'Jack'}],
         [{'task': 'Pay for lunch', 'deadline': '2026-09-10',
           'child_name': 'Lucie'}])
-    assert events == [{'title': 'Swim', 'date': '2026-09-09 16:00', 'time': '',
+    assert events == [{'title': 'Swim', 'date': '2026-09-09', 'time': '4:00 PM',
                        'child': 'Jack', 'location': '', 'description': ''}]
     assert actions == [{'task': 'Pay for lunch', 'deadline': '2026-09-10',
                         'child': 'Lucie'}]
