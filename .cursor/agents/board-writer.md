@@ -22,7 +22,7 @@ They answer different questions. Do all that apply.
 |---|---|---|
 | Cursor Tasks | What is this session doing, and is it live? | Always, before code if no card exists |
 | Production Log | What happened to the system? | When a product change merges to `main` or goes live. Same day. |
-| Roadmap | What did we intend, and is it finished? | Tick Done on a named to-do we finished. Add a row for a to-do we name and skip. |
+| Roadmap | What projects exist, and is a whole one finished? | Tick Done when a whole project is finished. Add a row only for a new project. |
 
 # IDs (paste-ready)
 
@@ -77,21 +77,27 @@ Optional `Recurrence check`: a `SELECT` / `WITH` that returns `0` when healthy. 
 
 # Roadmap
 
-Hers, not yours. Do not restructure the board, rewrite her `Task` titles, re-prioritize, or move `Phase` groupings. Add rows, tick Done, set the ship date, append to `Notes`. Ask if you need more than that.
+Alix's project list. One row per project, not every bug inside it. Search for an existing project + Source page first. Small work goes on that page or Cursor Tasks.
 
-Finished a named to-do:
+Finished a whole project:
 
 - `Done` = `__YES__` (the Active view filters on this; Status alone is not enough)
 - `Status` = `Shipped`
 - `date:Date Shipped:start` = today
 
-Named a to-do and are not doing it now:
+Named a new project (not a piece of one we already have):
 
 - New row, `Status` = `Backlog` (or `This Week` if soon)
-- A `Priority` (`P0` / `P1` / `P2`)
+- A `Priority` (`P0` / `P1` / `P2` / `Urgent`)
+- `Source page` = the Important Projects page URL
 - `Notes` = what is blocking it or the next concrete step
+- `Task` is a sentence that names the outcome (Alix would say it to a friend), never a code word
 
-Decided against it: `Status` = `Killed` plus a `Notes` reason. Do not delete the row.
+When a whole existing project is being built: Status `In progress` (`Building` is a leftover option).
+
+A piece of an existing project: append to that Source page. Do not add another P0/P1/P2.
+
+Decided against a whole project: `Status` = `Killed` plus a `Notes` reason. Do not delete the row. Folding a small leftover into a project is `Done` = `__YES__`, `Status` = `Killed`, `Priority` cleared, Notes naming the project it folded into.
 
 Other fields if you create a row: `Phase` (`Reframe` / `Kid Timeline` / `Year-in-Review` / `Onboarding` / `Launch` / `Infrastructure`), `Effort` (`XS`–`XL`), `Type` (`Feature` / `Copy` / `Design` / `Strategy` / `Bug` / `Test`), `date:Date Started:start`.
 
