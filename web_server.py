@@ -46542,6 +46542,17 @@ _KNOWN_FLAGS = (
     #     vocabulary. Unset = ON. Set 0 for the pre-floor letter.
     #     SUNSET: retire the switch after two clean weeks; keep the rule.
     ('ONE_BRAIN_PARENT_LIFE_FLOOR', 'killsw', None),
+    #   ONESHOT_CREATOR_PITCH_FLOOR — a brand pitching the parent for a
+    #     paid collab, an affiliate deal or free product leaves the
+    #     visible letter into the Hidden footer, one tap back
+    #     (2026-09-07: a new customer is a teacher, a mum of four and a
+    #     paid UGC creator, so most of her inbox is collab pitches and
+    #     none of it matched the parent-life needles). The kid-shaped
+    #     exemption reads the row's own words, not the sender's subject,
+    #     because these pitches court her in kid vocabulary. Unset = ON.
+    #     Set 0 for the pre-floor letter. SUNSET: retire the switch
+    #     after two clean weeks, then fold into the parent-life floor.
+    ('ONESHOT_CREATOR_PITCH_FLOOR', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,
