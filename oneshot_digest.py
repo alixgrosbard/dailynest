@@ -1021,15 +1021,17 @@ def preference_sentences_for(email):
 def _strip_quoted_tail(body: str) -> str:
     """Cut quoted reply history so only the message's new content rides in.
 
-    Prefers the battle-tested ClaudeParser._strip_quoted_reply (same marker
-    definitions the pipeline uses); falls back to a simple local heuristic if
-    that import is unavailable. Fail-open: returns the input on any error.
+    Prefers the battle-tested _strip_quoted_reply (same marker definitions
+    the 1.0 pipeline uses, extracted to a small standalone module so 2.0
+    doesn't have to import the 12,000+-line claude_parser.py to reach it);
+    falls back to a simple local heuristic if that import is unavailable.
+    Fail-open: returns the input on any error.
     """
     if not body:
         return body or ''
     try:
-        from claude_parser import ClaudeParser
-        return ClaudeParser._strip_quoted_reply(body)
+        from oneshot_shared_utils import _strip_quoted_reply
+        return _strip_quoted_reply(body)
     except Exception:
         pass
     try:
@@ -3144,8 +3146,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     try:
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
-        from smart_scanner import SmartScanner
-        query = SmartScanner._build_scan_query(after_ts)
+        # Small standalone module (not smart_scanner.py itself) -- this is
+        # the whole point of the extraction, so 2.0 doesn't have to import
+        # the 3,000+-line scanner file just to build a query string.
+        from oneshot_shared_utils import _build_scan_query
+        query = _build_scan_query(after_ts)
     except Exception:
         query = f'after:{after_ts} -category:social'
     if before_days is not None:
@@ -8697,7 +8702,7 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
     if not kids:
         return parsed
     try:
-        from claude_parser import _grade_level_attribution_veto_enabled
+        from oneshot_shared_utils import _grade_level_attribution_veto_enabled
         if _grade_level_attribution_veto_enabled():
             from attribution_rules import apply_grade_level_attribution_veto
             lookup = {}

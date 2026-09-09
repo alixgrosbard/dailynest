@@ -31,6 +31,20 @@ from todo_promotion import (
     parent_actionable_rubric,
     strip_action_deadline,
 )
+# Small utility pieces genuinely shared with the 2.0 digest pipeline
+# (oneshot_digest.py, digest_sender.py) live in oneshot_shared_utils.py so
+# 2.0 does not have to import this whole file to reach them. Re-imported
+# here (same names) so every internal caller below is unchanged; this is
+# the single source of truth for each piece.
+from oneshot_shared_utils import (
+    _grade_level_attribution_veto_enabled,
+    _THEME_OCCASION_RE,
+    _quote_strip_date_guard_enabled,
+    _has_date_signal,
+    _REPLY_MARKERS,
+    _quoted_block_decision,
+    _strip_quoted_reply,
+)
 
 
 # --- Party-invite event recovery (deterministic backstop) -------------------
@@ -1296,22 +1310,6 @@ def _source_attribution_coherence_enabled() -> bool:
     return env_flag('SOURCE_ATTRIBUTION_COHERENCE', default_on=False)
 
 
-def _grade_level_attribution_veto_enabled() -> bool:
-    """Default-OFF flag (GRADE_LEVEL_ATTRIBUTION_VETO). On = a post-extraction
-    pass reattributes an item whose content names a program LEVEL (3K / 4K / UPK
-    / Pre-K / Kindergarten / 'Nth grade') to the ONE registered kid of that level
-    when the currently-tagged kid's grade CONTRADICTS the level AND the tagged
-    kid's name is absent from the SOURCE email (invented personalization).
-    Anchor: jpkafenbaum's "3K registration" items tagged to non-3K-age siblings
-    (Spencer/Mason) when they belong to Julian, the only 3K-age kid. Wrong-kid is
-    the cardinal sin so this ships dark and only ever routes to the SINGLE
-    unambiguous kid of the named level. Read at call time so a Render env flip
-    takes effect on the next parse with no redeploy. OFF = byte-identical to
-    today."""
-    from user_config import env_flag
-    return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
-
-
 _STOPWORDS_TWIN = frozenset(
     'a an the for to of in on at with and or your our my his her their child '
     'kid please bring send pack wear dress remember camp school'.split())
@@ -1378,17 +1376,8 @@ def _theme_event_synthesis_enabled() -> bool:
     return env_flag('THEME_EVENT_SYNTHESIS', default_on=False)
 
 
-# Camp/school theme-day occasions. CONTENT-keyed on purpose: every prior fix
-# for this class keyed on the CAMP'S sender (camp folds, camp-prep subject),
-# so the same instruction arriving via a teacher-messaging app (Remini,
-# ClassDojo) was invisible to all of them — the founder's 2026-07-18 anchor.
-_THEME_OCCASION_RE = re.compile(
-    r'\b('
-    r'tie[\s-]?dye(?:ing)?|spirit\s+day|wacky|crazy\s+(?:hair|hat|sock)|pajama|pj\b|'
-    r'twin\s+day|colou?r\s+war|costume|dress[\s-]?up|super\s*hero|jersey\s+day|'
-    r'beach\s+day|neon|hawaiian|camouflage|camp\s+olympics|olympics|'
-    r'green\s*[\s-]out|team\s+colou?r|favou?rite\s+team|field\s+day'
-    r')\b', re.I)
+# _THEME_OCCASION_RE (camp/school theme-day occasions) now lives in
+# oneshot_shared_utils.py and is re-imported above.
 
 _GEAR_VERB_RE = re.compile(
     r'\b(bring|send|wear|dress|pack)\b', re.I)
@@ -9508,38 +9497,16 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         u = (url or '').lower()
         return any(pat in u for pat in cls.PHOTO_HOST_PATTERNS)
 
-    @staticmethod
-    def _quote_strip_date_guard_enabled() -> bool:
-        """QUOTE_STRIP_DATE_GUARD, default OFF, read at CALL TIME (house idiom,
-        same as forward_in.forward_in_enabled). When ON, _strip_quoted_reply keeps
-        the quoted block for a reply/thread whose TOP (new) text carries no date
-        signal but whose quoted tail does -- so real trip dates that live only in
-        the quoted school email (the "Re: Central Park Chaperones" miss class, and
-        the >-quoted forwarded-newsletter class that defeats forward-in) reach the
-        prompt. OFF = byte-identical to the historical strip."""
-        import os
-        v = (os.environ.get('QUOTE_STRIP_DATE_GUARD') or '').strip().lower()
-        return v in ('1', 'true', 'yes', 'on')
-
-    @staticmethod
-    def _has_date_signal(text: str) -> bool:
-        """Light date-presence probe reused for the quote-strip guard. Consistent
-        with date_resolver's ladder patterns (month-name / numeric m-d / ISO), so
-        the guard and the resolver agree on what a 'date' is. Deliberately does NOT
-        count a bare weekday word alone (too weak on its own -- 'see you Friday' in
-        a chatty top line would defeat the guard); it counts an explicit calendar
-        date. Fail-open: any error -> False (guard stays inert, historical strip
-        behavior)."""
-        try:
-            if not text or not text.strip():
-                return False
-            import date_resolver as _drx
-            for rx in (_drx._ISO_RE, _drx._MD_NUM_RE, _drx._MD_NAME_RE):
-                if rx.search(text):
-                    return True
-            return False
-        except Exception:
-            return False
+    # _quote_strip_date_guard_enabled, _has_date_signal, _REPLY_MARKERS,
+    # _quoted_block_decision and _strip_quoted_reply now live in
+    # oneshot_shared_utils.py (re-imported above) and are re-attached here as
+    # staticmethods/a class constant so `ClaudeParser._strip_quoted_reply(...)`,
+    # `self._quote_strip_date_guard_enabled()`, etc. keep working unchanged.
+    _quote_strip_date_guard_enabled = staticmethod(_quote_strip_date_guard_enabled)
+    _has_date_signal = staticmethod(_has_date_signal)
+    _REPLY_MARKERS = _REPLY_MARKERS
+    _quoted_block_decision = staticmethod(_quoted_block_decision)
+    _strip_quoted_reply = staticmethod(_strip_quoted_reply)
 
     def _contain_kept_quote_attribution(self, item, source_email):
         """QUOTE_STRIP_DATE_GUARD containment: when the guard KEPT a quoted block,
@@ -9588,94 +9555,6 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
             return True
         except Exception:
             return False
-
-    @staticmethod
-    def _strip_quoted_reply(body: str) -> str:
-        """Cut quoted REPLY history so only a message's NEW content is parsed.
-
-        A reply that quotes a school newsletter must not have the newsletter's
-        events re-extracted and mis-attributed to the replier. (2026-06-02 bug:
-        Alix replied to a Dalton newsletter Samantha had forwarded; in Samantha's
-        mailbox the reply -- From: Alix -- quoted the whole newsletter, and we
-        mined ~16 phantom events out of it into a mislabeled "Schoolwide at Alix
-        Anfang" block.) We truncate at the first REPLY-attribution marker and
-        drop a trailing run of '>'-quoted lines. We deliberately do NOT cut on
-        "Forwarded message" / "Begin forwarded message:" so a parent who FORWARDS
-        a school email to capture it still gets parsed. Fail-open: returns the
-        input unchanged on any error or when no reply marker is present.
-
-        QUOTE_STRIP_DATE_GUARD (default OFF): BEFORE discarding the quoted block,
-        if the retained TOP portion has no date signal but the discarded portion
-        does, KEEP the full body (skip the strip for this email). Fixes the miss
-        class where the only real dates live in the quoted school email (reply
-        threads, and >-quoted forwarded newsletters that the trailing-quote strip
-        silently guts). When the top text itself carries dates, we strip exactly
-        as before -- preserving the 2026-06-02 anti-phantom behavior.
-
-        The keep-decision + the discarded (quoted) portion are computed by the
-        shared helper _quoted_block_decision so the parse-time provenance marker
-        (email['_kept_quoted_block'], stamped in parse_emails) never drifts from
-        what this function actually did."""
-        try:
-            if not body:
-                return body
-            kept, _quoted_portion, retained = ClaudeParser._quoted_block_decision(body)
-            if kept:
-                print("[quote-strip-guard] kept quoted block: top has no date "
-                      "signal, quoted portion does")
-                return body
-            return retained
-        except Exception:
-            return body
-
-    # Reply-attribution markers: the boundary between a message's NEW top content
-    # and the quoted reply-history below it. Module-level so the strip + the
-    # provenance detector share one definition.
-    _REPLY_MARKERS = (
-        re.compile(r'(?im)^[ \t]*On\b.{1,200}?\bwrote:[ \t]*$'),
-        re.compile(r'(?im)^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}'),
-    )
-
-    @staticmethod
-    def _quoted_block_decision(body: str):
-        """Single source of truth for the quote-strip guard. Returns
-        (kept, quoted_portion, retained_top):
-          kept           True when the guard KEEPS the quoted block (flag ON,
-                         dateless top, dated quote); False otherwise.
-          quoted_portion the discarded reply-history + trailing '>' block, with the
-                         attribution marker line removed (the QUOTED CONTENT only) —
-                         used by containment to check for a kid name in the quote.
-          retained_top   the top (new) content that a normal strip would keep.
-        Deterministic; the caller owns fail-open. When the flag is OFF, kept is
-        always False so behavior is byte-identical to the historical strip."""
-        cut = len(body)
-        for rx in ClaudeParser._REPLY_MARKERS:
-            m = rx.search(body)
-            if m and m.start() < cut:
-                cut = m.start()
-        s = body[:cut]
-        lines = s.split('\n')
-        while lines and not lines[-1].strip():          # trailing blanks
-            lines.pop()
-        quoted = []
-        while lines and lines[-1].lstrip().startswith('>'):  # trailing quote block
-            quoted.append(lines.pop())
-        retained = '\n'.join(lines)
-
-        # The discarded/quoted portion, with the attribution MARKER line
-        # ("On Jun 1, 2026 ... wrote:") removed — that header always carries a
-        # date, so leaving it in would fire the guard on dateless quotes and would
-        # pollute the kid-name check with the replier's own attribution line.
-        discarded = body[cut:] + '\n' + '\n'.join(quoted)
-        for rx in ClaudeParser._REPLY_MARKERS:
-            discarded = rx.sub(' ', discarded)
-
-        kept = False
-        if ClaudeParser._quote_strip_date_guard_enabled():
-            if not ClaudeParser._has_date_signal(retained) \
-                    and ClaudeParser._has_date_signal(discarded):
-                kept = True
-        return kept, discarded, retained
 
     @classmethod
     def _compact_body(cls, body: str) -> str:

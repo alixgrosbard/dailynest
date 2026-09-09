@@ -19608,7 +19608,7 @@ class DigestSender:
             if not actions or not events:
                 return list(actions), events
             import re as _re_th
-            from claude_parser import _THEME_OCCASION_RE
+            from oneshot_shared_utils import _THEME_OCCASION_RE
 
             def _theme_key(text):
                 m = _THEME_OCCASION_RE.search(text or '')

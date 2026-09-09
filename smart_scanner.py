@@ -15,6 +15,17 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 from gmail_client import GmailClient
+# Small utility pieces genuinely shared with the 2.0 digest pipeline
+# (oneshot_digest.py) live in oneshot_shared_utils.py so 2.0 does not have
+# to import this whole file to reach them. Re-imported here (same names) so
+# every internal caller below is unchanged; this is the single source of
+# truth for each piece.
+from oneshot_shared_utils import (
+    _INVITE_FETCH_DOMAINS,
+    _SCHOOL_SOCIAL_FETCH_DOMAINS,
+    _social_fetch_carveout_domains,
+    _build_scan_query,
+)
 
 
 # ============ A1 DISMISS-RULE CONSTANTS (gate-2 approved) ============
@@ -2659,53 +2670,17 @@ Return ONLY the JSON, no other text."""
             kept.append(email)
         return kept
 
-    # Invite platforms Gmail tends to file under the Social tab. Carved OUT of
-    # the -category:social exclusion so a kids'-party invite is still fetched
-    # (audit Finding #5: Evite/Paperless Post/etc. were dropped at the query).
-    _INVITE_FETCH_DOMAINS = (
-        'paperlesspost.com', 'evite.com', 'partiful.com', 'punchbowl.com',
-        'greenvelope.com', 'rsvpify.com',
-    )
-
-    # School-community / class-communication platforms Gmail also files under
-    # Social (they look like social-network notifications to Gmail's classifier:
-    # "Ms. Rivera posted...", "You have a new message in Band"). September is
-    # exactly when parents get onboarded onto these, so their welcome/class-list
-    # mail was fetched by NOTHING — no capture_log row, invisible to every net
-    # (September audit, "Social-category exclusion" pair). Carved OUT so the
-    # cascade + AI can filter them instead of the query silently dropping them.
-    # We do NOT drop -category:social wholesale: retail Social-tab volume would
-    # swamp the AI tier. Kept consistent with the school-platform domains the
-    # cascade already recognizes (sender_utils.ACTIVITY_PLATFORM_DOMAINS +
-    # the school-comm platforms in _keyword_pre_filter); plus a few that are
-    # Social-filed but weren't in those lists (band.us, classtag, talkingpoints,
-    # parentsquare, konstella, bloomz). from: matches subdomains in Gmail search.
-    _SCHOOL_SOCIAL_FETCH_DOMAINS = (
-        'parentsquare.com', 'classdojo.com', 'classtag.com',
-        'talkingpoints.org', 'band.us', 'remind.com', 'seesaw.me',
-        'konstella.com', 'bloomz.net', 'brightwheel.com', 'membershiptoolkit.com',
-    )
-
-    @classmethod
-    def _social_fetch_carveout_domains(cls) -> tuple:
-        """The full set of domains carved out of the -category:social exclusion:
-        party-invite platforms + school-community platforms. Deduped, stable
-        order. Kept as a method so the visibility count query below and the
-        fetch query stay in lockstep."""
-        seen = []
-        for d in (*cls._INVITE_FETCH_DOMAINS, *cls._SCHOOL_SOCIAL_FETCH_DOMAINS):
-            if d not in seen:
-                seen.append(d)
-        return tuple(seen)
-
-    @classmethod
-    def _build_scan_query(cls, after_timestamp) -> str:
-        """Gmail query: in-window AND (not Social OR from a carved-out platform).
-        Keeps Social-tab social-media noise out while still fetching party
-        invites AND school-community-platform mail Gmail filed under Social."""
-        carve_from = ' OR '.join(
-            f'from:{d}' for d in cls._social_fetch_carveout_domains())
-        return f"after:{after_timestamp} (-category:social OR {carve_from})"
+    # _INVITE_FETCH_DOMAINS, _SCHOOL_SOCIAL_FETCH_DOMAINS,
+    # _social_fetch_carveout_domains and _build_scan_query now live in
+    # oneshot_shared_utils.py (re-imported above) and are re-attached here as
+    # class attributes / classmethods so `SmartScanner._build_scan_query(...)`,
+    # `self._social_fetch_carveout_domains()`, etc. keep working unchanged.
+    _INVITE_FETCH_DOMAINS = _INVITE_FETCH_DOMAINS
+    _SCHOOL_SOCIAL_FETCH_DOMAINS = _SCHOOL_SOCIAL_FETCH_DOMAINS
+    _social_fetch_carveout_domains = classmethod(
+        lambda cls: _social_fetch_carveout_domains())
+    _build_scan_query = classmethod(
+        lambda cls, after_timestamp: _build_scan_query(after_timestamp))
 
     def _log_social_excluded_count(self, after_timestamp) -> None:
         """Visibility for the Social-category blind spot: count how much mail
