@@ -731,31 +731,16 @@ def _default_parser(db, user, user_tz):
     never scraped from her inbox. That drops the skip-casual-conversation
     and school-official vetoes, which are right for inbox scanning and wrong
     here (founder pilot 2026-07-25: a texted screenshot of friends settling
-    on dinner Tuesday came back "I couldn't find a date or to-do").
-
-    SUBMITTED_ONESHOT_EXTRACT (default OFF, Phase 2.1 of the codebase-cleanup
-    plan): when on, this returns a submitted_extract.SubmittedExtractor
-    (built on the 2.0 writer client) instead. This is the ONE line that
-    changes when claude_parser.py is deleted — everything downstream of
-    `parser.parse_emails(...)` (ingest_synthetic_email, sms_inbound,
-    _CannedParser, the confidence gate, every source_email_id-prefix
-    exemption) reads a parser-shaped dict either way and is untouched."""
+    on dinner Tuesday came back "I couldn't find a date or to-do")."""
     from main import load_config
-
-    user_id = user['id']
-    prefs = db.get_user_priorities(user_id)
-    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
-
-    import submitted_extract
-    if submitted_extract.oneshot_submitted_enabled():
-        return submitted_extract.SubmittedExtractor(
-            children=known_children, user_id=user_id, timezone=user_tz)
-
     from claude_parser import ClaudeParser
 
     config = load_config()
+    user_id = user['id']
     user_name = (user.get('display_name', '').split()[0]
                  if user.get('display_name') else None)
+    prefs = db.get_user_priorities(user_id)
+    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
     return ClaudeParser(
         model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
         user_name=user_name, priorities=prefs.get('priorities'),

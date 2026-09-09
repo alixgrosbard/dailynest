@@ -357,11 +357,18 @@ def run_bench(db, user, only=None, parser_factory=None,
     the reproduction of the founder's bug. Force it on to prove the fix
     before the flag is flipped for real traffic.
 
-    force_oneshot: same seam for SUBMITTED_ONESHOT_EXTRACT (Phase 2.1 —
-    the 2.0-writer-client replacement for the 1.0 dedicated parse). True
-    proves submitted_extract.SubmittedExtractor before flipping it on for
-    real traffic; False forces the 1.0 path for an honest A/B even after
-    the flag is on in prod; None reads whatever is actually set."""
+    force_oneshot: same seam for SUBMITTED_ONESHOT_EXTRACT (Phase 2.1). The
+    flag swaps ONLY the extraction call inside claude_parser._parse_batch_
+    single onto the 2.0 writer client (submitted_extract.
+    extract_submitted_buckets); the entire post-extraction contract
+    (routing, promoters, audience veto, dedup, past-date filter, urgency
+    recompute, summary) runs unchanged either way, since the real parser
+    this bench builds owns all of it. True forces the 2.0 extraction
+    engine before flipping the flag for real traffic; False forces the 1.0
+    dedicated-prompt extraction for an honest A/B even after the flag is
+    on in prod; None reads whatever is actually set. Because the rest of
+    the pipeline is held constant, this is a clean A/B on the extraction
+    engine alone."""
     results = []
     _restore_flag = _override_env('SMS_DEDICATED_EXTRACTION_PROMPT',
                                   force_dedicated_prompt)

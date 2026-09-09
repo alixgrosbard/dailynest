@@ -49609,12 +49609,20 @@ def admin_sms_extraction_bench():
     restores whatever was actually set. &prompt=shared forces the old
     shared-prompt path for an A/B read; omit for whatever is live now.
 
-    Add &prompt=oneshot to prove the 2.0-writer-client replacement
-    (SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) BEFORE flipping
-    it on for real traffic. &prompt=dedicated / &prompt=shared both force
-    SUBMITTED_ONESHOT_EXTRACT OFF too, so an A/B against the 1.0 paths
-    stays honest even after the new flag is on in prod; omit &prompt for
-    whatever is actually set.
+    Add &prompt=oneshot to force the 2.0 extraction engine (
+    SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) for this run,
+    BEFORE flipping it on for real traffic. This swaps ONLY the
+    extraction call inside claude_parser._parse_batch_single onto the 2.0
+    writer client (submitted_extract.extract_submitted_buckets) — every
+    post-extraction step (routing, promoters, audience veto, dedup,
+    past-date filter, urgency recompute, summary) runs unchanged, since
+    the real parser this bench builds still owns all of it. &prompt=
+    dedicated / &prompt=shared both force SUBMITTED_ONESHOT_EXTRACT OFF
+    too, so an A/B against the 1.0 dedicated-prompt extraction stays
+    honest even after the new flag is on in prod; omit &prompt for
+    whatever is actually set. Because the rest of the pipeline is held
+    constant either way, this is a clean A/B on the extraction engine
+    alone.
 
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
