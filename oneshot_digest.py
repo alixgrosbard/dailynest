@@ -185,11 +185,15 @@ _ENROLLMENT_MAIL_RE = re.compile(
 # silently dropped; widening only the matcher would never fetch it.
 #
 # SAFETY. A kid first name can be an ordinary word ("Grace", "May",
-# "Summer"), which in a keyword query means "fetch the whole inbox". Names
-# are therefore filtered: 3+ characters, not in _GENERIC_NAME_STOPLIST, and
-# the whole set is capped at _LOOKBACK_MAX_FAMILY_TERMS so the Gmail query
-# stays well inside its length limit. Recall still bounded by
-# DEEP_SCAN_OLDER_CAP.
+# "Summer", "August"), which as a bare keyword means "fetch the whole
+# inbox" (every May newsletter, every August calendar). Those names are
+# therefore NOT OR'd alone. They still get searched, but only in
+# person-shaped phrases ("August's", "for August", "Dear August") so a
+# kid named August is visible and a month named August is not. Do NOT
+# AND the month with the school: (may AND keewaydin) is every May mail
+# from that school. The whole set of standalone terms is capped at
+# _LOOKBACK_MAX_FAMILY_TERMS so the Gmail query stays well inside its
+# length limit. Recall still bounded by DEEP_SCAN_OLDER_CAP.
 #
 # SUNSET: retire the flag (make it unconditional) once a new signup's first
 # letter has shown per-family spring rows for two clean weeks. Set
@@ -202,14 +206,28 @@ _LOOKBACK_GENERIC_EXTRA = (
     'dismissal', 'pta', 'pto',
 )
 
-# First names that are also ordinary words or months. Matching these would
-# turn the older-tier query into "everything".
+# First names that are also ordinary words or months. Bare-OR matching
+# these would turn the older-tier query into "everything". They still
+# ride the lookback via person-shaped phrases (see
+# guarded_lookback_gmail_clauses).
 _GENERIC_NAME_STOPLIST = frozenset({
     'may', 'june', 'july', 'august', 'april', 'summer', 'autumn',
     'grace', 'hope', 'faith', 'joy', 'rose', 'lily', 'sky', 'river',
     'sunny', 'angel', 'baby', 'boy', 'girl', 'kid', 'son', 'daughter',
     'art', 'gym', 'reading', 'math', 'science', 'music', 'dance',
 })
+
+# Person-shaped Gmail phrases for a stoplist first name. Gmail is
+# case-insensitive; the quotes stop "in August" / "August 12".
+_GUARDED_NAME_GMAIL_SHAPES = (
+    "{name}'s",
+    "for {name}",
+    "dear {name}",
+    "hi {name}",
+    "{name} is",
+    "{name} has",
+    "{name} will",
+)
 
 _LOOKBACK_MAX_FAMILY_TERMS = 14
 _LOOKBACK_MIN_TERM_LEN = 3
@@ -265,30 +283,91 @@ def family_lookback_terms(db, user_id):
     return terms[:_LOOKBACK_MAX_FAMILY_TERMS]
 
 
+def family_lookback_guarded_names(db, user_id):
+    """First names that the standalone OR refuses because they are also
+    months or ordinary words. Empty on a read error — the static query
+    still stands."""
+    names = []
+    seen = set()
+    try:
+        for child in (db.get_user_children(user_id) or []):
+            raw = re.sub(r'\s+', ' ', str(child.get('name') or '')).strip()
+            first = raw.split(' ')[0].lower() if raw else ''
+            if (len(first) >= _LOOKBACK_MIN_TERM_LEN
+                    and first in _GENERIC_NAME_STOPLIST
+                    and first not in seen):
+                seen.add(first)
+                names.append(first)
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] family guarded names: children read failed: {e}')
+    return names
+
+
+def guarded_lookback_gmail_clauses(names):
+    """One Gmail OR-group per guarded name, phrase-shaped only."""
+    clauses = []
+    for raw in names or []:
+        n = str(raw or '').strip().lower()
+        if not n:
+            continue
+        parts = ['"%s"' % shape.format(name=n)
+                 for shape in _GUARDED_NAME_GMAIL_SHAPES]
+        clauses.append('(%s)' % ' OR '.join(parts))
+    return clauses
+
+
+def _guarded_name_matcher_re(names):
+    """Client-side twin of guarded_lookback_gmail_clauses."""
+    alts = []
+    for raw in names or []:
+        n = re.escape(str(raw or '').strip().lower())
+        if not n:
+            continue
+        alts.extend((
+            rf"{n}'s",
+            rf"for\s+{n}\b",
+            rf"dear\s+{n}\b",
+            rf"hi\s+{n}\b",
+            rf"{n}\s+is\b",
+            rf"{n}\s+has\b",
+            rf"{n}\s+will\b",
+        ))
+    if not alts:
+        return None
+    return re.compile(r'\b(?:%s)' % '|'.join(alts), re.IGNORECASE)
+
+
 def _quote_gmail_term(term):
     return f'"{term}"' if ' ' in term else term
 
 
-def build_lookback_query(base_query, extra_terms):
-    """base_query OR (generic extras OR family terms), as one Gmail group.
+def build_lookback_query(base_query, extra_terms, extra_clauses=None):
+    """base_query OR (generic extras OR family terms OR guarded-name
+    phrases), as one Gmail group.
 
     Returns base_query unchanged when there is nothing to add, so the
     switch-off path is byte-identical."""
     parts = [_quote_gmail_term(t) for t in extra_terms if t]
+    parts.extend(c for c in (extra_clauses or []) if c)
     if not parts:
         return base_query
     return '(%s OR %s)' % (base_query, ' OR '.join(parts))
 
 
-def make_lookback_matcher(base_matcher, extra_terms):
+def make_lookback_matcher(base_matcher, extra_terms, guarded_names=None):
     """Client-side twin of build_lookback_query: keep anything the base
-    matcher keeps, PLUS anything containing one of the added terms. Same
-    term list as the query, so nothing is fetched and then dropped."""
+    matcher keeps, PLUS anything containing one of the added terms or a
+    person-shaped guarded name. Same lists as the query, so nothing is
+    fetched and then dropped."""
     words = [t for t in extra_terms if t]
-    if not words:
+    guarded_re = _guarded_name_matcher_re(guarded_names)
+    if not words and guarded_re is None:
         return base_matcher
-    pattern = re.compile(
-        r'\b(?:%s)' % '|'.join(re.escape(w) for w in words), re.IGNORECASE)
+    pattern = None
+    if words:
+        pattern = re.compile(
+            r'\b(?:%s)' % '|'.join(re.escape(w) for w in words),
+            re.IGNORECASE)
 
     def _match(email):
         # Each half is guarded on its own. A base matcher that raises must
@@ -301,7 +380,12 @@ def make_lookback_matcher(base_matcher, extra_terms):
         except Exception:  # noqa: BLE001
             pass
         try:
-            return bool(pattern.search(_mail_blob(email)))
+            blob = _mail_blob(email)
+            if pattern is not None and pattern.search(blob):
+                return True
+            if guarded_re is not None and guarded_re.search(blob):
+                return True
+            return False
         except Exception:  # noqa: BLE001
             return False
 
@@ -11214,18 +11298,24 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     # the SAME list so nothing is fetched then dropped, or matched but
     # never fetched. Fail-soft: on any error the static query stands.
     extra_terms = []
+    guarded_names = []
     if lookback_family_terms_enabled():
         try:
             from database import Database as _LbDatabase
             _lb_db = _LbDatabase()
             extra_terms = list(_LOOKBACK_GENERIC_EXTRA) + \
                 family_lookback_terms(_lb_db, user_id)
+            guarded_names = family_lookback_guarded_names(_lb_db, user_id)
         except Exception as e:  # noqa: BLE001
             print(f'[oneshot] {label} family-term widening skipped: {e}')
             extra_terms = []
-    if extra_terms:
-        extra_query = build_lookback_query(extra_query, extra_terms)
-        keep_older = make_lookback_matcher(keep_older, extra_terms)
+            guarded_names = []
+    if extra_terms or guarded_names:
+        extra_query = build_lookback_query(
+            extra_query, extra_terms,
+            extra_clauses=guarded_lookback_gmail_clauses(guarded_names))
+        keep_older = make_lookback_matcher(
+            keep_older, extra_terms, guarded_names=guarded_names)
     if emails is not None:
         return select_lookback_emails(
             emails, as_of=as_of, matcher=keep_older)
@@ -11240,7 +11330,7 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     out = _merge_window_emails(recent, older)
     print(f'[oneshot] {label} gather uid={user_id} days={days} '
           f'recent={len(recent)} older={len(older)} kept={len(out)} '
-          f'family_terms={len(extra_terms)}')
+          f'family_terms={len(extra_terms)} guarded_names={len(guarded_names)}')
     return out
 
 

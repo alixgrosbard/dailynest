@@ -180,3 +180,81 @@ class TestGatherIntegration:
         assert 'Paisley' in subjects
         assert 'Registration confirmation' in subjects
         assert 'Hulu' not in subjects, 'junk must still be dropped'
+
+
+class TestGuardedMonthNames:
+    """Emily Arsenault 2026-09-09: kid is August, which is also a month.
+    A bare OR august would fetch every August calendar; skipping the
+    name entirely hid mail that only named the kid."""
+
+    def test_august_is_not_a_standalone_term(self, db, monkeypatch):
+        uid = db.create_user('aug@example.com', 'g-aug', 'Aug Parent')
+        monkeypatch.setattr(db, 'get_user_children', lambda u: [
+            {'name': 'August', 'school': 'Keewaydin Elementary'}])
+        monkeypatch.setattr(db, 'get_detected_camps', lambda u: [])
+        terms = od.family_lookback_terms(db, uid)
+        assert 'august' not in terms
+        assert 'keewaydin elementary' in terms
+        assert od.family_lookback_guarded_names(db, uid) == ['august']
+
+    def test_query_uses_person_phrases_not_bare_august(self):
+        q = od.build_lookback_query(
+            '(register)', ['keewaydin elementary'],
+            extra_clauses=od.guarded_lookback_gmail_clauses(['august']))
+        assert '"august\'s"' in q
+        assert '"for august"' in q
+        assert '"dear august"' in q
+        # Bare token would fetch every August newsletter.
+        assert ' OR august OR ' not in q
+        assert not q.endswith(' OR august)')
+        assert '"keewaydin elementary"' in q
+
+    def test_may_and_school_is_not_how_we_search(self):
+        """(may AND keewaydin) is every May mail from that school."""
+        clauses = od.guarded_lookback_gmail_clauses(['may'])
+        blob = ' '.join(clauses)
+        assert 'may AND' not in blob
+        assert '"may\'s"' in blob
+
+    def test_matcher_keeps_person_shaped_august(self):
+        base = od._is_enrollment_mail
+        widened = od.make_lookback_matcher(base, [], guarded_names=['august'])
+        assert widened({'subject': "August's dentist Thursday",
+                        'body': ''}) is True
+        assert widened({'subject': 'Soccer for August',
+                        'body': ''}) is True
+        assert widened({'subject': 'Dear August, welcome',
+                        'body': ''}) is True
+        assert widened({'subject': 'August is starting second grade',
+                        'body': ''}) is True
+
+    def test_matcher_drops_the_month(self):
+        base = od._is_enrollment_mail
+        widened = od.make_lookback_matcher(base, [], guarded_names=['august'])
+        assert widened({'subject': 'Office closed in August',
+                        'body': ''}) is False
+        assert widened({'subject': 'August 12 newsletter',
+                        'body': ''}) is False
+        assert widened({'subject': 'Your Hulu bill',
+                        'body': ''}) is False
+
+    def test_gather_keeps_for_august_and_drops_in_august(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setattr(od, 'family_lookback_terms', lambda d, u: [])
+        monkeypatch.setattr(od, 'family_lookback_guarded_names',
+                            lambda d, u: ['august'])
+        emails = [
+            {'gmail_id': '1', 'subject': 'Registration confirmation',
+             'body': '', 'date': '2026-06-01'},
+            {'gmail_id': '2', 'subject': 'Soccer for August this fall',
+             'body': '', 'date': '2026-06-02'},
+            {'gmail_id': '3', 'subject': 'Office closed in August',
+             'body': '', 'date': '2026-06-03'},
+        ]
+        kept = od.gather_lookback_emails(
+            'uid-aug', as_of='2026-08-30', emails=emails)
+        subjects = ' | '.join(e['subject'] for e in kept)
+        assert 'Soccer for August' in subjects
+        assert 'Registration confirmation' in subjects
+        assert 'closed in August' not in subjects
