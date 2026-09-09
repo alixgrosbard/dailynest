@@ -6601,7 +6601,9 @@ class DigestSender:
                 for item in (parsed_data or {}).get(key) or []:
                     if self._one_brain_row_is_visible(item):
                         rows.append((kind, item))
-            return build_week(rows, self._v2_now_local().date())
+            return build_week(
+                rows, self._v2_now_local().date(),
+                terminal_states=self._briefing_upgrades_enabled())
         except Exception as e:
             print(f'[week-view] skipped (non-fatal): {e}')
             return None
