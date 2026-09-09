@@ -467,7 +467,6 @@ SCHOOL_DOMAINS = {
     'saint-ann-s-school': 'saintannsny.org',
     'the-brownstone-school': 'thebrownstoneschool.org',
     'keewaydin-elementary': 'mpls.k12.mn.us',
-    'keewaydin': 'mpls.k12.mn.us',
     'lake-nokomis-keewaydin': 'mpls.k12.mn.us',
     'minneapolis-public-schools': 'mpls.k12.mn.us',
 }
@@ -2739,14 +2738,21 @@ _SKIP_MAIL_HOSTS = frozenset({
     'paperlesspost.com', 'evite.com', 'punchbowl.com',
 })
 _SKIP_HOST_NEEDLES = ('arux', 'parksandrec', 'parkandrec', 'signupgenius')
-_SCHOOLISH_HOST_RE = re.compile(
-    r'\.k12\.|\.edu$|schools\.|mpschools|mpls\.k12', re.I)
+_SCHOOLISH_HOST_RE = re.compile(r'\.k12\.|mpschools|mpls\.k12', re.I)
 _CALENDAR_BLOB_RE = re.compile(
-    r'non[\s\-]*school|no\s+school|schools?\s+closed|'
     r'pdf\s+attachment\s+text|year\s+calendar|academic\s+calendar|'
-    r'yom\s+kippur|\bmea\b|\bnsd\b|important\s+dates|'
-    r'winter\s+break|thanksgiving',
+    r'student\s+calendar|school\s+year\s+calendar|sy\s*calendar',
     re.I)
+_EVENTISH_HUNT_RE = re.compile(
+    r'\b(?:boutique|registration|register|tickets?|ski\s+trip|'
+    r'session\s+for\s+parents)\b',
+    re.I)
+_MPS_NAME_RE = re.compile(
+    r'keewaydin\s+elementary|lake\s+nokomis|minneapolis\s+public|'
+    r'\bmpls\b',
+    re.I)
+HUNTED_ROW_CAP = 12
+HUNT_PAGE_CAP = 2
 
 
 def _sender_host(sender):
@@ -2772,7 +2778,7 @@ def school_domains_from_mail(emails, school_name=''):
         seen.add(d)
         out.append(d)
 
-    _add(guess_domain(school_name))
+    _add(hunt_guess_domain(school_name))
     school_slug = re.sub(r'[^a-z0-9]', '', school_key(school_name) or '')
     for em in emails or []:
         if not isinstance(em, dict):
@@ -2819,16 +2825,27 @@ def _calendar_shaped_blobs(emails, cap=2):
 
 
 def _rewrite_school_closed_title(title, kind=None):
-    """Bare holiday names read as adult services without this wording."""
+    """Bare no-school holidays read as adult services without this wording."""
     t = (title or '').strip()
     if not t:
         return t
     if _SCHOOL_DAY_SHAPE_RE.search(t):
         return t
     k = kind or classify(t)
-    if k in ('no_school', 'pd_day', 'conference', 'half_day'):
+    if k == 'no_school':
         return t + ' - school closed'
     return t
+
+
+def _is_real_hunted_structure(title, kind):
+    if kind not in STRUCTURE_KINDS:
+        return False
+    if _is_adult_service_not_school_day(title):
+        return False
+    if kind == 'no_school' and _EVENTISH_HUNT_RE.search(title or ''):
+        if not _SCHOOL_DAY_SHAPE_RE.search(title or ''):
+            return False
+    return True
 
 
 def _filter_hunted_rows(rows, school_name='', source_url=''):
@@ -2838,10 +2855,8 @@ def _filter_hunted_rows(rows, school_name='', source_url=''):
         if not isinstance(row, dict):
             continue
         kind = row.get('kind') or classify(row.get('title'))
-        if kind not in STRUCTURE_KINDS:
-            continue
         raw_title = (row.get('title') or '').strip()
-        if _is_adult_service_not_school_day(raw_title):
+        if not _is_real_hunted_structure(raw_title, kind):
             continue
         title = _rewrite_school_closed_title(raw_title, kind)
         date = (row.get('date') or '')[:10]
@@ -2861,25 +2876,27 @@ def _filter_hunted_rows(rows, school_name='', source_url=''):
         end_d = (row.get('end_date') or '')[:10]
         if end_d and end_d != date:
             item['end_date'] = end_d
-        url = str(source_url or row.get('source_url') or '').strip()
+        url = str(row.get('source_url') or source_url or '').strip()
         if url.startswith(('http://', 'https://')):
             item['source_url'] = url
         out.append(item)
+        if len(out) >= HUNTED_ROW_CAP:
+            break
     return out
 
 
-def _horizon_structure_rows(db, user_id, today_iso, school_name=''):
+def _horizon_structure_count(db, user_id, today_iso):
     start = (today_iso or '')[:10]
     if not start or db is None or not user_id:
-        return []
+        return 0
     try:
         end = _add_days(start, REMEMBER_HORIZON_DAYS)
         rows = db.get_school_calendar_events_for_user(
             user_id, start=start, end=end,
             kinds=sorted(STRUCTURE_KINDS)) or []
     except Exception:
-        return []
-    return _filter_hunted_rows(rows, school_name=school_name)
+        return 0
+    return len(rows or [])
 
 
 def _first_letter_schools(children):
@@ -2896,15 +2913,69 @@ def _first_letter_schools(children):
     return schools
 
 
+def hunt_guess_domain(school_name):
+    """Public domain for a first-letter hunt. Empty if we should not guess."""
+    d = guess_domain(school_name)
+    if d in ('mpls.k12.mn.us', 'mpschools.org') and not _MPS_NAME_RE.search(
+            school_name or ''):
+        return ''
+    return d
+
+
+def _pdf_urls_in_html(text):
+    found, seen = [], set()
+    for raw in re.findall(r'https?://[^"\'\s<>]+\.pdf', text or '', re.I):
+        u = raw.rstrip('.,);]')
+        if u not in seen:
+            seen.add(u)
+            found.append(u)
+    return found[:2]
+
+
+def _hunt_public_pages(school, domain, today, http_get=None, claude_call=None):
+    """Fetch the known calendar page only. No 14-link crawl."""
+    if not domain:
+        return []
+    urls = list(SCHOOL_CALENDAR_PAGES.get(domain) or ())
+    if not urls:
+        urls = [
+            'https://%s/calendars' % domain,
+            'https://%s/calendar' % domain,
+        ]
+    extracts = 0
+    for url in urls[:HUNT_PAGE_CAP]:
+        text, outcome = fetch_document_text(url, http_get=http_get)
+        page_url = url
+        if outcome != 'ok' or len((text or '').strip()) < 40:
+            continue
+        pdfs = _pdf_urls_in_html(text)
+        if pdfs and 'pdf' not in (url or '').lower():
+            pdf_text, pdf_ok = fetch_document_text(pdfs[0], http_get=http_get)
+            if pdf_ok == 'ok' and (pdf_text or '').strip():
+                text = pdf_text
+                page_url = pdfs[0]
+        if extracts >= 1:
+            break
+        extracts += 1
+        rows = extract_dates_from_text(
+            text, school_name=school, as_of=today, claude_call=claude_call)
+        filtered = _filter_hunted_rows(
+            rows, school_name=school, source_url=page_url)
+        if len(filtered) >= 2:
+            return filtered
+    return []
+
+
 def ensure_first_letter_calendar(db, user_id, children, emails=None,
                                  today_iso=None, persist=False,
                                  allow_web=False, http_get=None,
                                  claude_call=None):
     """Hunt the year calendar for a new family's first letters.
 
-    Inbox blobs first, then the school's public page. PDF/HTML structure
-    dates may be applied here; fleet discover_school(execute=True) still
-    parks them as needs_user. Fail-open to no rows.
+    Inbox year-calendar blobs first, then the school's public page.
+    Dates are for this letter only — the shared school calendar is not
+    written. Fleet discover still parks PDF/HTML as needs_user.
+    Fail-open to no rows.
     """
     empty = {'hunted_rows': [], 'applied': False, 'skipped': ''}
     try:
@@ -2923,82 +2994,49 @@ def ensure_first_letter_calendar(db, user_id, children, emails=None,
             empty['skipped'] = 'no_school'
             return empty
         today = (today_iso or datetime.now().strftime('%Y-%m-%d'))[:10]
-        school = schools[0]
-        stored = _horizon_structure_rows(db, user_id, today, school)
-        if len(stored) >= 2:
+        if _horizon_structure_count(db, user_id, today) >= 2:
             empty['skipped'] = 'already_covered'
-            empty['hunted_rows'] = stored
             return empty
 
         hunted = []
-        for blob in _calendar_shaped_blobs(emails, cap=2):
-            rows = extract_dates_from_text(
-                blob, school_name=school, as_of=today,
-                claude_call=claude_call)
-            hunted.extend(_filter_hunted_rows(rows, school_name=school))
+        for school in schools[:2]:
+            for blob in _calendar_shaped_blobs(emails, cap=1):
+                rows = extract_dates_from_text(
+                    blob, school_name=school, as_of=today,
+                    claude_call=claude_call)
+                hunted.extend(_filter_hunted_rows(rows, school_name=school))
+                if len(hunted) >= 2:
+                    break
+            do_web = bool(allow_web or http_get is not None)
+            if len(hunted) < 2 and do_web:
+                domains = school_domains_from_mail(emails, school)
+                gated = hunt_guess_domain(school)
+                if gated and gated not in domains:
+                    domains = [gated] + list(domains)
+                domains = [d for d in domains if d][:2]
+                for domain in domains:
+                    filtered = _hunt_public_pages(
+                        school, domain, today, http_get=http_get,
+                        claude_call=claude_call)
+                    if len(filtered) >= 2:
+                        hunted = _filter_hunted_rows(
+                            hunted + filtered, school_name=school)
+                        break
             if len(hunted) >= 2:
                 break
-
-        do_web = bool(allow_web or http_get is not None)
-        if len(hunted) < 2 and do_web:
-            domains = school_domains_from_mail(emails, school)
-            if not domains:
-                guessed = guess_domain(school)
-                if guessed:
-                    domains = [guessed]
-            for domain in domains[:2]:
-                if not domain:
-                    continue
-                result = discover_school(
-                    db, school, domain=domain, user_id=None,
-                    execute=False, http_get=http_get,
-                    claude_call=claude_call, as_of=today)
-                outcome = result.get('outcome') or ''
-                dates = result.get('winner_dates') or []
-                url = result.get('winner_url') or ''
-                filtered = _filter_hunted_rows(
-                    dates, school_name=school, source_url=url)
-                # A WordPress events ICS is the ECFS lesson: do not
-                # apply a feed unless it actually carries closures.
-                if outcome == 'found_feed' and len(filtered) < 2:
-                    continue
-                if len(filtered) >= 2 or (
-                        outcome in ('found_pdf', 'found_html')
-                        and filtered):
-                    hunted = _filter_hunted_rows(
-                        hunted + filtered, school_name=school,
-                        source_url=url)
-                    break
 
         if not hunted:
             empty['skipped'] = 'nothing_found'
             return empty
 
-        applied = False
-        if persist:
-            try:
-                source = 'web'
-                feed_url = ''
-                for row in hunted:
-                    u = str(row.get('source_url') or '').strip()
-                    if u.startswith(('http://', 'https://')):
-                        feed_url = u
-                        break
-                apply_dates(
-                    db, school, school, hunted, source=source,
-                    feed_url=feed_url, merge=True)
-                applied = True
-            except Exception as e:
-                print('[school-calendar] first-letter apply skipped: %s' % e)
-
         print('[school-calendar] first-letter hunt uid=%s school=%s '
               'rows=%s applied=%s' % (
-                  user_id, school, len(hunted), applied))
+                  user_id, schools[0], len(hunted), False))
         return {
-            'hunted_rows': hunted,
-            'applied': applied,
+            'hunted_rows': hunted[:HUNTED_ROW_CAP],
+            'applied': False,
             'skipped': '',
-            'school': school,
+            'school': schools[0],
         }
     except Exception as e:
         print('[school-calendar] first-letter hunt skipped (non-fatal): %s' % e)

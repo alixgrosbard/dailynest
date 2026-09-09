@@ -2605,11 +2605,12 @@ def hunt_first_letter_school_days(db, user_id, children, emails, today_iso,
     """
     ctx = dict(school_ctx) if isinstance(school_ctx, dict) else {}
     try:
+        if strict_shadow:
+            return ctx
         import school_calendar as _sc
-        persist_cal = bool(persist) and not strict_shadow
         hunt = _sc.ensure_first_letter_calendar(
             db, user_id, children, emails=emails, today_iso=today_iso,
-            persist=persist_cal, allow_web=persist_cal)
+            persist=False, allow_web=bool(persist))
         rows = hunt.get('hunted_rows') or []
         if rows:
             ctx['hunted_school_days'] = rows

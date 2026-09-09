@@ -47317,10 +47317,10 @@ _KNOWN_FLAGS = (
     #   family's first letters hunt the school year calendar in gathered
     #   mail and on the school's public page so closures show without
     #   someone pasting a link. Emily Arsenault / Keewaydin 2026-09-09
-    #   is the anchor. Fleet discover still parks PDF/HTML as needs_user;
-    #   only this first-letter path applies those structure dates. Set 0
-    #   to skip the hunt. SUNSET: retire the switch after two clean
-    #   weeks of first letters showing published closures; keep the hunt.
+    #   is the anchor. Dates go into that letter only; the shared
+    #   school calendar is not written. Set 0 to skip the hunt. SUNSET:
+    #   retire the switch after two clean weeks of first letters showing
+    #   published closures; keep the hunt.
     ('FIRST_LETTER_SCHOOL_CALENDAR', 'killsw', None),
     #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
     #   send (scheduled / catch-up / recovery, and the watchdog retries

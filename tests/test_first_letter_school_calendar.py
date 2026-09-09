@@ -63,13 +63,14 @@ def test_email_pdf_text_extracts_closures(tmp_path):
         db, uid, children, emails=emails, today_iso='2026-09-09',
         persist=True, allow_web=False, claude_call=_fake_claude(YOM_DATES))
     assert out['skipped'] == ''
-    assert out['applied'] is True
+    assert out['applied'] is False
     dates = {r['date']: r for r in out['hunted_rows']}
     assert dates['2026-09-21']['title'] == 'Yom Kippur - school closed'
     assert dates['2026-10-15']['kind'] == 'no_school'
     stored = db.get_school_calendar_events_for_user(
         uid, start='2026-09-09', end='2026-11-01')
-    assert any(r['date'][:10] == '2026-09-21' for r in stored)
+    assert stored == [] or not any(
+        r['date'][:10] == '2026-09-21' for r in stored)
 
 
 def test_no_school_on_kids_skips(tmp_path):
@@ -98,13 +99,7 @@ def test_already_covered_skips(tmp_path):
         db, uid, children, today_iso='2026-09-09', persist=True,
         claude_call=_fake_claude(YOM_DATES))
     assert out['skipped'] == 'already_covered'
-    dates = {r['date']: r for r in out['hunted_rows']}
-    assert '2026-09-21' in dates
-    assert '2026-10-15' in dates
-    parsed = oneshot_digest.recover_published_school_days(
-        {'events': [], 'action_items': []}, children, '2026-09-09',
-        user_ctx={'hunted_school_days': out['hunted_rows']})
-    assert any('Yom Kippur' in (e.get('title') or '') for e in parsed['events'])
+    assert out['hunted_rows'] == []
 
 
 def test_adult_service_without_school_closed_is_not_applied(tmp_path):
@@ -155,6 +150,8 @@ def test_new_user_is_within_first_letters(tmp_path):
 def test_guess_domain_keewaydin():
     assert sc.guess_domain('Keewaydin Elementary') == 'mpls.k12.mn.us'
     assert sc.guess_domain('Lake Nokomis Keewaydin') == 'mpls.k12.mn.us'
+    assert sc.hunt_guess_domain('Keewaydin Elementary') == 'mpls.k12.mn.us'
+    assert sc.hunt_guess_domain('Camp Keewaydin') == ''
     assert 'mpls.k12.mn.us' in sc.SCHOOL_CALENDAR_PAGES
     assert sc.SCHOOL_CALENDAR_PAGES['mpls.k12.mn.us'][0].endswith('/calendars')
 
@@ -191,7 +188,10 @@ def test_web_html_applies_on_first_letter_not_fleet_discover(
         persist=True, allow_web=True, http_get=fake_get,
         claude_call=_fake_claude(YOM_DATES))
     assert len(out['hunted_rows']) >= 2
-    assert out['applied'] is True
+    assert out['applied'] is False
+    stored = db.get_school_calendar_events_for_user(
+        uid, start='2026-09-09', end='2026-11-01')
+    assert not any(r['date'][:10] == '2026-09-21' for r in (stored or []))
 
     # Fleet discover still parks PDF/HTML as needs_user.
     db2 = _db(str(tmp_path) + '-fleet')
@@ -250,3 +250,35 @@ def test_recover_injects_hunted_rows(tmp_path):
         {'events': [], 'action_items': []}, children, '2026-09-09',
         user_ctx={'hunted_school_days': hunted})
     assert any(e.get('date') == '2026-09-21' for e in parsed['events'])
+
+
+def test_half_day_is_not_rewritten_as_school_closed():
+    rows = sc._filter_hunted_rows([
+        {'date': '2026-10-01', 'title': 'Early release', 'kind': 'half_day'},
+        {'date': '2026-10-02', 'title': 'Parent-Teacher Conferences',
+         'kind': 'conference'},
+        {'date': '2026-09-21', 'title': 'Yom Kippur', 'kind': 'no_school'},
+    ], school_name='Keewaydin Elementary')
+    by_date = {r['date']: r for r in rows}
+    assert by_date['2026-10-01']['title'] == 'Early release'
+    assert 'school closed' not in by_date['2026-10-02']['title'].lower()
+    assert by_date['2026-09-21']['title'] == 'Yom Kippur - school closed'
+
+
+def test_holiday_boutique_is_not_a_closure():
+    rows = sc._filter_hunted_rows([
+        {'date': '2026-11-20', 'title': 'Holiday Boutique', 'kind': 'no_school'},
+        {'date': '2026-10-15', 'title': 'MEA', 'kind': 'no_school'},
+    ], school_name='Keewaydin Elementary')
+    titles = [r['title'] for r in rows]
+    assert not any('Boutique' in t for t in titles)
+    assert any('MEA' in t for t in titles)
+
+
+def test_strict_shadow_skips_hunt(tmp_path):
+    db = _db(str(tmp_path))
+    uid, children = _family(db)
+    ctx = oneshot_digest.hunt_first_letter_school_days(
+        db, uid, children, [], '2026-09-09', persist=True,
+        strict_shadow=True)
+    assert 'hunted_school_days' not in ctx
