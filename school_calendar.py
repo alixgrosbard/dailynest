@@ -485,6 +485,15 @@ SCHOOL_CALENDAR_PAGES = {
     'riverdale.edu': (
         'https://www.riverdale.edu/wp-content/uploads/2026/02/2026-27-parent-calendar-REV-050726.pdf',
     ),
+    # Minneapolis Public Schools (2026-09-09): the district's calendar
+    # page on both of its domains, plus the published 2026-27 PDF.
+    'mpls.k12.mn.us': (
+        'https://mpls.k12.mn.us/calendars',
+        'https://resources.finalsite.net/images/v1773169079/mplsk12mnus/ge5clwh0shgydwvthwbs/SYCalendar-English-2026-27.pdf',
+    ),
+    'mpschools.org': (
+        'https://www.mpschools.org/about-mps/calendars',
+    ),
 }
 
 # Known domains for the coverage sweep. Keys are the *legacy* slugs
@@ -504,6 +513,9 @@ SCHOOL_DOMAINS = {
     'horace-mann-school': 'horacemann.org',
     'saint-ann-s-school': 'saintannsny.org',
     'the-brownstone-school': 'thebrownstoneschool.org',
+    'keewaydin-elementary': 'mpls.k12.mn.us',
+    'keewaydin': 'mpls.k12.mn.us',
+    'minneapolis-public-schools': 'mpls.k12.mn.us',
 }
 
 _CALENDAR_DOC_HINT = re.compile(
@@ -3000,6 +3012,36 @@ MIN_TRUSTED_STRUCTURE = 3
 MAX_TRUSTED_ROWS = 80
 
 
+def clean_page_dates(dates):
+    """Model-read rows from a page, made safe to store.
+
+    A synagogue service that shares a holiday name is not a closure
+    (`_is_adult_service_not_school_day`) and is dropped. A bare holiday
+    name ("Yom Kippur") on a closure / PD / conference / half-day row
+    gains " - school closed", so downstream never mistakes it for an
+    adult service and the parent reads what it means. Structure kinds
+    only; the rest (events, breaks the classifier could not place) pass
+    through untouched for the trust floor to weigh.
+    """
+    out = []
+    for row in dates or []:
+        if not isinstance(row, dict):
+            continue
+        title = (row.get('title') or '').strip()
+        kind = row.get('kind') or classify(title)
+        if kind in STRUCTURE_KINDS:
+            if _is_adult_service_not_school_day(title):
+                continue
+            if (kind in ('no_school', 'pd_day', 'conference', 'half_day')
+                    and title and not _SCHOOL_DAY_SHAPE_RE.search(title)):
+                title = title + ' - school closed'
+        item = dict(row)
+        item['title'] = title
+        item['kind'] = kind
+        out.append(item)
+    return out
+
+
 def page_dates_trustworthy(dates, as_of=None):
     """May model-read dates from a page or PDF be stored without a human?
 
@@ -3448,13 +3490,15 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
             feed_url=winner.get('url') or '')
         stored = True
     elif (execute and apply_pages and outcome in ('found_pdf', 'found_html')
-            and winner and page_dates_trustworthy(winner.get('dates'), as_of)):
+            and winner and page_dates_trustworthy(
+                clean_page_dates(winner.get('dates')), as_of)):
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
+        cleaned = clean_page_dates(winner.get('dates'))
         cal = apply_dates(
             db, school or domain, school or domain,
-            winner.get('dates') or [], source=src,
-            feed_url=winner.get('url') or '')
+            cleaned, source=src, feed_url=winner.get('url') or '')
+        winner = dict(winner, dates=cleaned, n_structure=_n_structure(cleaned))
         stored = True
         reason = 'applied_page'
     elif execute and outcome in ('found_pdf', 'found_html') and winner:

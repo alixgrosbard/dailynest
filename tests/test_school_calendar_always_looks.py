@@ -670,3 +670,58 @@ def test_lookup_probes_the_district_site_read_off_the_inbox(monkeypatch):
         assert any('mpls.k12.mn.us' in u for u in probed)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# 6. Page rows made safe before they are stored
+# ---------------------------------------------------------------------------
+
+def test_clean_page_dates_names_the_closure_and_drops_the_service():
+    rows = [
+        {'date': '2026-09-21', 'title': 'Yom Kippur', 'kind': 'no_school'},
+        {'date': '2026-09-21', 'title': 'Yom Kippur morning service tickets',
+         'kind': 'no_school'},
+        {'date': '2026-10-14', 'title': 'Conferences - no school', 'kind': 'conference'},
+        {'date': '2026-09-08', 'title': 'First day of school', 'kind': 'first_last_day'},
+        {'date': '2026-10-30', 'title': 'Fall festival', 'kind': 'event'},
+    ]
+    out = sc.clean_page_dates(rows)
+    titles = [r['title'] for r in out]
+    assert 'Yom Kippur - school closed' in titles
+    assert not any('service' in t for t in titles)
+    assert 'Conferences - no school' in titles          # already says so
+    assert 'First day of school' in titles               # not a closure
+    assert 'Fall festival' in titles                     # events pass through
+
+
+def test_the_lookup_stores_the_cleaned_titles(monkeypatch):
+    d = tempfile.mkdtemp()
+    try:
+        db = _db(d)
+        uid, children = _dalton(db)
+        monkeypatch.setattr(sc, 'fetch_document_text', _fake_doc)
+        monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+        bare = [{'date': '2026-09-21', 'title': 'Yom Kippur', 'kind': 'no_school'},
+                {'date': '2026-11-26', 'title': 'Thanksgiving', 'kind': 'no_school'},
+                {'date': '2027-01-18', 'title': 'MLK Day', 'kind': 'no_school'},
+                {'date': '2026-09-21', 'title': 'Yom Kippur yizkor service',
+                 'kind': 'no_school'}]
+        notes = []
+        summary = sc.ensure_calendars_for_user(
+            db, uid, 'ny.dalton@example.com', children, as_of=TODAY,
+            http_get=_html_everywhere, claude_call=_fake_claude(bare),
+            notify=lambda s, b: notes.append(b))
+        assert summary['stored'] == 1
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        titles = {r['title'] for r in db.get_school_calendar_events(cal['id'])}
+        assert 'Yom Kippur - school closed' in titles
+        assert not any('yizkor' in t.lower() for t in titles)
+        assert 'Yom Kippur - school closed' in notes[0]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_minneapolis_sites_are_known():
+    assert sc.guess_domain('Keewaydin Elementary') == 'mpls.k12.mn.us'
+    assert 'mpls.k12.mn.us' in sc.SCHOOL_CALENDAR_PAGES
+    assert any(u.endswith('.pdf') for u in sc.SCHOOL_CALENDAR_PAGES['mpls.k12.mn.us'])
