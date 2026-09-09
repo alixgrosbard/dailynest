@@ -24229,17 +24229,18 @@ kid_profile_signals:
 
 @app.route('/admin/week-view-preview')
 def admin_week_view_preview():
-    """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
-    block from the family's SAVED rows (upcoming events + open to-dos) so
-    the founder can see the shape before her first Sunday letter carries
-    it. No Gmail read, no model call, no write, no send.
+    """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Sunday-shaped
+    letter (Today, then one section per day, then Later) from the family's
+    SAVED rows (upcoming events + open to-dos) so the founder can see the
+    shape before her first Sunday letter carries it. No Gmail read, no
+    model call, no write, no send; no working Hide links.
 
     Usage: /admin/week-view-preview?key=$ADMIN_KEY&user=EMAIL
            optional: &today=YYYY-MM-DD  the anchor day (defaults to now in
-                                        the family's timezone); the block
-                                        covers the seven days after it.
-    Does not check the flag or the allowlist: it is a preview of a block,
-    not a customer surface.
+                                        the family's timezone); the week is
+                                        the seven days after it.
+    Does not check the flag or the allowlist: it is a preview, not a
+    customer surface.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -24252,49 +24253,45 @@ def admin_week_view_preview():
     user = db.get_user_by_email(target_email)
     if not user:
         return {'error': f'no user found for {target_email}'}, 404
-    from week_view import (build_week, render_week_html, render_week_text,
-                           store_rows_for_preview)
+    from week_view import store_rows_for_preview
+    from digest_sender import DigestSender as _WeekSender
+    try:
+        import pytz
+        tz = pytz.timezone((user.get('timezone') or '').strip()
+                           or 'America/New_York')
+    except Exception:
+        import pytz
+        tz = pytz.timezone('America/New_York')
     today_raw = (request.args.get('today') or '').strip()
     try:
-        anchor = datetime.strptime(today_raw, '%Y-%m-%d').date()
+        anchor = tz.localize(datetime.strptime(today_raw, '%Y-%m-%d')
+                             .replace(hour=7))
     except (TypeError, ValueError):
-        try:
-            import pytz
-            tz = pytz.timezone((user.get('timezone') or '').strip()
-                               or 'America/New_York')
-            anchor = datetime.now(tz).date()
-        except Exception:
-            anchor = datetime.now().date()
+        anchor = datetime.now(tz)
     as_of = anchor.strftime('%Y-%m-%d')
     events = db.get_week_ahead_events(user['id'], as_of=as_of,
-                                      horizon_days=8) or []
-    actions = db.get_open_action_items(user['id'], horizon_days=8,
+                                      horizon_days=60) or []
+    actions = db.get_open_action_items(user['id'], horizon_days=60,
                                        as_of=as_of) or []
-    rows = store_rows_for_preview(events, actions)
-    days = build_week(rows, anchor)
-    from digest_sender import DigestSender as _WeekSender
+    ev_rows, ac_rows = store_rows_for_preview(events, actions)
+    parsed = {'_one_brain_two_layer': True, '_force_week_view': True,
+              'summary': '', 'schedule_changes': [], 'items_to_bring': [],
+              'coming_up': [], 'events': ev_rows, 'action_items': ac_rows}
     sender = _WeekSender(None, request.url_root.rstrip('/'), db,
                          user_id=user['id'])
-    block = render_week_html(days, sender._v2_kid_pill_colors) or (
-        '<p style="font-family:Nunito,Arial,sans-serif;color:#8A8A94;">'
-        'Nothing saved for the seven days after %s.</p>' % as_of)
-    text = '\n'.join(render_week_text(days))
-    page = (
-        '<!doctype html><html><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Week view preview</title></head>'
-        '<body style="margin:0;background:#FDF8F3;">'
-        '<div style="max-width:600px;margin:0 auto;padding:24px 16px;">'
-        '<p style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
-        'color:#8A8A94;margin:0 0 12px 0;">Preview from saved rows for '
-        f'{html.escape(target_email)}, anchored on {as_of}. Not a letter; '
-        'not sent.</p>'
-        f'{block}'
-        '<details style="margin-top:24px;font-family:Nunito,Arial,sans-serif;'
-        'font-size:12px;color:#8A8A94;"><summary>Plain-text twin</summary>'
-        f'<pre>{html.escape(text)}</pre></details>'
-        '</div></body></html>')
-    return page
+    sender._use_v2_layout = True
+    sender._oneshot_read_only = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._v2_local_now_cache = anchor
+    page = sender._generate_html_v2(parsed, len(ev_rows) + len(ac_rows))
+    note = ('<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+            'color:#8A8A94;padding:10px 16px;background:#FDF8F3;">Preview '
+            f'from saved rows for {html.escape(target_email)}, anchored on '
+            f'{as_of}. Not a letter; not sent. Subject would be: '
+            f'{html.escape(sender._generate_subject(parsed))}</div>')
+    import re as _re
+    return _re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + note, page, count=1)
 
 
 @app.route('/admin/oneshot-preview')

@@ -5671,6 +5671,15 @@ class DigestSender:
                         day = str(item.get(
                             'date' if kind == 'event' else 'deadline') or '9999')
                         must.append((day, title))
+            if self._one_brain_week_active(parsed_data):
+                # SUNDAY_WEEK_VIEW: the subject says what kind of letter
+                # this is, so the Sunday shape is never read as a change
+                # to the everyday one.
+                from week_view import SUBJECT_LEAD as _week_lead
+                if must:
+                    lead = sorted(must, key=lambda row: row[0])[0][1]
+                    return f'DailyNest: {_week_lead} · ' + lead[:70]
+                return f'DailyNest: {_week_lead}'
             if must:
                 lead = sorted(must, key=lambda row: row[0])[0][1]
                 return 'DailyNest: ' + lead[:90]
@@ -6424,13 +6433,27 @@ class DigestSender:
         return ' & '.join(parts)
 
     def _one_brain_chronological_sections(self, parsed_data: Dict):
-        """Group every visible writer row by time, without interpreting it."""
+        """Group every visible writer row by time, without interpreting it.
+
+        SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the same
+        rows are grouped Today, then one section per day Monday through
+        Sunday (an empty day still gets its heading), then Later. Nothing
+        is repeated: a row in the week is in its day and nowhere else."""
         today = self._v2_now_local().date()
         tomorrow = today + timedelta(days=1)
-        grouped = {
-            'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
-            'Date to confirm': [], 'To do': [],
-        }
+        week = []
+        if self._one_brain_week_active(parsed_data):
+            try:
+                from week_view import week_headings
+                week = week_headings(today)
+            except Exception as e:
+                print(f'[week-view] headings skipped (non-fatal): {e}')
+                week = []
+        week_by_day = {day: heading for heading, day in week}
+        grouped = {'Earlier': [], 'Today': [], 'Tomorrow': []}
+        for heading, _day in week:
+            grouped[heading] = []
+        grouped.update({'Later': [], 'Date to confirm': [], 'To do': []})
 
         def _clock_rank(item):
             value = str(item.get('time') or '').strip()
@@ -6466,21 +6489,35 @@ class DigestSender:
                 heading = 'Earlier'
             elif day == today:
                 heading = 'Today'
-            elif day == tomorrow:
+            elif day in week_by_day:
+                heading = week_by_day[day]
+            elif day == tomorrow and not week:
                 heading = 'Tomorrow'
             else:
                 heading = 'Later'
             grouped[heading].append((kind, item))
 
-        return [(heading, grouped[heading]) for heading in (
-            'Earlier', 'Today', 'Tomorrow', 'Later',
-            'Date to confirm', 'To do') if grouped[heading]]
+        order = ['Earlier', 'Today', 'Tomorrow']
+        order += [heading for heading, _day in week]
+        order += ['Later', 'Date to confirm', 'To do']
+        week_names = set(week_by_day.values())
+        any_rows = any(grouped[h] for h in order)
+        out = []
+        for heading in order:
+            if grouped[heading]:
+                out.append((heading, grouped[heading]))
+            elif heading in week_names and any_rows:
+                # An empty weekday is information on a Sunday: the day is
+                # free. Rendered as the heading plus a quiet note.
+                out.append((heading, []))
+        return out
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
     # test for me first." Flag SUNDAY_WEEK_VIEW + founder allowlist in
-    # week_view.py. Reads the letter's own visible rows; invents nothing.
-    # Fail-open: any error is no block, and the letter still sends.
+    # week_view.py. Same rows, same row markup; only the grouping, the
+    # hero and the subject lead change. Fail-open: any error is the
+    # ordinary grouping, and the letter still sends.
     def _one_brain_account_email(self) -> str:
         cached = (getattr(self, '_cached_user_email', '') or '').strip()
         if cached:
@@ -6496,58 +6533,32 @@ class DigestSender:
             pass
         return ''
 
-    def _one_brain_week_days(self, parsed_data: Dict):
-        """The seven day dicts for the block, or None when it should not
-        render on this letter (wrong day, wrong account, flag off)."""
+    def _one_brain_week_active(self, parsed_data: Dict) -> bool:
+        """Does this letter take the week shape? Cached per render."""
+        cached = getattr(self, '_one_brain_week_active_cache', None)
+        if cached is not None:
+            return cached
+        active = False
         try:
-            from week_view import week_view_active, build_week
+            from week_view import week_view_active
             force = bool((parsed_data or {}).get('_force_week_view'))
-            if not week_view_active(self._one_brain_account_email(),
-                                    self._v2_now_local(), force=force):
-                return None
-            rows = []
-            for kind, key in (('event', 'events'),
-                              ('action', 'action_items')):
-                for item in (parsed_data or {}).get(key) or []:
-                    if self._one_brain_row_is_visible(item):
-                        rows.append((kind, item))
-            return build_week(rows, self._v2_now_local().date())
+            active = week_view_active(self._one_brain_account_email(),
+                                      self._v2_now_local(), force=force)
         except Exception as e:
             print(f'[week-view] skipped (non-fatal): {e}')
-            return None
-
-    def _one_brain_week_view_html(self, parsed_data: Dict) -> str:
-        days = self._one_brain_week_days(parsed_data)
-        if not days:
-            return ''
-        try:
-            from week_view import render_week_html
-            html_block = render_week_html(days, self._v2_kid_pill_colors)
-            if html_block:
-                print('[week-view] rendered rows=%d' % sum(
-                    len(d.get('items') or []) for d in days))
-            return html_block
-        except Exception as e:
-            print(f'[week-view] render skipped (non-fatal): {e}')
-            return ''
-
-    def _one_brain_week_view_text(self, parsed_data: Dict) -> list:
-        days = self._one_brain_week_days(parsed_data)
-        if not days:
-            return []
-        try:
-            from week_view import render_week_text
-            return render_week_text(days)
-        except Exception as e:
-            print(f'[week-view] text skipped (non-fatal): {e}')
-            return []
+            active = False
+        self._one_brain_week_active_cache = active
+        return active
 
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
-        lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        hero = 'YOUR DAILY BRIEFING.'
+        if self._one_brain_week_active(parsed_data):
+            from week_view import HERO as _week_hero
+            hero = _week_hero.upper()
+        lines = ['DAILYNEST', today, '', hero, '']
         sections = self._one_brain_chronological_sections(parsed_data)
-        lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -6560,6 +6571,10 @@ class DigestSender:
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
+            if not rows:
+                from week_view import EMPTY_DAY_NOTE as _empty_note
+                lines.extend([_empty_note, ''])
+                continue
             for kind, item in rows:
                 _item_n += 1
                 title = str(item.get(
@@ -25478,8 +25493,11 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _v2_one_brain_row(self, item: Dict, kind: str,
-                          todo: bool = False) -> str:
-        """Render writer facts directly, without title, child, or bin policy."""
+                          todo: bool = False, show_date: bool = True) -> str:
+        """Render writer facts directly, without title, child, or bin policy.
+
+        `show_date=False` drops the per-row date label; the Sunday week
+        shape prints the day once as the section heading."""
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
@@ -25596,7 +25614,8 @@ class DigestSender:
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
-               f'{_esc(date_label)}</div>' if date_label else '')
+               f'{_esc(date_label)}</div>'
+               if (date_label and show_date) else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
               '<div class="dn-row-title">'
             + checkbox + _esc(title) + time_html + '</div></td>'
@@ -25662,8 +25681,17 @@ class DigestSender:
                     f'{len(rows)} open</span>')
             rendered = ''.join(
                 self._v2_one_brain_row(
-                    item, kind, todo=(title == 'To do'))
+                    item, kind, todo=(title == 'To do'),
+                    show_date=(title not in week_day_headings))
                 for kind, item in rows)
+            if not rows:
+                # SUNDAY_WEEK_VIEW: an empty weekday keeps its heading.
+                from week_view import EMPTY_DAY_NOTE as _empty_note
+                rendered = (
+                    '<div class="dn-row-detail" style="font:13px/1.45 '
+                    'Nunito,Arial,sans-serif;color:#8A8A94;'
+                    'margin:0 0 30px 0;">'
+                    f'{_esc(_empty_note)}</div>')
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
@@ -25672,14 +25700,26 @@ class DigestSender:
                 f'text-transform:uppercase;margin:26px 0 10px 0;">'
                 f'{heading}</div>{rendered}')
 
+        week_day_headings = set()
+        if self._one_brain_week_active(parsed_data):
+            try:
+                from week_view import week_headings
+                week_day_headings = {
+                    h for h, _d in week_headings(self._v2_now_local().date())}
+            except Exception:
+                week_day_headings = set()
         sections = ''.join(
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
-        # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
-        # letter opens with Monday-to-Sunday at a glance, built from the
-        # same visible rows. '' on every other day and when OFF.
-        sections = self._one_brain_week_view_html(parsed_data) + sections
+        # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): the sections above
+        # are already grouped by day; this only swaps the hero words and
+        # stamps a marker. Byte-identical when inactive.
+        hero_text = 'Your daily briefing.'
+        if self._one_brain_week_active(parsed_data):
+            from week_view import HERO as _week_hero, WEEK_VIEW_MARKER
+            hero_text = _week_hero
+            sections = WEEK_VIEW_MARKER + sections
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
@@ -25799,7 +25839,7 @@ class DigestSender:
             '<h1 class="dn-headline" style="font-family:Fraunces,Georgia,serif;'
             'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
             'margin:0 0 14px 0;letter-spacing:-0.5px;">'
-            'Your daily briefing.</h1>'
+            f'{_esc(hero_text)}</h1>'
             '<div style="margin:18px 0 0 0;line-height:0;font-size:0;">'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'

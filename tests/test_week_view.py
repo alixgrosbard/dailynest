@@ -1,12 +1,14 @@
-"""The Sunday letter opens with the whole week at a glance (2026-09-06).
+"""The Sunday letter is the week ahead, one day at a time (2026-09-06).
 
 Founder, reviewing Astra's "Make the briefing parents can rely on" plan:
-"I like the Sunday week view - let's test for me first." Flag
-SUNDAY_WEEK_VIEW, default OFF, founder-only. OFF and every non-Sunday
-letter are byte-identical; the block reads only the letter's own visible
-rows and never invents a row, a day or a time.
+"I like the Sunday week view - let's test for me first." On the first
+mock (2026-09-08): keep the letter's own look, never repeat a week row
+under Tomorrow / Later, and name it so nobody thinks the everyday format
+changed. Flag SUNDAY_WEEK_VIEW, default OFF, founder-only. OFF and every
+non-Sunday letter are byte-identical.
 """
 import os
+import re
 import sys
 from datetime import date, datetime
 
@@ -39,9 +41,12 @@ def _letter():
         'coming_up': [],
         'events': [
             {'title': 'Soccer practice', 'date': '2026-09-08',
-             'time': '4:00 PM', 'child': 'Jack'},
+             'time': '4:00 PM', 'child': 'Jack',
+             '_editorial_layer': 'must_know'},
             {'title': 'Picture day', 'date': '2026-09-08',
              'time': '9:00 AM', 'child': 'Lucie'},
+            {'title': 'Monday assembly', 'date': '2026-09-07',
+             'child': 'Jack'},                      # tomorrow
             {'title': 'Curriculum night', 'date': '2026-09-10 18:30',
              'child': 'Family'},
             {'title': 'Harvest festival', 'date': '2026-10-03',
@@ -49,7 +54,7 @@ def _letter():
             {'title': 'Dismissed thing', 'date': '2026-09-09',
              'child': 'Jack', 'dismissed_at': '2026-09-05'},
             {'title': 'Sunday itself', 'date': '2026-09-06',
-             'child': 'Jack'},                      # today, not in the week
+             'child': 'Jack'},                      # today
         ],
         'action_items': [
             {'task': 'Sign the field trip form', 'deadline': '2026-09-11',
@@ -59,54 +64,26 @@ def _letter():
     }
 
 
-# ---- the pure builder ---------------------------------------------------
+def _headings(html):
+    return re.findall(r'class="dn-section-heading"[^>]*>(.*?)</div>', html)
+
+
+def _plain(heading_html):
+    return re.sub('<[^>]+>', '', heading_html).split('&middot;')[0].strip()
+
+
+# ---- the pure helpers -------------------------------------------------------
 
 def test_week_is_the_seven_days_after_today():
     days = wv.week_days(date(2026, 9, 6))
     assert [d.isoformat() for d in days] == [
         '2026-09-07', '2026-09-08', '2026-09-09', '2026-09-10',
         '2026-09-11', '2026-09-12', '2026-09-13']
+    assert [h for h, _ in wv.week_headings(date(2026, 9, 6))][:2] == [
+        'Monday, Sep 7', 'Tuesday, Sep 8']
 
 
-def test_rows_land_on_their_day_sorted_by_clock_and_outside_rows_stay_out():
-    rows = [(k, i) for k in ('event', 'action')
-            for i in _letter()['events' if k == 'event' else 'action_items']
-            if not i.get('dismissed_at')]
-    days = wv.build_week(rows, date(2026, 9, 6))
-    by = {d['date'].isoformat(): d for d in days}
-    tue = by['2026-09-08']['items']
-    assert [e['title'] for e in tue] == ['Picture day', 'Soccer practice']
-    assert tue[0]['time'] == '9 am' and tue[1]['time'] == '4 pm'
-    assert tue[0]['kids'] == ['Lucie']
-    thu = by['2026-09-10']['items']
-    assert thu[0]['title'] == 'Curriculum night'
-    assert thu[0]['time'] == '6:30 pm'
-    assert thu[0]['kids'] == []            # Family is not a kid pill
-    fri = by['2026-09-11']['items']
-    assert fri[0]['kind'] == 'action' and fri[0]['title'] == 'Sign the field trip form'
-    titles = {e['title'] for d in days for e in d['items']}
-    assert 'Harvest festival' not in titles
-    assert 'Sunday itself' not in titles
-    assert 'Undated to-do' not in titles
-    assert by['2026-09-12']['items'] == []
-
-
-def test_empty_week_renders_nothing():
-    days = wv.build_week([], date(2026, 9, 6))
-    assert wv.render_week_html(days) == ''
-    assert wv.render_week_text(days) == []
-
-
-def test_garbage_rows_never_raise():
-    rows = [('event', {'title': 'x', 'date': 'sometime'}),
-            ('event', 'not a dict'), ('action', {'task': '', 'deadline': None}),
-            ('event', {'title': 'ok', 'date': '2026-09-09', 'time': 'noonish'})]
-    days = wv.build_week(rows, date(2026, 9, 6))
-    assert [e['title'] for d in days for e in d['items']] == ['ok']
-    assert days[2]['items'][0]['time'] == ''
-
-
-# ---- the switch -----------------------------------------------------------
+# ---- the switch -------------------------------------------------------------
 
 def test_flag_off_is_off_for_everyone(monkeypatch):
     monkeypatch.delenv('SUNDAY_WEEK_VIEW', raising=False)
@@ -132,45 +109,84 @@ def test_only_sunday_in_the_family_clock(monkeypatch):
 
 # ---- the letter -------------------------------------------------------------
 
-def test_off_letter_is_byte_identical_and_has_no_block(monkeypatch):
+def test_off_letter_is_the_everyday_letter(monkeypatch):
     monkeypatch.delenv('SUNDAY_WEEK_VIEW', raising=False)
     sender = _sender()
     sender._v2_local_now_cache = SUNDAY
     html = sender._generate_html_v2(_letter(), 3)
     assert wv.WEEK_VIEW_MARKER not in html
-    assert 'The week ahead' not in html
+    assert 'Your daily briefing.' in html
+    assert wv.HERO not in html
+    assert [_plain(h) for h in _headings(html)] == [
+        'Today', 'Tomorrow', 'Later', 'To do']
+    assert 'Nothing scheduled.' not in html
     text = sender._generate_text_one_brain(_letter())
-    assert 'THE WEEK AHEAD' not in text
+    assert 'YOUR DAILY BRIEFING.' in text and 'YOUR WEEK AHEAD.' not in text
+    assert sender._generate_subject(_letter()) == 'DailyNest: Soccer practice'
 
 
-def test_sunday_founder_letter_opens_with_the_week(monkeypatch):
+def test_sunday_founder_letter_is_grouped_by_day_with_nothing_repeated(monkeypatch):
     monkeypatch.setenv('SUNDAY_WEEK_VIEW', '1')
     sender = _sender()
     sender._v2_local_now_cache = SUNDAY
     html = sender._generate_html_v2(_letter(), 3)
     assert wv.WEEK_VIEW_MARKER in html
-    assert html.index(wv.WEEK_VIEW_MARKER) < html.index('Soccer practice')
-    assert 'Sep 7 to 13' in html
-    assert 'Nothing on the calendar' in html          # Saturday is empty
+    assert wv.HERO in html and 'Your daily briefing.' not in html
+    assert [_plain(h) for h in _headings(html)] == [
+        'Today',
+        'Monday, Sep 7', 'Tuesday, Sep 8', 'Wednesday, Sep 9',
+        'Thursday, Sep 10', 'Friday, Sep 11', 'Saturday, Sep 12',
+        'Sunday, Sep 13',
+        'Later', 'To do']
+    # Same row markup as every other day: the ordinary row table.
+    assert 'data-dn-one-brain-row="1"' in html
+    # Every week row appears exactly once; nothing under Tomorrow / Later.
+    for title in ('Monday assembly', 'Soccer practice', 'Picture day',
+                  'Curriculum night', 'Sign the field trip form'):
+        assert html.count(f'class="dn-row-title">{title}') == 1, title
     assert 'Dismissed thing' not in html
-    # The regular sections are still there, unchanged below the block:
-    # today's own row and the far-off festival are not in the week block
-    # but still render in Today / Later.
-    assert 'Sunday itself' in html
-    assert 'Harvest festival' in html
+    # Today's own row stays under Today; the October row goes to Later.
+    assert html.index('Sunday itself') < html.index('Monday assembly')
+    assert html.index('Harvest festival') > html.index('Sunday, Sep 13')
+    # The dated to-do sits in its day, the undated one under To do.
+    assert html.index('Friday, Sep 11') < html.index('Sign the field trip form') \
+        < html.index('Saturday, Sep 12')
+    assert html.index('Undated to-do') > html.index('Later')
+    # Empty days keep their heading with a quiet note.
+    assert html.count('Nothing scheduled.') == 3     # Wed, Sat, Sun
+    # The day is printed once, as the heading: no per-row date label inside
+    # a week-day section. Today and Later keep theirs.
+    week_part = html[html.index('Monday, Sep 7'):html.index('>Later<')]
+    assert 'class="dn-row-date"' not in week_part
+    assert 'class="dn-row-date">Sun, Sep 6' in html
+    assert 'class="dn-row-date">Sat, Oct 3' in html
     text = sender._generate_text_one_brain(_letter())
-    assert 'THE WEEK AHEAD' in text
-    assert 'Due: Sign the field trip form (Lucie)' in text
+    assert 'YOUR WEEK AHEAD.' in text
+    assert 'THURSDAY, SEP 10' in text and 'TOMORROW' not in text
+    assert sender._generate_subject(_letter()) == \
+        'DailyNest: Your week ahead · Soccer practice'
 
 
 def test_monday_and_other_families_get_the_plain_letter(monkeypatch):
     monkeypatch.setenv('SUNDAY_WEEK_VIEW', '1')
     sender = _sender()
     sender._v2_local_now_cache = MONDAY
-    assert wv.WEEK_VIEW_MARKER not in sender._generate_html_v2(_letter(), 3)
+    html = sender._generate_html_v2(_letter(), 3)
+    assert wv.WEEK_VIEW_MARKER not in html and 'Tomorrow' in html
     other = _sender('someone@example.com')
     other._v2_local_now_cache = SUNDAY
     assert wv.WEEK_VIEW_MARKER not in other._generate_html_v2(_letter(), 3)
+
+
+def test_empty_letter_grows_no_day_headings(monkeypatch):
+    monkeypatch.setenv('SUNDAY_WEEK_VIEW', '1')
+    sender = _sender()
+    sender._v2_local_now_cache = SUNDAY
+    parsed = _letter()
+    parsed['events'], parsed['action_items'] = [], []
+    html = sender._generate_html_v2(parsed, 0)
+    assert 'Nothing scheduled.' not in html
+    assert _headings(html) == []
 
 
 def test_preview_force_renders_on_any_day_without_the_flag(monkeypatch):
@@ -179,17 +195,17 @@ def test_preview_force_renders_on_any_day_without_the_flag(monkeypatch):
     sender._v2_local_now_cache = MONDAY
     parsed = _letter()
     parsed['_force_week_view'] = True
-    assert wv.WEEK_VIEW_MARKER in sender._generate_html_v2(parsed, 3)
+    html = sender._generate_html_v2(parsed, 3)
+    assert wv.WEEK_VIEW_MARKER in html and 'Tuesday, Sep 8' in html
 
 
 def test_store_rows_read_the_store_field_names():
-    rows = wv.store_rows_for_preview(
+    events, actions = wv.store_rows_for_preview(
         [{'title': 'Swim', 'start_time': '2026-09-09 16:00',
           'child_name': 'Jack'}],
         [{'task': 'Pay for lunch', 'deadline': '2026-09-10',
           'child_name': 'Lucie'}])
-    days = wv.build_week(rows, date(2026, 9, 6))
-    flat = [(e['kind'], e['title'], e['time'], e['kids'])
-            for d in days for e in d['items']]
-    assert flat == [('event', 'Swim', '4 pm', ['Jack']),
-                    ('action', 'Pay for lunch', '', ['Lucie'])]
+    assert events == [{'title': 'Swim', 'date': '2026-09-09 16:00', 'time': '',
+                       'child': 'Jack', 'location': '', 'description': ''}]
+    assert actions == [{'task': 'Pay for lunch', 'deadline': '2026-09-10',
+                        'child': 'Lucie'}]
