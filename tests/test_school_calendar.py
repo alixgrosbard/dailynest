@@ -935,6 +935,19 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
                 else FINALSITE_SEPTEMBER)
         return body, 'text/html', ''
 
+    # apply_dates stamps last_fetched_at from the REAL clock, while the
+    # refresh below runs against a pinned as_of. Age the seed past the
+    # cooldown, the same way the two tests below do, or the refresh is
+    # skipped as already-fresh once the real date passes as_of minus
+    # REFRESH_AFTER_DAYS -- which is why this went red on 2026-09-04.
+    cal_seed = db.get_school_calendar_by_key(
+        sc.school_key('Northstar Academy'))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendars SET last_fetched_at = '2026-01-01 00:00:00' "
+            "WHERE id = ?",
+            (cal_seed['id'],))
+
     result = sc.refresh_for_user(
         db, uid, http_get=fake_get, as_of='2026-09-10')
 
