@@ -2408,10 +2408,9 @@ def _first_send_gate_sentinel(db, user_id):
     if not (_dsg_first.first_digest_coverage_gate_enabled()
             or _dsg_first.first_digest_ai_review_enabled()):
         return None
-    with db._connection() as _fd_conn:
-        _fd_seen = _fd_conn.execute(
-            "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
-            (user_id,)).fetchone()
+    # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
+    # placeholders); now database.py/database_pg.py's has_digest_history.
+    _fd_seen = db.has_digest_history(user_id)
     return None if _fd_seen else _dsg_first.FIRST_DIGEST_SENTINEL
 
 
@@ -5574,19 +5573,14 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     try:
         import digest_safety_gate as _dn_gate_fd
         if _dn_gate_fd.first_digest_on_schedule_enabled():
+            # 2026-09-09: was raw SQL against a raw SQLite handle (a hand-built
+            # IN(...) placeholder string, SQLite-only ? marks); now real
+            # methods on both backends.
             _member_ids = [m['id'] for m in members]
-            with db._connection() as _fg_conn:
-                _qmarks = ','.join('?' * len(_member_ids))
-                _has_history = _fg_conn.execute(
-                    f"SELECT 1 FROM digest_history WHERE user_id IN ({_qmarks}) "
-                    f"LIMIT 1", _member_ids).fetchone()
-                _backfill_running = None
-                if not _has_history:
-                    _backfill_running = _fg_conn.execute(
-                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                        "AND trigger_source = 'initial_scan' "
-                        "AND status = 'running' LIMIT 1",
-                        (_stop_owner_uid,)).fetchone()
+            _has_history = db.has_digest_history_for_any(_member_ids)
+            _backfill_running = False
+            if not _has_history:
+                _backfill_running = db.has_running_initial_scan_job(_stop_owner_uid)
             if not _has_history and _backfill_running:
                 if not job_id:
                     job_id = db.create_digest_job(_stop_owner_uid,
