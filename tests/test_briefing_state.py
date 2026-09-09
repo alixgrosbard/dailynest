@@ -364,8 +364,9 @@ def test_nonpilot_prompt_has_no_upgrade_schema(monkeypatch):
     assert 'source_series_key' not in prompt
 
 
-def test_nonpilot_persistence_keeps_legacy_date_only(temp_db, monkeypatch):
+def test_nonpilot_controls_preserve_clock_without_enabling_pilot_features(temp_db, monkeypatch):
     import oneshot_digest
+    from briefing_upgrades import enabled_for_user
     uid = temp_db.create_user('outside@example.com', 'google-outside', 'Pat')
     monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
     monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
@@ -375,7 +376,10 @@ def test_nonpilot_persistence_keeps_legacy_date_only(temp_db, monkeypatch):
     oneshot_digest.persist_one_brain_letter(temp_db, uid, parsed,
                                             'https://dailynest.io')
     assert temp_db.get_pending_event(parsed['events'][0]['event_id'])[
-        'start_time'] == '2026-09-10'
+        'start_time'] == '2026-09-10 15:00'
+    assert not enabled_for_user(temp_db, uid)
+    assert '_state_update_result' not in parsed
+    assert '_state_id_accepted' not in parsed['events'][0]
 
 
 def test_parent_corrected_clock_overlays_stale_writer_row(temp_db, monkeypatch):

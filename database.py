@@ -364,6 +364,15 @@ def _pending_events_date_sql(col: str) -> str:
     return f"substr(coalesce({col}, ''), 1, 10)"
 
 
+def _pending_events_occurrence_sql(col: str) -> str:
+    """A control belongs to the full occurrence, including its clock."""
+    return f"trim(replace(coalesce({col}, ''), 'T', ' '))"
+
+
+def _pending_events_child_sql(col: str) -> str:
+    return f"lower(trim(coalesce({col}, '')))"
+
+
 def _pending_events_title_sql(col: str) -> str:
     """SQL expression for the title part of the dedup tuple. Lowercases,
     strips single + double quotes, collapses one pair of doubled spaces.
@@ -2447,18 +2456,20 @@ class Database:
                 )
             """)
 
-            # Pending events fuzzy-dedup index. The (user_id, date,
-            # normalized_title) tuple is what add_pending_event already
-            # checks before inserting; making it a UNIQUE INDEX turns the
-            # check-then-insert into an atomic "INSERT OR IGNORE" so two
-            # concurrent digests can't both insert the same row.
-            # Expressions come from the shared helpers above so the
-            # recovery SELECT in add_pending_event uses the same SQL.
+            # Controls must distinguish siblings and separate times of day.
+            # Refine the old date/title index without deleting any rows.
+            # The recovery SELECT uses these same identity expressions.
             try:
+                current_index = cursor.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='index' "
+                    "AND name='idx_pending_events_dedup'").fetchone()
+                if current_index and 'child_name' not in current_index[0]:
+                    cursor.execute('DROP INDEX idx_pending_events_dedup')
                 cursor.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
                     "ON pending_events(user_id, "
-                    f"  {_pending_events_date_sql('start_time')}, "
+                    f"  {_pending_events_occurrence_sql('start_time')}, "
+                    f"  {_pending_events_child_sql('child_name')}, "
                     f"  {_pending_events_title_sql('title')})"
                 )
             except Exception as e:
@@ -9058,13 +9069,15 @@ class Database:
                 recovery_sql = (
                     "SELECT event_id FROM pending_events "
                     "WHERE user_id = ? "
-                    f"  AND {_pending_events_date_sql('start_time')} "
-                    f"      = {_pending_events_date_sql('?')} "
+                    f"  AND {_pending_events_occurrence_sql('start_time')} "
+                    f"      = {_pending_events_occurrence_sql('?')} "
+                    f"  AND {_pending_events_child_sql('child_name')} "
+                    f"      = {_pending_events_child_sql('?')} "
                     f"  AND {_pending_events_title_sql('title')} "
                     f"      = {_pending_events_title_sql('?')} "
                     "LIMIT 1"
                 )
-                cursor.execute(recovery_sql, (user_id, start_time, title))
+                cursor.execute(recovery_sql, (user_id, start_time, child_name, title))
                 existing = cursor.fetchone()
                 print(
                     f"[add_pending_event] dedup recovery: user={user_id} "
@@ -10024,6 +10037,10 @@ class Database:
                      _series_original_child,child_name))
             conn.commit()
             return item_id
+
+    def persist_digest_control_row(self, user_id, kind, row, proposed_id):
+        from digest_control_rows import persist_control_row
+        return persist_control_row(self, user_id, kind, row, proposed_id)
 
     def get_action_item(self, item_id: str) -> Optional[Dict]:
         """Get an action item by ID."""

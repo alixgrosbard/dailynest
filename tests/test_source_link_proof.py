@@ -191,6 +191,104 @@ def test_duplicate_subjects_with_an_agreeing_number_still_resolve():
     assert parsed['events'][0]['gmail_id'] == 'week2'
 
 
+def test_exact_persisted_source_id_beats_a_conflicting_current_subject():
+    """A MEMORY row may cite an older message while the model copies a
+    subject from today's window. The stable id is stronger provenance."""
+    parsed = {'events': [_row(
+        title='Harbor Dance fall classes',
+        gmail_id='historical-dance-email',
+        source_email_id='historical-dance-email',
+        _stored_source_provenance=True,
+        source_subject='PUSD: regular bell schedule begins',
+        source_email_num=2)], 'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'historical-dance-email'
+    assert row['source_email_id'] == 'historical-dance-email'
+
+
+def test_exact_source_id_resolves_conflicting_aliases_and_source_fields():
+    parsed = {'events': [_row(
+        title='Bell schedule', gmail_id='wrong999',
+        source_email_id='bbb222', source_subject=EMAILS[0]['subject'],
+        source_sender=EMAILS[0]['sender'], _stored_source_provenance=True)],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'bbb222'
+    assert row['source_email_id'] == 'bbb222'
+    assert row['source_subject'] == EMAILS[1]['subject']
+    assert row['source_sender'] == EMAILS[1]['sender']
+
+
+def test_wrong_quote_cannot_move_an_exact_existing_source_id():
+    parsed = {'events': [_row(
+        title='Bell schedule', gmail_id='bbb222',
+        source_email_id='bbb222', source_subject=EMAILS[1]['subject'],
+        source_quote='words that do not occur in any fetched message',
+        _stored_source_provenance=True)],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'bbb222'
+    assert row['source_email_id'] == 'bbb222'
+    assert row['source_subject'] == EMAILS[1]['subject']
+
+
+def test_unproved_quote_blocks_subject_fallback():
+    parsed = {'events': [_row(
+        title='Bell schedule', source_subject=EMAILS[0]['subject'],
+        source_quote='words that do not occur in any fetched message')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_quote_reresolution_synchronizes_every_source_field():
+    parsed = {'events': [_row(
+        title='Birthday party', source_subject='Wrong current subject',
+        source_quote='Party Sep 11, 4-6pm.')], 'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'ccc333'
+    assert row['source_email_id'] == 'ccc333'
+    assert row['source_subject'] == EMAILS[2]['subject']
+    assert row['source_sender'] == EMAILS[2]['sender']
+    assert od.verified_source_update(row) == {
+        'source_email_id': 'ccc333',
+        'source_subject': EMAILS[2]['subject'],
+        'source_sender': EMAILS[2]['sender'],
+    }
+
+
+def test_writer_cannot_forge_verified_source_update_marker():
+    parsed = od._normalize_parsed({'events': [{
+        'title': 'Forged source', 'date': '2026-09-11',
+        'source_email_id': 'ccc333',
+        'source_subject': EMAILS[2]['subject'],
+        '_source_quote_proof': True,
+    }]}, [], one_brain=True)
+    assert od.verified_source_update(parsed['events'][0]) is None
+
+
+def test_verified_source_update_is_bound_to_the_quoted_source_tuple():
+    parsed = {'events': [_row(
+        title='Birthday party', source_quote='Party Sep 11, 4-6pm.')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert od.verified_source_update(row) is not None
+    row['source_email_id'] = 'later-unverified-source'
+    row['gmail_id'] = 'later-unverified-source'
+    assert od.verified_source_update(row) is None
+
+
 # ------------------------------------------------- slice-local numbers
 
 def test_clear_email_num_drops_a_slice_local_index():
@@ -260,6 +358,162 @@ def test_on_takes_a_fuzzy_title_when_both_dates_agree():
     with _on():
         od.attach_source_from_store(parsed, stored, [])
     assert parsed['events'][0]['gmail_id'] == 'zzz999'
+
+
+def test_store_exact_match_corrects_a_filled_bogus_source_pair():
+    parsed = {'events': [_row(
+        title='Soccer', date='', gmail_id='wrong999',
+        source_email_id='wrong999', source_subject='Wrong message')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, STORED, [])
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'zzz999'
+    assert row['source_email_id'] == 'zzz999'
+    assert row['source_subject'] == 'PSC Fall Rec: season info'
+    assert od.verified_source_update(row) is None
+
+
+def test_store_repeated_exact_title_without_a_date_is_ambiguous():
+    stored = [
+        dict(STORED[0], source_email_id='week1', start_time='2026-09-12'),
+        dict(STORED[0], source_email_id='week2', start_time='2026-09-19'),
+    ]
+    parsed = {'events': [_row(title='Soccer', date='')], 'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [])
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_store_item_id_restores_source_after_writer_paraphrases_title():
+    stored = [dict(STORED[0], event_id='event-1',
+                   start_time='2026-09-12', child_name='Isabelle')]
+    parsed = {'events': [_row(
+        title='Fall soccer practice', date='2026-09-12',
+        child='Isabelle', _state_item_id='event-1')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'zzz999'
+    assert row['source_email_id'] == 'zzz999'
+
+
+def test_store_item_id_cannot_borrow_source_across_event_dates():
+    stored = [dict(STORED[0], event_id='event-1',
+                   start_time='2026-09-12', child_name='Lucie')]
+    parsed = {'events': [_row(
+        title='Fall soccer practice', date='2026-09-19', child='Lucie',
+        _state_item_id='event-1')], 'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_store_item_id_requires_the_same_child_including_blank():
+    stored = [dict(STORED[0], event_id='event-1',
+                   start_time='2026-09-12', child_name='')]
+    parsed = {'events': [_row(
+        title='Fall soccer practice', date='2026-09-12', child='Lucie',
+        _state_item_id='event-1')], 'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_store_first_prevents_current_school_email_rebinding_memory_event():
+    stored = [{
+        'event_id': 'dance-event',
+        'title': 'Harbor Dance fall classes',
+        'start_time': '2026-09-16 15:30', 'child_name': 'Avery',
+        'source_email_id': 'historical-dance-source',
+        'source_subject': 'Harbor Dance fall session details',
+    }]
+    school = [{
+        'gmail_id': 'current-school-source',
+        'sender': 'Example School <school@example.org>',
+        'subject': 'Welcome back, Example School families!',
+        'body': 'Welcome back to school.',
+    }]
+    parsed = {'events': [_row(
+        title='Harbor Dance fall classes', date='2026-09-16',
+        child='Avery', source_subject=school[0]['subject'],
+        source_email_num=1)], 'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+        od.attach_source_from_emails(parsed, school,
+                                     require_subject_proof=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'historical-dance-source'
+    assert row['source_email_id'] == 'historical-dance-source'
+    assert row['source_subject'] == 'Harbor Dance fall session details'
+
+
+def test_remember_block_preserves_exact_stored_source_lineage():
+    from unittest.mock import MagicMock
+    db = MagicMock()
+    db.get_briefing_remember_state.return_value = []
+    db.get_dismissed_titles.return_value = []
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = [{
+        'event_id': 'event-1', 'title': 'Harbor Dance fall classes',
+        'start_time': '2026-09-16 15:30', 'child_name': 'Avery',
+        'source_email_id': 'historical-dance-source',
+        'source_subject': 'Harbor Dance fall session details',
+    }]
+    db.get_user_digest_history.return_value = []
+    block = od.build_remember_block(
+        db, 'u1', 'family@example.com', '2026-09-09')
+    assert '"item_id": "event-1"' in block
+    assert '"source_email_id": "historical-dance-source"' in block
+    assert '"source_subject": "Harbor Dance fall session details"' in block
+
+
+@pytest.mark.parametrize('pilot', [False, True])
+def test_writer_schema_has_one_item_id_per_row_with_or_without_pilot(
+        monkeypatch, pilot):
+    if pilot:
+        monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+        monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
+    else:
+        monkeypatch.delenv('BRIEFING_UPGRADES_ENABLED', raising=False)
+        monkeypatch.delenv('BRIEFING_UPGRADES_ALLOWLIST', raising=False)
+    prompt = od.build_oneshot_prompt(
+        {'display_name': 'Parent', 'email': 'pilot@example.com'}, [], [],
+        '2026-09-09', one_brain_override=True)
+    schema = prompt.split('Rules:', 1)[0]
+    events_schema = schema.split('"events": [', 1)[1].split('],', 1)[0]
+    actions_schema = schema.split('"action_items": [', 1)[1].split(']', 1)[0]
+    assert events_schema.count('"item_id"') == 1
+    assert actions_schema.count('"item_id"') == 1
+
+
+def test_memory_source_id_and_item_id_survive_normalization():
+    parsed = od._normalize_parsed({'events': [{
+        'title': 'Dance class', 'date': '2026-09-16',
+        'item_id': 'event-1', 'source_email_id': 'dance-source',
+        'source_subject': 'Fall session',
+    }]}, [], one_brain=True)
+    row = parsed['events'][0]
+    assert row['_state_item_id'] == 'event-1'
+    assert row['_source_email_id_claim'] == 'dance-source'
+    assert row['source_email_id'] == ''
+    assert row['gmail_id'] == ''
+
+
+def test_model_source_id_claim_never_becomes_a_link_without_proof():
+    parsed = od._normalize_parsed({'events': [{
+        'title': 'Dance class', 'date': '2026-09-16',
+        'source_email_id': 'unrelated-valid-looking-id',
+        'source_subject': 'No matching subject',
+    }]}, [], one_brain=True)
+    with _on():
+        od.attach_source_from_store(parsed, [], [], require_exact=True)
+        od.attach_source_from_emails(parsed, EMAILS,
+                                     require_subject_proof=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == ''
+    assert row['source_email_id'] == ''
 
 
 # ------------------------------------------------------------------ OFF is OFF

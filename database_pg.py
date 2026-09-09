@@ -43,6 +43,8 @@ from database import (
     _names_exactly_one_registered_kid,
     _refuse_honoree_mismatch_updates,
     _pending_events_date_sql,
+    _pending_events_occurrence_sql,
+    _pending_events_child_sql,
     _pending_events_title_sql,
     _kid_scope_set,
     _valid_source_series_key,
@@ -1935,9 +1937,10 @@ class PostgresDatabase:
             # before writing this. _pending_events_date_sql/_title_sql are
             # the same pure SQL-fragment builders database.py's index
             # definition uses, called here with '%s' instead of '?'.
-            date_expr = _pending_events_date_sql('%s')
+            date_expr = _pending_events_occurrence_sql('%s')
             title_expr = _pending_events_title_sql('%s')
-            date_col_expr = _pending_events_date_sql('start_time')
+            date_col_expr = _pending_events_occurrence_sql('start_time')
+            child_col_expr = _pending_events_child_sql('child_name')
             title_col_expr = _pending_events_title_sql('title')
             _door = (door_kid_source or '').strip() or None
             _date_res = (date_resolved or '').strip() or None
@@ -1952,7 +1955,7 @@ class PostgresDatabase:
                     door_kid_source, date_resolved, date_span_ok,
                     source_series_key, series_key_evidence, dismissed_at)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
+                   ON CONFLICT (user_id, {date_col_expr}, {child_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
@@ -1980,10 +1983,11 @@ class PostgresDatabase:
                     "SELECT event_id FROM pending_events "
                     "WHERE user_id = %s "
                     f"  AND {date_col_expr} = {date_expr} "
+                    f"  AND {child_col_expr} = {_pending_events_child_sql('%s')} "
                     f"  AND {title_col_expr} = {title_expr} "
                     "LIMIT 1"
                 )
-                cursor.execute(recovery_sql, (user_id, start_time, title))
+                cursor.execute(recovery_sql, (user_id, start_time, child_name, title))
                 existing = cursor.fetchone()
                 print(
                     f"[add_pending_event] dedup recovery: user={user_id} "
@@ -1992,6 +1996,10 @@ class PostgresDatabase:
                 if existing and existing[0]:
                     return existing[0]
             return event_id
+
+    def persist_digest_control_row(self, user_id, kind, row, proposed_id):
+        from digest_control_rows import persist_control_row
+        return persist_control_row(self, user_id, kind, row, proposed_id, postgres=True)
 
     def upsert_discovered_kid(self, user_id: str, name: str,
                               inferred_school: str = None,

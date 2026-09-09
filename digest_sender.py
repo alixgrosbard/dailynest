@@ -11674,25 +11674,26 @@ class DigestSender:
 
     def _v2_source_url(self, gmail_id: str, source_subject: str = '',
                        item: dict = None) -> str:
-        """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
-        search by subject so the See email button still exists. Empty
-        only when both are missing (caller falls back to the dashboard).
+        """Link to canonical source provenance, preserving calendar sources.
 
-        A published-school-calendar row (`_is_school_calendar_source`)
-        is not an email: it gets the calendar's own `source_url` when
-        the row carries one, else no link at all -- never a Gmail search
-        for "published school calendar"."""
-        gid = (gmail_id or '').strip()
+        Attachment synchronizes the email aliases, but older stored rows may
+        still carry a stale gmail_id. Their persisted source_email_id is the
+        canonical identity. Without either identity, preserve subject search;
+        without any source evidence, do not manufacture an email destination.
+        """
+        subj = (source_subject or '').strip()
+        if _is_school_calendar_source(subj, item):
+            cal = (str(item.get('source_url') or '').strip()
+                   if isinstance(item, dict) else '')
+            return cal if cal.startswith(('https://', 'http://')) else ''
+        canonical_id = (str(item.get('source_email_id') or '').strip()
+                        if isinstance(item, dict) else '')
+        gid = canonical_id or (gmail_id or '').strip()
         if gid and self.user_id:
             try:
                 return signed_email_url(self.base_url, self.user_id, gid)
             except Exception:
                 pass
-        subj = (source_subject or '').strip()
-        if _is_school_calendar_source(subj, item):
-            cal = (str(item.get('source_url') or '').strip()
-                   if isinstance(item, dict) else '')
-            return cal if cal.startswith('http') else ''
         if subj:
             from urllib.parse import quote
             search_query = quote(f'subject:({subj})')
@@ -25840,7 +25841,7 @@ class DigestSender:
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
-        if date_value and not terminal_status:
+        if not terminal_status:
             try:
                 calendar_start = date_value
                 if kind == 'event' and upgrades_enabled:
@@ -25858,6 +25859,16 @@ class DigestSender:
                     links.append(('+ Calendar', cal_url))
             except Exception:
                 pass
+
+        source_url = self._v2_source_url(
+            str(item.get('gmail_id') or item.get('source_email_id') or ''),
+            str(item.get('source_subject') or ''), item=item)
+        if source_url:
+            links.append((self._v2_source_link_label(item), source_url))
+        else:
+            # A missing source is visible, never disguised as a working
+            # link to the dashboard or an unrelated message.
+            links.append((self._v2_source_link_label(item), None))
 
         ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
@@ -25885,8 +25896,9 @@ class DigestSender:
                     links.append(('Hide', hide_url))
             except Exception:
                 pass
-        elif getattr(self, '_oneshot_read_only', False):
-            links.append(('Hide', f'{self.base_url}/dashboard'))
+
+        if not terminal_status and not any(label == 'Hide' for label, _ in links):
+            links.append(('Hide', None))
 
         correction_id = (None if terminal_status else
                          self._one_brain_stored_correction_id(item, kind))
@@ -25900,21 +25912,26 @@ class DigestSender:
                 pass
 
         done_url = str(item.get('_done_url') or '').strip()
-        if (kind == 'action' and not terminal_status and done_url
+        if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''), item=item)
-        if source_url:
-            links.append((self._v2_source_link_label(item), source_url))
         if not links and not terminal_status:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
-        links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
-            f'<a href="{_esc(href)}" class="dn-quiet-link">'
-            f'{_esc(label)}</a>' for label, href in links)
+        unavailable_reason = {
+            self._v2_source_link_label(item): (
+                'Published calendar unavailable'
+                if _is_school_calendar_source('', item)
+                else 'Original email unavailable'),
+            'Hide': 'Hide unavailable: item not saved',
+        }
+        links_html = ' &middot; '.join(
+            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
+             f'{_esc(label)}</a>' if href else
+             f'<span aria-disabled="true" '
+             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+             f'{_esc(label)}</span>') for label, href in links)
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
@@ -25951,7 +25968,7 @@ class DigestSender:
             '<table class="dn-row" data-dn-one-brain-row="1"'
             + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
-            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
+            f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
                f'{_esc(date_label)}</div>' if date_label else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
@@ -26125,6 +26142,7 @@ class DigestSender:
             '.dn-headline{font-size:24px!important} }'
             '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
+            '.dn-row-links [aria-disabled]{opacity:.55;font-weight:700;color:#4A7AE5}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
             '.dn-row-date{margin:0 0 8px;font:800 13px Nunito,Arial,sans-serif;'

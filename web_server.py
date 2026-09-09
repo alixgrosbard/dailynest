@@ -14313,6 +14313,21 @@ def view_email(message_id):
     used to view other messages for that user, and can't be forged for
     other users.
     """
+    def unavailable(reason, status=503, sign_in=False):
+        # Never send a failed source lookup to an unrelated inbox, and never
+        # include provider exceptions, mailbox identities, or source contents.
+        return render_template_string("""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Email unavailable - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:560px;margin:60px auto;padding:24px;">
+<h1>Email unavailable</h1><p>{{ reason }}</p>
+{% if sign_in %}<a href="/auth/login">Sign in to DailyNest</a>
+{% else %}<a href="/dashboard">Open DailyNest</a>{% endif %}
+</main></body></html>""", reason=reason, sign_in=sign_in), status
+
     # Resolve which user owns this view request
     resolved_user_id = None
     token_user = (request.args.get('u') or '').strip()
@@ -14321,12 +14336,26 @@ def view_email(message_id):
         from digest_sender import verify_email_token
         if verify_email_token(token_user, message_id, token_sig):
             resolved_user_id = token_user
-    if not resolved_user_id and 'user_id' in session:
+    if token_user or token_sig:
+        if not resolved_user_id:
+            return unavailable(
+                "This email link could not be verified. Sign in and open "
+                "the item from your DailyNest dashboard.", 401, sign_in=True)
+    elif 'user_id' in session:
         resolved_user_id = session['user_id']
+
+    if not resolved_user_id:
+        return unavailable(
+            "Sign in to open the original email from your DailyNest dashboard.",
+            401, sign_in=True)
 
     if resolved_user_id:
         try:
             creds = get_user_credentials(resolved_user_id)
+            if not creds:
+                return unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
             if creds:
                 from googleapiclient.discovery import build as gbuild
                 service = gbuild('gmail', 'v1', credentials=creds)
@@ -14429,13 +14458,11 @@ def view_email(message_id):
                     content_escaped=html.escape(content) if body_html else '',
                     content_raw=body_text)
         except Exception as e:
-            print(f"[Email View] Error fetching message {message_id}: {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
 
-    # Fallback: redirect to Gmail search
-    # Fallback: just redirect to Gmail inbox (can't reliably deep-link to a specific message)
-    return redirect('https://mail.google.com/mail/u/0/#inbox')
+    return unavailable(
+        "We could not open the original email. It may have been removed, "
+        "or your inbox may be temporarily unavailable. Please try again later.")
 
 
 @app.route('/admin/audit-evidence')

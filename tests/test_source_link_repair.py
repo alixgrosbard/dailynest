@@ -744,10 +744,19 @@ def test_the_writer_is_asked_for_the_quote_in_both_prompts():
 
 
 def test_the_quote_is_tried_before_the_email_number():
-    import pathlib
-    src = pathlib.Path('oneshot_digest.py').read_text()
-    proven = src.split('    def _proven(item):', 1)[1][:1200]
-    assert proven.index('find_by_quote') < proven.index('_source_email_for')
+    import oneshot_digest as od
+    party = {'gmail_id': PARTY, 'sender': 'parent@example.com',
+             'subject': REAL_SUBJECTS[PARTY],
+             'body': 'Squishy Dumpling party at Dumpling Time on Friday.'}
+    parsed = {'events': [{
+        'title': 'Birthday party', 'date': '2026-09-11',
+        'source_email_num': 1, 'source_subject': ENRICHMENT['subject'],
+        'source_quote': 'Squishy Dumpling party at Dumpling Time',
+        'gmail_id': '',
+    }], 'action_items': []}
+    od.attach_source_from_emails(
+        parsed, [ENRICHMENT, party], require_subject_proof=True)
+    assert parsed['events'][0]['gmail_id'] == PARTY
 
 
 # ------------------------------------------------- the store cleanup (once)

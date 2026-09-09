@@ -154,6 +154,7 @@ def dual_write_enabled() -> bool:
 # Database and PostgresDatabase. See the module docstring for exactly how
 # this was derived and what's deliberately excluded.
 WRITE_METHODS = frozenset({
+    'persist_digest_control_row',
     'accumulate_entity', 'activate_marketing_sender', 'add_action_item',
     'add_obs_link', 'add_observation', 'add_pending_event',
     'add_radar_compare_result', 'add_radar_item', 'add_radar_run_snapshot',

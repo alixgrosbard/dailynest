@@ -885,6 +885,40 @@ def test_add_pending_event_dedups_same_date_similar_title(db):
         assert cursor.fetchone()[0] == 1
 
 
+def test_digest_control_identity_preserves_children_and_full_occurrence(db):
+    user_id = _make_user(db)
+    base = {'title': 'Soccer practice', 'date': '2026-09-17',
+            'time': '4:00 PM', 'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'event', base, 'control-one')
+    repeat = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    sibling = db.persist_digest_control_row(
+        user_id, 'event', dict(base, child='Lucie'), 'control-two')
+    later = db.persist_digest_control_row(
+        user_id, 'event', dict(base, time='5:00 PM'), 'control-three')
+    assert first['event_id'] == repeat['event_id'] == 'control-one'
+    assert {first['event_id'], sibling['event_id'], later['event_id']} == {
+        'control-one', 'control-two', 'control-three'}
+    assert db.dismiss_event(user_id, first['event_id'])
+    repeated = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    assert repeated['dismissed_at']
+    assert not db.get_pending_event(sibling['event_id'])['dismissed_at']
+
+
+def test_digest_action_control_identity_does_not_use_fuzzy_matching(db):
+    user_id = _make_user(db)
+    db.add_action_item('old-action', 'Return medical permission form for camp', user_id,
+                       deadline='2026-09-17', child_name='Jack')
+    base = {'task': 'Return medical permission form', 'deadline': '2026-09-17',
+            'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'action', base, 'new-action')
+    assert first['item_id'] == 'new-action'
+    db.mark_action_done(first['item_id'])
+    repeat = db.persist_digest_control_row(user_id, 'action', base, 'unused')
+    assert repeat['item_id'] == first['item_id']
+    assert repeat['done']
+    assert not db.get_action_item('old-action')['done']
+
+
 def test_add_pending_event_different_dates_not_deduped(db):
     user_id = _make_user(db)
     id_a = db.add_pending_event(
