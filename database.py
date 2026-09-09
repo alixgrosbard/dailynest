@@ -5658,6 +5658,8 @@ class Database:
         'trial_experiment_log',
         'parent_item_decisions',
         'briefing_item_state',
+        'briefing_schedule_changes',
+        'briefing_change_claims',
     ]
 
     def delete_user(self, user_id: str) -> bool:
