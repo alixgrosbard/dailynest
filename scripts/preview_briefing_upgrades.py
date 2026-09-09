@@ -27,6 +27,10 @@ def _demo_banner(markup):
 
 
 def _sandbox_links(markup):
+    markup = re.sub(
+        r'<img\b[^>]*alt="DailyNest"[^>]*>',
+        '<span style="font:700 24px Georgia,serif;color:#C77772">DailyNest</span>',
+        markup, flags=re.IGNORECASE)
     markup = re.sub(r'href="[^"]*"', 'href="/demo/inactive"', markup)
     return re.sub(r'src="https?://[^"]*"', 'src="/demo/inactive"', markup)
 
@@ -98,7 +102,7 @@ def build(output_dir: Path):
         before._v2_local_now_cache = clock
         before_html = before._generate_html_v2_one_brain({
             '_one_brain_two_layer': True,
-            'events': [previous_rows[0][1]],
+            'events': [previous_rows[0][1], current_rows[2][1]],
             'action_items': [previous_rows[1][1]],
         }, 2)
 
@@ -108,7 +112,7 @@ def build(output_dir: Path):
             previous_rows, '2026-09-08T07:00:00-04:00')
         after_html = after._generate_html_v2_one_brain({
             '_one_brain_two_layer': True,
-            'events': [current_rows[0][1]],
+            'events': [current_rows[0][1], current_rows[2][1]],
             'action_items': [current_rows[1][1]],
         }, 2)
 
@@ -186,8 +190,8 @@ def build(output_dir: Path):
     buttons = ''.join(
         f'<button onclick="document.getElementById(\'preview-frame\').src=\'{href}\'">{label}</button>'
         for label, href in tabs)
-    index = f'''<!doctype html><html><head><meta charset="utf-8"><title>DailyNest briefing demo</title>
-<style>body{{margin:0;background:#FDF8F3;font-family:Arial,sans-serif}}header{{padding:18px 24px;background:white;border-bottom:1px solid #E4DCD0}}button{{margin:4px;padding:9px 13px;border:0;border-radius:20px;background:#4A7AE5;color:white;font-weight:700}}iframe{{width:100%;height:calc(100vh - 105px);border:0}}</style></head>
+    index = f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DailyNest briefing demo</title>
+<style>body{{margin:0;background:#FDF8F3;font-family:Arial,sans-serif;display:flex;flex-direction:column;height:100vh}}header{{padding:18px 24px;background:white;border-bottom:1px solid #E4DCD0}}button{{margin:4px;padding:9px 13px;border:0;border-radius:20px;background:#4A7AE5;color:white;font-weight:700;cursor:pointer}}iframe{{width:100%;flex:1;min-height:0;border:0}}</style></head>
 <body><header><strong>Demo · fictional family · not sent</strong><br>{buttons}</header>
 <iframe id="preview-frame" src="before.html"></iframe></body></html>'''
     (output_dir / 'index.html').write_text(index, encoding='utf-8')

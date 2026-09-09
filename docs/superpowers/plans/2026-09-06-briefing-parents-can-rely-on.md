@@ -5,7 +5,7 @@
 **Tracking:** [Cursor Tasks](https://app.notion.com/p/3d44f2f99ec581548b12c63afbd36d28) and [Roadmap](https://app.notion.com/p/3d44f2f99ec581e29db1d5cd593fd8af).
 **Source-page snapshot:** September 6, 2026, 10:51 p.m. ET.
 **Notion edits:** Connector only, per Alix on September 6, 2026. Never use the browser or native app to edit Notion.
-**Status:** Draft for Alix. Planning only. Nothing is approved to ship.
+**Status:** Implementation in progress. On September 9, 2026, Alix authorized merging when ready and deploying around 3 a.m. ET, with these features enabled only for her account. Wider rollout is not authorized. The dated execution handoff below supersedes older planning-only restrictions.
 **Goal:** Help a parent finish the briefing knowing what changed, what is handled, and what needs attention, without checking everything elsewhere.
 **Architecture:** Build on the existing writer and shared memory to show changes since the last delivered briefing and retain parent corrections. The existing opted-in evening SMS uses the same event and task state. Confirm the active paths before implementation; do not add another downstream editor or parallel customer system.
 **Tech stack:** Existing DailyNest Python/Flask application, digest writer, letter memory, Resend HTML evidence, and existing replay tools. No new service is proposed.
@@ -13,8 +13,8 @@
 
 ## Read this first
 
-- Alix said on September 6, 2026: "do not ship anything else." This draft does not authorize a merge, deployment, live flag change, scheduled job, customer send, or customer-data write.
-- This PR changes documentation only. No customer letters were graded and no product improvement was measured while drafting it.
+- Scope is limited to these briefing improvements. Alix's September 9 approval covers their private pilot merge and overnight deployment. It does not authorize merging unrelated PRs or enabling these features for other families.
+- This PR now includes implementation and tests. The September 6 entries below remain a history of the earlier documentation-only draft. Synthetic tests and a fictional preview do not establish improvement in real delivered letters.
 - Future work starts by reading the Notion source page and its latest dated log. Update that page and both linked board rows as work happens.
 - Keep customer identifiers, original emails, delivered HTML, credentials, and private evidence outside GitHub and Notion. Use pseudonymous case IDs and links to already restricted evidence. Do not widen sharing.
 - Use accounts and sources explicitly authorized for review. Being active or accessible is not evidence of consent. Do not use a fleet-wide replay command as the default.
@@ -179,3 +179,11 @@ When code work eventually starts, additionally log the branch, PR and full commi
 **Current handoff:** Planning only. Implementation, source review, replay, and parent feedback collection have not begun. No product code, customer configuration, or production state changes are included. Next work is review of the concrete feature draft, then a scoped evidence review and inspection of the existing SMS integration using authorized access.
 
 **2026-09-06 22:51 ET | Codex:** Revised the draft from Alix's feedback. Replaced the vague First Priority table with concrete change and correction examples, made those the chosen product scope, and assigned Get ready tonight to the existing opted-in 8 p.m. SMS. SMS behavior comes from Alix; production and scheduling timezone were not independently verified. No implementation or sends. Next: review these examples and map shared digest/SMS state before coding.
+
+**2026-09-09 00:47 ET | Codex:** Alix authorized building the chosen features. Reused draft PR #343 and its linked project/cards. Brought the draft branch onto current main `564c367bcff9`; verified the only pre-implementation difference is this plan. The public health endpoint reports that same main commit. Live flags were not inspected or changed. Existing SMS code schedules the first eligible tick in the user's local 20:00 through 20:29 window, with opt-in and existing send gates. Baseline focused tests: 114 passed, one warning (SMS and one-brain parent-life tests). Full baseline suite is running separately. Next: implement durable parent decisions, a comparison with delivered briefings, and shared event/task state for the existing SMS; review and test before pushing the draft.
+
+**2026-09-09 01:53 ET | Codex:** Implemented delivered-letter comparisons, durable parent decisions, and shared briefing/SMS state behind a default-off exact-account pilot gate. The full main baseline finished with 13 failures, 17,144 passes, 529 skips, 56 expected failures, and 12 unexpected passes; these are observed local results, not a production claim. Focused implementation suites passed, but independent review found integration defects in moved dates, series corrections, and existing-item adoption. Fixes and full branch verification are in progress. Nothing is merged or deployed; no production flags or customer sends changed. Alix authorized merging when complete and a deployment around 03:00 ET, with the new features enabled only for her. A one-time task follow-up is scheduled. Broader rollout requires real-source review, delivered pilot verification, and her approval.
+
+**2026-09-09 01:53 ET | Codex, Notion:** Connector access recovered. The canonical page, Cursor Tasks, and Roadmap were updated and read back through the connector. Both cards show In progress; Cursor ownership is Codex, Roadmap remains unfinished. Dated approval, implementation state, and review blockers are recorded. No Production Log row is appropriate until merge or deployment.
+
+**Preview:** `scripts/preview_briefing_upgrades.py` generates a fictional, offline preview using the actual briefing renderer and an isolated temporary database. It includes before/after, completed task with preserved trip, correction, undo, and an example evening text. Links are inactive and no provider is contacted. It is a layout demonstration, not evidence that a real customer's briefing or text was delivered.
