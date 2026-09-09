@@ -35,6 +35,7 @@ from typing import Dict, List, Optional
 # database.py rather than duplicated. Translating a helper function that
 # never touches sqlite3 would just be copy-pasting Python for no reason.
 from database import (
+    _normalize_digest_history_sent_at,
     _normalize_event_title,
     _events_are_similar,
     _named_kid_hide_floor_enabled,
@@ -5005,6 +5006,7 @@ class PostgresDatabase:
                              resend_message_id: str = None,
                              sent_at: str = None):
         """Atomically attach exactly one digest_history row to a hold."""
+        sent_at = _normalize_digest_history_sent_at(sent_at)
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(

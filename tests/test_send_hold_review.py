@@ -369,8 +369,8 @@ def test_frozen_send_records_exact_provider_proof_for_delivered_baseline(
             'SELECT id, resend_message_id, sent_at FROM digest_history '
             'WHERE user_id = ?', (uid,)).fetchone()
     assert history[1] == 're-frozen-1'
-    assert datetime.fromisoformat(str(history[2]).replace('Z', '+00:00')) == \
-        datetime.fromisoformat(primary['sent_at'])
+    assert datetime.fromisoformat(str(history[2])).replace(
+        tzinfo=timezone.utc) == datetime.fromisoformat(primary['sent_at'])
     db.record_email_event(
         'evt-frozen-1', 'email.delivered',
         resend_message_id='re-frozen-1', occurred_at=primary['sent_at'])
@@ -401,8 +401,8 @@ def test_recovery_history_uses_saved_primary_receipt(tmp_path):
             'SELECT resend_message_id, sent_at FROM digest_history '
             'WHERE user_id = ?', (uid,)).fetchone()
     assert history[0] == 're-recovered'
-    assert datetime.fromisoformat(str(history[1]).replace('Z', '+00:00')) == \
-        datetime.fromisoformat(sent_at)
+    assert datetime.fromisoformat(str(history[1])).replace(
+        tzinfo=timezone.utc) == datetime.fromisoformat(sent_at)
 
 
 def test_duplicate_block_without_provider_id_never_fabricates_proof(
@@ -429,6 +429,47 @@ def test_duplicate_block_without_provider_id_never_fabricates_proof(
         assert conn.execute(
             'SELECT resend_message_id FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] is None
+
+
+def test_later_ordinary_delivery_beats_same_day_frozen_baseline(tmp_path):
+    from briefing_changes import (build_snapshot, embed_snapshot,
+                                   load_last_delivered_snapshot)
+
+    db = Database(db_path=str(tmp_path / 'mixed-history-order.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>frozen</p>')
+    morning = build_snapshot([('event', {
+        'event_id': 'morning', 'title': 'Morning', 'date': '2026-09-10',
+    })], '2026-09-09T07:00:00-04:00')
+    db.log_held_digest_once(
+        hold_id, uid, 1, 1, embed_snapshot('frozen', morning),
+        resend_message_id='re-morning',
+        sent_at='2026-09-09T11:00:00+00:00')
+    later = build_snapshot([('event', {
+        'event_id': 'later', 'title': 'Later', 'date': '2026-09-11',
+    })], '2026-09-09T15:00:00+00:00')
+    with db._connection() as conn:
+        cursor = conn.execute(
+            """INSERT INTO digest_history
+               (user_id, sent_at, digest_content, resend_message_id)
+               VALUES (?, ?, ?, ?)""",
+            (uid, '2026-09-09 15:00:00', embed_snapshot('later', later),
+             're-later'))
+        later_id = cursor.lastrowid
+    db.record_email_event('evt-morning', 'email.delivered',
+                          resend_message_id='re-morning')
+    db.record_email_event('evt-later', 'email.delivered',
+                          resend_message_id='re-later')
+
+    with db._connection() as conn:
+        frozen_stamp = conn.execute(
+            'SELECT sent_at FROM digest_history WHERE resend_message_id = ?',
+            ('re-morning',)).fetchone()[0]
+    assert frozen_stamp == '2026-09-09 11:00:00.000000'
+    assert later_id
+    assert load_last_delivered_snapshot(db, uid)['items'][0]['identity'] == \
+        'event:later'
 
 
 def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(

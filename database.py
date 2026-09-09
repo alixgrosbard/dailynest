@@ -18,6 +18,20 @@ from typing import List, Dict, Optional
 from entitlement import entitled_sql as _entitled_sql
 
 
+def _normalize_digest_history_sent_at(value):
+    """Store provider instants in the UTC format used by CURRENT_TIMESTAMP."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime(
+            '%Y-%m-%d %H:%M:%S.%f')
+    except (TypeError, ValueError):
+        return None
+
+
 def _held_release_requeue_status(delivery_state, source_status='releasing'):
     """Lifecycle to resume after a stale immutable-snapshot release claim.
 
@@ -20766,6 +20780,7 @@ class Database:
                              resend_message_id: str = None,
                              sent_at: str = None):
         """Atomically attach exactly one digest_history row to a hold."""
+        sent_at = _normalize_digest_history_sent_at(sent_at)
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.cursor()
