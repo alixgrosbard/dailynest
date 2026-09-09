@@ -2165,6 +2165,14 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def _item_preview_title(item) -> str:
+    """The words a parent would recognize for this row, or ''."""
+    if not isinstance(item, dict):
+        return ''
+    return (item.get('title') or item.get('task') or item.get('change')
+            or '').strip()
+
+
 def never_claim_day_clear_enabled() -> bool:
     """NEVER_CLAIM_DAY_CLEAR (default OFF). Permanent kill switch.
 
@@ -6636,12 +6644,15 @@ class DigestSender:
             # _lists_have_today_items only answers "is anything due TODAY".
             # An open to-do dated later, or with no date at all, left the
             # claim standing (Heather 2026-08-26). Any live row contradicts
-            # a quiet intro, so ask the wider question here too.
+            # a quiet intro, so ask the wider question here too. After HTML,
+            # the rendered ledger is the body truth (a filtered pile is not
+            # work she can see).
             if _lede_claims_quiet(_text_intro) and (
                     _lists_have_today_items(
                         today_str=self._v2_now_local().strftime('%Y-%m-%d'),
                         parsed_data=parsed_data)
-                    or _parsed_has_open_rows(parsed_data)):
+                    or _parsed_has_open_rows(parsed_data)
+                    or self._v2_letter_has_visible_work(parsed_data)):
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
@@ -10718,6 +10729,107 @@ class DigestSender:
         except Exception:
             pass
         return ids
+
+    def _v2_letter_has_visible_work(self, parsed_data=None) -> bool:
+        """True when the letter still has to-dos or coming-up rows.
+
+        Heather 2026-08-25: Gmail's hidden preview said Enjoy the quiet
+        while five open to-dos sat in the body. Same class as Betty's
+        fake calm line. Not a hide-list — the rows stay; the copy
+        has to match them.
+
+        After HTML render, `_v2_rendered_op_items` is always a list.
+        Empty means every row was filtered: that is a quiet letter, and
+        we must not name a parsed_data row she will not see. Fall back
+        to parsed_data only when the ledger is missing (called before
+        HTML, e.g. a standalone text/plain path)."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                return any(_item_preview_title(it) for _kind, it in rendered)
+            except Exception:
+                return False
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    if _item_preview_title(it) and _row_is_live(it):
+                        return True
+        return False
+
+    def _v2_busy_preview_line(self, parsed_data=None) -> str:
+        """First visible to-do or coming-up title, for the inbox snippet.
+
+        Same empty-list vs missing-ledger split as
+        `_v2_letter_has_visible_work`: after a render, an empty list
+        means there is no honest title to put in the preview."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+            except Exception:
+                return ''
+            return ''
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    if not _row_is_live(it):
+                        continue
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+        return ''
+
+    def _v2_snippet_names_visible_row(self, snippet: str, parsed_data=None) -> bool:
+        """True when the inbox snippet already names a row she will see.
+
+        The quiet-lede matcher is for AI copy. A real row that happens to
+        say "all clear" or "on your plate" is work, not a fake calm line.
+        """
+        raw = re.sub(r'\s+', ' ', (snippet or '').replace('\xa0', ' ')).strip().lower()
+        if len(raw) < 4:
+            return False
+        titles = []
+        seen = set()
+
+        def _add(title):
+            t = (title or '').strip()
+            key = t.lower()
+            if t and key not in seen:
+                seen.add(key)
+                titles.append(t)
+
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    _add(_item_preview_title(it))
+            except Exception:
+                pass
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        # Schedule changes can headline the preview and sit outside the
+        # op-item ledger.
+        for it in (pd.get('schedule_changes') or []):
+            if _row_is_live(it):
+                _add(_item_preview_title(it))
+        if not isinstance(rendered, list) and pd:
+            for k in ('action_items', 'events', 'coming_up'):
+                for it in pd.get(k) or []:
+                    if _row_is_live(it):
+                        _add(_item_preview_title(it))
+        for title in titles:
+            nt = re.sub(r'\s+', ' ', title).strip().lower()
+            if len(nt) < 4:
+                continue
+            if raw.startswith(nt[:40]) or nt.startswith(raw[:40]) or nt in raw:
+                return True
+        return False
 
     def _v2_rendered_today_events(self, today_str: str) -> list:
         """EVENT dicts dated today that survived into the rendered body.
@@ -27692,6 +27804,28 @@ class DigestSender:
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
+
+        # Heather 2026-08-25: inbox preview said "Enjoy the quiet" while
+        # five open to-dos sat in the letter. Same class as Betty's fake
+        # calm line. The earlier veto only looked at TODAY rows, so a
+        # coming-up / on-your-list morning still shipped a quiet snippet.
+        # Floor: a quiet-claiming preview never ships when the body still
+        # has work. Not a hide-list — we keep the rows and tell the truth.
+        # Skip when the snippet already names a visible row: "all clear"
+        # in a real schedule-change title is work, not a fake calm line.
+        try:
+            if (_lede_claims_quiet(preheader)
+                    and self._v2_letter_has_visible_work(parsed_data)
+                    and not self._v2_snippet_names_visible_row(
+                        preheader, parsed_data)):
+                alt = self._v2_busy_preview_line(parsed_data)
+                preheader = ((preheader_clean(alt, 120) if alt else '')
+                             or self._v2_greeting())
+                print('[quiet-preview] swapped quiet inbox snippet for a '
+                      'real row — letter still has work')
+        except Exception as _phq_e:
+            print(f'[quiet-preview] busy-letter veto skipped (non-fatal): '
+                  f'{_phq_e}')
 
         # EVENING_LETTER_TOMORROW safety net: same "no 'Today'" rule as the
         # subject, applied to the FINAL preheader string regardless of which
