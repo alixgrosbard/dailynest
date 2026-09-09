@@ -148,6 +148,8 @@ def qualify_items(events: list, actions: list,
     Returns dicts sorted by priority: form due (0) > gear (1) > shift (2)."""
     out = []
     for a in actions or []:
+        if a.get('_briefing_linked_event_canceled'):
+            continue
         if (a.get('item_type') or 'action') not in _FORM_ITEM_TYPES:
             continue
         if not _surfaced(a, last_digest_sent_at):
@@ -161,6 +163,8 @@ def qualify_items(events: list, actions: list,
                     'source': a.get('source_email_id') or '',
                     'thread': a.get('thread_id') or ''})
     for e in events or []:
+        if e.get('_briefing_canceled'):
+            continue
         title = e.get('title') or ''
         if not _surfaced(e, last_digest_sent_at):
             continue
@@ -529,6 +533,13 @@ def evaluate_user(db, user: dict, now: datetime = None) -> dict:
     out['last_digest_sent_at'] = last_sent
     events = db.get_moment_candidate_events(user['id'], tomorrow)
     actions = db.get_moment_candidate_actions(user['id'], tomorrow)
+    try:
+        events, actions = db.annotate_sms_candidates(
+            user['id'], events, actions)
+    except (AttributeError, TypeError):
+        # Older test doubles and rollback-compatible Database implementations
+        # have no shared-state helper. Their candidate behavior is unchanged.
+        pass
     out['raw_candidates'] = {'events': len(events), 'actions': len(actions)}
     items = qualify_items(events, actions, last_sent)
     out['items'] = items
@@ -575,6 +586,11 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
         target = (evening + timedelta(days=1)).strftime('%Y-%m-%d')
         events = db.get_moment_candidate_events(user['id'], target)
         actions = db.get_moment_candidate_actions(user['id'], target)
+        try:
+            events, actions = db.annotate_sms_candidates(
+                user['id'], events, actions)
+        except (AttributeError, TypeError):
+            pass
         # Midnight-of-target cutoff stands in for "was in a digest by that
         # evening" (created_at is UTC CURRENT_TIMESTAMP; string compare).
         cutoff = f"{target} 00:00:00"

@@ -338,6 +338,140 @@ def test_released_snapshot_history_is_idempotent_across_crash_retry(tmp_path):
             (uid,)).fetchone()[0] == 1
 
 
+def test_frozen_send_records_exact_provider_proof_for_delivered_baseline(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+    from briefing_changes import (build_snapshot, embed_snapshot,
+                                   load_last_delivered_snapshot)
+
+    db = Database(db_path=str(tmp_path / 'frozen-proof.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    snapshot = build_snapshot([('event', {
+        'event_id': 'e1', 'title': 'Practice', 'date': '2026-09-10',
+    })], '2026-09-09T01:00:00-04:00')
+    frozen = embed_snapshot('<p>exact frozen bytes</p>', snapshot)
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', frozen,
+        subject='Exact')
+    monkeypatch.setattr(
+        email_service, 'send_email', lambda **_k: {'id': 're-frozen-1'})
+
+    result = ws._claim_and_release_held_digest(
+        db, db.get_held_digest(hold_id), ['one@example.com'])
+
+    assert result['primary_delivered'] is True
+    saved = json.loads(db.get_held_digest(hold_id)['delivery_state'])
+    primary = saved['recipients']['one@example.com']
+    assert primary['provider_message_id'] == 're-frozen-1'
+    with db._connection() as conn:
+        history = conn.execute(
+            'SELECT id, resend_message_id, sent_at FROM digest_history '
+            'WHERE user_id = ?', (uid,)).fetchone()
+    assert history[1] == 're-frozen-1'
+    assert datetime.fromisoformat(str(history[2])).replace(
+        tzinfo=timezone.utc) == datetime.fromisoformat(primary['sent_at'])
+    db.record_email_event(
+        'evt-frozen-1', 'email.delivered',
+        resend_message_id='re-frozen-1', occurred_at=primary['sent_at'])
+    assert load_last_delivered_snapshot(db, uid)['items'][0]['identity'] == \
+        'event:e1'
+
+
+def test_recovery_history_uses_saved_primary_receipt(tmp_path):
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'frozen-recovery.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+    sent_at = '2026-09-09T05:14:15+00:00'
+    state = {
+        'primary': 'one@example.com',
+        'recipients': {'one@example.com': {
+            'status': 'sent', 'provider_message_id': 're-recovered',
+            'sent_at': sent_at,
+        }},
+    }
+
+    assert ws._write_history_for_released_hold(
+        db, db.get_held_digest(hold_id), delivery_state=state) is True
+    with db._connection() as conn:
+        history = conn.execute(
+            'SELECT resend_message_id, sent_at FROM digest_history '
+            'WHERE user_id = ?', (uid,)).fetchone()
+    assert history[0] == 're-recovered'
+    assert datetime.fromisoformat(str(history[1])).replace(
+        tzinfo=timezone.utc) == datetime.fromisoformat(sent_at)
+
+
+def test_duplicate_block_without_provider_id_never_fabricates_proof(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'frozen-unknown.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+
+    def duplicate(**_kwargs):
+        raise email_service.ResendDuplicateBlockedError('already accepted')
+
+    monkeypatch.setattr(email_service, 'send_email', duplicate)
+    result = ws._claim_and_release_held_digest(
+        db, db.get_held_digest(hold_id), ['one@example.com'])
+
+    assert result['primary_delivered'] is True
+    state = json.loads(db.get_held_digest(hold_id)['delivery_state'])
+    assert 'provider_message_id' not in state['recipients']['one@example.com']
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT resend_message_id FROM digest_history WHERE user_id = ?',
+            (uid,)).fetchone()[0] is None
+
+
+def test_later_ordinary_delivery_beats_same_day_frozen_baseline(tmp_path):
+    from briefing_changes import (build_snapshot, embed_snapshot,
+                                   load_last_delivered_snapshot)
+
+    db = Database(db_path=str(tmp_path / 'mixed-history-order.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>frozen</p>')
+    morning = build_snapshot([('event', {
+        'event_id': 'morning', 'title': 'Morning', 'date': '2026-09-10',
+    })], '2026-09-09T07:00:00-04:00')
+    db.log_held_digest_once(
+        hold_id, uid, 1, 1, embed_snapshot('frozen', morning),
+        resend_message_id='re-morning',
+        sent_at='2026-09-09T11:00:00+00:00')
+    later = build_snapshot([('event', {
+        'event_id': 'later', 'title': 'Later', 'date': '2026-09-11',
+    })], '2026-09-09T15:00:00+00:00')
+    with db._connection() as conn:
+        cursor = conn.execute(
+            """INSERT INTO digest_history
+               (user_id, sent_at, digest_content, resend_message_id)
+               VALUES (?, ?, ?, ?)""",
+            (uid, '2026-09-09 15:00:00', embed_snapshot('later', later),
+             're-later'))
+        later_id = cursor.lastrowid
+    db.record_email_event('evt-morning', 'email.delivered',
+                          resend_message_id='re-morning')
+    db.record_email_event('evt-later', 'email.delivered',
+                          resend_message_id='re-later')
+
+    with db._connection() as conn:
+        frozen_stamp = conn.execute(
+            'SELECT sent_at FROM digest_history WHERE resend_message_id = ?',
+            ('re-morning',)).fetchone()[0]
+    assert frozen_stamp == '2026-09-09 11:00:00.000000'
+    assert later_id
+    assert load_last_delivered_snapshot(db, uid)['items'][0]['identity'] == \
+        'event:later'
+
+
 def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(
         monkeypatch, tmp_path):
     import email_service
@@ -512,7 +646,8 @@ def test_crash_after_coparent_send_retries_only_the_primary(
         datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
     reason = 'advance_snapshot|' + json.dumps({'release_at': release_at})
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', reason, '<p>exact</p>',
+        uid, 'one@example.com', reason,
+        '<table data-dn-one-brain-row="1"><tr><td>Practice</td></tr></table>',
         subject='Exact',
         recipients='["one@example.com","two@example.com"]')
     old = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
