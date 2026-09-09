@@ -2590,6 +2590,40 @@ def recover_published_school_days(parsed, children, today_iso, user_ctx=None):
         return parsed or {}
 
 
+def _school_ctx_dict(db, user_id):
+    ctx = _school_user_ctx(db, user_id)
+    return dict(ctx) if isinstance(ctx, dict) else {}
+
+
+def hunt_first_letter_school_days(db, user_id, children, emails, today_iso,
+                                  persist=False, strict_shadow=False,
+                                  school_ctx=None):
+    """Inbox + school site hunt for a new family's year calendar.
+
+    Returns a user_ctx dict that may carry hunted_school_days for
+    recover_published_school_days. Fail-open to the input context.
+    """
+    ctx = dict(school_ctx) if isinstance(school_ctx, dict) else {}
+    try:
+        import school_calendar as _sc
+        persist_cal = bool(persist) and not strict_shadow
+        hunt = _sc.ensure_first_letter_calendar(
+            db, user_id, children, emails=emails, today_iso=today_iso,
+            persist=persist_cal, allow_web=persist_cal)
+        rows = hunt.get('hunted_rows') or []
+        if rows:
+            ctx['hunted_school_days'] = rows
+        skipped = hunt.get('skipped') or ''
+        if rows or skipped:
+            print('[oneshot] first-letter school calendar rows=%s '
+                  'applied=%s skip=%s' % (
+                      len(rows), hunt.get('applied'), skipped or 'ok'))
+    except Exception as e:
+        print('[oneshot] first-letter school calendar skipped '
+              '(non-fatal): %s' % e)
+    return ctx
+
+
 def recover_calendar_alerts(parsed, emails, children, today_iso=None):
     """No-op. Calendar notices feed the writer as evidence.
 
@@ -9769,7 +9803,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = copy.deepcopy(parsed)
             if one_brain:
                 model = _oneshot_model(model)
-                school_ctx = _school_user_ctx(db, user_id)
+                school_ctx = hunt_first_letter_school_days(
+                    db, user_id, children, emails or [], today_iso,
+                    persist=persist, strict_shadow=strict_shadow,
+                    school_ctx=_school_ctx_dict(db, user_id))
+                parsed = recover_published_school_days(
+                    parsed, children, today_iso, user_ctx=school_ctx)
                 try:
                     open_actions = list(
                         db.get_open_action_items(user_id, as_of=today_iso) or [])
@@ -9808,6 +9847,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed = _stub_render_urls(parsed)
                 return parsed
             hide_flags = parsed.get('_check_flags') or []
+            school_ctx = hunt_first_letter_school_days(
+                db, user_id, children, emails or [], today_iso,
+                persist=persist, strict_shadow=strict_shadow,
+                school_ctx=_school_ctx_dict(db, user_id))
+            parsed = recover_published_school_days(
+                parsed, children, today_iso, user_ctx=school_ctx)
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
             # return used to skip the deep read entirely, so the careful
@@ -9905,6 +9950,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             gathered_via_may1 = True
         emails = _writer_source_emails(emails, user_email, one_brain)
         emails = _stamp_calendar_facts(emails, today_iso, children)
+        school_ctx = hunt_first_letter_school_days(
+            db, user_id, children, emails, today_iso,
+            persist=persist, strict_shadow=strict_shadow,
+            school_ctx=_school_ctx_dict(db, user_id))
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -10009,7 +10058,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
-        school_ctx = _school_user_ctx(db, user_id)
+        school_ctx = school_ctx if isinstance(school_ctx, dict) else _school_ctx_dict(db, user_id)
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx)
 
@@ -10037,9 +10086,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 school_retry_may1_emails=school_retry_may1_emails,
                 one_brain=one_brain, open_events=open_events,
                 narrow=True)
-            if not one_brain:
-                parsed = recover_published_school_days(
-                    parsed, children, today_iso, user_ctx=school_ctx)
+            parsed = recover_published_school_days(
+                parsed, children, today_iso, user_ctx=school_ctx)
 
         if one_brain:
             parsed, emails = ensure_one_brain_letter_has_row(

@@ -49,6 +49,16 @@ VALID_SOURCES = frozenset({
 })
 VALID_STATUS = frozenset({'active', 'needs_user', 'error'})
 
+# Kill switch FIRST_LETTER_SCHOOL_CALENDAR, unset = ON. A new family's
+# first letters hunt the school year calendar in gathered mail and on
+# the school's public page so closures land without someone pasting a
+# URL. Anchor: Emily Arsenault / Keewaydin, 2026-09-09 — Claude found
+# mpls.k12.mn.us/calendars; the live path did not. Fleet discover still
+# parks PDF/HTML as needs_user; only this first-letter path applies
+# those structure dates. SUNSET: retire the switch after two clean
+# weeks of first letters showing published closures; keep the hunt.
+FIRST_LETTER_SCHOOL_CALENDAR_FLAG = 'FIRST_LETTER_SCHOOL_CALENDAR'
+
 FETCH_TIMEOUT_SEC = 15
 FETCH_MAX_BYTES = 2 * 1024 * 1024
 REFRESH_AFTER_DAYS = 6
@@ -431,6 +441,12 @@ SCHOOL_CALENDAR_PAGES = {
     'riverdale.edu': (
         'https://www.riverdale.edu/wp-content/uploads/2026/02/2026-27-parent-calendar-REV-050726.pdf',
     ),
+    'mpls.k12.mn.us': (
+        'https://mpls.k12.mn.us/calendars',
+    ),
+    'mpschools.org': (
+        'https://mpschools.org/calendars',
+    ),
 }
 
 # Known domains for the coverage sweep. Keys are the *legacy* slugs
@@ -450,6 +466,10 @@ SCHOOL_DOMAINS = {
     'horace-mann-school': 'horacemann.org',
     'saint-ann-s-school': 'saintannsny.org',
     'the-brownstone-school': 'thebrownstoneschool.org',
+    'keewaydin-elementary': 'mpls.k12.mn.us',
+    'keewaydin': 'mpls.k12.mn.us',
+    'lake-nokomis-keewaydin': 'mpls.k12.mn.us',
+    'minneapolis-public-schools': 'mpls.k12.mn.us',
 }
 
 _CALENDAR_DOC_HINT = re.compile(
@@ -1886,6 +1906,47 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 ev['end_date'] = str(row.get('end_date'))[:10]
             events.append(ev)
             added += 1
+    for row in list((user_ctx or {}).get('hunted_school_days') or []):
+        if not isinstance(row, dict):
+            continue
+        kind = row.get('kind') or classify(row.get('title'))
+        if kind not in STRUCTURE_KINDS:
+            continue
+        date = (row.get('date') or '')[:10]
+        title = (row.get('title') or '').strip()
+        if not date or not title:
+            continue
+        end_d = (row.get('end_date') or date)[:10]
+        if end_d < start or date > end:
+            continue
+        existing = _existing_covers_published_day(events, date, title)
+        if existing is not None:
+            _stamp_published_school_day(existing, kind)
+            continue
+        school_name = (row.get('school_name') or '').strip()
+        kid = row.get('child') or _child_for_school(
+            children, row.get('school_key') or school_name)
+        ev = {
+            'title': title,
+            'date': date,
+            'time': '',
+            'child': kid,
+            'location': school_name,
+            'description': 'Published school calendar',
+            'source_subject': 'published school calendar',
+            'source_email_num': None,
+            'gmail_id': '',
+            'source': 'school_calendar',
+            '_school_calendar': True,
+            '_school_calendar_kind': kind,
+        }
+        source_url = str(row.get('source_url') or '').strip()
+        if source_url.startswith(('http://', 'https://')):
+            ev['source_url'] = source_url
+        if row.get('end_date') and str(row.get('end_date'))[:10] != date:
+            ev['end_date'] = str(row.get('end_date'))[:10]
+        events.append(ev)
+        added += 1
     if added:
         print('[school-calendar] merged %s published day(s) as_of=%s' % (
             added, start))
@@ -2664,6 +2725,287 @@ def ingest_pdf_bytes(db, school_key_raw, raw_bytes, url='', school_name='',
         claude_call=claude_call)
 
 
+def first_letter_school_calendar_enabled():
+    """FIRST_LETTER_SCHOOL_CALENDAR — kill switch, unset = ON."""
+    return (os.environ.get(FIRST_LETTER_SCHOOL_CALENDAR_FLAG, '') or
+            '').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+_MAIL_HOST_RE = re.compile(r'@([a-z0-9.-]+\.[a-z]{2,})\b', re.I)
+_SKIP_MAIL_HOSTS = frozenset({
+    'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com',
+    'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+    'icloud.com', 'me.com', 'mac.com', 'aol.com',
+    'paperlesspost.com', 'evite.com', 'punchbowl.com',
+})
+_SKIP_HOST_NEEDLES = ('arux', 'parksandrec', 'parkandrec', 'signupgenius')
+_SCHOOLISH_HOST_RE = re.compile(
+    r'\.k12\.|\.edu$|schools\.|mpschools|mpls\.k12', re.I)
+_CALENDAR_BLOB_RE = re.compile(
+    r'non[\s\-]*school|no\s+school|schools?\s+closed|'
+    r'pdf\s+attachment\s+text|year\s+calendar|academic\s+calendar|'
+    r'yom\s+kippur|\bmea\b|\bnsd\b|important\s+dates|'
+    r'winter\s+break|thanksgiving',
+    re.I)
+
+
+def _sender_host(sender):
+    m = _MAIL_HOST_RE.search(sender or '')
+    if not m:
+        return ''
+    host = m.group(1).lower()
+    if host.startswith('www.'):
+        host = host[4:]
+    return host
+
+
+def school_domains_from_mail(emails, school_name=''):
+    """Guessed roster domain plus school-ish senders in this window."""
+    out, seen = [], set()
+
+    def _add(domain):
+        d = (domain or '').strip().lower()
+        if d.startswith('www.'):
+            d = d[4:]
+        if not d or '.' not in d or d in seen:
+            return
+        seen.add(d)
+        out.append(d)
+
+    _add(guess_domain(school_name))
+    school_slug = re.sub(r'[^a-z0-9]', '', school_key(school_name) or '')
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        sender = (em.get('from') or em.get('sender')
+                  or em.get('from_email') or '')
+        host = _sender_host(sender)
+        if not host or host in _SKIP_MAIL_HOSTS:
+            continue
+        if any(n in host for n in _SKIP_HOST_NEEDLES):
+            continue
+        host_slug = re.sub(r'[^a-z0-9]', '', host)
+        if (_SCHOOLISH_HOST_RE.search(host)
+                or (school_slug and school_slug in host_slug)):
+            _add(host)
+    return out[:4]
+
+
+def _email_blob_text(em):
+    if not isinstance(em, dict):
+        return ''
+    bits = []
+    for key in ('subject', 'body', 'body_text', 'text', 'snippet',
+                'attachment_text'):
+        val = em.get(key)
+        if val:
+            bits.append(str(val))
+    return '\n'.join(bits)
+
+
+def _calendar_shaped_blobs(emails, cap=2):
+    blobs = []
+    for em in emails or []:
+        text = _email_blob_text(em)
+        if not (text or '').strip():
+            continue
+        upper = text.upper()
+        if (_CALENDAR_BLOB_RE.search(text)
+                or 'PDF ATTACHMENT TEXT' in upper):
+            blobs.append(text[:40000])
+        if len(blobs) >= cap:
+            break
+    return blobs
+
+
+def _rewrite_school_closed_title(title, kind=None):
+    """Bare holiday names read as adult services without this wording."""
+    t = (title or '').strip()
+    if not t:
+        return t
+    if _SCHOOL_DAY_SHAPE_RE.search(t):
+        return t
+    k = kind or classify(t)
+    if k in ('no_school', 'pd_day', 'conference', 'half_day'):
+        return t + ' - school closed'
+    return t
+
+
+def _filter_hunted_rows(rows, school_name='', source_url=''):
+    out = []
+    seen = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        kind = row.get('kind') or classify(row.get('title'))
+        if kind not in STRUCTURE_KINDS:
+            continue
+        raw_title = (row.get('title') or '').strip()
+        if _is_adult_service_not_school_day(raw_title):
+            continue
+        title = _rewrite_school_closed_title(raw_title, kind)
+        date = (row.get('date') or '')[:10]
+        if not date or not title:
+            continue
+        key = (date, title.strip().lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        item = {
+            'date': date,
+            'title': title,
+            'kind': kind,
+            'school_name': school_name,
+            'school_key': school_key(school_name),
+        }
+        end_d = (row.get('end_date') or '')[:10]
+        if end_d and end_d != date:
+            item['end_date'] = end_d
+        url = str(source_url or row.get('source_url') or '').strip()
+        if url.startswith(('http://', 'https://')):
+            item['source_url'] = url
+        out.append(item)
+    return out
+
+
+def _horizon_structure_rows(db, user_id, today_iso, school_name=''):
+    start = (today_iso or '')[:10]
+    if not start or db is None or not user_id:
+        return []
+    try:
+        end = _add_days(start, REMEMBER_HORIZON_DAYS)
+        rows = db.get_school_calendar_events_for_user(
+            user_id, start=start, end=end,
+            kinds=sorted(STRUCTURE_KINDS)) or []
+    except Exception:
+        return []
+    return _filter_hunted_rows(rows, school_name=school_name)
+
+
+def _first_letter_schools(children):
+    schools, seen = [], set()
+    for child in children or []:
+        name = ((child or {}).get('school') or '').strip()
+        if not name:
+            continue
+        key = school_key(name)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        schools.append(name)
+    return schools
+
+
+def ensure_first_letter_calendar(db, user_id, children, emails=None,
+                                 today_iso=None, persist=False,
+                                 allow_web=False, http_get=None,
+                                 claude_call=None):
+    """Hunt the year calendar for a new family's first letters.
+
+    Inbox blobs first, then the school's public page. PDF/HTML structure
+    dates may be applied here; fleet discover_school(execute=True) still
+    parks them as needs_user. Fail-open to no rows.
+    """
+    empty = {'hunted_rows': [], 'applied': False, 'skipped': ''}
+    try:
+        if not first_letter_school_calendar_enabled():
+            empty['skipped'] = 'flag_off'
+            return empty
+        if db is None or not user_id:
+            empty['skipped'] = 'no_user'
+            return empty
+        import first_letter_freeze as _fl
+        if not _fl.within_first_letters(db, user_id):
+            empty['skipped'] = 'not_first_letters'
+            return empty
+        schools = _first_letter_schools(children)
+        if not schools:
+            empty['skipped'] = 'no_school'
+            return empty
+        today = (today_iso or datetime.now().strftime('%Y-%m-%d'))[:10]
+        school = schools[0]
+        stored = _horizon_structure_rows(db, user_id, today, school)
+        if len(stored) >= 2:
+            empty['skipped'] = 'already_covered'
+            empty['hunted_rows'] = stored
+            return empty
+
+        hunted = []
+        for blob in _calendar_shaped_blobs(emails, cap=2):
+            rows = extract_dates_from_text(
+                blob, school_name=school, as_of=today,
+                claude_call=claude_call)
+            hunted.extend(_filter_hunted_rows(rows, school_name=school))
+            if len(hunted) >= 2:
+                break
+
+        do_web = bool(allow_web or http_get is not None)
+        if len(hunted) < 2 and do_web:
+            domains = school_domains_from_mail(emails, school)
+            if not domains:
+                guessed = guess_domain(school)
+                if guessed:
+                    domains = [guessed]
+            for domain in domains[:2]:
+                if not domain:
+                    continue
+                result = discover_school(
+                    db, school, domain=domain, user_id=None,
+                    execute=False, http_get=http_get,
+                    claude_call=claude_call, as_of=today)
+                outcome = result.get('outcome') or ''
+                dates = result.get('winner_dates') or []
+                url = result.get('winner_url') or ''
+                filtered = _filter_hunted_rows(
+                    dates, school_name=school, source_url=url)
+                # A WordPress events ICS is the ECFS lesson: do not
+                # apply a feed unless it actually carries closures.
+                if outcome == 'found_feed' and len(filtered) < 2:
+                    continue
+                if len(filtered) >= 2 or (
+                        outcome in ('found_pdf', 'found_html')
+                        and filtered):
+                    hunted = _filter_hunted_rows(
+                        hunted + filtered, school_name=school,
+                        source_url=url)
+                    break
+
+        if not hunted:
+            empty['skipped'] = 'nothing_found'
+            return empty
+
+        applied = False
+        if persist:
+            try:
+                source = 'web'
+                feed_url = ''
+                for row in hunted:
+                    u = str(row.get('source_url') or '').strip()
+                    if u.startswith(('http://', 'https://')):
+                        feed_url = u
+                        break
+                apply_dates(
+                    db, school, school, hunted, source=source,
+                    feed_url=feed_url, merge=True)
+                applied = True
+            except Exception as e:
+                print('[school-calendar] first-letter apply skipped: %s' % e)
+
+        print('[school-calendar] first-letter hunt uid=%s school=%s '
+              'rows=%s applied=%s' % (
+                  user_id, school, len(hunted), applied))
+        return {
+            'hunted_rows': hunted,
+            'applied': applied,
+            'skipped': '',
+            'school': school,
+        }
+    except Exception as e:
+        print('[school-calendar] first-letter hunt skipped (non-fatal): %s' % e)
+        empty['skipped'] = 'error'
+        return empty
+
+
 def guess_domain(school_name, key=None):
     """Best-effort public domain for a school. Empty if we do not know."""
     k = key or school_key(school_name)
@@ -2894,6 +3236,8 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         'followed': [_hit_summary(h) for h in hits],
         'pdfs': [_hit_summary(h) for h in pdf_hits],
         'winner': _hit_summary(winner) if winner else None,
+        'winner_dates': list((winner or {}).get('dates') or []) if winner else [],
+        'winner_url': ((winner or {}).get('url') or '') if winner else '',
         'execute': execute,
         'stored': stored,
         'reason': reason,
