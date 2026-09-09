@@ -55,7 +55,11 @@ static/instagram-profile.svg
 
 # Brainstorm/tooling session state (process pids etc. — never tracked)
 .superpowers/
-# Shared permission allowlist travels with the repo; local overrides stay private
+# Shared permission allowlist travels with the repo; local overrides stay private.
+# The hooks directory has to be un-ignored too: settings.json cats
+# hooks/every-turn.md on every turn, and while `.claude/*` swallowed that
+# directory the reminder file could sit on disk and still never be committed.
 !.claude/
 .claude/*
 !.claude/settings.json
+!.claude/hooks/

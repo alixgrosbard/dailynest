@@ -136,11 +136,144 @@ real Postgres that the function returns sensible data without erroring. If attem
 the same way, the report will show who else was connected and what they were doing —
 converting an unconfirmed hypothesis into either a confirmed cause or a ruled-out one.
 
-**Status:** paused. Alix is holding further deploys/attempts for a later window. Nothing
-here blocks the pause — SQLite remains untouched and authoritative regardless of how many
-rehearsal attempts happen.
+**Status (superseded below, 2026-09-01):** the "root cause not confirmed" line above is now
+stale. It was fixed in the codebase on Aug 10/11 (commit history: the `ON CONFLICT DO
+NOTHING` generalization referenced in `scripts/postgres_backfill.py`'s inline comments), but
+this checkpoint file was never updated to say so — a documentation gap, not a code gap. This
+session found and closed that gap. See below.
 
 ---
+
+## 2026-09-01 — root cause confirmed (retroactively), plus a fresh hardening pass
+
+**Attempt 3's actual root cause, confirmed by reading the fix already in the codebase:** every
+insert was wrapped in its own SAVEPOINT. On a run that's mostly re-covering already-migrated
+ground (a resumed attempt against a table that's ~99% there), nearly every row hits the
+table's own unique/PK constraint and raises a duplicate-key error, which rolls back that row's
+savepoint — and a rolled-back subtransaction still holds its lock until the enclosing
+transaction commits. Hundreds of thousands of held-then-rolled-back locks in one uncommitted
+transaction is what actually exhausted Postgres's lock table, not memory, not a type mismatch,
+and not something else running on the server concurrently. This explains attempt 3's specific
+symptom (0/155,392 inserted, i.e. it died almost immediately): on a near-fully-migrated table,
+nearly every row is a duplicate from the first one. The fix, already in the code before this
+session started: a bare `ON CONFLICT DO NOTHING` on every insert (no conflict target needed,
+so it works uniformly across identity-int, text, UUID, and composite keys) turns a duplicate
+into a plain no-op instead of an exception — no rollback, no held lock. First confirmed on
+`affordance_clicks` and `claude_calls`; an earlier, identity-column-only version of the fix
+(`ffd5986`) left `capture_log` uncovered (its PK, `log_id`, isn't an identity column) and hit
+the identical storm there next, which is why the bare/uniform form is what's in the code now.
+
+**This session's job was to validate that fix and harden the script further — not to
+re-diagnose something already solved.** Six real problems found and fixed today, every one
+proven against a REAL local Postgres (Postgres 16, not mocked) running the actual project
+schema — `python3 -m alembic upgrade head` applied cleanly to a fresh database at the current
+head (0041), and a real SQLite database was built through `database.py`'s own `_init_db()`
+(88 tables) and seeded through the real `create_user`/`add_child`/`record_claude_call` API,
+then actually backfilled end-to-end and actually verified:
+
+1. **No target-database guard.** Nothing stopped a mistyped or stale `DATABASE_URL` from
+   pointing `--execute` at the wrong Postgres database — this script structurally can't hold a
+   list of "known prod hosts" (the migration charter says this session never holds prod
+   credentials), so the only trustworthy check is the live connection's own
+   `current_database()` matched against what the operator names out loud. Fixed: `--execute`
+   now refuses to run without `--expect-db-name`, checked before any table is touched.
+2. **Whole tables loaded into memory.** `cur.fetchall()` materialized every row of a table
+   before inserting any of them. Fixed: iterates the SQLite cursor directly (`for row in cur`),
+   which pulls incrementally at the C level — no behavior change, no memory spike on a large
+   table (email bodies, `claude_calls`).
+3. **No TCP keepalives.** A multi-hour run with long gaps between big tables could sit behind
+   a NAT/load-balancer that silently drops an idle connection with no FIN either side sees —
+   plausibly part of why attempt 1 hit a dropped socket. Fixed: `keepalives_idle=30` so a dead
+   socket surfaces within tens of seconds via the existing `CONNECTION_FATAL_ERRORS` path,
+   instead of hanging until the next write times out.
+4. **No point-in-time snapshot.** Each table's `SELECT` ran at whatever moment the run reached
+   it — on a multi-hour run against the LIVE production disk (which is still being written by
+   the app the whole time), table A read at minute 5 and table B read at minute 90 aren't
+   guaranteed to reflect the same instant. Fixed: `--execute` now takes a snapshot via
+   SQLite's own online backup API before reading anything (skippable with `--no-snapshot` for
+   a fast local rehearsal against an already-static file).
+5. **Identity sequence never bumped on a resumed table.** The `continue` that skips an
+   already-fully-migrated table happens BEFORE the sequence-bump code ever runs. Invisible
+   during the rehearsal itself (nothing reads from Postgres yet), but the first real
+   DEFAULT-id insert after cutover would collide with a backfilled row on any table a resumed
+   attempt skipped past. Fixed and proven with a real test: ran a real backfill, manually
+   broke the sequence back to a bad state, ran a second attempt that hit the resumed/skip
+   branch, confirmed the sequence came back correct.
+6. **Two failure classes were invisible to the "Clean." verdict.** An unexpected per-row
+   insert error (a real bug the FK precheck didn't anticipate) reduced both `expected` and
+   `actual` in the row-count math by the same amount, so it could pass verification cleanly
+   while still representing real data loss. Same for a column present in SQLite but missing
+   in Postgres — the row still lands, just without that column's data, and nothing surfaced
+   it. Fixed: both now force `exit_code = 1` and an explicit "NOT CLEAN" message, checked
+   independently of the row-count math.
+
+**New second script: `scripts/postgres_backfill_verify.py`.** Runs after a clean `--execute`
+and checks what row counts structurally can't: exact primary-key set parity (every SQLite PK
+not present in Postgres must be accounted for by that run's own skip log, not just "the counts
+happened to work out"), a canonical content hash per matched row (catches value-level
+corruption a presence/absence check would miss), and identity-sequence sanity
+(`nextval() > MAX(id)`, independent of script #1's own bookkeeping). Full docstring in the
+file for exactly what the content-hash check does and doesn't prove.
+
+**Running it against the real schema found one more real thing on the spot:** four tables —
+`processed_emails` (the entire scan-dedup mechanism), `detected_camps`, `camp_backfill_queue`,
+`pdf_retry_queue` — declare a composite PRIMARY KEY in SQLite but only a UNIQUE constraint on
+the same columns in Postgres (the Alembic migrations never added an explicit composite PK).
+Functionally equivalent for uniqueness and for the backfill's own `ON CONFLICT DO NOTHING`
+(confirmed: the real backfill run against these tables worked fine), but the verify script's
+first version only looked for `PRIMARY KEY` and silently couldn't check any of these four —
+including the most operationally important one in the whole schema. Fixed the same session:
+falls back to a UNIQUE constraint whose column SET matches the SQLite side. After the fix,
+running against the real 87-table schema: only ONE table remains unverifiable —
+`school_calendar_announcements`, which genuinely has no declared primary key in SQLite either
+(confirmed via `PRAGMA table_info`) — nothing to fix there, just a table this method can't
+key-compare.
+
+**End-to-end proof, today, against the real schema (not a toy):**
+
+```
+[postgres_backfill] mode=EXECUTE sqlite=/tmp/rehearsal.db
+[postgres_backfill] target confirmed: current_database() = 'dailynest_dev_pg_rehearsal'
+[postgres_backfill] tables: 87 (sqlite-only, not backfilled: []; postgres-only, nothing to backfill: ['texting_beta_requests'])
+[postgres_backfill] rows: source=7 inserted=6 skipped=0
+[postgres_backfill] verification: every table's actual Postgres count matches source_count -
+skipped_count, no unexpected insert errors, no dropped columns. Clean on this script's own
+checks -- still run scripts/postgres_backfill_verify.py [...]
+
+[postgres_backfill_verify] tables checked: 86 (no comparable PK, skipped: 1)
+[postgres_backfill_verify]   NOTE -- these tables were NOT verified (no matching PK found,
+can't key-compare rows): ['school_calendar_announcements']
+[postgres_backfill_verify] CLEAN: exact PK parity (reconciled against the skip log), matched
+content hashes, sane identity sequences.
+```
+
+The "1 fewer inserted than would-insert" (7 would-insert in dry-run vs. 6 inserted in
+execute) is the resumability logic working correctly, not a bug: one row (`trial_experiment_meta`,
+a config-style seed row) was already present via the Alembic migration itself, correctly
+detected as `already_migrated` and skipped rather than double-inserted.
+
+Also surfaced, worth a human's eyes but not a defect: `tables_in_postgres_only:
+['texting_beta_requests']` — a table exists in the Postgres schema with no SQLite source. Not
+something this backfill needs to touch (nothing to migrate INTO an empty source), just worth
+knowing before cutover.
+
+**17 new automated tests, all passing against a real local Postgres** (not mocked):
+`tests/test_postgres_backfill_hardening.py` (10 tests — the target guard, the resume/sequence
+fix, unexpected-error and dropped-column detection, the snapshot mechanism) and
+`tests/test_postgres_backfill_verify.py` (7 tests — clean-run verification, each of the three
+failure classes it catches, and the composite-key-via-unique-constraint fallback).
+
+**What this session did NOT do, per the migration charter:** did not run this against
+production SQLite or the real `dailynest_dev_pg` instance — this session holds no prod
+credentials and the charter is explicit that the backfill runs as a repo script ON Render,
+triggered by Alix, after checkpoint approval. Everything above is proven against a local
+Postgres and a locally-built SQLite database with the real schema and real (synthetic) data
+shapes. The next real step is Alix or the hub running `docs/postgres/REHEARSAL_RUNBOOK.md`'s
+steps against the real `dailynest_dev_pg` instance, in the quiet window.
+
+**Status: ready for the next real rehearsal attempt.** Nothing here changes SQLite's status as
+the live, authoritative database.
+
 
 ## 2026-09-09 translation session (migration step 3)
 

@@ -7632,6 +7632,29 @@ Return ONLY this JSON shape, no other text:
         """Parse a single batch of emails in one API call. Raises
         _BatchOverflow when the response hit max_tokens so the orchestrating
         _parse_batch can split-and-retry (finding #8)."""
+        # SUBMITTED_ONESHOT_EXTRACT (default OFF, Phase 2.1 of the codebase-
+        # cleanup plan): this branch swaps ONLY the extraction call for a
+        # user_submitted batch onto the 2.0 writer client
+        # (submitted_extract.extract_submitted_buckets). Every step below
+        # this method's return -- routing, promoters, the audience-fit
+        # veto, dedup, the past-date filter, urgency recompute, the
+        # conversational summary -- still runs unchanged on the buckets it
+        # hands back, because that chain is customer-visible for a texted
+        # flyer or a forwarded school email and is not yet portable to a
+        # shared module. This does NOT by itself unblock deleting
+        # claude_parser.py.
+        if getattr(self, 'user_submitted', False):
+            import submitted_extract
+            if submitted_extract.oneshot_submitted_enabled():
+                email = emails[0] if emails else {}
+                buckets, raw = submitted_extract.extract_submitted_buckets(
+                    email, self.known_children,
+                    self._prompt_today_iso(), self._prompt_today_display(),
+                    user_id=self.user_id,
+                    caller=(getattr(self, '_usage_caller', None)
+                            or 'submitted_extract'))
+                self._last_user_submitted_raw = raw
+                return buckets
         if (getattr(self, 'user_submitted', False)
                 and _dedicated_user_submitted_prompt_enabled()):
             return self._parse_user_submitted_batch(emails)

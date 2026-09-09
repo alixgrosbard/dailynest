@@ -547,7 +547,7 @@ class TestAbandonRebuild:
         assert flf.abandon_rebuild(db, uid, jid, where='test') is True
         job = db.get_digest_job(jid)
         assert job['status'] == 'skipped'
-        assert 'frozen first letter' in (job.get('error') or '')
+        assert 'owns this letter' in (job.get('error') or '')
 
     def test_freeze_build_is_not_abandoned(self, db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')
@@ -666,6 +666,40 @@ class TestReleaser:
         sent = self._run_releaser(db, monkeypatch)
         assert sent == []
         assert db.get_held_digest(hid)['status'] == 'held'
+
+    def test_due_zero_row_automatic_snapshot_is_blocked(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park_advance(
+            db, uid, 'frozen@example.com', past,
+            html='<html><p>We found nothing.</p></html>')
+        alerts = []
+        monkeypatch.setattr(
+            flf, 'alert_advance_failure',
+            lambda subject, body: alerts.append((subject, body)) or True)
+
+        sent = self._run_releaser(db, monkeypatch)
+
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'release_failed_empty'
+        assert len(alerts) == 1
+        assert 'zero-row' in alerts[0][0].lower()
+
+    def test_due_automatic_snapshot_with_a_rendered_row_releases(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park_advance(
+            db, uid, 'frozen@example.com', past,
+            html='<table data-dn-one-brain-row="1"><tr></tr></table>')
+
+        sent = self._run_releaser(db, monkeypatch)
+
+        assert sent and sent[0][0] == hid
+        assert db.get_held_digest(hid)['status'] == 'released'
 
     def test_stale_automatic_snapshot_expires_and_alerts_without_sending(
             self, db, monkeypatch):
@@ -948,3 +982,283 @@ class TestParkIsNotASentLetter:
         import digest_sender
         src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
         assert '_freeze_parked = True' in src
+PREBUILD = 'DIGEST_PREBUILD_ENABLED'
+
+
+class TestPrebuild:
+    """DIGEST_PREBUILD_ENABLED: every family, scheduled never writes,
+    park fail does not send. Flag off stays first-two-only."""
+
+    def _now_before_slot(self, db, uid, minutes_before):
+        import digest_recovery
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot <= now.astimezone(slot.tzinfo):
+            slot = slot + timedelta(days=1)
+        return (slot - timedelta(minutes=minutes_before)) \
+            .astimezone(timezone.utc)
+
+    def _on(self, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(PREBUILD, '1')
+        monkeypatch.delenv('DIGEST_PREBUILD_ACCOUNTS', raising=False)
+        monkeypatch.delenv('FIRST_LETTER_FREEZE_ACCOUNTS', raising=False)
+        flf._household_list_failed = False
+
+    def test_flag_off_is_first_letters_only(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(PREBUILD, raising=False)
+        uid = _mk_user(db)
+        for _ in range(flf.freeze_count()):
+            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'first-letters' in why
+        assert flf.prebuild_enabled() is False
+
+    def test_prebuild_alone_is_a_no_op(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv(PREBUILD, '1')
+        assert flf.prebuild_enabled() is False
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is False
+
+    def test_established_family_is_eligible(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db)
+        for _ in range(20):
+            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok, why
+        assert uid in flf._candidates(db)
+
+    def test_evening_family_eligible_at_4pm_not_10am(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, digest_time='19:00')
+        user = db.get_user(uid)
+        assert flf.lead_hours_for(user) == 3
+        ok_4pm, why = flf.eligible(
+            db, user, self._now_before_slot(db, uid, 180))
+        assert ok_4pm, why
+        ok_10am, why = flf.eligible(
+            db, user, self._now_before_slot(db, uid, 9 * 60))
+        assert not ok_10am and 'lead window' in why
+
+    def test_morning_lead_is_six_hours(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, digest_time='07:00')
+        user = db.get_user(uid)
+        assert flf.lead_hours_for(user) == 6
+        ok, why = flf.eligible(
+            db, user, self._now_before_slot(db, uid, 5 * 60 + 30))
+        assert ok, why
+
+    def test_too_close_is_allowed(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 5)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok, why
+
+    def test_first_letter_too_close_still_refuses(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(PREBUILD, raising=False)
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 5)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'too close' in why
+
+    def test_leftover_first_letter_accounts_do_not_block_fleet(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_ACCOUNTS',
+                           'someoneelse@example.com')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok, why
+
+    def test_prebuild_accounts_narrows_only(self, db, monkeypatch):
+        self._on(monkeypatch)
+        monkeypatch.setenv('DIGEST_PREBUILD_ACCOUNTS',
+                           'someoneelse@example.com')
+        uid = _mk_user(db)
+        for _ in range(20):
+            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'first-letters' in why
+        assert flf.user_on_prebuild(db.get_user(uid)) is False
+
+    def test_scheduled_job_skips_with_no_hold(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is True
+        jid_cu = db.create_digest_job(uid, trigger_source='catch_up')
+        assert flf.skip_scheduled_write(
+            db, uid, jid_cu, user=db.get_user(uid)) is True
+
+    def test_freeze_recovery_admin_still_write(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db)
+        user = db.get_user(uid)
+        for src in ('freeze_build', 'recovery', 'admin', 'direct'):
+            jid = db.create_digest_job(uid, trigger_source=src)
+            assert flf.skip_scheduled_write(db, uid, jid, user=user) is False, src
+
+    def test_prebuild_off_scheduled_with_no_hold_still_writes(
+            self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(PREBUILD, raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is False
+
+    def test_recovery_and_established_freeze_build_park(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db)
+        for _ in range(20):
+            db.log_digest(5, 3, '<p>old</p>', user_id=uid)
+        user = db.get_user(uid)
+
+        class S:
+            pass
+
+        s = S()
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        assert flf.maybe_mark_sender(s, db, user, jid) is True
+        assert s._freeze_must_park is True
+        assert s._freeze_park['release_at']
+
+        s2 = S()
+        jid_r = db.create_digest_job(uid, trigger_source='recovery')
+        assert flf.maybe_mark_sender(s2, db, user, jid_r) is True
+        assert s2._freeze_must_park is True
+
+        s3 = S()
+        jid_s = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.maybe_mark_sender(s3, db, user, jid_s) is False
+        assert not hasattr(s3, '_freeze_park')
+
+    def test_past_slot_releases_soon_not_tomorrow(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, digest_time='07:00')
+        user = db.get_user(uid)
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot > now.astimezone(slot.tzinfo):
+            now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
+        release = datetime.fromisoformat(flf.release_at_for(user, now))
+        delta = (release - now).total_seconds()
+        assert 0 < delta < 120
+
+    def test_prebuild_off_past_slot_waits_until_tomorrow(
+            self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv(PREBUILD, raising=False)
+        uid = _mk_user(db, digest_time='07:00')
+        user = db.get_user(uid)
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot > now.astimezone(slot.tzinfo):
+            now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
+        release = datetime.fromisoformat(flf.release_at_for(user, now))
+        assert (release - now).total_seconds() > 12 * 3600
+
+    def test_stale_onboarding_flag_still_gets_a_letter(self, db, monkeypatch):
+        """Scheduler treats a prior send as onboarded. Prebuild must too,
+        or 7:00 skips them and freeze never writes."""
+        self._on(monkeypatch)
+        uid = _mk_user(db, email='stale@example.com', gid='g-stale')
+        db.update_user(uid, onboarding_complete=0)
+        db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        user = db.get_user(uid)
+        assert uid in flf._candidates(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, user, now)
+        assert ok, why
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(db, uid, jid, user=user) is True
+
+    def test_never_served_account_is_not_a_prebuild_candidate(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = db.create_user('half@example.com', 'g-half', 'Half')
+        assert uid not in flf._candidates(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is False
+
+    def test_paired_partner_does_not_get_a_second_letter(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        primary = _mk_user(db, email='primary@example.com', gid='g-pri')
+        partner = _mk_user(db, email='partner@example.com', gid='g-par')
+        hh_id = db.get_user(primary)['household_id']
+        db.update_user(partner, household_id=hh_id, role='partner')
+        now = self._now_before_slot(db, primary, 90)
+        assert primary in flf._candidates(db)
+        assert partner not in flf._candidates(db)
+        ok_p, why = flf.eligible(db, db.get_user(primary), now)
+        assert ok_p, why
+        ok_k, why = flf.eligible(db, db.get_user(partner), now)
+        assert not ok_k
+        jid = db.create_digest_job(partner, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, partner, jid, user=db.get_user(partner)) is True
+
+    def test_legacy_scan_blip_keeps_household_primaries(self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, email='kept@example.com', gid='g-kept')
+        legacy = db.create_user('legacy@example.com', 'g-leg', 'Legacy')
+        with db._connection() as conn:
+            conn.execute("UPDATE users SET household_id = NULL WHERE id = ?",
+                         (legacy,))
+        orig = db.get_user
+
+        def boom(i):
+            if i == legacy:
+                raise RuntimeError('blip')
+            return orig(i)
+
+        monkeypatch.setattr(db, 'get_user', boom)
+        assert uid in flf._prebuild_candidates(db)
+
+    def test_household_list_failure_does_not_silence_the_fleet(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, email='fleet@example.com', gid='g-fleet')
+
+        def boom():
+            raise RuntimeError('down')
+
+        monkeypatch.setattr(db, 'get_active_households', boom)
+        assert flf._prebuild_candidates(db) == []
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is False
+
+    def test_household_list_failure_does_not_race_an_in_flight_freeze(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, email='inflight@example.com', gid='g-inf')
+        db.create_digest_job(uid, trigger_source='freeze_build')
+
+        def boom():
+            raise RuntimeError('down')
+
+        monkeypatch.setattr(db, 'get_active_households', boom)
+        flf._prebuild_candidates(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.skip_scheduled_write(
+            db, uid, jid, user=db.get_user(uid)) is True

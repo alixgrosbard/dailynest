@@ -75,7 +75,43 @@ insert/skip counters -- and compares against source_count - skipped_count.
 Any shortfall is a real mismatch, printed and non-zero-exits the script;
 this is the "per-table row-count diff (exact match required)" step the
 plan doc's Phase 2 calls for, run automatically rather than left as a
-separate manual step.
+separate manual step. Row counts alone are NOT sufficient to call a run
+clean -- see scripts/postgres_backfill_verify.py for the exact-key-set,
+content-hash and identity-sequence checks that run as a separate pass
+after --execute.
+
+Target guard (added 2026-09-01, after the Sep 1 rehearsal review): --execute
+REFUSES to run unless --expect-db-name (or $POSTGRES_BACKFILL_EXPECT_DB)
+names the Postgres database this run must be pointed at, checked against
+Postgres's own current_database() BEFORE any table is touched. This is the
+one guard against a mistyped or stale $DATABASE_URL landing on production --
+this script holds no list of "known prod" hosts (this session is chartered
+never to hold that), so the only trustworthy check is the operator stating
+the target out loud and the script proving the live connection matches.
+Dry-run does not require it (zero writes either way) but prints a loud
+warning if omitted, since a dry-run against the wrong database produces
+numbers that look real and aren't.
+
+Snapshot (added 2026-09-01): by default, --execute takes a consistent
+point-in-time copy of the SQLite source via SQLite's own online backup API
+(Connection.backup(), the same mechanism `.backup` CLI command uses) before
+reading anything, so a multi-hour run against a database that's still being
+written by the live app can't see a torn/inconsistent state (Table A read at
+minute 5, Table B read at minute 90 -- both must reflect the same instant).
+Skippable with --no-snapshot for a fast local rehearsal against a file
+that's already static. The copy is a temp file, deleted when the run ends
+(including on a fatal error).
+
+Unexpected insert errors and dropped columns are NOT swallowed into "clean":
+an unexpected per-row insert error (a real bug this script's FK precheck
+didn't anticipate) or a column present in SQLite but missing in Postgres
+(a schema-drift gap) each force a non-zero exit and a "NOT CLEAN" verdict,
+separate from and in addition to the row-count verification above -- both
+used to be recorded in the JSON report but silently pass the row-count math
+(an unexpected-error skip reduces `expected` by the same amount it reduces
+`actual`), so a run with real, unexplained data loss could still print
+"Clean." Fixed 2026-09-01 per Codex's review of the first version of this
+hardening pass.
 
 Output: /tmp/dailynest_backfill_reports/postgres_backfill_report_<UTC
 timestamp>.json by default -- deliberately OUTSIDE the git repo, since the
@@ -91,8 +127,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 
@@ -136,11 +174,119 @@ def _sqlite_connect_readonly(path: str) -> sqlite3.Connection:
     return sqlite3.connect(uri, uri=True)
 
 
+def snapshot_sqlite(path: str, snapshot_dir: str | None = None) -> str:
+    """Take a consistent, point-in-time copy of (possibly live) SQLite via
+    the engine's own online backup API -- safe to run against a database
+    the production app is actively writing to, and gives every table this
+    run reads a snapshot of the SAME instant, not whatever instant each
+    table's own SELECT happened to land on over a multi-hour run. Returns
+    the path to the copy; caller deletes it when done (see
+    _cleanup_snapshot). Read-only against the source: opens it with the
+    same mode=ro URI as the rest of this script.
+
+    WHERE the copy goes matters on Render: the first version of this wrote
+    to the system temp dir, which on the web service is the instance's
+    small ephemeral root filesystem, not the 5 GB persistent disk the
+    database lives on -- a full copy of a multi-GB database there would
+    fill it or fail partway. Default is now the SOURCE FILE'S OWN
+    DIRECTORY (the persistent disk), overridable with --snapshot-dir, and
+    the copy is refused up front if free space there is under 1.1x the
+    database's size, rather than discovering that at the 90% mark."""
+    src_size = os.path.getsize(path)
+    target_dir = snapshot_dir or os.path.dirname(os.path.abspath(path))
+    free = shutil.disk_usage(target_dir).free
+    needed = int(src_size * 1.1)
+    if free < needed:
+        raise SystemExit(
+            f"[postgres_backfill] ERROR: not enough free space in {target_dir} for a "
+            f"snapshot: database is {src_size / 1e9:.2f} GB, need ~{needed / 1e9:.2f} GB "
+            f"free, have {free / 1e9:.2f} GB. Pass --snapshot-dir pointing somewhere "
+            f"with room, or --no-snapshot (only if the source file is static).")
+    src = _sqlite_connect_readonly(path)
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            suffix='.sqlite3', prefix='dailynest_backfill_snapshot_', dir=target_dir)
+        os.close(fd)
+        os.remove(tmp_path)  # backup() creates the destination file itself
+        dest = sqlite3.connect(tmp_path)
+        try:
+            src.backup(dest)
+        finally:
+            dest.close()
+        return tmp_path
+    finally:
+        src.close()
+
+
+def _cleanup_snapshot(path: str | None) -> None:
+    """Remove the snapshot AND its SQLite sidecar files. The source
+    database runs in WAL mode, the backup copy inherits it, and opening
+    the copy (even read-only) materializes `<path>-wal` / `<path>-shm`
+    next to it -- the first version of this deleted only the base file and
+    left a pair of sidecars behind on every run (found 2026-09-01 by
+    counting files before/after a run: 6 -> 8). Harmless in size, but on
+    the persistent disk they'd accumulate forever, and "cleanup that misses
+    the sidecars" is the kind of thing that turns into a real problem the
+    day someone snapshots a table-sized file instead of a 32 KB one."""
+    if not path:
+        return
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        try:
+            os.remove(path + suffix)
+        except OSError:
+            pass
+
+
 def _pg_connect(database_url: str):
     dsn = database_url
     if dsn.startswith('postgres://'):
         dsn = 'postgresql://' + dsn[len('postgres://'):]
-    return psycopg2.connect(dsn)
+    # TCP keepalives: a multi-hour run over a connection that goes idle
+    # between big tables (Postgres itself isn't idle -- the socket is) can
+    # sit behind a NAT/LB that drops silently-idle connections without
+    # either side seeing a FIN. keepalives_idle=30 means the OS starts
+    # probing after 30s of silence rather than the platform default (often
+    # 2 hours), so a genuinely dead socket surfaces as the CONNECTION_FATAL
+    # path below within tens of seconds instead of hanging until the next
+    # write times out.
+    return psycopg2.connect(
+        dsn,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
+    )
+
+
+def _verify_target_database(pcur, expect_db_name: str, execute: bool) -> None:
+    """The one guard against a mistyped or stale DATABASE_URL pointing this
+    run at the wrong Postgres database. This script deliberately holds no
+    list of "known prod" hosts (the migration charter says this session
+    never holds prod credentials), so the only thing it CAN check is that
+    the live connection's own current_database() matches what the operator
+    said out loud before the run started. Raises SystemExit (not caught by
+    BackfillFatalError -- this is a refusal-to-start, not a mid-run
+    failure) if execute mode is missing the flag or it doesn't match."""
+    pcur.execute("SELECT current_database()")
+    actual_name = pcur.fetchone()[0]
+    if not expect_db_name:
+        if execute:
+            print("[postgres_backfill] ERROR: --execute requires --expect-db-name "
+                  "(or $POSTGRES_BACKFILL_EXPECT_DB) naming the exact Postgres "
+                  f"database this run must write to. Connected database is "
+                  f"'{actual_name}' -- pass --expect-db-name {actual_name} "
+                  "if that's really the intended target.")
+            sys.exit(1)
+        print(f"[postgres_backfill] WARNING: no --expect-db-name given. Dry-run "
+              f"makes zero writes, but connected database is '{actual_name}' -- "
+              "confirm that's the one you meant before trusting these numbers.")
+        return
+    if actual_name != expect_db_name:
+        print(f"[postgres_backfill] ERROR: --expect-db-name said '{expect_db_name}' "
+              f"but the live connection's current_database() is '{actual_name}'. "
+              "Refusing to run -- fix DATABASE_URL or --expect-db-name.")
+        sys.exit(1)
+    print(f"[postgres_backfill] target confirmed: current_database() = '{actual_name}'")
 
 
 def _sqlite_tables(conn: sqlite3.Connection) -> list:
@@ -302,11 +448,13 @@ def _load_valid_keys(sconn: sqlite3.Connection, table: str, column: str) -> set:
 
 
 def run_backfill(sqlite_path: str, database_url: str, execute: bool,
-                  batch_size: int = 500) -> dict:
+                  batch_size: int = 500, expect_db_name: str = '') -> dict:
     sconn = _sqlite_connect_readonly(sqlite_path)
     pconn = _pg_connect(database_url)
     pconn.autocommit = False
     pcur = pconn.cursor()
+
+    _verify_target_database(pcur, expect_db_name, execute)
 
     sqlite_tables = set(_sqlite_tables(sconn))
     pg_tables = _pg_tables(pcur)
@@ -356,6 +504,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         dropped_cols = [c for c in cols if c not in pg_cols]
 
         source_count = sconn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        identity_col = identity_cols.get(table)
 
         if execute and source_count > 0:
             # Resumability: each table commits as one transaction (below), so
@@ -367,10 +516,23 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
             pcur.execute(f"SELECT COUNT(*) FROM {table}")
             dest_count_before = pcur.fetchone()[0]
             if dest_count_before >= source_count:
+                # A table this run is resuming past still needs its identity
+                # sequence bumped -- the loop below (where that normally
+                # happens) never runs for a table that hits this branch.
+                # Fixed 2026-09-01 alongside the same fix for the normal
+                # path; see the comment further down for why this matters.
+                if identity_col and identity_col in use_cols:
+                    pcur.execute(
+                        "SELECT setval(pg_get_serial_sequence(%s, %s), "
+                        "COALESCE((SELECT MAX(" + identity_col + f") FROM {table}), 1))",
+                        (table, identity_col),
+                    )
+                    pconn.commit()
                 report['per_table'][table] = {
                     'source_count': source_count,
                     'inserted_count': 0,
                     'skipped_count': 0,
+                    'unexpected_error_count': 0,
                     'dropped_columns_not_in_postgres': dropped_cols,
                     'skip_reasons': {},
                     'already_migrated': True,
@@ -378,18 +540,24 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                 }
                 continue
 
+        # Stream rows one at a time from SQLite's own C-level statement
+        # instead of fetchall()-ing the whole table into a Python list --
+        # a large table (email bodies, claude_calls) shouldn't have to fit
+        # in this process's memory just to be copied through it. sqlite3's
+        # cursor already pulls incrementally when iterated directly; only
+        # fetchall() forces full materialization.
         cur = sconn.execute(f"SELECT {', '.join(use_cols)} FROM {table}")
-        rows = cur.fetchall()
+        rows = cur  # iterate directly below, no fetchall()
 
         table_fks = fks_by_table.get(table, [])
         col_index = {c: i for i, c in enumerate(use_cols)}
 
         inserted = 0
         skipped = 0
+        unexpected_errors = 0
         since_last_commit = 0
         skip_reasons = defaultdict(int)
 
-        identity_col = identity_cols.get(table)
         placeholders = ', '.join(['%s'] * len(use_cols))
         col_list = ', '.join(use_cols)
         has_identity = bool(identity_col and identity_col in use_cols)
@@ -480,6 +648,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                     'inserted_count': inserted,
                     'already_present_count': already_present,
                     'skipped_count': skipped,
+                    'unexpected_error_count': unexpected_errors,
                     'dropped_columns_not_in_postgres': dropped_cols,
                     'skip_reasons': dict(skip_reasons),
                     'incomplete_connection_lost': True,
@@ -493,6 +662,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
             except Exception as e:
                 pcur.execute("ROLLBACK TO SAVEPOINT row_sp")
                 skipped += 1
+                unexpected_errors += 1
                 reason = f"unexpected insert error: {e}"
                 skip_reasons[reason] += 1
                 uid_idx = col_index.get('user_id')
@@ -502,9 +672,20 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                     'fk_value': None,
                     'user_id': row[uid_idx] if uid_idx is not None else None,
                     'reason': reason,
+                    'unexpected': True,
                 })
 
-        if execute and identity_col and identity_col in use_cols and inserted:
+        # Bump the identity sequence whenever the table has one, regardless
+        # of whether THIS run inserted anything -- MAX(id) is read straight
+        # from Postgres, so it's correct whether the rows landed just now or
+        # in an earlier attempt this run resumed past. Only skipping this
+        # when `inserted` was truthy (the pre-2026-09-01 behavior) left the
+        # sequence at its start value on any table a resumed run detected as
+        # already fully migrated (the `continue` above, before reaching this
+        # point at all) -- invisible during the rehearsal itself, but the
+        # first real DEFAULT-id insert after cutover would collide with a
+        # backfilled row. Fixed 2026-09-01.
+        if execute and identity_col and identity_col in use_cols:
             pcur.execute(
                 "SELECT setval(pg_get_serial_sequence(%s, %s), "
                 "COALESCE((SELECT MAX(" + identity_col + f") FROM {table}), 1))",
@@ -519,6 +700,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
             'inserted_count' if execute else 'would_insert_count': inserted,
             'already_present_count': already_present,
             'skipped_count': skipped,
+            'unexpected_error_count': unexpected_errors,
             'dropped_columns_not_in_postgres': dropped_cols,
             'skip_reasons': dict(skip_reasons),
         }
@@ -549,6 +731,21 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         report['verification'] = verification
         report['verification_mismatches'] = mismatches
 
+    # Two more conditions that make a run NOT CLEAN even when the row-count
+    # verification above passes -- neither is visible in that math, because
+    # an unexpected-error skip reduces `expected` by exactly the same amount
+    # it reduces `actual`, and a dropped column never shows up in a row
+    # count at all (the row still landed, just missing data).
+    report['tables_with_unexpected_errors'] = sorted(
+        t for t, info in report['per_table'].items()
+        if info.get('unexpected_error_count', 0) > 0
+    )
+    report['tables_with_dropped_columns'] = {
+        t: info['dropped_columns_not_in_postgres']
+        for t, info in report['per_table'].items()
+        if info.get('dropped_columns_not_in_postgres')
+    }
+
     sconn.close()
     pcur.close()
     pconn.close()
@@ -564,6 +761,26 @@ def main():
                          help=f'SQLite source path (default: {DB_PATH_DEFAULT})')
     parser.add_argument('--database-url', default=os.environ.get('DATABASE_URL', ''),
                          help='Postgres destination (default: $DATABASE_URL)')
+    parser.add_argument('--expect-db-name',
+                         default=os.environ.get('POSTGRES_BACKFILL_EXPECT_DB', ''),
+                         help='The exact Postgres database name (current_database()) '
+                              'this run must be pointed at, e.g. dailynest_dev_pg. '
+                              'REQUIRED with --execute -- refuses to run on a mismatch. '
+                              'The one guard against a mistyped or stale DATABASE_URL.')
+    parser.add_argument('--no-snapshot', action='store_true',
+                         help='Skip taking a point-in-time SQLite snapshot before '
+                              'reading. Only safe when --sqlite-path is already static '
+                              '(a local rehearsal file, not the live production disk) -- '
+                              'default with --execute is to snapshot, so a multi-hour run '
+                              "against a database the app is still writing to can't read "
+                              'one table at minute 5 and another at minute 90. Dry-run '
+                              'never snapshots (its numbers are a preview, not the record).')
+    parser.add_argument('--snapshot-dir', default=None,
+                         help='Where the snapshot copy is written. Defaults to the source '
+                              "database's own directory (on Render, the persistent disk) "
+                              '-- NOT the system temp dir, which on the web service is the '
+                              'small ephemeral root filesystem. Refuses to start if free '
+                              "space there is under 1.1x the database's size.")
     parser.add_argument('--report-dir', default='/tmp/dailynest_backfill_reports',
                          help='Where to write the JSON report. Defaults OUTSIDE the '
                               'git repo on purpose -- the skip_log contains real '
@@ -583,29 +800,50 @@ def main():
         print(f"ERROR: sqlite path not found: {args.sqlite_path}")
         sys.exit(1)
 
+    if args.execute and not args.expect_db_name:
+        print("ERROR: --execute requires --expect-db-name (or "
+              "$POSTGRES_BACKFILL_EXPECT_DB) -- the exact Postgres database name "
+              "this run must write to. This is the only guard this script has "
+              "against a mistyped or stale DATABASE_URL.")
+        sys.exit(1)
+
     started_at = datetime.now(timezone.utc).isoformat()
     print(f"[postgres_backfill] mode={'EXECUTE' if args.execute else 'DRY RUN'} "
           f"sqlite={args.sqlite_path}")
 
+    snapshot_path = None
+    run_sqlite_path = args.sqlite_path
+    if args.execute and not args.no_snapshot:
+        print("[postgres_backfill] taking a point-in-time SQLite snapshot before reading "
+              "(pass --no-snapshot to skip -- only safe against an already-static file)...")
+        snapshot_path = snapshot_sqlite(args.sqlite_path, args.snapshot_dir)
+        run_sqlite_path = snapshot_path
+        print(f"[postgres_backfill] snapshot ready: {snapshot_path} "
+              f"({os.path.getsize(snapshot_path) / 1e9:.2f} GB)")
+
     try:
-        report = run_backfill(args.sqlite_path, args.database_url, args.execute)
-    except BackfillFatalError as e:
-        report = e.report
-        report['started_at'] = started_at
-        report['finished_at'] = datetime.now(timezone.utc).isoformat()
-        report['fatal_error'] = str(e)
-        ts = started_at.replace(':', '').replace('-', '').split('.')[0]
-        out_path = os.path.join(args.report_dir,
-                                 f"postgres_backfill_report_{ts}_FATAL.json")
-        os.makedirs(args.report_dir, exist_ok=True)
-        with open(out_path, 'w') as f:
-            json.dump(report, f, indent=2, default=str)
-        print(f"[postgres_backfill] FATAL: {e}")
-        print("[postgres_backfill] Tables completed before this point are committed "
-              "and safe -- each table is its own transaction. Re-run the identical "
-              "command: already-migrated tables are detected and skipped "
-              f"automatically. Partial report: {out_path}")
-        sys.exit(1)
+        try:
+            report = run_backfill(run_sqlite_path, args.database_url, args.execute,
+                                   expect_db_name=args.expect_db_name)
+        except BackfillFatalError as e:
+            report = e.report
+            report['started_at'] = started_at
+            report['finished_at'] = datetime.now(timezone.utc).isoformat()
+            report['fatal_error'] = str(e)
+            ts = started_at.replace(':', '').replace('-', '').split('.')[0]
+            out_path = os.path.join(args.report_dir,
+                                     f"postgres_backfill_report_{ts}_FATAL.json")
+            os.makedirs(args.report_dir, exist_ok=True)
+            with open(out_path, 'w') as f:
+                json.dump(report, f, indent=2, default=str)
+            print(f"[postgres_backfill] FATAL: {e}")
+            print("[postgres_backfill] Tables completed before this point are committed "
+                  "and safe -- each table is its own transaction. Re-run the identical "
+                  "command: already-migrated tables are detected and skipped "
+                  f"automatically. Partial report: {out_path}")
+            sys.exit(1)
+    finally:
+        _cleanup_snapshot(snapshot_path)
 
     report['started_at'] = started_at
     report['finished_at'] = datetime.now(timezone.utc).isoformat()
@@ -626,15 +864,40 @@ def main():
     exit_code = 0
     if args.execute:
         mismatches = report.get('verification_mismatches') or []
+        unexpected_tables = report.get('tables_with_unexpected_errors') or []
+        dropped_col_tables = report.get('tables_with_dropped_columns') or {}
         if mismatches:
             print(f"[postgres_backfill] ⚠️  VERIFICATION MISMATCH in {len(mismatches)} "
                   f"table(s) — actual Postgres count came in below expected "
                   f"(source - skipped): {mismatches}. See the report for exact "
                   f"numbers per table. NOT treating this run as clean.")
             exit_code = 1
-        else:
+        if unexpected_tables:
+            # Deliberately checked independently of the row-count math above:
+            # an unexpected-error skip reduces `expected` by the same amount
+            # it reduces `actual`, so this condition is invisible to
+            # verification_mismatches even though it represents real,
+            # unexplained data loss the FK precheck didn't anticipate.
+            print(f"[postgres_backfill] ⚠️  UNEXPECTED INSERT ERRORS in "
+                  f"{len(unexpected_tables)} table(s): {unexpected_tables}. These are "
+                  "NOT orphan-FK skips -- see skip_log entries with 'unexpected': "
+                  "true for the exact error per row. NOT treating this run as clean.")
+            exit_code = 1
+        if dropped_col_tables:
+            print(f"[postgres_backfill] ⚠️  COLUMNS PRESENT IN SQLITE BUT MISSING IN "
+                  f"POSTGRES for {len(dropped_col_tables)} table(s): "
+                  f"{dropped_col_tables}. Every row in these tables landed without "
+                  "this data -- a schema-drift gap between database_pg.py's Alembic "
+                  "migrations and database.py's SQLite schema, not something for this "
+                  "script to paper over. NOT treating this run as clean.")
+            exit_code = 1
+        if exit_code == 0:
             print("[postgres_backfill] verification: every table's actual Postgres "
-                  "count matches source_count - skipped_count. Clean.")
+                  "count matches source_count - skipped_count, no unexpected insert "
+                  "errors, no dropped columns. Clean on this script's own checks -- "
+                  "still run scripts/postgres_backfill_verify.py for the independent "
+                  "exact-key-set / content-hash / identity-sequence pass before "
+                  "calling the rehearsal done.")
 
     ts = started_at.replace(':', '').replace('-', '').split('.')[0]
     out_path = os.path.join(args.report_dir, f"postgres_backfill_report_{ts}.json")

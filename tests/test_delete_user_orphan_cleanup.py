@@ -95,6 +95,31 @@ def _insert(conn, sql, params=()):
     conn.cursor().execute(sql, params)
 
 
+def test_deleting_pilot_removes_decisions_targets_and_state_only_for_that_user(temp_db):
+    removed = temp_db.create_user('removed@example.test', 'g-removed', 'Removed')
+    kept = temp_db.create_user('kept@example.test', 'g-kept', 'Kept')
+    with temp_db._connection() as conn:
+        for uid in (removed, kept):
+            conn.execute(
+                "INSERT INTO parent_item_decisions "
+                "(decision_id,user_id,item_kind,item_id,title_normalized) "
+                "VALUES (?,?,'event',?,'practice')", (uid, uid, uid))
+            conn.execute(
+                "INSERT INTO parent_decision_targets (decision_id,item_kind,item_id) "
+                "VALUES (?,'event',?)", (uid, uid))
+            conn.execute(
+                "INSERT INTO briefing_item_state "
+                "(user_id,item_kind,item_id,source_email_id,source_timestamp,provenance_json) "
+                "VALUES (?,'event',?,'source','2026-09-09','{}')", (uid, uid))
+    assert temp_db.delete_user(removed)
+    with temp_db._connection() as conn:
+        for table in ('parent_item_decisions', 'briefing_item_state'):
+            assert [row[0] for row in conn.execute(
+                f'SELECT user_id FROM {table}').fetchall()] == [kept]
+        assert [row[0] for row in conn.execute(
+            'SELECT decision_id FROM parent_decision_targets').fetchall()] == [kept]
+
+
 class TestDeleteUserSweepsEveryNewTable:
     """One user, one row inserted (by hand, via raw SQL) into every table
     this pass added to the cleanup list, plus the non-standard-column

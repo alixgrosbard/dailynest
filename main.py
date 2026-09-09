@@ -2543,7 +2543,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 import first_letter_freeze as _flf_skip
                 if _flf_skip.abandon_rebuild(
                         db, user_id, job_id,
-                        where=user_email or user_id):
+                        where=user_email or user_id, user=user):
                     return None
             except Exception as _flf_skip_err:
                 print(f"[freeze] skip check failed open (building): "
@@ -5549,9 +5549,14 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     # Fail-open: any error builds as today.
     try:
         import first_letter_freeze as _flf_skip
+        _skip_user = None
+        try:
+            _skip_user = db.get_user(_stop_owner_uid)
+        except Exception:
+            _skip_user = None
         if _flf_skip.abandon_rebuild(
                 db, _stop_owner_uid, job_id,
-                where=f'household {household_id}'):
+                where=f'household {household_id}', user=_skip_user):
             return None
     except Exception as _flf_skip_err:
         print(f"[freeze] skip check failed open (building): {_flf_skip_err}")

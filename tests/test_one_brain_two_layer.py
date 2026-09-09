@@ -1821,13 +1821,12 @@ def _live_ledger_parking_sender():
     return sender
 
 
-def test_live_ledger_proven_empty_cannot_be_replaced_by_quiet_start(
-        monkeypatch):
+def test_live_ledger_zero_row_snapshot_fails_before_it_can_park(monkeypatch):
     sender = _live_ledger_parking_sender()
     monkeypatch.setattr(
         sender, '_maybe_send_quiet_start',
         lambda *_a, **_k: (_ for _ in ()).throw(
-            AssertionError('quiet-start replaced proven empty ledger copy')))
+            AssertionError('zero-row barrier ran too late')))
     parsed = {
         '_one_brain_two_layer': True,
         '_letter_ledger_live': True,
@@ -1839,8 +1838,9 @@ def test_live_ledger_proven_empty_cannot_be_replaced_by_quiet_start(
         'events': [], 'action_items': [],
     }
 
-    assert sender.generate_and_send([FOUNDER], parsed, 0) is True
-    assert sender._freeze_parked is True
+    with pytest.raises(RuntimeError, match='zero-row Digest'):
+        sender.generate_and_send([FOUNDER], parsed, 0)
+    sender.db.replace_held_digest.assert_not_called()
 
 
 def test_live_ledger_park_failure_never_falls_through_to_an_early_send(
@@ -2315,15 +2315,22 @@ def test_a_failed_rescue_brief_cannot_claim_the_spring_was_empty():
 
 
 def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():
-    """The escalating lookback only ran when gathered_via_may1 was true,
-    which is exactly why the blank letter shipped. Gating the rescue the
-    same way would reproduce the defect."""
-    import inspect
-    src = inspect.getsource(oneshot_digest.run_oneshot_digest)
-    call = src.index('rescue_empty_letter(')
-    guard = src.rindex('if one_brain and not letter_has_any_row', 0, call)
-    between = src[guard:call]
-    assert 'gathered_via_may1' not in between
+    """Every empty one-brain build gets the same rescue, independent of
+    whether the earlier May-1 first-letter branch ran."""
+    rescued = dict(_EMPTY)
+    rescued['events'] = [{
+        'title': 'First day of school', 'date': '2026-09-08',
+        'child': 'Avery'}]
+    with patch.object(
+            oneshot_digest, 'rescue_empty_letter',
+            return_value=(rescued, [])) as rescue:
+        parsed, _ = oneshot_digest.ensure_one_brain_letter_has_row(
+            MagicMock(), 'u1', 'f@x.com', dict(_EMPTY), [], _ROSTER,
+            '2026-08-30', MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=[])
+
+    rescue.assert_called_once()
+    assert parsed['events'][0]['title'] == 'First day of school'
 
 
 def test_the_rescue_is_not_gated_on_a_listed_school():

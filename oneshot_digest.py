@@ -307,6 +307,145 @@ def make_lookback_matcher(base_matcher, extra_terms):
 
     return _match
 
+
+# ---------------------------------------------------------------------------
+# A kid whose first name is also a month (or an ordinary word) still gets
+# searched for -- by the shapes a month never takes.
+#
+# Founder 2026-09-09, Emily Arsenault's first letter: "The kid's name is
+# August." The stoplist above keeps "august" out of the older-mail query
+# (it would fetch every "in August" newsletter), so nothing older than the
+# recent window that said "August's teacher" or "August will need cleats"
+# was ever read. This widens the query with NAME-SHAPED phrases and the
+# matcher with a name-shaped regex, and never with the bare word:
+#
+#   kept:  August's · Dear August · August Arsenault · August will / has /
+#          loves / goes / needs / plays / starts / attends ... · August and Molly
+#   not:   in August · August 10 · August 2026 · early/late/mid August ·
+#          August Newsletter / Update / Edition · through August · august
+#
+# The recent window is still read in full, so this only ever ADDS older
+# emails. Same on/off as the family-term widening (LOOKBACK_FAMILY_TERMS).
+# ---------------------------------------------------------------------------
+_NAME_SHAPED_QUERY_PHRASES = ("{n}'s", "dear {n}", "{n} will", "{n} has",
+                              "{n} loves", "{n} needs", "{n} and")
+_NAME_VERBS = (
+    'will|has|had|loves|loved|goes|went|needs|needed|plays|played|starts|'
+    'started|attends|attended|joins|joined|did|does|got|gets|wants|wanted|'
+    'made|likes|liked|enjoys|enjoyed|finished|completed|earned|received|'
+    'is registered|is enrolled|is signed|was registered|was enrolled|'
+    'can|cannot|should|would|could|says|said|asked|asks'
+)
+_MONTH_NOUNS = (
+    'newsletter|update|updates|edition|issue|events|calendar|schedule|menu|'
+    'menus|invoice|statement|bill|billing|payment|payments|activities|'
+    'session|sessions|camp|camps|programs|program|recap|highlights|news|'
+    'birthday|birthdays|hours|dates|deadline|deadlines|meeting|meetings|'
+    'schedules|classes|class|registration|report|reminder|reminders|'
+    'lunch|breakfast|photos|pictures'
+)
+_MONTH_LEAD = (
+    r'(?:in|this|last|next|early|late|mid|of|through|thru|until|till|by|'
+    r'since|during|from|for|to|into|before|after|end of|beginning of|'
+    r'start of|first of|month of)'
+)
+
+
+def generic_kid_names(db, user_id):
+    """Title-case first names of THIS family's kids that the stoplist keeps
+    out of the plain query. Fail-soft to []."""
+    out = []
+    try:
+        for child in (db.get_user_children(user_id) or []):
+            first = re.sub(r'\s+', ' ', str(child.get('name') or '')).strip()
+            first = first.split(' ')[0].strip('.,;:"\'')
+            if (len(first) >= _LOOKBACK_MIN_TERM_LEN
+                    and first.lower() in _GENERIC_NAME_STOPLIST
+                    and first.title() not in out):
+                out.append(first.title())
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] generic kid names: children read failed: {e}')
+    return out
+
+
+def _name_shaped_re(name):
+    n = re.escape(name)
+    return re.compile(
+        rf"(?<![A-Za-z])(?:{n}'s\b"
+        rf"|(?:dear|hi|hello|hey|congratulations|congrats|welcome|thanks|"
+        rf"thank you|go)[,!]?\s+{n}\b(?!\s+\d)"
+        rf"|{n}\s+(?:{_NAME_VERBS})\b"
+        rf"|{n}\s+and\s+[A-Z][a-z]+"
+        rf"|[A-Z][a-z]+\s+and\s+{n}\b(?!\s+\d)"
+        rf"|{n}\s+(?!(?:{_MONTH_NOUNS})\b)(?!\d)"
+        rf"(?!(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b)[A-Z][a-z]{{2,}}\b)",
+        re.IGNORECASE)
+
+
+def _month_context(text, start, name):
+    """True when the `name` occurrence at/after `start` sits in a month
+    phrase: led by in/this/next/through..., or followed by a number."""
+    m = re.compile(re.escape(name), re.IGNORECASE).search(text, start)
+    pos = m.start() if m else start
+    before = text[max(0, pos - 20):pos].lower()
+    after = text[pos + len(name):pos + len(name) + 12]
+    if re.search(rf'\b{_MONTH_LEAD}\s*$', before):
+        return True
+    if re.match(r'\s*,?\s*\d', after):
+        return True
+    return False
+
+
+def name_shaped_mention(text, name) -> bool:
+    """True when `text` uses `name` the way a person's name is used, not the
+    way a month or a common word is used. The name must be capitalised."""
+    try:
+        if not text or not name:
+            return False
+        name = str(name).strip().title()
+        pattern = _name_shaped_re(name)
+        for m in pattern.finditer(text):
+            frag = text[m.start():m.end()]
+            if name not in frag:            # 'august' in lower case
+                continue
+            if not _month_context(text, m.start(), name):
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def name_shaped_query_terms(names):
+    """Quoted Gmail phrases a month never takes, one set per name."""
+    out = []
+    for name in names or []:
+        for tpl in _NAME_SHAPED_QUERY_PHRASES:
+            out.append(tpl.format(n=name))
+    return out
+
+
+def widen_matcher_for_generic_names(base_matcher, names):
+    """Client-side twin of name_shaped_query_terms: keep anything the base
+    matcher keeps, PLUS any email whose subject/body names the kid in a
+    name-shaped way."""
+    names = [n for n in (names or []) if n]
+    if not names:
+        return base_matcher
+
+    def _match(email):
+        try:
+            if base_matcher and base_matcher(email):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            blob = _mail_blob(email)
+            return any(name_shaped_mention(blob, n) for n in names)
+        except Exception:  # noqa: BLE001
+            return False
+
+    return _match
+
 # School-item retry (founder 2026-08-23): if they listed a school and
 # the first letter still has no school row, look again with this query
 # — first back to Sept 1, then May 1 if that still found nothing.
@@ -1370,6 +1509,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     days, picture days and retakes, first and last days, closures,
     conferences, performances, deadlines, forms, payments, changes, gear,
     and supplies stay. Never omit a source fact silently.\n'''
+    from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
+    briefing_upgrades = _briefing_upgrades_for(email)
+    series_fields = ''
+    if one_brain and briefing_upgrades:
+        series_fields = (', "item_id": "exact SHARED STATE ID or empty", '
+                         '"source_series_key": "issuer URL/URN or empty", '
+                         '"series_key_evidence": "exact source words or empty"')
+        schema_extra += ''',
+  "state_updates": [
+    {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
+      "status": "canceled|active for event, completed for action, or empty",
+      "values": {{"start_time": "full ISO date/time"}},
+      "linked_event_id": "exact event ID or empty",
+      "source_email_nums": [1], "evidence_quote": "exact source words", "source_series_key": "issuer-namespaced URL/URN or empty",
+      "series_key_evidence": "exact source words or empty"}
+  ]'''
+        extra_rules += '''\n15. SHARED STATE is authoritative stored identity. Emit a state_update only
+    when a current email explicitly proves the change and your evidence_quote copies its exact words. Use only exact IDs shown there. A confirmation may
+    complete only the specifically matching task. If identity, sibling,
+    occurrence, or linkage is uncertain, emit no update and keep the task.
+    Use event status active only when a newer source explicitly reinstates
+    that same canceled occurrence; never infer reinstatement from a new date.
+    Link preparation to an event only when the source proves that exact event, child, and occurrence. Never infer a series from title, sender, thread, or
+    event group. A source_series_key must be an issuer-namespaced URL or URN
+    stated in the source, with an exact series_key_evidence quote.\n'''
 
     today_line, calendar_block = _calendar_context(today_iso)
     cal_rule = _calendar_writer_rule()
@@ -1386,17 +1550,17 @@ in the lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
-  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy downtime when a today-dated row exists",
+  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy the quiet when any to-do or coming-up row is in the lists",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1, "source_quote": str}}
+      "source_subject": str, "source_email_num": 1, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
-      "source_quote": str, "description": "one short context bullet or empty"}}
+      "source_quote": str, "description": "one short context bullet or empty"{series_fields}}}
   ]{schema_extra}
 }}
 
@@ -1462,7 +1626,8 @@ Rules:
    and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
    ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description. Dated actions get the same header + bullet. Action
+   in description that never restates the date or time (the header
+   already shows them). Dated actions get the same header + bullet. Action
    titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
@@ -2857,6 +3022,9 @@ def _normalize_parsed(data, children, one_brain=False):
             'gmail_id': _real_gmail_id(
                 e.get('gmail_id') or e.get('source_email_id')),
             'source_quote': _source_quote(e.get('source_quote')),
+            'source_series_key': str(e.get('source_series_key') or '').strip(),
+            'series_key_evidence': str(e.get('series_key_evidence') or '').strip(),
+            '_state_item_id': str(e.get('item_id') or '').strip(),
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
@@ -2892,6 +3060,9 @@ def _normalize_parsed(data, children, one_brain=False):
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
             'parent_actionable': 1,
+            'source_series_key': str(a.get('source_series_key') or '').strip(),
+            'series_key_evidence': str(a.get('series_key_evidence') or '').strip(),
+            '_state_item_id': str(a.get('item_id') or '').strip(),
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
@@ -2904,6 +3075,8 @@ def _normalize_parsed(data, children, one_brain=False):
         'schedule_changes': [],
         'items_to_bring': [],
         'coming_up': [],
+        '_state_updates': [dict(u) for u in (data.get('state_updates') or [])
+                           if isinstance(u, dict)],
     }
     if one_brain:
         parsed['_one_brain_two_layer'] = True
@@ -3084,6 +3257,18 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    for update in parsed.get('_state_updates') or []:
+        source_ids = []
+        for value in update.pop('source_email_nums', []) or []:
+            try:
+                index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= index <= len(emails):
+                source_id = (emails[index - 1].get('gmail_id') or '').strip()
+                if source_id and source_id not in source_ids:
+                    source_ids.append(source_id)
+        update['source_email_ids'] = source_ids
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
         parsed = recover_rsvp_asks(parsed, source, children)
@@ -3657,6 +3842,18 @@ def build_remember_block(db, user_id, user_email, today_iso,
     as_of = as_of or today_iso
     lines = []
 
+    try:
+        from briefing_upgrades import enabled_for_email
+        shared = (db.get_briefing_remember_state(user_id) or []
+                  if enabled_for_email(user_email) else [])
+        if shared:
+            lines.append('SHARED STATE (exact stored IDs; cite current source '
+                         'evidence for any proposed update):')
+            lines.append(json.dumps(shared, sort_keys=True, default=str))
+            lines.append('')
+    except (AttributeError, TypeError):
+        pass
+
     prefs = preference_sentences_for(user_email)
     if prefs:
         lines.append('PREFERENCES (honor exactly):')
@@ -3778,6 +3975,23 @@ def build_remember_block(db, user_id, user_email, today_iso,
     if not lines:
         return ''
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
+
+
+def register_fetched_source_baselines(db, user_id, actions, events, emails):
+    """Cold-start state clocks only from the exact fetched original source."""
+    sources = {(e.get('gmail_id') or '').strip(): e for e in (emails or [])
+               if isinstance(e, dict) and (e.get('gmail_id') or '').strip()}
+    for kind, rows, id_key in (
+            ('event', events, 'event_id'), ('action', actions, 'item_id')):
+        for row in rows or []:
+            source = sources.get((row.get('source_email_id') or '').strip())
+            item_id = row.get(id_key)
+            if source and item_id:
+                try:
+                    db.register_briefing_item_source(
+                        user_id, kind, item_id, source)
+                except Exception as exc:
+                    print(f'[briefing-state] cold-start baseline skipped: {exc}')
 
 
 def _link_augment_budget_seconds():
@@ -5350,12 +5564,23 @@ def one_brain_parent_life_findings(parsed, children=None):
     return findings
 
 
-def _one_brain_apply_parent_life_floor(parsed, children):
-    """Mark parent-life rows hidden (row-level, index-exact) and record
-    them on `parsed['_one_brain_hidden']` for the Hidden footer. Rows
-    stay in their lists so persist can store them hidden and hand the
-    footer a one-tap undo id."""
-    findings = one_brain_parent_life_findings(parsed, children)
+# Every one-brain junk floor that hides rows in the finalizer. A class
+# missing here renders hidden but is NOT stored hidden, so tomorrow's
+# Remember block carries the row back in.
+_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch')
+
+
+def _one_brain_apply_hide_findings(parsed, findings, label, cls):
+    """Mark rows hidden (row-level, index-exact) and record them on
+    `parsed['_one_brain_hidden']` for the Hidden footer. Rows stay in
+    their lists so persist can store them hidden and hand the footer a
+    one-tap undo id.
+
+    Shared by every one-brain junk floor so the never-empty guard has
+    one implementation. Floors run in sequence: the second one counts
+    the first one's hides as already gone, so two floors can never
+    empty a letter between them.
+    """
     if not findings:
         return parsed
     # Never empty the letter: a blank briefing is never mailed (founder
@@ -5367,10 +5592,11 @@ def _one_brain_apply_parent_life_floor(parsed, children):
             if isinstance(row, dict) and not _row_marked_hidden(row):
                 visible += 1
     if len(findings) >= visible:
-        print('[one-brain] parent-life floor skipped: it would empty the '
+        print(f'[one-brain] {label} floor skipped: it would empty the '
               f'letter ({len(findings)} of {visible} rows)')
         return parsed
     hidden = parsed.setdefault('_one_brain_hidden', [])
+    n_before = len(hidden)
     for f in findings:
         rows = (parsed.get('events') if f['kind'] == 'event'
                 else parsed.get('action_items'))
@@ -5381,14 +5607,166 @@ def _one_brain_apply_parent_life_floor(parsed, children):
         if not isinstance(row, dict) or _row_marked_hidden(row):
             continue
         row['_check_hidden'] = f['reason']
-        row['_check_cls'] = 'parent_life'
+        row['_check_cls'] = cls
         hidden.append({'kind': f['kind'], 'title': f['title'],
                        'reason': f['reason'], 'id': ''})
-        print(f"[one-brain] parent-life: hid {f['kind']} "
+        print(f"[one-brain] {label}: hid {f['kind']} "
               f"{f['title'][:90]!r} ({f['reason']})")
-    if hidden:
-        print(f'[one-brain] parent-life floor: {len(hidden)} row(s) hidden')
+    n_hid = len(hidden) - n_before
+    if n_hid:
+        print(f'[one-brain] {label} floor: {n_hid} row(s) hidden')
     return parsed
+
+
+def _one_brain_apply_parent_life_floor(parsed, children):
+    """Hide the parent's own errands. See one_brain_parent_life_findings."""
+    return _one_brain_apply_hide_findings(
+        parsed, one_brain_parent_life_findings(parsed, children),
+        'parent-life', 'parent_life')
+
+
+# A brand pitching a creator. Anchored on the inbox of a customer who
+# signed up 2026-09-06: a teacher and mom of four who does paid UGC, so
+# several hundred of her ~800 recent emails are brands asking for a
+# collab. None of it is her kids' week, and none of it matched the
+# parent-life needles (it is not a hotel, a haircut or a cake order).
+CREATOR_PITCH_NEEDLES = (
+    'brand collab', 'brand collaboration', 'brand deal', 'brand partnership',
+    'paid collab', 'paid partnership', 'paid commission',
+    'collab opportunity', 'collaboration opportunity',
+    'collab invite', 'collaboration invite', 'collab request',
+    'collab with', 'collaborate with',
+    'affiliate program', 'affiliate link', 'affiliate commission',
+    'shop affiliate', 'commission rate', 'high commission',
+    'tiktok shop', 'tiktokshop', 'amazon storefront', 'ltk creator',
+    'creator program', 'creator hub', 'creator partner', 'creator fund',
+    'content creator', 'influencer', 'media kit', 'press kit',
+    'sponsored post', 'sponsored content', 'gifting campaign',
+    'free samples', 'product seeding', 'whitelisting',
+    'ad budget behind', 'monthly retainer',
+    # Read off one real creator-parent's stored rows (2026-09-07). The
+    # list above caught 5 of her 14 pitches; these are the other nine.
+    # Each one is vocabulary a school, a camp or a doctor never uses.
+    'spark ad', 'ad authorization', 'usage rights', 'content rights',
+    'product opportunity', 'creator brief', 'campaign brief',
+    'confirm the partnership', 'confirm the partner',
+    'boost your videos', 'videos go live', 'video goes live',
+    'share sizing', 'size and color', 'shipping address',
+    # UGC marketplaces. A brand name is not a pattern, but the platform
+    # that brokers the deal is: nothing in a kid's week is named here.
+    'cohley', 'minisocial', 'aspireiq', 'aspire iq', 'insense',
+    'creator.co', 'trend.io', 'popular pays', 'izea', 'grin.co',
+)
+
+# Boundary-sensitive tokens and money shapes that read as a pitch on
+# their own. `ugc` is three letters, so it needs a word boundary.
+_CREATOR_PITCH_RE = re.compile(
+    r"(?:\bugc\b"
+    r"|\bcommission\s*(?:rate|structure)\b"
+    r"|\b\d{1,2}(?:\.\d+)?%\s*commission\b"
+    r"|\bcommission\b[^.]{0,20}\b(?:increase[ds]?|bonus(?:es)?)\b)",
+    re.IGNORECASE)
+
+
+def _creator_pitch_hit(text):
+    """The creator-pitch needle this text matched, or None."""
+    blob = text or ''
+    low = blob.lower()
+    for n in CREATOR_PITCH_NEEDLES:
+        if n in low:
+            return n
+    m = _CREATOR_PITCH_RE.search(blob)
+    return m.group(0).lower().strip() if m else None
+
+
+def creator_pitch_floor_enabled():
+    """ONESHOT_CREATOR_PITCH_FLOOR (unset = ON). A brand asking the
+    parent for a paid collab, an affiliate deal or free product is not
+    her kids' week, so it never renders as a to-do. Same recoverable
+    hide as the parent-life floor it sits beside, and a separate switch
+    so it can be rolled back on its own. Set 0 for the pre-floor
+    letter, byte for byte. SUNSET: retire the switch after two clean
+    weeks with no creator-pitch row recovered from the Hidden footer,
+    then fold these needles into the parent-life floor."""
+    raw = (os.environ.get('ONESHOT_CREATOR_PITCH_FLOOR') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def creator_pitch_findings(parsed, children=None):
+    """Rows in a one-brain letter that are a brand pitching the parent.
+
+    The sender's subject is read in ONE direction only: it can convict
+    a pitch, it can never rescue one. That asymmetry is the whole
+    design, and each half was learned from a real row.
+
+    It cannot rescue, because a pitch aimed at a mum-and-teacher
+    creator courts her in her own vocabulary -- "Back To School Content
+    Ideas", "Teacher + Mom of 4 UGC Creator for Dailee!". Reading the
+    subject for KID words hands every pitch a free pass, so the
+    kid-shaped exemption is computed from the row's OWN words (title,
+    description, location) and nothing else. That is the one difference
+    from the parent-life floor beside it.
+
+    It can convict, because the writer often strips the pitch out of
+    the row while leaving it in the subject: "Enable ad authorization
+    so they can boost your videos" carries no needle of its own, and
+    the mail it came from is "Halara New Product Opportunity". Sixteen
+    of one parent's twenty-four stored to-dos came from five such
+    emails. A subject needle is only allowed to act when the row itself
+    is not kid-shaped, so the exemption still wins.
+
+    A registered kid in the row's own words, a school-shaped row, or
+    kid vocabulary exempts, and so does a kid pill the writer put on a
+    row it wrote this morning. Off = no findings.
+    """
+    if not creator_pitch_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
+            title = str(row.get(title_key) or '').strip()
+            if not title:
+                continue
+            own_words = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'location'))
+            hit = _creator_pitch_hit(own_words)
+            via_subject = False
+            if not hit:
+                hit = _creator_pitch_hit(' '.join(
+                    str(row.get(k) or '')
+                    for k in ('source_subject', 'source_subject_full')))
+                via_subject = bool(hit)
+            if not hit:
+                continue
+            if _one_brain_row_is_kid_shaped(row, title, own_words, children):
+                continue
+            findings.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'cls': 'creator_pitch', 'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'creator-pitch: %s%s' % (
+                    hit, ' (sender)' if via_subject else ''),
+                'keep': None,
+            })
+    return findings
+
+
+def _one_brain_apply_creator_pitch_floor(parsed, children):
+    """Hide brand-to-creator pitches. See creator_pitch_findings."""
+    return _one_brain_apply_hide_findings(
+        parsed, creator_pitch_findings(parsed, children),
+        'creator-pitch', 'creator_pitch')
 
 
 def adult_only_findings(parsed, children=None):
@@ -8942,6 +9320,15 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     except Exception as _pl_e:
         print(f'[one-brain] parent-life floor skipped (non-fatal): {_pl_e}')
 
+    # CREATOR-PITCH FLOOR (2026-09-07): a brand asking the parent for a
+    # paid collab, an affiliate deal or free product is not her kids'
+    # week. Runs after parent-life so the never-empty guard sees those
+    # hides. See creator_pitch_findings.
+    try:
+        _one_brain_apply_creator_pitch_floor(parsed, children)
+    except Exception as _cp_e:
+        print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
+
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
@@ -8952,6 +9339,12 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
     Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
     import uuid
+    parsed = apply_saved_parent_decisions(db, user_id, parsed)
+    try:
+        from briefing_upgrades import enabled_for_user
+        briefing_upgrades = enabled_for_user(db, user_id)
+    except Exception:
+        briefing_upgrades = False
     hide_flags = hide_flags or []
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
@@ -8962,8 +9355,10 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         if not task:
             continue
         try:
+            proposed_id = (item.get('_state_item_id')
+                           if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
             action_id = db.add_action_item(
-                item_id=str(uuid.uuid4()),
+                item_id=proposed_id,
                 task=task,
                 user_id=user_id,
                 deadline=item.get('deadline'),
@@ -8973,6 +9368,8 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 source_subject=item.get('source_subject') or '',
                 item_type='action',
                 parent_actionable=item.get('parent_actionable', 1),
+                source_series_key=item.get('source_series_key'),
+                series_key_evidence=item.get('series_key_evidence'),
             )
             if hasattr(db, 'is_action_done') and db.is_action_done(action_id):
                 continue
@@ -8987,6 +9384,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 continue
             item = dict(item)
             item['_action_id'] = action_id
+            item['_briefing_new_store_row'] = action_id == proposed_id
             item['_done_url'] = f'{base_url}/done/{action_id}'
             filtered_actions.append(item)
         except Exception as e:
@@ -8999,10 +9397,13 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         title = (item.get('title') or '').strip()
         if not title:
             continue
-        start = item.get('date') or ''
+        start = (_day_and_clock(item.get('date'), item.get('time'))
+                 if briefing_upgrades else item.get('date'))
         try:
+            proposed_id = (item.get('_state_item_id')
+                           if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
             event_id = db.add_pending_event(
-                event_id=str(uuid.uuid4()),
+                event_id=proposed_id,
                 title=title,
                 start_time=start,
                 description=item.get('description') or '',
@@ -9010,6 +9411,8 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 source_email_id=item.get('gmail_id') or '',
                 source_subject=item.get('source_subject') or '',
                 user_id=user_id,
+                source_series_key=item.get('source_series_key'),
+                series_key_evidence=item.get('series_key_evidence'),
             )
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
@@ -9036,6 +9439,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                     continue
             item = dict(item)
             item['event_id'] = event_id
+            item['_briefing_new_store_row'] = event_id == proposed_id
             filtered_events.append(item)
         except Exception as e:
             print(f'[oneshot] persist-event failed uid={user_id} '
@@ -9059,7 +9463,15 @@ def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
     if not returned_id:
         return None
     if returned_id == proposed_id:
-        return {}
+        try:
+            stored = (db.get_action_item(returned_id) if kind == 'action'
+                      else db.get_pending_event(returned_id))
+            # Lightweight test/adapter doubles may not expose a read-after-write
+            # row. The real stores do; retain the historical new-ID contract for
+            # adapters while copying authoritative metadata whenever available.
+            return stored if isinstance(stored, dict) else {}
+        except Exception:
+            return {}
     try:
         if kind == 'action':
             stored = db.get_action_item(returned_id)
@@ -9094,6 +9506,52 @@ def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
         db, returned_id, proposed_id, writer_row, kind) is not None
 
 
+def apply_saved_parent_decisions(db, user_id, parsed):
+    """Apply exact, durable parent facts before writer rows are persisted.
+
+    This is a factual authority overlay, not another editorial pass. An
+    ambiguous row remains unchanged and receives no control ID.
+    """
+    if not hasattr(db, 'get_parent_decisions_for_facts'):
+        return parsed
+    try:
+        from briefing_upgrades import enabled_for_user
+        briefing_upgrades = enabled_for_user(db, user_id)
+    except Exception:
+        briefing_upgrades = False
+    facts = []
+    rows = []
+    for kind, key, title_key in (('event', 'events', 'title'),
+                                  ('action', 'action_items', 'task')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            occurrence = row.get('date' if kind == 'event' else 'deadline')
+            if kind == 'event' and briefing_upgrades:
+                occurrence = _day_and_clock(occurrence, row.get('time'))
+            fact = {'kind': kind, 'gmail_id': row.get('gmail_id'),
+                    title_key: row.get(title_key), 'child': row.get('child'),
+                    ('date' if kind == 'event' else 'deadline'):
+                        occurrence}
+            facts.append(fact)
+            rows.append((kind, row))
+    decisions = db.get_parent_decisions_for_facts(user_id, facts)
+    by_index = {d.get('fact_index'): d for d in decisions}
+    for fact_index, (kind, row) in enumerate(rows):
+        decision = by_index.get(fact_index)
+        if not decision:
+            continue
+        values = decision.get('values') or {}
+        if values.get('child_name') is not None:
+            row['child'] = values['child_name']
+        if values.get('date') is not None:
+            row['date' if kind == 'event' else 'deadline'] = values['date']
+            if kind == 'event':
+                row['time'] = ''
+        row['_parent_decision_id'] = decision.get('decision_id')
+    return parsed
+
+
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
@@ -9104,6 +9562,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     """
     import uuid
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
+    parsed = apply_saved_parent_decisions(db, user_id, parsed)
+    try:
+        from briefing_upgrades import enabled_for_user
+        briefing_upgrades = enabled_for_user(db, user_id)
+    except Exception:
+        briefing_upgrades = False
 
     actions = []
     for original in parsed.get('action_items') or []:
@@ -9113,7 +9577,8 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         task = str(item.get('task') or '').strip()
         if task:
             try:
-                proposed_id = str(uuid.uuid4())
+                proposed_id = (item.get('_state_item_id')
+                               if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
                 action_id = db.add_action_item(
                     item_id=proposed_id, task=task, user_id=user_id,
                     deadline=item.get('deadline'),
@@ -9122,11 +9587,25 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
                     item_type='action',
-                    parent_actionable=item.get('parent_actionable', 1))
+                    parent_actionable=item.get('parent_actionable', 1),
+                    source_series_key=item.get('source_series_key'),
+                    series_key_evidence=item.get('series_key_evidence'))
+                series_stored = (db.get_action_item(action_id)
+                                 if action_id and item.get('source_series_key')
+                                 else None)
+                if (series_stored and
+                        series_stored.get('source_series_key') ==
+                            item.get('source_series_key') and
+                        series_stored.get('source_email_id') ==
+                            (item.get('gmail_id') or '') and
+                        str(series_stored.get('task') or '').strip().casefold()
+                            == task.casefold()):
+                    item['child'] = series_stored.get('child_name')
                 stored = _persisted_writer_row_if_exact(
                     db, action_id, proposed_id, item, 'action')
                 if stored is not None:
                     item['_action_id'] = action_id
+                    item['_briefing_new_store_row'] = action_id == proposed_id
                     item['_done_url'] = f'{base_url}/done/{action_id}'
                     # A parent's own Did it / Hide tap is authority, not a
                     # downstream relevance verdict. Copy only those durable
@@ -9153,19 +9632,38 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         title = str(item.get('title') or '').strip()
         if title:
             try:
-                proposed_id = str(uuid.uuid4())
+                proposed_id = (item.get('_state_item_id')
+                               if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
                 event_id = db.add_pending_event(
                     event_id=proposed_id, title=title,
-                    start_time=item.get('date') or '',
+                    start_time=(_day_and_clock(item.get('date'), item.get('time'))
+                                if briefing_upgrades else item.get('date')),
                     description=item.get('description') or '',
                     child_name=item.get('child'),
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
-                    user_id=user_id)
+                    user_id=user_id,
+                    source_series_key=item.get('source_series_key'),
+                    series_key_evidence=item.get('series_key_evidence'))
+                # A proven series correction is applied by the database while
+                # inserting a future occurrence. Reflect that same durable
+                # child in the row returned to the renderer.
+                series_stored = (db.get_pending_event(event_id)
+                                 if event_id and item.get('source_series_key')
+                                 else None)
+                if (series_stored and
+                        series_stored.get('source_series_key') ==
+                            item.get('source_series_key') and
+                        series_stored.get('source_email_id') ==
+                            (item.get('gmail_id') or '') and
+                        str(series_stored.get('title') or '').strip().casefold()
+                            == title.casefold()):
+                    item['child'] = series_stored.get('child_name')
                 stored = _persisted_writer_row_if_exact(
                     db, event_id, proposed_id, item, 'event')
                 if stored is not None:
                     item['event_id'] = event_id
+                    item['_briefing_new_store_row'] = event_id == proposed_id
                     if 'dismissed_at' in stored:
                         item['dismissed_at'] = stored.get('dismissed_at')
                 elif event_id:
@@ -9189,8 +9687,14 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
 
 
 def _persist_one_brain_hidden(db, user_id, parsed):
-    """Stamp `parent_life` on every stored copy of a floor-hidden row
-    and give the Hidden-footer entry its undo id."""
+    """Stamp its floor's reason on every stored copy of a floor-hidden
+    row and give the Hidden-footer entry its undo id.
+
+    Storing the hide is what stops tomorrow's Remember block carrying
+    the row straight back in -- the Rosenbergs' Paris hotel rode three
+    mornings that way -- so every floor that hides here must be named
+    in `_ONE_BRAIN_FLOOR_CLASSES`.
+    """
     entries = parsed.get('_one_brain_hidden') or []
     if not entries:
         return
@@ -9206,7 +9710,8 @@ def _persist_one_brain_hidden(db, user_id, parsed):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict) or not row.get('_check_hidden'):
                 continue
-            if row.get('_check_cls') != 'parent_life':
+            cls = row.get('_check_cls')
+            if cls not in _ONE_BRAIN_FLOOR_CLASSES:
                 continue
             row_id = row.get(id_key)
             title = str(row.get(title_key) or '').strip()
@@ -9215,7 +9720,7 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             try:
                 fn = getattr(db, marker, None)
                 if fn is not None:
-                    fn(user_id, row_id, 'parent_life')
+                    fn(user_id, row_id, cls)
                 hidden_ids.append((kind, row_id, title))
             except Exception as exc:
                 print(f'[one-brain] {marker} failed (non-fatal): {exc}')
@@ -9223,6 +9728,102 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             if entry is not None and not entry.get('id'):
                 entry['id'] = row_id
     parsed['_hidden_by_check'] = hidden_ids
+
+
+def apply_writer_state_updates(db, user_id, parsed, current_sources,
+                               apply_updates=True):
+    """Register new-row clocks, then accept source-proven writer updates."""
+    from briefing_upgrades import enabled_for_user
+    if not enabled_for_user(db, user_id):
+        return parsed
+    sources = {(e.get('gmail_id') or '').strip(): e
+               for e in (current_sources or []) if isinstance(e, dict)
+               and (e.get('gmail_id') or '').strip()}
+    for kind, key, id_key in (
+            ('event', 'events', 'event_id'),
+            ('action', 'action_items', '_action_id')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or not row.get('_briefing_new_store_row'):
+                continue
+            source = sources.get((row.get('gmail_id') or '').strip())
+            item_id = row.get(id_key)
+            if source and item_id:
+                try:
+                    db.register_briefing_item_source(
+                        user_id, kind, item_id, source)
+                except Exception as exc:
+                    print(f'[briefing-state] source baseline skipped: {exc}')
+    updates = parsed.get('_state_updates') or []
+    if apply_updates and updates:
+        try:
+            parsed['_state_update_result'] = db.apply_briefing_state_updates(
+                user_id, updates, list(sources.values()))
+        except Exception as exc:
+            print(f'[briefing-state] updates skipped (non-fatal): {exc}')
+            parsed['_state_update_result'] = {
+                'accepted': [], 'skipped': [{'reason': 'state_store_error'}],
+                'conflicts': []}
+    accepted = {(x.get('kind'), x.get('item_id')) for x in
+                (parsed.get('_state_update_result') or {}).get('accepted', [])}
+    conflicts = {(x.get('kind'), x.get('item_id')) for x in
+                 (parsed.get('_state_update_result') or {}).get('conflicts', [])}
+    reconciled = accepted | conflicts
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for row in parsed.get(key) or []:
+            if (kind, row.get('_state_item_id')) in reconciled:
+                row['_state_id_accepted'] = True
+            if (kind, row.get('_state_item_id')) in conflicts:
+                row['_changed_since_parent_edit'] = True
+    kept_actions = []
+    for row in parsed.get('action_items') or []:
+        item_id = row.get('_action_id') or row.get('_state_item_id')
+        if ('action', item_id) in accepted:
+            stored = db.get_action_item(item_id) or {}
+            if stored.get('done'):
+                continue
+        kept_actions.append(row)
+    parsed['action_items'] = kept_actions
+    for row in parsed.get('events') or []:
+        item_id = row.get('event_id') or row.get('_state_item_id')
+        if ('event', item_id) not in reconciled:
+            continue
+        stored = db.get_pending_event(item_id) or {}
+        if stored.get('start_time'):
+            row['date'] = stored['start_time']
+            row['time'] = ''
+        if stored.get('child_name') is not None:
+            row['child'] = stored['child_name']
+        try:
+            state = next(x for x in db.get_briefing_remember_state(user_id)
+                         if x.get('kind') == 'event' and
+                         x.get('item_id') == item_id)
+            if state.get('canceled'):
+                row['_state_status'] = 'canceled'
+            else:
+                row['_state_status'] = 'active'
+        except (StopIteration, AttributeError, TypeError):
+            pass
+    return parsed
+
+
+def validate_source_series_metadata(parsed, current_sources):
+    """Keep series identity only when its issuer key is visible in source."""
+    sources = {(e.get('gmail_id') or '').strip(): e
+               for e in (current_sources or []) if isinstance(e, dict)}
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or not row.get('source_series_key'):
+                continue
+            source = sources.get((row.get('gmail_id') or '').strip()) or {}
+            body = str(source.get('body') or '')
+            series_key = str(row.get('source_series_key') or '').strip()
+            evidence = str(row.get('series_key_evidence') or '').strip()
+            if (not series_key.startswith(('https://', 'urn:')) or
+                    series_key not in body or len(evidence.split()) < 2 or
+                    evidence not in body):
+                row['source_series_key'] = None
+                row['series_key_evidence'] = None
+    return parsed
 
 
 def _stub_render_urls(parsed):
@@ -9233,11 +9834,15 @@ def _stub_render_urls(parsed):
     parsed.setdefault('new_names', [])
     parsed['new_names'] = parsed.get('new_names') or []
     for it in (parsed.get('action_items') or []) + (parsed.get('items_to_bring') or []):
+        it['_state_item_id'] = (it.get('_state_item_id') or
+                                it.get('_action_id') or it.get('item_id'))
         it.setdefault('_done_url', '#')
         it.pop('_action_id', None)
         it.pop('item_id', None)
         it.pop('id', None)
     for it in parsed.get('events') or []:
+        it['_state_item_id'] = (it.get('_state_item_id') or
+                                it.get('event_id') or it.get('_event_id'))
         it.pop('_event_id', None)
         it.pop('event_id', None)
         it.pop('id', None)
@@ -9286,11 +9891,39 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = copy.deepcopy(parsed)
             if one_brain:
+                model = _oneshot_model(model)
+                school_ctx = _school_user_ctx(db, user_id)
+                try:
+                    open_actions = list(
+                        db.get_open_action_items(user_id, as_of=today_iso) or [])
+                except Exception:
+                    open_actions = []
+                try:
+                    open_events = list(
+                        db.get_week_ahead_events(user_id, as_of=today_iso) or [])
+                except Exception:
+                    open_events = []
+                parsed, _ = ensure_one_brain_letter_has_row(
+                    db, user_id, user_email, parsed, [], children, today_iso,
+                    client, model, user=user, emails_injected=False,
+                    rescue_emails=school_retry_may1_emails,
+                    open_actions=open_actions, open_events=open_events,
+                    school_ctx=school_ctx)
+                if parsed.get('error'):
+                    parsed['_email_count'] = int(
+                        parsed.get('_email_count') or 0)
+                    parsed['_model'] = model
+                    return parsed
+                parsed = validate_source_series_metadata(parsed, emails or [])
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
+                    parsed = apply_writer_state_updates(
+                        db, user_id, parsed, emails or [], apply_updates=True)
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
+                    parsed = apply_writer_state_updates(
+                        db, user_id, parsed, emails or [], apply_updates=False)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -9333,8 +9966,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
             if persist:
                 parsed = apply_unsure_family_blank(parsed, children)
+                parsed = apply_writer_state_updates(
+                    db, user_id, parsed, emails or [], apply_updates=True)
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
+                parsed = apply_writer_state_updates(
+                    db, user_id, parsed, emails or [], apply_updates=False)
                 if parsed.get('_may1_first'):
                     _claim_may1_after_persist(db, user_id, user_email)
             else:
@@ -9394,8 +10031,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
-        remember = (build_remember_block(db, user_id, user_email, today_iso)
-                    if remember_override is None else str(remember_override))
         open_actions, open_events = [], []
         try:
             open_actions = list(db.get_open_action_items(user_id, as_of=today_iso) or [])
@@ -9405,6 +10040,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
+        try:
+            from briefing_upgrades import enabled_for_user
+            if persist and enabled_for_user(db, user_id):
+                register_fetched_source_baselines(
+                    db, user_id, open_actions, open_events, emails)
+        except Exception as exc:
+            print(f'[briefing-state] baseline pass skipped: {exc}')
+        remember = (build_remember_block(db, user_id, user_email, today_iso)
+                    if remember_override is None else str(remember_override))
 
         model = _oneshot_model(model)
         if not emails and not open_actions and not open_events:
@@ -9520,45 +10164,20 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx)
 
-        # An empty letter re-searches the spring before it may claim the
-        # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
-        # branch above: felicia.me3's blank letter happened precisely
-        # because that path was not taken, so gating the rescue on it
-        # would reproduce the defect it exists to fix.
-        if one_brain and not letter_has_any_row(parsed):
-            if client is None:
-                try:
-                    client = _oneshot_client(model)
-                except Exception as e:
-                    print(f'[oneshot] empty-rescue client skipped: {e}')
-            parsed, emails = rescue_empty_letter(
-                user_id, parsed, children, emails, today_iso,
-                client, model, user=user, injected=emails_injected,
+        if one_brain:
+            parsed, emails = ensure_one_brain_letter_has_row(
+                db, user_id, user_email, parsed, emails, children, today_iso,
+                client, model, user=user, emails_injected=emails_injected,
                 rescue_emails=school_retry_may1_emails,
-                one_brain=one_brain)
-
-        parsed = stamp_stored_school_days(
-            db, user_id, user_email, parsed, today_iso)
-
-        # AN EMPTY LETTER IS A SEARCH FAILURE, NOT A FACT (founder
-        # 2026-09-03). After the spring look-back, a one-brain letter with
-        # zero rows takes the published school days, then every open row
-        # the family already has, and if it is STILL empty it is held
-        # (fail-closed, retried, founder told) instead of mailed blank.
-        if one_brain and not letter_has_any_row(parsed):
-            try:
-                parsed = recover_published_school_days(
-                    parsed, children, today_iso, user_ctx=school_ctx)
-            except Exception as _rp_e:
-                print(f'[oneshot] empty-letter school days skipped: {_rp_e}')
-            parsed = fill_empty_letter_from_store(
-                parsed, open_actions, open_events, children=children,
-                today_iso=today_iso)
-            parsed = hold_if_still_empty(parsed, user_email=user_email)
+                open_actions=open_actions, open_events=open_events,
+                school_ctx=school_ctx)
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
                 return parsed
+        else:
+            parsed = stamp_stored_school_days(
+                db, user_id, user_email, parsed, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -9575,11 +10194,27 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
             parsed = _gate_source_links(parsed, emails)
+            parsed = validate_source_series_metadata(parsed, emails)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
+            # The second read of a family's opening letters (founder
+            # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
+            # the emails' own words. Live builds only; fail-open.
+            if first_double_check and persist:
+                try:
+                    from first_letter_read import second_read
+                    parsed = second_read(
+                        db, parsed, emails, children, today_iso,
+                        user_id=user_id, user_email=user_email)
+                except Exception as _sr_e:  # noqa: BLE001
+                    print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
+                parsed = apply_writer_state_updates(
+                    db, user_id, parsed, emails or [], apply_updates=True)
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)
+                parsed = apply_writer_state_updates(
+                    db, user_id, parsed, emails or [], apply_updates=False)
                 persisted_ok = True
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
@@ -9859,8 +10494,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 label='oneshot-dup')
             parsed['_check_flags'] = hide_flags
             parsed = apply_unsure_family_blank(parsed, children)
+            parsed = apply_writer_state_updates(
+                db, user_id, parsed, emails or [], apply_updates=True)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
+            parsed = apply_writer_state_updates(
+                db, user_id, parsed, emails or [], apply_updates=False)
             persisted_ok = True
             if gathered_via_may1 and not claimed_this_run:
                 _claim_may1_after_persist(db, user_id, user_email)
@@ -10640,6 +11279,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         output_tokens = 0
         ignored_email_ids = []
         ignored_source_ids = []
+        state_updates = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -10647,6 +11287,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
+            state_updates.extend(parsed.get('_state_updates') or [])
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
@@ -10668,6 +11309,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'input_tokens': input_tokens,
                 'output_tokens': output_tokens,
             },
+            '_state_updates': state_updates,
         }
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
@@ -11029,6 +11671,22 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     if extra_terms:
         extra_query = build_lookback_query(extra_query, extra_terms)
         keep_older = make_lookback_matcher(keep_older, extra_terms)
+    # A kid named August / May / Grace: searched by name SHAPE, never by
+    # the bare word (see name_shaped_mention).
+    generic_names = []
+    if lookback_family_terms_enabled():
+        try:
+            from database import Database as _LbDatabase2
+            generic_names = generic_kid_names(_LbDatabase2(), user_id)
+        except Exception as e:  # noqa: BLE001
+            print(f'[oneshot] {label} generic-name widening skipped: {e}')
+            generic_names = []
+    if generic_names:
+        extra_query = build_lookback_query(
+            extra_query, name_shaped_query_terms(generic_names))
+        keep_older = widen_matcher_for_generic_names(keep_older, generic_names)
+        print(f'[oneshot] {label} generic kid name(s) searched by shape: '
+              f'{", ".join(generic_names)}')
     if emails is not None:
         return select_lookback_emails(
             emails, as_of=as_of, matcher=keep_older)
@@ -11360,6 +12018,38 @@ def hold_if_still_empty(parsed, user_email=None):
     print(f'[oneshot] empty letter HELD for {user_email or "?"}: nothing '
           f'found in the inbox, the store or the school calendar; not mailed')
     return parsed
+
+
+def ensure_one_brain_letter_has_row(
+        db, user_id, user_email, parsed, emails, children, today_iso,
+        client, model, user=None, emails_injected=False, rescue_emails=None,
+        open_actions=None, open_events=None, school_ctx=None):
+    """Search, recover stored truth, or fail before a zero-row letter ships."""
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if (not letter_has_any_row(parsed)
+            and not parsed.get('_empty_proven')
+            and parsed.get('_empty_rescue') != 'error'):
+        if client is None:
+            try:
+                client = _oneshot_client(model)
+            except Exception as exc:
+                print(f'[oneshot] empty-rescue client skipped: {exc}')
+        parsed, emails = rescue_empty_letter(
+            user_id, parsed, children, emails, today_iso,
+            client, model, user=user, injected=emails_injected,
+            rescue_emails=rescue_emails, one_brain=True)
+
+    parsed = stamp_stored_school_days(
+        db, user_id, user_email, parsed, today_iso)
+    if not letter_has_any_row(parsed):
+        parsed = recover_published_school_days(
+            parsed, children, today_iso, user_ctx=school_ctx)
+        parsed = fill_empty_letter_from_store(
+            parsed, open_actions, open_events, children=children,
+            today_iso=today_iso)
+        parsed = hold_if_still_empty(parsed, user_email=user_email)
+    return parsed, emails
 
 
 def letter_has_any_row(parsed):

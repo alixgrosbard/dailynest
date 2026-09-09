@@ -875,6 +875,19 @@ def _release_expired_review_holds():
             expected_status = ('released_partial' if _is_partial else 'held')
             if not hold or hold.get('status') != expected_status:
                 continue
+            if (_is_freeze and not _is_partial
+                    and not _flf.automatic_snapshot_has_rendered_rows(
+                        reason, hold.get('html'))):
+                if db.transition_held_digest_status(
+                        hold['id'], 'held', 'release_failed_empty'):
+                    print(f"[freeze] hold_id={hold['id']} zero-row advance "
+                          "snapshot blocked at release")
+                    _flf.alert_advance_failure(
+                        '[DailyNest Alert] zero-row advance snapshot blocked',
+                        f"Snapshot {hold['id']} for "
+                        f"{hold.get('user_email')} contained no rendered "
+                        "Digest row and was not sent.")
+                continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
                 # Silent-drop edge (review fix): mark it distinctly and
@@ -12778,6 +12791,12 @@ EDIT_PAGE_TEMPLATE = """
                     })();
                 </script>
             </fieldset>
+            {% if series_stop_url %}
+            <label style="display:block;margin:12px 0 0;font-size:14px;">
+                <input type="checkbox" name="apply_scope" value="series">
+                Change the kid for every occurrence in this activity
+            </label>
+            {% endif %}
 
             <fieldset>
                 <legend>When</legend>
@@ -12803,6 +12822,14 @@ EDIT_PAGE_TEMPLATE = """
         <div class="danger-zone">
             <a href="{{ remove_url }}">Remove from digest</a>
             <div class="helper">Hides this from your digest. You can undo on the next page.</div>
+        </div>
+        {% endif %}
+        {% if series_stop_url %}
+        <div class="danger-zone">
+            <form method="post" action="{{ series_stop_url }}">
+                <button type="submit">Stop reminders for this activity</button>
+            </form>
+            <div class="helper">Applies to this kid's proven activity series.</div>
         </div>
         {% endif %}
     </div>
@@ -12846,6 +12873,9 @@ EDIT_SUCCESS_TEMPLATE = """
                 font-family:Nunito,sans-serif; font-size:15px;
                 font-weight:700; padding:14px 28px; border-radius:100px;
                 text-decoration:none; letter-spacing:0.2px; }
+        form.undo { margin-top:16px; }
+        form.undo button { border:0; background:transparent; color:#4A7AE5;
+                           font:700 14px Nunito,sans-serif; cursor:pointer; }
     </style>
 </head>
 <body>
@@ -12874,6 +12904,11 @@ EDIT_SUCCESS_TEMPLATE = """
             {% endif %}
         </div>
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+        {% if undo_url %}
+        <form class="undo" method="post" action="{{ undo_url }}">
+            <button type="submit">Undo this change</button>
+        </form>
+        {% endif %}
     </div>
 </body>
 </html>
@@ -12931,6 +12966,8 @@ def fix_item_picker(item_kind, item_id):
     if not resolved:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
     _row, title, current_child, current_date_iso, current_time, _date_raw = resolved
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    briefing_upgrades_on = _briefing_upgrades_for_user(db, user_id)
 
     # Build kid options: registered kids + Family. The "Not for any kid"
     # option was removed 2026-05-06 (redundant with Family). The
@@ -12975,6 +13012,10 @@ def fix_item_picker(item_kind, item_id):
         current_time=current_time,
         apply_url=apply_url,
         remove_url=remove_url,
+        series_stop_url=(f"{base_url}/fix-item/{item_kind}/{item_id}/stop-series"
+                         f"?u={user_id}&t={token}"
+                         if briefing_upgrades_on and _row.get('source_series_key') and _row.get('series_key_evidence')
+                         else None),
     )
 
 
@@ -13002,6 +13043,13 @@ def fix_item_apply(item_kind, item_id):
     submitted_other = (request.form.get('other_kid_name') or '').strip()
     submitted_date = (request.form.get('new_date') or '').strip()
     submitted_time = (request.form.get('new_time') or '').strip()
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    briefing_upgrades_on = _briefing_upgrades_for_user(db, user_id)
+    correction_scope = ((request.form.get('apply_scope') or 'occurrence').strip()
+                        if request.form.get('apply_scope') == 'series'
+                        else 'occurrence')
+    if not briefing_upgrades_on:
+        correction_scope = 'occurrence'
 
     # Resolve the kid value. "__other__" with a typed name means the
     # user is teaching DailyNest about a kid we haven't seen yet —
@@ -13050,14 +13098,21 @@ def fix_item_apply(item_kind, item_id):
 
     if not kid_changed and not date_changed:
         return redirect('https://dailynest.io/dashboard')
+    if correction_scope == 'series' and date_changed:
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
 
-    db.update_item_attribution_and_date(
-        user_id=user_id,
-        item_kind=item_kind,
-        item_id=item_id,
-        new_child=new_child_to_apply,
-        new_date=new_date_to_apply,
-    )
+    decision_id = None
+    if briefing_upgrades_on:
+        decision_id = db.save_parent_item_correction(
+            user_id=user_id, item_kind=item_kind, item_id=item_id,
+            new_child=new_child_to_apply, new_date=new_date_to_apply,
+            scope=correction_scope)
+        if not decision_id:
+            return render_template_string(NOT_FOUND_TEMPLATE), 409
+    elif not db.update_item_attribution_and_date(
+            user_id=user_id, item_kind=item_kind, item_id=item_id,
+            new_child=new_child_to_apply, new_date=new_date_to_apply):
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
 
     # ============ Learning foundation hooks (gate-1 approved) ============
     # C2: log one attribution_corrections row per field changed.
@@ -13083,17 +13138,14 @@ def fix_item_apply(item_kind, item_id):
                 from_value=current_child or '',
                 to_value=(new_child_to_apply or ''),
             )
-            # A3 entity write-back. Pass the raw row so the propagation
-            # function has source_email_id + source_sender for entity +
-            # learned_senders writes.
-            try:
-                db.propagate_kid_correction(
-                    user_id=user_id, item=row,
-                    from_kid=(current_child or ''),
-                    to_kid=(new_child_to_apply or ''),
-                )
-            except Exception as e:
-                print(f"[A3] propagate_kid_correction failed: {e}")
+            if not briefing_upgrades_on:
+                try:
+                    db.propagate_kid_correction(
+                        user_id=user_id, item=row,
+                        from_kid=(current_child or ''),
+                        to_kid=(new_child_to_apply or ''))
+                except Exception as e:
+                    print(f"[A3] propagate_kid_correction failed: {e}")
 
         if date_changed:
             # Detect whether the date or the time portion (or both) changed.
@@ -13145,9 +13197,9 @@ def fix_item_apply(item_kind, item_id):
             new_date_label = submitted_date
 
     if kid_changed and date_changed:
-        subhead = "Kid and date updated. DailyNest will route this kind of email better next time."
+        subhead = "Kid and date updated for this item."
     elif kid_changed:
-        subhead = "DailyNest will route this kind of email to the right kid next time."
+        subhead = "Kid updated for this item."
     else:
         subhead = "Date updated."
 
@@ -13159,7 +13211,68 @@ def fix_item_apply(item_kind, item_id):
         date_changed=date_changed,
         new_date_label=new_date_label,
         subhead=subhead,
+        undo_url=((f"{request.host_url.rstrip('/')}/fix-item/{item_kind}/{item_id}/"
+                  f"{'undo-series' if correction_scope == 'series' else 'undo'}/"
+                  f"{decision_id}?u={user_id}&t={token}") if decision_id else None),
     )
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/undo/<decision_id>', methods=['POST'])
+def fix_item_undo(item_kind, item_id, decision_id):
+    """Undo one exact saved correction. GET cannot mutate state."""
+    if item_kind not in ('event', 'action'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if not user_id or not token or not verify_fix_token(
+            user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    if not db.undo_parent_decision(user_id, decision_id, item_kind, item_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return redirect('https://dailynest.io/dashboard')
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/stop-series', methods=['POST'])
+def fix_item_stop_series(item_kind, item_id):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if item_kind not in ('event','action') or not user_id or not token or not verify_fix_token(
+            user_id,item_kind,item_id,token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    if not _briefing_upgrades_for_user(db,user_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    resolved = _resolve_fix_item(db,user_id,item_kind,item_id)
+    if not resolved:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    decision_id = db.save_parent_series_stop(user_id,item_kind,item_id)
+    if not decision_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
+    title = resolved[1]
+    base_url = request.host_url.rstrip('/')
+    return render_template_string(
+        EDIT_SUCCESS_TEMPLATE, item_title=title, kid_changed=False,
+        date_changed=False, subhead="Stopped reminders for this kid's activity.",
+        undo_url=(f"{base_url}/fix-item/{item_kind}/{item_id}/undo-series/"
+                  f"{decision_id}?u={user_id}&t={token}"))
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/undo-series/<decision_id>', methods=['POST'])
+def fix_item_undo_series(item_kind,item_id,decision_id):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if item_kind not in ('event','action') or not user_id or not token or not verify_fix_token(
+            user_id,item_kind,item_id,token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if not Database().undo_parent_series_stop(
+            user_id,decision_id,item_kind,item_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return redirect('https://dailynest.io/dashboard')
 
 
 @app.route('/track', methods=['GET'])
@@ -24346,6 +24459,76 @@ kid_profile_signals:
 """
 
     return debug_header + digest_html
+
+
+@app.route('/admin/week-view-preview')
+def admin_week_view_preview():
+    """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
+    block from the family's SAVED rows (upcoming events + open to-dos) so
+    the founder can see the shape before her first Sunday letter carries
+    it. No Gmail read, no model call, no write, no send.
+
+    Usage: /admin/week-view-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &today=YYYY-MM-DD  the anchor day (defaults to now in
+                                        the family's timezone); the block
+                                        covers the seven days after it.
+    Does not check the flag or the allowlist: it is a preview of a block,
+    not a customer surface.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    from week_view import (build_week, render_week_html, render_week_text,
+                           store_rows_for_preview)
+    today_raw = (request.args.get('today') or '').strip()
+    try:
+        anchor = datetime.strptime(today_raw, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        try:
+            import pytz
+            tz = pytz.timezone((user.get('timezone') or '').strip()
+                               or 'America/New_York')
+            anchor = datetime.now(tz).date()
+        except Exception:
+            anchor = datetime.now().date()
+    as_of = anchor.strftime('%Y-%m-%d')
+    events = db.get_week_ahead_events(user['id'], as_of=as_of,
+                                      horizon_days=8) or []
+    actions = db.get_open_action_items(user['id'], horizon_days=8,
+                                       as_of=as_of) or []
+    rows = store_rows_for_preview(events, actions)
+    days = build_week(rows, anchor)
+    from digest_sender import DigestSender as _WeekSender
+    sender = _WeekSender(None, request.url_root.rstrip('/'), db,
+                         user_id=user['id'])
+    block = render_week_html(days, sender._v2_kid_pill_colors) or (
+        '<p style="font-family:Nunito,Arial,sans-serif;color:#8A8A94;">'
+        'Nothing saved for the seven days after %s.</p>' % as_of)
+    text = '\n'.join(render_week_text(days))
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Week view preview</title></head>'
+        '<body style="margin:0;background:#FDF8F3;">'
+        '<div style="max-width:600px;margin:0 auto;padding:24px 16px;">'
+        '<p style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+        'color:#8A8A94;margin:0 0 12px 0;">Preview from saved rows for '
+        f'{html.escape(target_email)}, anchored on {as_of}. Not a letter; '
+        'not sent.</p>'
+        f'{block}'
+        '<details style="margin-top:24px;font-family:Nunito,Arial,sans-serif;'
+        'font-size:12px;color:#8A8A94;"><summary>Plain-text twin</summary>'
+        f'<pre>{html.escape(text)}</pre></details>'
+        '</div></body></html>')
+    return page
 
 
 @app.route('/admin/oneshot-preview')
@@ -41976,7 +42159,7 @@ def admin_digest_gate_release():
             'sent_to': sent, 'errors': errors}
 
 
-def _write_history_for_released_hold(db, hold):
+def _write_history_for_released_hold(db, hold, delivery_state=None):
     """Review fix 2026-08-14: a released hold must write the SAME
     digest_history row a normal send writes - Recent days, open-rate
     reconciliation, and the is-first-digest check all key on it. Meta
@@ -41993,6 +42176,15 @@ def _write_history_for_released_hold(db, hold):
                 meta = json.loads(reason.split('|', 1)[1])
             except (TypeError, ValueError):
                 meta = {}
+        state = delivery_state
+        if not isinstance(state, dict):
+            try:
+                state = json.loads(hold.get('delivery_state') or '{}')
+            except (TypeError, ValueError):
+                state = {}
+        primary = str((state or {}).get('primary') or '').strip().lower()
+        primary_progress = ((state or {}).get('recipients') or {}).get(
+            primary) or {}
         db.log_held_digest_once(
             hold.get('id'),
             user_id=hold.get('user_id'),
@@ -42002,6 +42194,8 @@ def _write_history_for_released_hold(db, hold):
             digest_state=meta.get('digest_state'),
             subject=(meta.get('base_subject')
                      or (hold.get('subject') or '').strip() or None),
+            resend_message_id=primary_progress.get('provider_message_id'),
+            sent_at=primary_progress.get('sent_at'),
         )
         return True
     except Exception as e:  # noqa: BLE001
@@ -42085,7 +42279,11 @@ def _send_held_digest_snapshot(hold, recipients):
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
-    sent, errors = [], []
+    class _SentRecipients(list):
+        pass
+
+    sent, errors = _SentRecipients(), []
+    sent.receipts = {}
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -42138,7 +42336,7 @@ def _send_held_digest_snapshot(hold, recipients):
             text_to_send = hold.get('text_body') or None
             extra_headers = None
         try:
-            email_service.send_email(
+            provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
                 html_body=html_to_send,
@@ -42146,6 +42344,14 @@ def _send_held_digest_snapshot(hold, recipients):
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
             )
+            provider_id = ((provider_result or {}).get('id')
+                           if isinstance(provider_result, dict) else None)
+            if provider_id:
+                from datetime import datetime as _dt, timezone as _tz
+                sent.receipts[(recipient or '').strip().lower()] = {
+                    'provider_message_id': str(provider_id),
+                    'sent_at': _dt.now(_tz.utc).isoformat(),
+                }
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
@@ -42336,7 +42542,12 @@ def _claim_and_release_held_digest(db, hold, recipients):
             claimed, [progress.get('address')])
         if sent:
             progress['status'] = 'sent'
-            progress['sent_at'] = _dt.now(_tz.utc).isoformat()
+            receipt = getattr(sent, 'receipts', {}).get(key) or {}
+            progress['sent_at'] = (receipt.get('sent_at') or
+                                   _dt.now(_tz.utc).isoformat())
+            if receipt.get('provider_message_id'):
+                progress['provider_message_id'] = \
+                    receipt['provider_message_id']
             progress.pop('error', None)
             newly_sent_keys.add(key)
         else:
@@ -42356,7 +42567,8 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['primary_newly_delivered'] = primary in newly_sent_keys
 
     if primary_delivered and not state.get('history_written'):
-        if _write_history_for_released_hold(db, claimed):
+        if _write_history_for_released_hold(
+                db, claimed, delivery_state=state):
             state['history_written'] = True
             _persist_held_delivery_state(db, hold_id, state, claim_status)
         else:
@@ -45289,6 +45501,11 @@ _KNOWN_FLAGS = (
     # SUNSET: retire once ON two clean weeks with the pre-account funnel
     # counts holding at the kid form and the Gmail page.
     ('SIGNUP_V2', 'bool', None),
+    # Private founder pilot for the reliable-briefing controls and change
+    # summary. Both must be set; the CSV value is counted but never exposed.
+    ('BRIEFING_UPGRADES_ENABLED', 'bool', None),
+    ('BRIEFING_UPGRADES_ALLOWLIST', 'csv',
+     'BRIEFING_UPGRADES_ENABLED'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -46013,6 +46230,7 @@ _KNOWN_FLAGS = (
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
     #   -- inbound/texted content (never suppressed, but the parse path moves)
     ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    ('SUBMITTED_ONESHOT_EXTRACT', 'bool', None),
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -46471,6 +46689,17 @@ _KNOWN_FLAGS = (
     #     vocabulary. Unset = ON. Set 0 for the pre-floor letter.
     #     SUNSET: retire the switch after two clean weeks; keep the rule.
     ('ONE_BRAIN_PARENT_LIFE_FLOOR', 'killsw', None),
+    #   ONESHOT_CREATOR_PITCH_FLOOR — a brand pitching the parent for a
+    #     paid collab, an affiliate deal or free product leaves the
+    #     visible letter into the Hidden footer, one tap back
+    #     (2026-09-07: a new customer is a teacher, a mum of four and a
+    #     paid UGC creator, so most of her inbox is collab pitches and
+    #     none of it matched the parent-life needles). The kid-shaped
+    #     exemption reads the row's own words, not the sender's subject,
+    #     because these pitches court her in kid vocabulary. Unset = ON.
+    #     Set 0 for the pre-floor letter. SUNSET: retire the switch
+    #     after two clean weeks, then fold into the parent-life floor.
+    ('ONESHOT_CREATOR_PITCH_FLOOR', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,
@@ -47084,6 +47313,22 @@ _KNOWN_FLAGS = (
     #   for the pre-feature letter. SUNSET: retire when the Ledger
     #   renderer owns day framing.
     ('EVENING_LETTER_TOMORROW', 'killsw', None),
+    #   ONE_BRAIN_WHEN_ECHO_STRIP -- KILL SWITCH, unset = ON. A one-brain
+    #   row's detail line drops the part that only restates the row's
+    #   own date/time (already in the header). A different day or
+    #   clock time is kept. Founder 2026-09-09 (Emily Arsenault's first
+    #   letter). Set 0 for the old bytes. SUNSET: retire after two
+    #   clean weeks; keep the rule.
+    ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
+    #   family's first two letters (one-brain engine) get a second
+    #   read for what the writer LEFT OUT or DOUBLED: missing kid
+    #   items and details are added with the email's own words as
+    #   proof, exact twins fold to the Hidden footer. Never hides
+    #   for any other reason. Founder 2026-09-09 (Emily Arsenault).
+    #   Set 0 to skip. SUNSET: keep the rule; retire the switch after
+    #   two clean weeks of new signups.
+    ('FIRST_LETTERS_SECOND_READ', 'killsw', None),
     #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
     #   send (scheduled / catch-up / recovery, and the watchdog retries
     #   that inherit those triggers) finishing between 21:00 and 06:00
@@ -47288,6 +47533,15 @@ _KNOWN_FLAGS = (
     #     while the one thing stays on the test list.
     ('ONE_THING_ENABLED', 'bool', None),
     ('RECEIPT_LINE_ENABLED', 'bool', None),
+    #   SUNDAY_WEEK_VIEW (2026-09-06, default OFF, founder-only,
+    #     week_view.week_view_enabled_for) — on a Sunday the one-brain 2.0
+    #     letter opens with Monday-to-Sunday at a glance, built from the
+    #     letter's own visible rows. SUNDAY_WEEK_VIEW_ACCOUNTS may only
+    #     narrow the frozenset. Preview from saved rows, no model call:
+    #     /admin/week-view-preview?key=...&user=EMAIL[&today=YYYY-MM-DD].
+    #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
+    #     widen; delete when it is the default Sunday shape on 2.0.
+    ('SUNDAY_WEEK_VIEW', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason
@@ -47533,6 +47787,13 @@ _KNOWN_FLAGS = (
     # new founder yes.
     ('FIRST_LETTER_FREEZE', 'bool', None),
     ('FIRST_LETTER_FREEZE_COUNT', 'int', None),
+    # 2026-08-30 founder: write every family's letter hours before 7am /
+    # 7pm, park those exact bytes, send that copy at their time. The
+    # scheduled job never writes. Chained to FIRST_LETTER_FREEZE — this
+    # switch alone with freeze off is a no-op. DIGEST_PREBUILD_ACCOUNTS
+    # may only narrow. Default OFF so a merge does not change tonight's
+    # 7pm wave. SUNSET: when the letter ledger is the live send path.
+    ('DIGEST_PREBUILD_ENABLED', 'bool', 'FIRST_LETTER_FREEZE'),
     # Hours before a family's own local slot when the automatic builder may
     # start. Default 3, clamped 1-12 in first_letter_freeze.lead_hours. This
     # controls timing only; it cannot widen the founder-only live-ledger scope.
@@ -49608,6 +49869,21 @@ def admin_sms_extraction_bench():
     restores whatever was actually set. &prompt=shared forces the old
     shared-prompt path for an A/B read; omit for whatever is live now.
 
+    Add &prompt=oneshot to force the 2.0 extraction engine (
+    SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) for this run,
+    BEFORE flipping it on for real traffic. This swaps ONLY the
+    extraction call inside claude_parser._parse_batch_single onto the 2.0
+    writer client (submitted_extract.extract_submitted_buckets) — every
+    post-extraction step (routing, promoters, audience veto, dedup,
+    past-date filter, urgency recompute, summary) runs unchanged, since
+    the real parser this bench builds still owns all of it. &prompt=
+    dedicated / &prompt=shared both force SUBMITTED_ONESHOT_EXTRACT OFF
+    too, so an A/B against the 1.0 dedicated-prompt extraction stays
+    honest even after the new flag is on in prod; omit &prompt for
+    whatever is actually set. Because the rest of the pipeline is held
+    constant either way, this is a clean A/B on the extraction engine
+    alone.
+
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
     off, the save_the_date_is_an_event case is EXPECTED to fail — that is
@@ -49631,11 +49907,14 @@ def admin_sms_extraction_bench():
         return {'ok': False, 'error': 'no_such_user'}
     prompt_arg = (request.args.get('prompt') or '').strip().lower()
     force = {'dedicated': True, 'shared': False}.get(prompt_arg)
+    force_oneshot = {'oneshot': True, 'dedicated': False,
+                     'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule)
+        force_dedicated_prompt=force, force_event_vs_task=force_rule,
+        force_oneshot=force_oneshot)
 
 
 @app.route('/admin/activity-routing/bench')

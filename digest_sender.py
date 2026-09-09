@@ -2165,6 +2165,14 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def _item_preview_title(item) -> str:
+    """The words a parent would recognize for this row, or ''."""
+    if not isinstance(item, dict):
+        return ''
+    return (item.get('title') or item.get('task') or item.get('change')
+            or '').strip()
+
+
 def never_claim_day_clear_enabled() -> bool:
     """NEVER_CLAIM_DAY_CLEAR (default OFF). Permanent kill switch.
 
@@ -4705,12 +4713,94 @@ class DigestSender:
                 'live letter ledger has no valid delivery-day render clock'
             ) from err
 
+    def _briefing_upgrades_enabled(self):
+        try:
+            from briefing_upgrades import enabled_for_user
+            return enabled_for_user(self.db, self.user_id)
+        except Exception:
+            return False
+
+    def _briefing_changes_finalize(self, letter_html: str,
+                                    letter_text: str = None):
+        """Add a passive comparison and snapshot from rows in this render."""
+        if not self._briefing_upgrades_enabled():
+            return letter_html, letter_text
+        try:
+            from briefing_changes import (
+                build_snapshot, compare_snapshots, embed_snapshot,
+                render_changes_html, render_changes_text, strip_changes_html,
+                strip_changes_text, strip_snapshot,
+            )
+            clean_html = strip_changes_html(strip_snapshot(letter_html))
+            rows = getattr(self, '_v2_rendered_op_rows', None)
+            items = getattr(self, '_v2_rendered_op_items', None)
+            if not isinstance(rows, list) or not isinstance(items, list) \
+                    or len(rows) != len(items):
+                return letter_html, letter_text
+            surviving = self._surviving_op_item_pairs(rows, items, clean_html)
+            # Formatting may rewrite visible row bytes. A pilot-only stable
+            # marker proves the final row itself survived without relying on
+            # stale pre-format HTML or reintroducing a removed row.
+            marker_ids = {
+                html.unescape(value) for value in re.findall(
+                    r'data-dn-briefing-id="([^"]+)"', clean_html)
+            }
+            present = {(kind, id(item)) for kind, item in surviving}
+            for kind, item in items:
+                row_id = ((item.get('event_id') or item.get('_event_id') or
+                           item.get('_state_item_id') or item.get('_ledger_id') or item.get('item_id') or
+                           item.get('id')) if kind == 'event' else
+                          (item.get('action_id') or item.get('_action_id') or item.get('_state_item_id') or
+                           item.get('item_id') or item.get('_ledger_id') or
+                           item.get('id')))
+                if (row_id and f'{kind}:{row_id}' in marker_ids and
+                        (kind, id(item)) not in present):
+                    surviving.append((kind, item))
+            source_ready = []
+            for kind, original in surviving:
+                item = dict(original or {})
+                gmail_id = item.get('source_email_id') or item.get('gmail_id')
+                if gmail_id and self.user_id:
+                    item['_briefing_source_url'] = signed_email_url(
+                        self.base_url, self.user_id, gmail_id)
+                source_ready.append((kind, item))
+            rendered_at = self._v2_now_local().isoformat()
+            current = build_snapshot(source_ready, rendered_at)
+            previous = getattr(self, '_briefing_changes_baseline', None)
+            changes = compare_snapshots(current, previous)
+            block = render_changes_html(
+                changes, current, self.base_url, previous)
+            if block:
+                anchor = '<!--dn-eyebrow-->'
+                if anchor in clean_html:
+                    clean_html = clean_html.replace(anchor, block + anchor, 1)
+            final_html = embed_snapshot(clean_html, current)
+            if letter_text is None:
+                return final_html, None
+            clean_text = strip_changes_text(letter_text)
+            return final_html, render_changes_text(
+                changes, current, previous) + clean_text
+        except Exception as exc:
+            print(f"[briefing-changes] render skipped (non-fatal): {exc}")
+            return letter_html, letter_text
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
         self._anchor_live_ledger_render_clock(parsed_data)
+
+        # Freeze one delivered baseline before any recipient render or send.
+        # A webhook arriving during fan-out must not make two recipients in the
+        # same household compare against different letters.
+        try:
+            from briefing_changes import load_last_delivered_snapshot
+            self._briefing_changes_baseline = load_last_delivered_snapshot(
+                self.db, self.user_id)
+        except Exception as _bc_err:
+            self._briefing_changes_baseline = None
+            print(f"[briefing-changes] baseline skipped (non-fatal): {_bc_err}")
 
         # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
         # a JSON-safe copy of the rows it was handed, taken BEFORE the
@@ -4755,6 +4845,8 @@ class DigestSender:
         self._recipient_first_name_override = None
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
+        base_html, base_text = self._briefing_changes_finalize(
+            base_html, base_text)
         base_subject = self._generate_subject(parsed_data)
         self._enforce_letter_ledger_conservation(parsed_data)
         try:
@@ -4855,6 +4947,22 @@ class DigestSender:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
 
+        # FINAL ZERO-ROW INTERLOCK. Upstream one-brain builders search wider,
+        # recover source-backed stored rows, and fail closed when they still
+        # find nothing. This is the last boundary in case any caller bypasses
+        # that recovery, including pre-scored first letters and advance Ledger
+        # snapshots. A missing count is also unproven, so it cannot send.
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            count_available = bool(getattr(
+                self, '_v2_rendered_count_available', False))
+            rendered_rows = int(getattr(
+                self, '_v2_rendered_op_row_count', 0) or 0)
+            if not count_available or rendered_rows == 0:
+                print(f'[empty-letter] zero-row Digest blocked for user '
+                      f'{self.user_id}; count_available={count_available}')
+                raise RuntimeError(
+                    'zero-row Digest blocked before delivery; retry the build')
+
         # EMPTY FIRST BRIEFING (2026-08-01). A first digest with nothing in it
         # reads as a product that doesn't work, not as a school calendar that
         # hasn't started. It happened to the founder in July. When this is the
@@ -4933,6 +5041,11 @@ class DigestSender:
         try:
             base_html, base_subject = self._post_render_contract_check(
                 base_html, base_subject, base_text, parsed_data)
+            # Reconcile once more after the final subtractive HTML contract.
+            # This removes any pre-contract snapshot before rebuilding it from
+            # rows that still exist in the exact bytes passed to the gate.
+            base_html, base_text = self._briefing_changes_finalize(
+                base_html, base_text)
         except Exception as _contract_err:
             print(f"[contract] check skipped (non-fatal): {_contract_err}")
 
@@ -5077,7 +5190,10 @@ class DigestSender:
         # build from falling through into an hours-early customer send.
         try:
             _fz = getattr(self, '_freeze_park', None)
-            if _fz and not dry_run and self.db and self.user_id:
+            _must_park = bool(getattr(self, '_freeze_must_park', False))
+            if (_fz or _must_park) and not dry_run and self.db and self.user_id:
+                if not _fz:
+                    raise RuntimeError('park stamp missing')
                 import json as _fz_json
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
@@ -5166,9 +5282,20 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            _must_park = bool(getattr(self, '_freeze_must_park', False))
+            _prebuild = False
+            try:
+                import first_letter_freeze as _flf_fail
+                _prebuild = _flf_fail.prebuild_enabled()
+            except Exception:
+                _prebuild = False
             if getattr(self, '_freeze_park', None):
                 raise RuntimeError(
                     f'advance snapshot park failed: {_fz_err}') from _fz_err
+            if _prebuild and _must_park:
+                print(f"[freeze] park failed closed — not sending: {_fz_err}")
+                self._freeze_park_failed = True
+                return False
             print(f"[freeze] park skipped: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
@@ -5390,6 +5517,8 @@ class DigestSender:
                 try:
                     html_to_send = self._generate_html(parsed_data, email_count)
                     text_to_send = self._generate_text(parsed_data, email_count)
+                    html_to_send, text_to_send = self._briefing_changes_finalize(
+                        html_to_send, text_to_send)
                     subject_to_send = self._generate_subject(parsed_data)
                 except Exception as render_err:
                     # Per-recipient render failure should not block the
@@ -5782,7 +5911,8 @@ class DigestSender:
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
-                return self._generate_html_v2(parsed_data, email_count)
+                rendered_html = self._generate_html_v2(parsed_data, email_count)
+                return self._briefing_changes_finalize(rendered_html)[0]
             except Exception as e:
                 if (parsed_data or {}).get('_one_brain_two_layer'):
                     print(f'[one-brain] HTML render failed; refusing legacy '
@@ -6472,11 +6602,80 @@ class DigestSender:
             'Earlier', 'Today', 'Tomorrow', 'Later',
             'Date to confirm', 'To do') if grouped[heading]]
 
+    # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
+    # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
+    # test for me first." Flag SUNDAY_WEEK_VIEW + founder allowlist in
+    # week_view.py. Reads the letter's own visible rows; invents nothing.
+    # Fail-open: any error is no block, and the letter still sends.
+    def _one_brain_account_email(self) -> str:
+        cached = (getattr(self, '_cached_user_email', '') or '').strip()
+        if cached:
+            return cached.lower()
+        try:
+            if self.user_id and self.db:
+                user = self.db.get_user(self.user_id) or {}
+                email = (user.get('email') or '').strip().lower()
+                if email:
+                    self._cached_user_email = email
+                return email
+        except Exception:
+            pass
+        return ''
+
+    def _one_brain_week_days(self, parsed_data: Dict):
+        """The seven day dicts for the block, or None when it should not
+        render on this letter (wrong day, wrong account, flag off)."""
+        try:
+            from week_view import week_view_active, build_week
+            force = bool((parsed_data or {}).get('_force_week_view'))
+            if not week_view_active(self._one_brain_account_email(),
+                                    self._v2_now_local(), force=force):
+                return None
+            rows = []
+            for kind, key in (('event', 'events'),
+                              ('action', 'action_items')):
+                for item in (parsed_data or {}).get(key) or []:
+                    if self._one_brain_row_is_visible(item):
+                        rows.append((kind, item))
+            return build_week(
+                rows, self._v2_now_local().date(),
+                terminal_states=self._briefing_upgrades_enabled())
+        except Exception as e:
+            print(f'[week-view] skipped (non-fatal): {e}')
+            return None
+
+    def _one_brain_week_view_html(self, parsed_data: Dict) -> str:
+        days = self._one_brain_week_days(parsed_data)
+        if not days:
+            return ''
+        try:
+            from week_view import render_week_html
+            html_block = render_week_html(days, self._v2_kid_pill_colors)
+            if html_block:
+                print('[week-view] rendered rows=%d' % sum(
+                    len(d.get('items') or []) for d in days))
+            return html_block
+        except Exception as e:
+            print(f'[week-view] render skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_week_view_text(self, parsed_data: Dict) -> list:
+        days = self._one_brain_week_days(parsed_data)
+        if not days:
+            return []
+        try:
+            from week_view import render_week_text
+            return render_week_text(days)
+        except Exception as e:
+            print(f'[week-view] text skipped (non-fatal): {e}')
+            return []
+
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
         sections = self._one_brain_chronological_sections(parsed_data)
+        lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -6504,8 +6703,18 @@ class DigestSender:
                 if meta:
                     lines.append('  ' + ' | '.join(meta))
                 description = str(item.get('description') or '').strip()
+                if self._briefing_upgrades_enabled():
+                    state_status = str(
+                        item.get('_state_status') or '').strip().lower()
+                    if state_status == 'cancelled':
+                        state_status = 'canceled'
+                    if state_status in ('canceled', 'completed'):
+                        lines.append('  ' + state_status.capitalize())
                 if description:
                     lines.append('  ' + description)
+                if (self._briefing_upgrades_enabled() and
+                        item.get('_changed_since_parent_edit') is True):
+                    lines.append('  Changed since your edit')
                 source_url = self._v2_source_url(
                     str(item.get('gmail_id') or
                         item.get('source_email_id') or ''),
@@ -6514,7 +6723,13 @@ class DigestSender:
                     lines.append('  ' + self._v2_source_link_label(item)
                                  + ': ' + source_url)
                 lines.append('')
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing?'
+            if self._briefing_upgrades_enabled()
+            else 'See something wrong? Just reply to this email and let us know.')
         lines.extend([
+            feedback_line,
+            '',
             'Open Dashboard: ' + self.base_url + '/dashboard',
             'Digest Settings: ' + self.base_url + '/settings',
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
@@ -6553,12 +6768,15 @@ class DigestSender:
             # _lists_have_today_items only answers "is anything due TODAY".
             # An open to-do dated later, or with no date at all, left the
             # claim standing (Heather 2026-08-26). Any live row contradicts
-            # a quiet intro, so ask the wider question here too.
+            # a quiet intro, so ask the wider question here too. After HTML,
+            # the rendered ledger is the body truth (a filtered pile is not
+            # work she can see).
             if _lede_claims_quiet(_text_intro) and (
                     _lists_have_today_items(
                         today_str=self._v2_now_local().strftime('%Y-%m-%d'),
                         parsed_data=parsed_data)
-                    or _parsed_has_open_rows(parsed_data)):
+                    or _parsed_has_open_rows(parsed_data)
+                    or self._v2_letter_has_visible_work(parsed_data)):
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
@@ -6851,7 +7069,10 @@ class DigestSender:
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
-        lines.append("See something wrong? Just reply to this email and let us know.")
+        lines.append(
+            "What did you still have to look up after reading today’s briefing?"
+            if self._briefing_upgrades_enabled()
+            else "See something wrong? Just reply to this email and let us know.")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -10622,6 +10843,107 @@ class DigestSender:
         except Exception:
             pass
         return ids
+
+    def _v2_letter_has_visible_work(self, parsed_data=None) -> bool:
+        """True when the letter still has to-dos or coming-up rows.
+
+        Heather 2026-08-25: Gmail's hidden preview said Enjoy the quiet
+        while five open to-dos sat in the body. Same class as Betty's
+        fake calm line. Not a hide-list — the rows stay; the copy
+        has to match them.
+
+        After HTML render, `_v2_rendered_op_items` is always a list.
+        Empty means every row was filtered: that is a quiet letter, and
+        we must not name a parsed_data row she will not see. Fall back
+        to parsed_data only when the ledger is missing (called before
+        HTML, e.g. a standalone text/plain path)."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                return any(_item_preview_title(it) for _kind, it in rendered)
+            except Exception:
+                return False
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    if _item_preview_title(it) and _row_is_live(it):
+                        return True
+        return False
+
+    def _v2_busy_preview_line(self, parsed_data=None) -> str:
+        """First visible to-do or coming-up title, for the inbox snippet.
+
+        Same empty-list vs missing-ledger split as
+        `_v2_letter_has_visible_work`: after a render, an empty list
+        means there is no honest title to put in the preview."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+            except Exception:
+                return ''
+            return ''
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    if not _row_is_live(it):
+                        continue
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+        return ''
+
+    def _v2_snippet_names_visible_row(self, snippet: str, parsed_data=None) -> bool:
+        """True when the inbox snippet already names a row she will see.
+
+        The quiet-lede matcher is for AI copy. A real row that happens to
+        say "all clear" or "on your plate" is work, not a fake calm line.
+        """
+        raw = re.sub(r'\s+', ' ', (snippet or '').replace('\xa0', ' ')).strip().lower()
+        if len(raw) < 4:
+            return False
+        titles = []
+        seen = set()
+
+        def _add(title):
+            t = (title or '').strip()
+            key = t.lower()
+            if t and key not in seen:
+                seen.add(key)
+                titles.append(t)
+
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    _add(_item_preview_title(it))
+            except Exception:
+                pass
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        # Schedule changes can headline the preview and sit outside the
+        # op-item ledger.
+        for it in (pd.get('schedule_changes') or []):
+            if _row_is_live(it):
+                _add(_item_preview_title(it))
+        if not isinstance(rendered, list) and pd:
+            for k in ('action_items', 'events', 'coming_up'):
+                for it in pd.get(k) or []:
+                    if _row_is_live(it):
+                        _add(_item_preview_title(it))
+        for title in titles:
+            nt = re.sub(r'\s+', ' ', title).strip().lower()
+            if len(nt) < 4:
+                continue
+            if raw.startswith(nt[:40]) or nt.startswith(raw[:40]) or nt in raw:
+                return True
+        return False
 
     def _v2_rendered_today_events(self, today_str: str) -> list:
         """EVENT dicts dated today that survived into the rendered body.
@@ -25321,19 +25643,82 @@ class DigestSender:
         except Exception as _le:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
+    def _one_brain_stored_correction_id(self, item: Dict, kind: str):
+        """Return a DB-bound row id only when this rendered fact is exact."""
+        if (not self._briefing_upgrades_enabled()
+                or getattr(self, '_oneshot_read_only', False) or not self.user_id
+                or not self.db or item.get('_ledger_id')):
+            return None
+        item_id = ((item.get('event_id') or item.get('_event_id'))
+                   if kind == 'event' else
+                   (item.get('_action_id') or item.get('item_id')))
+        if not item_id:
+            return None
+        try:
+            stored = (self.db.get_pending_event(item_id) if kind == 'event'
+                      else self.db.get_action_item(item_id))
+        except Exception:
+            return None
+        if not isinstance(stored, dict) or stored.get('user_id') != self.user_id:
+            return None
+
+        def _words(value):
+            return ' '.join(str(value or '').split()).casefold()
+
+        title_key = 'title' if kind == 'event' else 'task'
+        date_key = 'date' if kind == 'event' else 'deadline'
+        stored_date_key = 'start_time' if kind == 'event' else 'deadline'
+        source = item.get('source_email_id') or item.get('gmail_id') or ''
+        if kind == 'event':
+            try:
+                from briefing_changes import normalize_event_date_time
+                visible_occurrence = normalize_event_date_time(
+                    item.get('date'), item.get('time'))
+                stored_occurrence = normalize_event_date_time(
+                    stored.get('start_time'), '')
+                date_matches = visible_occurrence == stored_occurrence
+            except Exception:
+                date_matches = False
+        else:
+            date_matches = (
+                str(item.get(date_key) or '')[:10]
+                == str(stored.get(stored_date_key) or '')[:10])
+        exact = (
+            _words(item.get(title_key)) == _words(stored.get(title_key))
+            and date_matches
+            and _words(item.get('child'))
+                == _words(stored.get('child_name') or stored.get('child'))
+            and (not source or source == (stored.get('source_email_id') or ''))
+        )
+        return item_id if exact else None
+
     def _v2_one_brain_row(self, item: Dict, kind: str,
                           todo: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
+        upgrades_enabled = self._briefing_upgrades_enabled()
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
+        display_date, display_time = date_value, time_value
+        if kind == 'event' and upgrades_enabled:
+            try:
+                from briefing_changes import normalize_event_date_time
+                display_date, display_time = normalize_event_date_time(
+                    date_value, time_value)
+            except Exception:
+                pass
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
+        state_status = str(item.get('_state_status') or '').strip().lower()
+        if state_status == 'cancelled':
+            state_status = 'canceled'
+        terminal_status = (upgrades_enabled and
+                           state_status in ('canceled', 'completed'))
 
         try:
             date_label = datetime.strptime(
-                date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
+                display_date[:10], '%Y-%m-%d').strftime('%a, %b %-d')
         except (TypeError, ValueError):
             date_label = ''
         pill = ''
@@ -25366,12 +25751,18 @@ class DigestSender:
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
-        if date_value:
+        if date_value and not terminal_status:
             try:
+                calendar_start = date_value
+                if kind == 'event' and upgrades_enabled:
+                    from briefing_changes import event_start_for_calendar
+                    calendar_start = event_start_for_calendar(
+                        date_value, time_value)
                 cal_url = _gcal_url(
-                    title=title, start=date_value, end=item.get('end_date'),
+                    title=title, start=calendar_start, end=item.get('end_date'),
                     description=description or None,
-                    all_day=(' ' not in date_value and 'T' not in date_value),
+                    all_day=(' ' not in calendar_start and
+                             'T' not in calendar_start),
                     child_name=(child if child.lower() not in
                                 ('', 'family', 'unknown', 'both') else None))
                 if cal_url:
@@ -25383,7 +25774,9 @@ class DigestSender:
         item_id = (item.get('event_id') or item.get('_event_id')
                    if kind == 'event' else
                    item.get('_action_id') or item.get('item_id'))
-        if ledger_id and self.user_id:
+        if terminal_status:
+            pass
+        elif ledger_id and self.user_id:
             try:
                 hide_url = signed_ledger_dismiss_url(
                     self.base_url, self.user_id, ledger_id)
@@ -25406,8 +25799,20 @@ class DigestSender:
         elif getattr(self, '_oneshot_read_only', False):
             links.append(('Hide', f'{self.base_url}/dashboard'))
 
+        correction_id = (None if terminal_status else
+                         self._one_brain_stored_correction_id(item, kind))
+        if correction_id:
+            try:
+                fix_url = signed_fix_url(
+                    self.base_url, self.user_id, kind, correction_id)
+                if fix_url:
+                    links.append(('Correct this', fix_url))
+            except Exception:
+                pass
+
         done_url = str(item.get('_done_url') or '').strip()
-        if kind == 'action' and done_url and done_url != '#':
+        if (kind == 'action' and not terminal_status and done_url
+                and done_url != '#'):
             links.append(('Did it', done_url))
 
         source_url = self._v2_source_url(
@@ -25415,7 +25820,7 @@ class DigestSender:
             str(item.get('source_subject') or ''), item=item)
         if source_url:
             links.append((self._v2_source_link_label(item), source_url))
-        if not links:
+        if not links and not terminal_status:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
         links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
@@ -25424,19 +25829,38 @@ class DigestSender:
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
-            'vertical-align:1px;"></span>' if todo else '')
+            'vertical-align:1px;"></span>' if todo and not terminal_status else '')
         time_html = (f'<span class="dn-row-time"> &middot; '
-                     f'{_esc(time_value)}</span>'
-                     if time_value else '')
-        detail_parts = [value for value in (location, description) if value]
-        if item.get('_changed_since_parent_edit'):
+                     f'{_esc(display_time)}</span>'
+                     if display_time else '')
+        # The header already shows the date and the clock time; a bullet
+        # that only restates them is noise (founder 2026-09-09).
+        try:
+            from description_hygiene import strip_when_echo
+            description = strip_when_echo(description, display_date, display_time)
+        except Exception:
+            pass
+        detail_parts = ([state_status.capitalize()] if terminal_status else [])
+        detail_parts.extend(
+            value for value in (location, description) if value)
+        # Typed by shared state as bool. Do not let a string like "false"
+        # become a customer-visible change claim.
+        if item.get('_changed_since_parent_edit') is True:
             detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
                        if ledger_id else '')
+        briefing_id = ((item.get('event_id') or item.get('_event_id') or item.get('_state_item_id') or
+                        item.get('_ledger_id') or item.get('item_id') or
+                        item.get('id')) if kind == 'event' else
+                       (item.get('action_id') or item.get('_action_id') or item.get('_state_item_id') or
+                        item.get('item_id') or item.get('_ledger_id') or
+                        item.get('id')))
+        briefing_attr = (f' data-dn-briefing-id="{_esc(kind + ":" + str(briefing_id))}"'
+                         if upgrades_enabled and briefing_id else '')
         row_html = (
             '<table class="dn-row" data-dn-one-brain-row="1"'
-            + ledger_attr + '>'
+            + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
@@ -25520,6 +25944,10 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
+        # letter opens with Monday-to-Sunday at a glance, built from the
+        # same visible rows. '' on every other day and when OFF.
+        sections = self._one_brain_week_view_html(parsed_data) + sections
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
@@ -25594,7 +26022,11 @@ class DigestSender:
         self._v2_rendered_count_available = True
         self._v2_truth_items = list(self._v2_rendered_op_items)
 
-        return (
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing? '
+            'Reply and tell us.' if self._briefing_upgrades_enabled()
+            else 'See something wrong? Reply and tell us.')
+        one_brain_html = (
             '<!doctype html><html lang="en"><head>'
             '<meta charset="UTF-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1">'
@@ -25656,10 +26088,11 @@ class DigestSender:
             ' &middot; '
             f'<a href="{self.base_url}/settings" style="color:#4A7AE5;'
             'text-decoration:none;font-weight:700;">Digest Settings</a><br>'
-            'See something wrong? Reply and tell us.<br>'
+            f'{feedback_line}<br>'
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
+        return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # 2.0 format lock: the 7am letter, even if this caller forgot the
@@ -27519,6 +27952,28 @@ class DigestSender:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
 
+        # Heather 2026-08-25: inbox preview said "Enjoy the quiet" while
+        # five open to-dos sat in the letter. Same class as Betty's fake
+        # calm line. The earlier veto only looked at TODAY rows, so a
+        # coming-up / on-your-list morning still shipped a quiet snippet.
+        # Floor: a quiet-claiming preview never ships when the body still
+        # has work. Not a hide-list — we keep the rows and tell the truth.
+        # Skip when the snippet already names a visible row: "all clear"
+        # in a real schedule-change title is work, not a fake calm line.
+        try:
+            if (_lede_claims_quiet(preheader)
+                    and self._v2_letter_has_visible_work(parsed_data)
+                    and not self._v2_snippet_names_visible_row(
+                        preheader, parsed_data)):
+                alt = self._v2_busy_preview_line(parsed_data)
+                preheader = ((preheader_clean(alt, 120) if alt else '')
+                             or self._v2_greeting())
+                print('[quiet-preview] swapped quiet inbox snippet for a '
+                      'real row — letter still has work')
+        except Exception as _phq_e:
+            print(f'[quiet-preview] busy-letter veto skipped (non-fatal): '
+                  f'{_phq_e}')
+
         # EVENING_LETTER_TOMORROW safety net: same "no 'Today'" rule as the
         # subject, applied to the FINAL preheader string regardless of which
         # branch above produced it.
@@ -27575,18 +28030,22 @@ class DigestSender:
         # from it." sign-off was STRIPPED 2026-07-28 (founder: strip the
         # "we learn from it" language) — both variants. The remaining Hide +
         # reply sentence stands on its own.
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing? '
+            'Reply and tell us.' if self._briefing_upgrades_enabled()
+            else 'See something wrong? Just reply and tell us.')
         if self._is_new_variant():
             # letter-spacing:0 on the serif line (item 6, Georgia-first).
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:0;">\n'
-                '    Hide anything that isn\'t yours. See something wrong? Just reply and tell us.</td></tr>\n'
+                f'    Hide anything that isn\'t yours. {feedback_line}</td></tr>\n'
             )
         else:
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
                 '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
                 '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
-                '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
+                f'    {feedback_line}</td></tr>\n'
             )
 
         # NEW VARIANT footer sign-off (founder design, brief item 5): a warm,
@@ -27949,6 +28408,24 @@ class DigestSender:
                 html_out = _redact_sensitive_ids_in_text_nodes(html_out)
         except Exception as _sid_e:
             print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
+        # Keep the final-row ledger byte-aligned with the same deterministic
+        # text-node transforms applied to the letter. Without this, a visible
+        # row containing a dash or sensitive ID vanished from every downstream
+        # final-render snapshot because its pre-transform bytes no longer
+        # occurred in html_out.
+        try:
+            final_rows = [
+                _soften_dashes_in_text_nodes(row)
+                for row in (getattr(self, '_v2_rendered_op_rows', None) or [])
+            ]
+            if _sensitive_id_redaction_enabled():
+                final_rows = [
+                    _redact_sensitive_ids_in_text_nodes(row)
+                    for row in final_rows
+                ]
+            self._v2_rendered_op_rows = final_rows
+        except Exception as _fr_e:
+            print(f"[v2 final-row-ledger] transform skipped (non-fatal): {_fr_e}")
         if self._is_oneshot_render():
             try:
                 from oneshot_format import log_format_drift
