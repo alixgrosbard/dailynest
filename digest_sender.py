@@ -4707,12 +4707,67 @@ class DigestSender:
                 'live letter ledger has no valid delivery-day render clock'
             ) from err
 
+    def _briefing_changes_finalize(self, letter_html: str,
+                                    letter_text: str = None):
+        """Add a passive comparison and snapshot from rows in this render."""
+        try:
+            from briefing_changes import (
+                build_snapshot, compare_snapshots, embed_snapshot,
+                render_changes_html, render_changes_text, strip_changes_html,
+                strip_changes_text, strip_snapshot,
+            )
+            clean_html = strip_changes_html(strip_snapshot(letter_html))
+            rows = getattr(self, '_v2_rendered_op_rows', None)
+            items = getattr(self, '_v2_rendered_op_items', None)
+            if not isinstance(rows, list) or not isinstance(items, list) \
+                    or len(rows) != len(items):
+                return letter_html, letter_text
+            surviving = self._surviving_op_item_pairs(rows, items, clean_html)
+            source_ready = []
+            for kind, original in surviving:
+                item = dict(original or {})
+                gmail_id = item.get('source_email_id') or item.get('gmail_id')
+                if gmail_id and self.user_id:
+                    item['_briefing_source_url'] = signed_email_url(
+                        self.base_url, self.user_id, gmail_id)
+                source_ready.append((kind, item))
+            rendered_at = self._v2_now_local().isoformat()
+            current = build_snapshot(source_ready, rendered_at)
+            previous = getattr(self, '_briefing_changes_baseline', None)
+            changes = compare_snapshots(current, previous)
+            block = render_changes_html(
+                changes, current, self.base_url, previous)
+            if block:
+                anchor = '<!--dn-eyebrow-->'
+                if anchor in clean_html:
+                    clean_html = clean_html.replace(anchor, block + anchor, 1)
+            final_html = embed_snapshot(clean_html, current)
+            if letter_text is None:
+                return final_html, None
+            clean_text = strip_changes_text(letter_text)
+            return final_html, render_changes_text(
+                changes, current, previous) + clean_text
+        except Exception as exc:
+            print(f"[briefing-changes] render skipped (non-fatal): {exc}")
+            return letter_html, letter_text
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
         self._anchor_live_ledger_render_clock(parsed_data)
+
+        # Freeze one delivered baseline before any recipient render or send.
+        # A webhook arriving during fan-out must not make two recipients in the
+        # same household compare against different letters.
+        try:
+            from briefing_changes import load_last_delivered_snapshot
+            self._briefing_changes_baseline = load_last_delivered_snapshot(
+                self.db, self.user_id)
+        except Exception as _bc_err:
+            self._briefing_changes_baseline = None
+            print(f"[briefing-changes] baseline skipped (non-fatal): {_bc_err}")
 
         # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
         # a JSON-safe copy of the rows it was handed, taken BEFORE the
@@ -4757,6 +4812,8 @@ class DigestSender:
         self._recipient_first_name_override = None
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
+        base_html, base_text = self._briefing_changes_finalize(
+            base_html, base_text)
         base_subject = self._generate_subject(parsed_data)
         self._enforce_letter_ledger_conservation(parsed_data)
         try:
@@ -4935,6 +4992,11 @@ class DigestSender:
         try:
             base_html, base_subject = self._post_render_contract_check(
                 base_html, base_subject, base_text, parsed_data)
+            # Reconcile once more after the final subtractive HTML contract.
+            # This removes any pre-contract snapshot before rebuilding it from
+            # rows that still exist in the exact bytes passed to the gate.
+            base_html, base_text = self._briefing_changes_finalize(
+                base_html, base_text)
         except Exception as _contract_err:
             print(f"[contract] check skipped (non-fatal): {_contract_err}")
 
@@ -5392,6 +5454,8 @@ class DigestSender:
                 try:
                     html_to_send = self._generate_html(parsed_data, email_count)
                     text_to_send = self._generate_text(parsed_data, email_count)
+                    html_to_send, text_to_send = self._briefing_changes_finalize(
+                        html_to_send, text_to_send)
                     subject_to_send = self._generate_subject(parsed_data)
                 except Exception as render_err:
                     # Per-recipient render failure should not block the
@@ -5784,7 +5848,8 @@ class DigestSender:
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
-                return self._generate_html_v2(parsed_data, email_count)
+                rendered_html = self._generate_html_v2(parsed_data, email_count)
+                return self._briefing_changes_finalize(rendered_html)[0]
             except Exception as e:
                 if (parsed_data or {}).get('_one_brain_two_layer'):
                     print(f'[one-brain] HTML render failed; refusing legacy '
@@ -6517,6 +6582,8 @@ class DigestSender:
                                  + ': ' + source_url)
                 lines.append('')
         lines.extend([
+            'What did you still have to look up after reading today’s briefing?',
+            '',
             'Open Dashboard: ' + self.base_url + '/dashboard',
             'Digest Settings: ' + self.base_url + '/settings',
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
@@ -6853,7 +6920,7 @@ class DigestSender:
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
-        lines.append("See something wrong? Just reply to this email and let us know.")
+        lines.append("What did you still have to look up after reading today’s briefing?")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -25683,7 +25750,7 @@ class DigestSender:
         self._v2_rendered_count_available = True
         self._v2_truth_items = list(self._v2_rendered_op_items)
 
-        return (
+        one_brain_html = (
             '<!doctype html><html lang="en"><head>'
             '<meta charset="UTF-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1">'
@@ -25745,10 +25812,11 @@ class DigestSender:
             ' &middot; '
             f'<a href="{self.base_url}/settings" style="color:#4A7AE5;'
             'text-decoration:none;font-weight:700;">Digest Settings</a><br>'
-            'See something wrong? Reply and tell us.<br>'
+            'What did you still have to look up after reading today’s briefing? Reply and tell us.<br>'
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
+        return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # 2.0 format lock: the 7am letter, even if this caller forgot the
@@ -27668,14 +27736,14 @@ class DigestSender:
             # letter-spacing:0 on the serif line (item 6, Georgia-first).
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:0;">\n'
-                '    Hide anything that isn\'t yours. See something wrong? Just reply and tell us.</td></tr>\n'
+                '    Hide anything that isn\'t yours. What did you still have to look up after reading today’s briefing? Reply and tell us.</td></tr>\n'
             )
         else:
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
                 '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
                 '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
-                '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
+                '    What did you still have to look up after reading today’s briefing? Reply and tell us.</td></tr>\n'
             )
 
         # NEW VARIANT footer sign-off (founder design, brief item 5): a warm,

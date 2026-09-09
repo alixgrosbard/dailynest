@@ -1,0 +1,282 @@
+import base64
+import json
+from datetime import datetime
+
+from briefing_changes import (
+    build_snapshot,
+    compare_snapshots,
+    embed_snapshot,
+    extract_snapshot,
+    load_last_delivered_snapshot,
+    render_changes_html,
+    render_changes_text,
+)
+
+
+def _event(child="Ada", **overrides):
+    row = {
+        "id": "event-1",
+        "event_id": "event-1",
+        "child": child,
+        "title": "Soccer practice",
+        "date": "2026-09-10",
+        "time": "3:15 PM",
+        "location": "North Field",
+        "source_email_id": "gmail-1",
+        "updated_at": "2026-09-08T14:00:00Z",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_snapshot_round_trips_as_nonvisible_encoded_metadata():
+    snapshot = build_snapshot([("event", _event())], "2026-09-09T11:00:00-04:00")
+    html = embed_snapshot("<html><body>Letter</body></html>", snapshot)
+
+    assert "Soccer practice" not in html.split("Letter", 1)[1]
+    assert extract_snapshot(html) == snapshot
+
+
+def test_first_letter_and_no_material_change_render_no_summary():
+    current = build_snapshot([("event", _event())], "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, None) == []
+    assert compare_snapshots(current, current) == []
+    assert render_changes_html([], current, "https://dailynest.io") == ""
+    assert render_changes_text([], current) == ""
+
+
+def test_time_change_is_current_first_and_old_value_is_history_only():
+    previous = build_snapshot([("event", _event())], "2026-09-08T11:00:00-04:00")
+    current = build_snapshot(
+        [("event", _event(time="2:00 PM", updated_at="2026-09-09T14:00:00Z"))],
+        "2026-09-09T11:00:00-04:00",
+    )
+
+    changes = compare_snapshots(current, previous)
+
+    assert changes == [{
+        "identity": "event:event-1",
+        "kind": "event",
+        "title": "Soccer practice",
+        "child": "Ada",
+        "source_email_id": "gmail-1",
+        "changes": [{"field": "time", "current": "2:00 PM", "old": "3:15 PM"}],
+    }]
+    text = render_changes_text(changes, current, previous)
+    assert text.index("2:00 PM") < text.index("3:15 PM")
+    assert "What changed since yesterday" in text
+
+
+def test_gap_uses_since_your_last_briefing():
+    previous = build_snapshot([("event", _event())], "2026-09-06T11:00:00-04:00")
+    current = build_snapshot(
+        [("event", _event(location="South Field", updated_at="2026-09-09T10:00:00Z"))],
+        "2026-09-09T11:00:00-04:00",
+    )
+
+    assert "Since your last briefing" in render_changes_text(
+        compare_snapshots(current, previous), current, previous)
+
+
+def test_wording_change_and_newly_seen_row_are_not_updates():
+    previous = build_snapshot([("event", _event(title="Soccer"))], "2026-09-08T11:00:00-04:00")
+    current = build_snapshot([
+        ("event", _event(title="Soccer practice")),
+        ("event", _event(id="event-2", event_id="event-2", title="Picture day")),
+    ], "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, previous) == []
+
+
+def test_same_upstream_id_for_siblings_does_not_cross_match():
+    previous = build_snapshot([("event", _event("Ada"))], "2026-09-08T11:00:00-04:00")
+    current = build_snapshot([
+        ("event", _event("Ada")),
+        ("event", _event("Bea", time="2:00 PM")),
+    ], "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, previous) == []
+
+
+def test_stale_source_cannot_announce_a_regression():
+    previous = build_snapshot([("event", _event(time="2:00 PM", source_updated_at="2026-09-09T12:00:00Z"))], "2026-09-09T08:00:00-04:00")
+    current = build_snapshot([("event", _event(time="3:15 PM", source_updated_at="2026-09-08T08:00:00-04:00"))], "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, previous) == []
+
+
+class _Db:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def _connection(self):
+        return self.conn
+
+
+def test_only_latest_exactly_delivered_history_can_be_baseline(tmp_path):
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "briefing.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE digest_history (
+          id INTEGER PRIMARY KEY, user_id TEXT, sent_at TEXT,
+          digest_content TEXT, resend_message_id TEXT
+        );
+        CREATE TABLE email_events (
+          id INTEGER PRIMARY KEY, user_id TEXT, event_type TEXT,
+          digest_history_id TEXT, resend_message_id TEXT
+        );
+    """)
+    old = build_snapshot([("event", _event())], "2026-09-07T11:00:00-04:00")
+    conn.execute("INSERT INTO digest_history VALUES (1,'u','2026-09-07',?, 're-old')", (embed_snapshot("old", old),))
+    conn.execute("INSERT INTO digest_history VALUES (2,'u','2026-09-08','no snapshot', 're-new')")
+    conn.execute("INSERT INTO digest_history VALUES (3,'u','2026-09-09',?, 're-failed')", (embed_snapshot("failed", old),))
+    conn.execute("INSERT INTO email_events VALUES (1,'u','email.delivered','1','re-old')")
+    conn.execute("INSERT INTO email_events VALUES (2,'u','email.delivered','2','re-new')")
+    conn.execute("INSERT INTO email_events VALUES (3,'u','email.bounced','3','re-failed')")
+    conn.commit()
+
+    assert load_last_delivered_snapshot(_Db(conn), "u") is None
+
+
+def test_delivery_join_requires_history_id_and_message_id(tmp_path):
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "briefing.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE digest_history (
+          id INTEGER PRIMARY KEY, user_id TEXT, sent_at TEXT,
+          digest_content TEXT, resend_message_id TEXT
+        );
+        CREATE TABLE email_events (
+          id INTEGER PRIMARY KEY, user_id TEXT, event_type TEXT,
+          digest_history_id TEXT, resend_message_id TEXT
+        );
+    """)
+    snap = build_snapshot([("event", _event())], "2026-09-08T11:00:00-04:00")
+    conn.execute("INSERT INTO digest_history VALUES (1,'u','2026-09-08',?, 're-right')", (embed_snapshot("x", snap),))
+    conn.execute("INSERT INTO email_events VALUES (1,'u','email.delivered','1','re-wrong')")
+    conn.commit()
+
+    assert load_last_delivered_snapshot(_Db(conn), "u") is None
+
+
+def test_delivery_webhook_before_history_link_still_uses_exact_message(tmp_path):
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "early.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE digest_history (id INTEGER PRIMARY KEY, user_id TEXT,
+          sent_at TEXT, digest_content TEXT, resend_message_id TEXT);
+        CREATE TABLE email_events (id INTEGER PRIMARY KEY, user_id TEXT,
+          event_type TEXT, digest_history_id TEXT, resend_message_id TEXT);
+    """)
+    snap = build_snapshot([("event", _event())], "2026-09-01T11:00:00-04:00")
+    conn.execute("INSERT INTO digest_history VALUES (1,'u','2026-09-08 15:00:00',?,'re-early')", (embed_snapshot("x", snap),))
+    conn.execute("INSERT INTO email_events VALUES (1,NULL,'email.delivered',NULL,'re-early')")
+    conn.commit()
+
+    loaded = load_last_delivered_snapshot(_Db(conn), "u")
+    assert loaded["rendered_at"].startswith("2026-09-08T11:00:00")
+
+
+def test_foreign_user_delivery_event_cannot_validate_history(tmp_path):
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "foreign.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE digest_history (id INTEGER PRIMARY KEY, user_id TEXT,
+          sent_at TEXT, digest_content TEXT, resend_message_id TEXT);
+        CREATE TABLE email_events (id INTEGER PRIMARY KEY, user_id TEXT,
+          event_type TEXT, digest_history_id TEXT, resend_message_id TEXT);
+    """)
+    snap = build_snapshot([("event", _event())], "2026-09-08T11:00:00-04:00")
+    conn.execute("INSERT INTO digest_history VALUES (1,'u','2026-09-08',?,'re-shared')", (embed_snapshot("x", snap),))
+    conn.execute("INSERT INTO email_events VALUES (1,'other','email.delivered',NULL,'re-shared')")
+    conn.commit()
+
+    assert load_last_delivered_snapshot(_Db(conn), "u") is None
+
+
+def test_normalizes_equivalent_dates_and_times_but_detects_cancellation():
+    previous = build_snapshot([("event", _event(date="2026-09-10T00:00:00", time="3:00 PM"))], "2026-09-08T11:00:00-04:00")
+    current = build_snapshot([("event", _event(date="2026-09-10", time="15:00", canceled=True))], "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, previous)[0]["changes"] == [
+        {"field": "status", "current": "canceled", "old": "active"}]
+
+
+def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path):
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "sender.db"))
+    user_id = db.create_user("parent@example.com", "google-parent", "Pat")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T11:00:00-04:00")
+    sender._briefing_changes_baseline = build_snapshot(
+        [("event", _event())], "2026-09-08T11:00:00-04:00")
+    parsed = {
+        "_one_brain_two_layer": True,
+        "events": [_event(time="2:00 PM", updated_at="2026-09-09T10:00:00Z")],
+        "action_items": [],
+    }
+
+    rendered = sender._generate_html_v2_one_brain(parsed, 1)
+    plain = sender._generate_text_one_brain(parsed)
+    rendered, plain = sender._briefing_changes_finalize(rendered, plain)
+    snapshot = extract_snapshot(rendered)
+
+    assert "What changed since yesterday" in rendered
+    assert rendered.index("2:00 PM") < rendered.index("It was 3:15 PM")
+    assert "What changed since yesterday" in plain
+    assert plain.index("2:00 PM") < plain.index("It was 3:15 PM")
+    assert snapshot["items"][0]["values"]["time"] == "2:00 PM"
+    assert len(snapshot["items"]) == 1
+
+
+def test_updated_snapshot_prevents_repeating_the_same_change():
+    delivered_updated = build_snapshot(
+        [("event", _event(time="2:00 PM", updated_at="2026-09-09T10:00:00Z"))],
+        "2026-09-09T11:00:00-04:00")
+    rerender = build_snapshot(
+        [("event", _event(time="2:00 PM", updated_at="2026-09-09T10:00:00Z"))],
+        "2026-09-09T11:05:00-04:00")
+
+    assert compare_snapshots(rerender, delivered_updated) == []
+
+
+def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path):
+    import uuid
+    import oneshot_digest
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "correction.db"))
+    user_id = str(uuid.uuid4())
+    db.create_user(user_id, "parent@example.com")
+    db.add_pending_event(event_id="e1", user_id=user_id, title="Karate",
+                         start_time="2026-09-10", child_name="Jack",
+                         source_email_id="mail-1")
+    db.save_parent_item_correction(
+        user_id, "event", "e1", new_child="Lucie",
+        new_date="2026-09-12 16:00:00")
+    parsed = oneshot_digest.persist_one_brain_letter(db, user_id, {
+        "events": [{"title": "Karate", "date": "2026-09-10",
+                    "child": "Jack", "gmail_id": "mail-1"}],
+        "action_items": [],
+    }, "https://dailynest.io")
+    assert parsed["events"][0]["event_id"] == "e1"
+
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T11:00:00-04:00")
+    sender._briefing_changes_baseline = build_snapshot([("event", {
+        "event_id": "e1", "title": "Karate", "date": "2026-09-10",
+        "child": "Lucie", "source_email_id": "mail-1",
+    })], "2026-09-08T11:00:00-04:00")
+    parsed["_one_brain_two_layer"] = True
+    rendered = sender._generate_html_v2_one_brain(parsed, 1)
+
+    assert "What changed since yesterday" in rendered
+    assert "Date is now 2026-09-12. It was 2026-09-10." in rendered
