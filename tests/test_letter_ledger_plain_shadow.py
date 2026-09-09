@@ -195,6 +195,20 @@ def test_plain_artifacts_carry_the_label_and_resolve():
     assert any(a['name'] == name for a in e.list_artifacts())
 
 
+def test_journal_shadow_artifacts_are_listed_and_resolve(tmp_path, monkeypatch):
+    import letter_ledger_shadow as journal_shadow
+
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    runs = tmp_path / 'letter_ledger' / 'runs'
+    monkeypatch.setattr(e, 'artifact_dir', lambda: str(runs))
+
+    saved = journal_shadow._artifact(ALIX, DAY, 'html', '<p>Digest</p>')
+    name = os.path.basename(saved)
+
+    assert e.resolve_artifact(name) == saved
+    assert any(a['name'] == name for a in e.list_artifacts())
+
+
 def test_plain_and_gated_spawns_do_not_collide_the_same_day(monkeypatch):
     import database
     monkeypatch.setattr(database, 'Database', lambda: object())
