@@ -97,12 +97,39 @@ def _add_job(db, uid, trigger_source, status, minutes_ago=0):
 def _safe_tz():
     """A timezone where local time is comfortably mid-day right now, so a
     digest_time of '00:00' plus small created_at offsets can never straddle
-    the local midnight boundary regardless of when the suite runs."""
-    for z in ('America/New_York', 'Asia/Tokyo', 'Europe/London'):
-        if 2 <= datetime.now(pytz.timezone(z)).hour <= 21:
+    the local midnight boundary regardless of when the suite runs.
+
+    The floor is 06:00, not local midnight. The watchdog households below
+    sit on an 07:00 slot and "sent today" is asked over the SLOT window,
+    which opens three hours before the slot -- so a job stamped "90
+    minutes ago" only counts once real local time is past 05:30. At 2am
+    local it lands before the window and the skip silently stops firing,
+    which is one more test that grades itself on the hour CI happened to
+    start. Six clears it, and the three zones still cover every hour of
+    the day between them.
+    """
+    for z in _CANDIDATE_TZS:
+        if _tz_is_safe(z, datetime.now(pytz.utc)):
             return z
     return 'UTC'
 
+
+_CANDIDATE_TZS = ('America/New_York', 'Asia/Tokyo', 'Europe/London')
+
+
+def _tz_is_safe(zone, now_utc):
+    return 6 <= now_utc.astimezone(pytz.timezone(zone)).hour <= 21
+
+
+def test_some_timezone_is_always_safe_whatever_hour_the_suite_runs():
+    """If the band ever narrows past what the three zones cover, _safe_tz
+    silently falls back to UTC and half the day's runs go red for reasons
+    that have nothing to do with the code under test."""
+    for hour in range(24):
+        for month in (1, 7):  # both sides of daylight saving
+            now = datetime(2026, month, 15, hour, 30, tzinfo=pytz.utc)
+            assert any(_tz_is_safe(z, now) for z in _CANDIDATE_TZS), \
+                f'no safe timezone at {hour:02d}:30 UTC in month {month}'
 
 # =================================================================== flag ===
 
