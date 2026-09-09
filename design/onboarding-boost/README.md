@@ -43,14 +43,20 @@ These checks cover child draft completeness, same-school suggestions, welcome pr
 
 ## Revision log
 
-September 9, 2026 ET, headline and practice-change story (current direction):
+September 9, 2026 ET, intermediate screen removal (current direction):
+
+- Alix clarified that the opened practice-email screen should be removed, not only its caption. The phone now moves from the full Gmail inbox to the filtered inbox and directly to the existing DailyNest briefing.
+- Keep the two-line headline, realistic phone and inbox, Pause and Replay. Remove the practice-specific screen and spotlight; retain the public sample content and all nonhero changes. Instagram remains paused and this remains a draft.
+
+
+September 9, 2026 ET, headline and practice-change story (opened-email screen later removed):
 
 - Put “All the kid chaos.” and “One daily summary.” on separate complete lines, with responsive sizing.
 - Keep the same phone and fictional mobile Gmail opening. Extend the loop to show a fictional Coach Mike email about practice moving from 9:00 AM to 11:00 AM, highlight the new time, then highlight the corresponding unchanged public-sample item.
 - Add Replay beside Pause. Preserve the static reduced-motion digest, all nonhero content and the paused Instagram work. The demonstration uses fictional content and performs no account or provider action.
 
 
-September 9, 2026 ET, mobile reference correction (current direction):
+September 9, 2026 ET, mobile reference correction:
 
 - Corrected the hero so the inbox and DailyNest briefing stay inside one stable phone.
 - Recreated the opening scene as a fictional mobile Gmail inbox with seven flat, spacious rows, native search, Inbox controls, Compose button, and bottom navigation. Three ordinary fictional messages visibly collapse while four fictional family messages are selected before the unchanged public Sarah, Ethan, and Lily briefing crossfades into the same screen.

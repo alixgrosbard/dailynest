@@ -140,3 +140,12 @@ Alix requested the two headline phrases on separate lines and a stronger animati
 - Exact comparison confirmed all nonhero HTML unchanged. JavaScript syntax and whitespace checks passed. The existing signup logic was not changed or retested; these are local visual/interaction checks, not Gmail, email, Stripe or SMS integration evidence.
 
 Await Alix's visual assessment. PR remains draft, Instagram remains paused, and no merge, deployment, flags or provider actions occurred.
+
+
+## Opened-email screen removed, September 9, 2026 ET
+
+Alix clarified that the intermediate practice-email screen should be removed entirely. Removed its markup, styles, timing and practice-specific spotlight. The phone now shows the full fictional Gmail inbox, holds the filtered family messages, and transitions directly to the unchanged public DailyNest briefing. The two-line headline and Pause/Replay remain.
+
+Principal verified in the browser that the removed screen is absent. During the filtered hold the ordinary rows had zero height, inbox opacity was one and digest opacity zero. The later frame showed the inverse, with the same phone fully visible throughout. Replay returned to the full inbox without pause. The synchronized loop is ten seconds. Exact comparison preserved all nonhero HTML and the public sample apart from removing the presentation class. Whitespace checks passed. Reduced-motion CSS retains the static digest; the OS preference was not exercised. No provider behavior or signup logic changed.
+
+PR remains draft and awaits Alix's visual assessment. No merge or deployment; Instagram remains paused.
