@@ -5626,6 +5626,8 @@ class Database:
         'oneshot_cutover_grades',
         # Card-before-trial experiment funnel (0037).
         'trial_experiment_log',
+        'parent_item_decisions',
+        'briefing_item_state',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -5729,6 +5731,12 @@ class Database:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
             existing = {row[0] for row in cursor.fetchall()}
+
+            if {'parent_decision_targets', 'parent_item_decisions'} <= existing:
+                cursor.execute(
+                    "DELETE FROM parent_decision_targets WHERE decision_id IN "
+                    "(SELECT decision_id FROM parent_item_decisions WHERE user_id = ?)",
+                    (user_id,))
 
             for table in user_id_tables:
                 if table not in existing:
@@ -5856,6 +5864,14 @@ class Database:
         pass actually covers on THIS database (schema-drift-safe: a table
         missing from `existing` is just skipped, same as delete_user)."""
         specs = []
+        if {'parent_decision_targets', 'parent_item_decisions'} <= existing:
+            specs.append({
+                'table': 'parent_decision_targets',
+                'where': ('decision_id NOT IN (SELECT decision_id FROM '
+                          'parent_item_decisions WHERE user_id IN '
+                          '(SELECT id FROM users))'),
+                'action': 'delete',
+            })
         for table in self.USER_ID_CLEANUP_TABLES:
             if table not in existing:
                 continue

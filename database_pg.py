@@ -428,6 +428,12 @@ class PostgresDatabase:
             )
             existing = {row[0] for row in cursor.fetchall()}
 
+            if {'parent_decision_targets', 'parent_item_decisions'} <= existing:
+                cursor.execute(
+                    "DELETE FROM parent_decision_targets WHERE decision_id IN "
+                    "(SELECT decision_id FROM parent_item_decisions WHERE user_id = %s)",
+                    (user_id,))
+
             for table in user_id_tables:
                 if table not in existing:
                     print(f"[delete_user] Warning: table '{table}' does not exist, skipping")

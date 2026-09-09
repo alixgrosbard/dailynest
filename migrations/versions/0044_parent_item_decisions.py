@@ -30,6 +30,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute('DROP TABLE IF EXISTS briefing_item_state')
     op.execute('DROP TABLE IF EXISTS parent_decision_targets')
     op.execute('DROP TABLE IF EXISTS parent_item_decisions')
     for table in ('pending_events', 'action_items'):
