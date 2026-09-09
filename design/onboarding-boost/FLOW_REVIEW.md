@@ -71,3 +71,16 @@ Requested September 8 ET: keep the homepage direction and replace the illustrati
 - All brand images loaded. Principal ran the existing seven native helper tests successfully; final syntax and whitespace checks passed. Production templates, onboarding state logic, server/CSP and external providers were not changed.
 
 These checks cover the draft visual revision. The PR remains draft; no merge, deployment or live flag changes were authorized or performed.
+
+## Current homepage and Instagram revision, September 9, 2026 ET
+
+The current public homepage is now the base for the proposed homepage work. The earlier full homepage redesign remains available for comparison and is superseded as the implementation direction. Review `current-home.html` for the current direction.
+
+- Principal inspected the Gmail and public-sample phases on desktop. The hero repeats every eight seconds, reaches the digest within the first half of the loop, and holds it before resetting. Pause and play update both animation state and the accessible control state. Both phone phases keep the same 9:41 time and status icons.
+- Principal checked 390px and 320px layouts: no horizontal document overflow and all images loaded. The two approved “What makes the cut” examples fit at the narrow width. The current page's static “Do nothing. Miss nothing.” image is preserved.
+- Mobile menu opens and closes. Monthly and annual display controls switch locally. “Try it free” opens the existing local Family details draft with “Save child.” This checks navigation, not billing prices or checkout integration.
+- Source review confirms one local script, no forms, no inline event handlers, and local signup destinations. Public informational links remain available in separate tabs. Reduced-motion CSS shows a static digest; a real operating-system reduced-motion setting was not exercised.
+- Principal reran all seven existing helper tests successfully. Homepage changes do not modify the previously reviewed onboarding state logic. No production templates, provider connections, live flags, account creation, payment or posting were exercised.
+- The Instagram draft is a separate 4:5 feed animation. Principal reviewed the browser presentation and opening, transition and final-hold export frames. Corrected the export's screen-corner clipping and unsupported status glyphs, then reviewed the new final hold. The final MP4 decodes all 300 frames without error: 1080 by 1350, 30 fps, ten seconds, H.264/yuv420p and no audio. These are local export checks; no Instagram upload or platform transcoding was tested.
+
+Broader homepage recommendations are recorded separately on the canonical Notion project as proposals. They include clearer email-to-briefing examples, a higher shared-parent benefit, parent proof near the demo, shorter security copy, clearer pricing wording and separate explanations of the two texting uses. They are not implemented by this revision.

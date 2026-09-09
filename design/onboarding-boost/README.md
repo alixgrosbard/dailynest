@@ -1,6 +1,6 @@
 # DailyNest onboarding and homepage design review
 
-Date: September 8, 2026
+Date: September 9, 2026
 
 This is a private, local design prototype for a proposed DailyNest homepage and signup flow. It lets reviewers inspect a complete example briefing before the payment step, while keeping school and grade details in the family setup.
 
@@ -42,6 +42,17 @@ node --test design/onboarding-boost/logic.test.js
 These checks cover child draft completeness, same-school suggestions, welcome preference persistence, US phone format validation for text opt-in, Instagram continuation, and source-aware preview return routes. Browser review remains the main check for layout, focus, back navigation, and interactive flow behavior.
 
 ## Revision log
+
+September 9, 2026:
+
+- Added `current-home.html` as a local, review-only snapshot based on the public homepage HTML saved at `/tmp/dailynest-current-home.html` after a successful `dailynest.io` fetch.
+- Preserved the current public page layout, copy, sections, pricing display, trust content, and footer. Removed analytics, tracking pixels, inline scripts, event handlers, and all live signup destinations from the local snapshot.
+- Pointed signup calls to the local onboarding prototype. Other internal site links open the public read-only page in a new tab, while the email link is visibly disabled in this draft.
+- Replaced only the current hero phone scene with an eight-second loop: a clearly labeled fictional mobile Gmail inbox, highlighted messages for Ethan and Lily, then the existing Sarah sample digest for the long hold.
+- Added a keyboard-accessible pause and play control. Reduced-motion preferences show the sample digest as a static frame.
+- Added the approved two-row “What makes the cut” section after “How it works,” with “A date moved” and “A parent needs to act.” Removed the third child-detail row from the earlier homepage draft.
+- Copied only `how-it-works.png`, `how-it-works.webp`, and `logo-new.svg` into `current-assets`. Existing brand images continue through the server’s approved brand path.
+- Added a small local review bar linking the earlier onboarding homepage and the separate Instagram animation preview. No provider behavior, account connection, form submission, or deployment is included.
 
 September 8, 2026:
 

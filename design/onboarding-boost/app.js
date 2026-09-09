@@ -215,7 +215,6 @@
       <section class="cases"><div class="container"><p class="eyebrow">What makes the cut</p><h2 class="section-title">The notes that shape<br><em>your family's week.</em></h2><div class="case-list">
         <div class="case-row"><span class="case-no">01</span><h3>A date moved</h3><p>Early dismissal, a rescheduled practice, or library day on Wednesday this time.</p></div>
         <div class="case-row"><span class="case-no">02</span><h3>A parent needs to act</h3><p>Sign the form, pack the snack, send the blue shirt, or reply by Friday.</p></div>
-        <div class="case-row"><span class="case-no">03</span><h3>A detail belongs to one child</h3><p>School and grade help keep each note with the right child. DailyNest does not guess.</p></div>
       </div></div></section>
       <section class="trust"><div class="container trust-grid"><div class="trust-note"><p class="eyebrow">Built for trust</p><h2 class="section-title">Your inbox stays<br><em>your inbox.</em></h2><p class="lede">You choose whether to connect Gmail. DailyNest asks for read-only access to the emails used for your briefing.</p></div><div class="trust-list">
         <div class="trust-item"><span class="trust-icon">R</span><div><h3>Read-only access</h3><p>DailyNest cannot send, delete, or edit your email.</p></div></div>
