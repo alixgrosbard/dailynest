@@ -9,6 +9,7 @@ and the promise that a default run changes nothing.
 import os
 import sys
 import time
+from datetime import datetime
 
 import pytest
 
@@ -38,11 +39,32 @@ def _rows_for(db, user_id, days=None):
     return list(db._rows.get(user_id, []))
 
 
+# The pass refuses to spend a Gmail call at or after HARD_STOP_UTC_HOUR,
+# and a Budget built inside run_cleanup reads the real wall clock. Left
+# alone, every scheduling test below silently becomes "did this suite
+# happen to start before 7am UTC" -- green overnight, red on CI at 9am,
+# and the seven names it takes down drown out the real signal. The
+# scheduling tests are not about the wall clock, so they run at a fixed
+# 03:00 UTC, in the middle of the band the real pass runs in. The one
+# test that IS about the hard stop passes its own clock and keeps it.
+_QUIET_HOUR_UTC = datetime(2026, 9, 5, 3, 0)
+
+
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
-    """Markers on a temp dir, flags off, DB reads from the fake."""
+    """Markers on a temp dir, flags off, DB reads from the fake, and one
+    fixed hour inside the quiet window."""
     monkeypatch.setattr(slc, '_marker_dir', lambda: str(tmp_path))
     monkeypatch.setattr(slc, 'linked_rows', _rows_for)
+
+    real_budget = slc.Budget
+
+    class QuietWindowBudget(real_budget):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault('clock', lambda: _QUIET_HOUR_UTC)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(slc, 'Budget', QuietWindowBudget)
     for name in ('SOURCE_LINK_CLEANUP_ENABLED', 'SOURCE_LINK_CLEANUP_EXECUTE',
                  'SOURCE_LINK_CLEANUP_ACCOUNTS', 'SOURCE_LINK_CLEANUP_RUN_NOW',
                  'SOURCE_LINK_CLEANUP_MAX_GMAIL_CALLS',
@@ -450,3 +472,9 @@ def test_it_stops_before_the_morning_backup_whatever_the_budget_says():
     assert 'quiet window' in b.stopped_by
     early = slc.Budget(clock=lambda: _dt(2026, 9, 5, 3, 2))
     assert early.can_spend() is True
+
+
+def test_the_pass_is_not_graded_by_the_hour_the_suite_started():
+    """A Budget with no clock reads the real wall clock, so an unpinned
+    one turned this whole file into a question about what time CI ran."""
+    assert slc.Budget().can_spend() is True
