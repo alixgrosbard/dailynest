@@ -5967,6 +5967,20 @@ def _initial_scan_via_oneshot(db, user_id, user):
         emails_scanned = int(result.get('_email_count') or 0)
     except (TypeError, ValueError):
         emails_scanned = 0
+    if emails_scanned == 0:
+        # run_oneshot_deep_scan's own early-return branch (nothing
+        # gathered) returns BEFORE its persist_parsed call, so a 0-email
+        # result means nothing was written to pending_events/action_items
+        # at all -- even though recover_published_school_days may have
+        # put calendar rows into `events` above, making events_persisted
+        # look nonzero for a persist that never happened. Reporting that
+        # as success would leave a brand-new signup with an empty
+        # account, exactly what this flag's sunset condition forbids.
+        # Fall back to the 1.0 scan, which gets its own independent shot
+        # at finding something.
+        print(f"[InitialScan] [oneshot] deep-scan gathered 0 emails "
+              f"(nothing persisted); falling back to 1.0")
+        return None
     return {
         'emails_scanned': emails_scanned,
         'events_persisted': len(events),

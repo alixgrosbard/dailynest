@@ -172,6 +172,48 @@ def test_flag_on_success_uses_oneshot_and_skips_1_0(monkeypatch):
 
 
 # --------------------------------------------------------------------------
+# 2b. ON + a zero-email deep-scan result: falls back to 1.0 rather than
+#     reporting false success. run_oneshot_deep_scan's own early-return
+#     branch (nothing gathered) returns BEFORE calling persist_parsed, so
+#     a 0-email result means nothing was actually written -- even if
+#     `events` in the result is non-empty (recover_published_school_days
+#     can inject calendar rows into that return value on that exact
+#     branch). Code review caught this: without the guard, a quiet-inbox
+#     signup would be marked a successful backfill with an empty account,
+#     which is precisely what this flag's sunset condition forbids.
+# --------------------------------------------------------------------------
+
+def test_flag_on_zero_emails_falls_back_to_1_0_even_with_events(monkeypatch):
+    monkeypatch.setenv('ONBOARDING_BACKFILL_ONESHOT', '1')
+    fake_db = _fake_db()
+
+    def _fake_deep_scan(db, user_id, **kwargs):
+        # run_oneshot_deep_scan's not-gathered branch: _email_count=0,
+        # but `events` can be non-empty from recover_published_school_days
+        # even though persist_parsed was never reached.
+        return {
+            'events': [{'title': 'Published school holiday'}],
+            'action_items': [],
+            '_email_count': 0,
+            '_lookback_days': 133,
+        }
+
+    patches = _common_patches(fake_db, _FakeScanner1_0)
+    patches.append(patch.object(oneshot_digest, 'run_oneshot_deep_scan',
+                                side_effect=_fake_deep_scan))
+    _apply(patches)
+    try:
+        counts = main_mod.run_initial_scan_for_user('u1', hours_back=720)
+    finally:
+        _stop(patches)
+
+    # Must have fallen through to 1.0 (which reports 0 for this stub),
+    # never trusted the 2.0 result's misleadingly non-empty events list.
+    assert counts['emails_scanned'] == 0
+    assert counts['events_persisted'] == 0
+
+
+# --------------------------------------------------------------------------
 # 3. ON + a failing 2.0 result: falls back to 1.0 so the signup still
 #    gets scanned.
 # --------------------------------------------------------------------------
@@ -238,7 +280,12 @@ def test_flag_on_never_calls_live_path_gate(monkeypatch):
             "onboarding backfill must never call the live-path cutover "
             "gate")
 
-    patches = _common_patches(fake_db, _RaisingScanner)
+    # This fake deep-scan result reports 0 emails gathered, which
+    # correctly falls back to 1.0 (see the zero-emails regression test
+    # above) -- so the scanner here must be a working 1.0 stand-in, not
+    # _RaisingScanner. This test's own assertion (below) is only about
+    # the live-path gate never being touched, on either path.
+    patches = _common_patches(fake_db, _FakeScanner1_0)
     patches.append(patch.object(oneshot_digest, 'run_oneshot_deep_scan',
                                 side_effect=_fake_deep_scan))
     patches.append(patch.object(oneshot_digest, 'user_on_live_path',
