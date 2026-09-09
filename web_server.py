@@ -45389,6 +45389,11 @@ _KNOWN_FLAGS = (
     # SUNSET: retire once ON two clean weeks with the pre-account funnel
     # counts holding at the kid form and the Gmail page.
     ('SIGNUP_V2', 'bool', None),
+    # Private founder pilot for the reliable-briefing controls and change
+    # summary. Both must be set; the CSV value is counted but never exposed.
+    ('BRIEFING_UPGRADES_ENABLED', 'bool', None),
+    ('BRIEFING_UPGRADES_ALLOWLIST', 'csv',
+     'BRIEFING_UPGRADES_ENABLED'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
