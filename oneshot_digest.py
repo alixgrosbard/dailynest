@@ -9304,6 +9304,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     never spends the claim. Later mornings peek the claim and stay
     2-day. School retry lists are test injects."""
     claimed_this_run = False
+    # Every persist path must set this, including the pre-graded first
+    # letter's early return -- the finally block reads it to decide
+    # whether the cached gather window can be forgotten.
     persisted_ok = False
     # One wall clock for this build. Past the budget the OPTIONAL phases
     # are skipped and the letter we already have ships, instead of the
@@ -9332,6 +9335,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 if persist:
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
+                    persisted_ok = True
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -9376,6 +9380,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = apply_unsure_family_blank(parsed, children)
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
+                persisted_ok = True
                 if parsed.get('_may1_first'):
                     _claim_may1_after_persist(db, user_id, user_email)
             else:

@@ -574,3 +574,67 @@ def test_an_empty_letter_still_hunts_however_long_the_build_ran(monkeypatch):
     assert oneshot_digest.letter_has_any_row(
         {'events': [], 'action_items': []}) is False
     assert d.skipped == []
+
+
+# ------------------------------- the saved letter forgets its cached window
+
+def _graded_letter():
+    return {
+        'summary': '',
+        'events': [{'title': 'First day at PS 87', 'date': '2026-09-08',
+                    'child': 'Jack', 'description': ''}],
+        'action_items': [],
+        '_check_flags': [],
+    }
+
+
+def test_a_pre_graded_first_letter_forgets_its_window_once_it_is_saved(
+        monkeypatch):
+    """A new family's first letter arrives already written and graded, and
+    that path returns before the rest of the engine. It still SAVED the
+    letter, so the cached spring window has to go with it -- otherwise a
+    re-send later the same day reads this morning's copy of the inbox."""
+    import oneshot_digest
+    from tests.test_oneshot_cutover import _cutover_db
+
+    dropped = []
+    monkeypatch.setattr(br, 'drop_gather_cache',
+                        lambda uid, day=None: dropped.append((uid, day)))
+    db = _cutover_db()
+    oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, as_of='2026-09-08',
+        parsed=_graded_letter(), check=False)
+    assert dropped == [('u1', '2026-09-08')]
+
+
+def test_a_pre_graded_one_brain_letter_forgets_its_window_too(monkeypatch):
+    import oneshot_digest
+    from tests.test_oneshot_cutover import _cutover_db
+
+    dropped = []
+    monkeypatch.setattr(br, 'drop_gather_cache',
+                        lambda uid, day=None: dropped.append((uid, day)))
+    monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
+                        lambda *a, **kw: True)
+    db = _cutover_db()
+    oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, as_of='2026-09-08',
+        parsed=_graded_letter(), check=False)
+    assert dropped == [('u1', '2026-09-08')]
+
+
+def test_a_letter_that_was_not_saved_keeps_its_window(monkeypatch):
+    """The cache exists to resume an UNFINISHED build. A dual trial or a
+    shadow renders without saving, so the window must survive for the
+    live build that follows."""
+    import oneshot_digest
+    from tests.test_oneshot_cutover import _cutover_db
+
+    dropped = []
+    monkeypatch.setattr(br, 'drop_gather_cache',
+                        lambda uid, day=None: dropped.append((uid, day)))
+    db = _cutover_db()
+    oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=False, as_of='2026-09-08',
+        parsed=_graded_letter(), check=False)
+    assert dropped == []
