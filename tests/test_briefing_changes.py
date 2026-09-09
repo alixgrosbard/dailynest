@@ -88,6 +88,12 @@ def test_outsider_one_brain_ui_is_unchanged(tmp_path, monkeypatch):
     assert "What did you still have to look up" not in rendered
     assert "See something wrong? Reply and tell us." in rendered
 
+    legacy_clock = sender._v2_one_brain_row({
+        "event_id": "e1", "title": "Practice",
+        "date": "2026-09-10 15:15:00", "source_email_id": "mail-1",
+    }, "event")
+    assert "3:15 PM" not in legacy_clock
+
 
 def test_first_letter_and_no_material_change_render_no_summary():
     current = build_snapshot([("event", _event())], "2026-09-09T11:00:00-04:00")
@@ -118,6 +124,21 @@ def test_time_change_is_current_first_and_old_value_is_history_only():
     text = render_changes_text(changes, current, previous)
     assert text.index("2:00 PM") < text.index("3:15 PM")
     assert "What changed since yesterday" in text
+
+
+def test_changed_dates_are_parent_facing_while_snapshot_stays_iso():
+    previous = build_snapshot(
+        [("event", _event(date="2026-09-11"))],
+        "2026-09-08T11:00:00-04:00")
+    current = build_snapshot(
+        [("event", _event(date="2026-09-10"))],
+        "2026-09-09T11:00:00-04:00")
+    changes = compare_snapshots(current, previous)
+
+    rendered = render_changes_text(changes, current, previous)
+
+    assert "Date is now Thu, Sep 10. It was Fri, Sep 11." in rendered
+    assert current["items"][0]["values"]["date"] == "2026-09-10"
 
 
 def test_gap_uses_since_your_last_briefing():
@@ -313,6 +334,20 @@ def test_terminal_state_rows_render_current_but_nonactionable(tmp_path,
     assert [item["values"]["status"] for item in snapshot["items"]] == [
         "canceled", "completed"]
 
+    plain = sender._generate_text_one_brain({
+        "events": [{"event_id": "e1", "title": "Practice",
+                    "date": "2026-09-10 15:15:00",
+                    "description": "Ordinary event details",
+                    "_state_status": "canceled"}],
+        "action_items": [{"item_id": "a1", "task": "Return form",
+                          "deadline": "2026-09-10",
+                          "_state_status": "completed"}],
+    })
+    assert ("Practice\n  2026-09-10 15:15:00\n  Canceled\n"
+            "  Ordinary event details") in plain
+    assert "Return form\n  2026-09-10\n  Completed" in plain
+    assert "What changed" not in plain
+
 
 def test_ledger_id_and_datetime_clock_are_snapshotted_as_typed_values():
     snapshot = build_snapshot([("event", {
@@ -323,6 +358,16 @@ def test_ledger_id_and_datetime_clock_are_snapshotted_as_typed_values():
     assert snapshot["items"][0]["identity"] == "event:remember-7"
     assert snapshot["items"][0]["values"]["date"] == "2026-09-10"
     assert snapshot["items"][0]["values"]["time"] == "3:15 PM"
+
+
+def test_state_item_id_survives_read_only_url_stubbing():
+    snapshot = build_snapshot([("event", {
+        "_state_item_id": "event-7", "title": "Pickup",
+        "date": "2026-09-10", "_state_status": "canceled",
+    })], "2026-09-09T07:00:00-04:00")
+
+    assert snapshot["items"][0]["identity"] == "event:event-7"
+    assert snapshot["items"][0]["values"]["status"] == "canceled"
 
 
 def test_datetime_clock_change_is_material_when_date_is_unchanged():
@@ -448,7 +493,7 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path,
     rendered = sender._generate_html_v2_one_brain(parsed, 1)
 
     assert "What changed since yesterday" in rendered
-    assert "Date is now 2026-09-12. It was 2026-09-10." in rendered
+    assert "Date is now Sat, Sep 12. It was Thu, Sep 10." in rendered
 
 
 def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,

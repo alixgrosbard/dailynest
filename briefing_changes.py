@@ -45,9 +45,9 @@ def _first(item, names):
 
 
 def _stable_id(kind, item):
-    names = ("event_id", "_ledger_id", "item_id", "canonical_event_id",
+    names = ("event_id", "_state_item_id", "_ledger_id", "item_id", "canonical_event_id",
              "occurrence_id", "id") \
-        if kind == "event" else ("action_id", "_action_id", "item_id",
+        if kind == "event" else ("action_id", "_action_id", "_state_item_id", "item_id",
                                   "_ledger_id", "canonical_action_id", "id")
     return _first(item, names)
 
@@ -282,13 +282,27 @@ def changes_heading(current, previous=None):
     return "Since your last briefing"
 
 
-def _sentences(change):
+def _display_change_value(field, value, current):
+    if field not in ("date", "deadline"):
+        return value
+    try:
+        parsed = datetime.strptime(value[:10], "%Y-%m-%d")
+        current_dt = _parse_iso((current or {}).get("rendered_at"))
+        fmt = "%a, %b %-d" if current_dt and parsed.year == current_dt.year \
+            else "%a, %b %-d, %Y"
+        return parsed.strftime(fmt)
+    except (TypeError, ValueError):
+        return value
+
+
+def _sentences(change, current=None):
     labels = {"date": "Date", "time": "Time", "end time": "End time",
               "location": "Location", "status": "Status",
               "deadline": "Deadline", "prep": "What to bring"}
     return " ".join(
         f'{labels.get(part["field"], part["field"].title())} is now '
-        f'{part["current"]}. It was {part["old"]}.'
+        f'{_display_change_value(part["field"], part["current"], current)}. '
+        f'It was {_display_change_value(part["field"], part["old"], current)}.'
         for part in change.get("changes", []))
 
 
@@ -299,7 +313,7 @@ def render_changes_text(changes, current, previous=None):
     for change in changes:
         kid = change.get("child")
         label = change.get("title") or "Update"
-        lines.append(f'  {label}{f" ({kid})" if kid else ""}: {_sentences(change)}')
+        lines.append(f'  {label}{f" ({kid})" if kid else ""}: {_sentences(change, current)}')
     return "\n".join(lines) + "\n\n"
 
 
@@ -328,7 +342,7 @@ def render_changes_html(changes, current, base_url, previous=None):
             '<div style="margin:10px 0 0;font-family:Nunito,Arial,sans-serif;'
             'font-size:14px;line-height:1.5;color:#2A2A33;">'
             f'<strong>{html.escape(change.get("title") or "Update")}</strong>'
-            f'{f" · {kid}" if kid else ""}<br>{html.escape(_sentences(change))}{source}</div>')
+            f'{f" · {kid}" if kid else ""}<br>{html.escape(_sentences(change, current))}{source}</div>')
     return (
         '<div data-dn-briefing-changes="1" style="margin:24px 0 28px;padding:18px;'
         'background:#FDF8F3;border:1px solid #E4DCD0;border-radius:12px;">'

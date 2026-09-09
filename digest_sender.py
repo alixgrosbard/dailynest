@@ -4732,6 +4732,24 @@ class DigestSender:
                     or len(rows) != len(items):
                 return letter_html, letter_text
             surviving = self._surviving_op_item_pairs(rows, items, clean_html)
+            # Formatting may rewrite visible row bytes. A pilot-only stable
+            # marker proves the final row itself survived without relying on
+            # stale pre-format HTML or reintroducing a removed row.
+            marker_ids = {
+                html.unescape(value) for value in re.findall(
+                    r'data-dn-briefing-id="([^"]+)"', clean_html)
+            }
+            present = {(kind, id(item)) for kind, item in surviving}
+            for kind, item in items:
+                row_id = ((item.get('event_id') or item.get('_event_id') or
+                           item.get('_state_item_id') or item.get('_ledger_id') or item.get('item_id') or
+                           item.get('id')) if kind == 'event' else
+                          (item.get('action_id') or item.get('_action_id') or item.get('_state_item_id') or
+                           item.get('item_id') or item.get('_ledger_id') or
+                           item.get('id')))
+                if (row_id and f'{kind}:{row_id}' in marker_ids and
+                        (kind, id(item)) not in present):
+                    surviving.append((kind, item))
             source_ready = []
             for kind, original in surviving:
                 item = dict(original or {})
@@ -6580,6 +6598,13 @@ class DigestSender:
                 if meta:
                     lines.append('  ' + ' | '.join(meta))
                 description = str(item.get('description') or '').strip()
+                if self._briefing_upgrades_enabled():
+                    state_status = str(
+                        item.get('_state_status') or '').strip().lower()
+                    if state_status == 'cancelled':
+                        state_status = 'canceled'
+                    if state_status in ('canceled', 'completed'):
+                        lines.append('  ' + state_status.capitalize())
                 if description:
                     lines.append('  ' + description)
                 source_url = self._v2_source_url(
@@ -25545,11 +25570,12 @@ class DigestSender:
     def _v2_one_brain_row(self, item: Dict, kind: str,
                           todo: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
+        upgrades_enabled = self._briefing_upgrades_enabled()
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value
-        if kind == 'event':
+        if kind == 'event' and upgrades_enabled:
             try:
                 from briefing_changes import normalize_event_date_time
                 display_date, display_time = normalize_event_date_time(
@@ -25562,7 +25588,8 @@ class DigestSender:
         state_status = str(item.get('_state_status') or '').strip().lower()
         if state_status == 'cancelled':
             state_status = 'canceled'
-        terminal_status = state_status in ('canceled', 'completed')
+        terminal_status = (upgrades_enabled and
+                           state_status in ('canceled', 'completed'))
 
         try:
             date_label = datetime.strptime(
@@ -25602,7 +25629,7 @@ class DigestSender:
         if date_value and not terminal_status:
             try:
                 calendar_start = date_value
-                if kind == 'event':
+                if kind == 'event' and upgrades_enabled:
                     from briefing_changes import event_start_for_calendar
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
@@ -25691,9 +25718,17 @@ class DigestSender:
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
                        if ledger_id else '')
+        briefing_id = ((item.get('event_id') or item.get('_event_id') or item.get('_state_item_id') or
+                        item.get('_ledger_id') or item.get('item_id') or
+                        item.get('id')) if kind == 'event' else
+                       (item.get('action_id') or item.get('_action_id') or item.get('_state_item_id') or
+                        item.get('item_id') or item.get('_ledger_id') or
+                        item.get('id')))
+        briefing_attr = (f' data-dn-briefing-id="{_esc(kind + ":" + str(briefing_id))}"'
+                         if upgrades_enabled and briefing_id else '')
         row_html = (
             '<table class="dn-row" data-dn-one-brain-row="1"'
-            + ledger_attr + '>'
+            + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
