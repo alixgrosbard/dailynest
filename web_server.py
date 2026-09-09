@@ -42511,6 +42511,41 @@ def _claim_and_release_held_digest(db, hold, recipients):
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
     state = _held_delivery_state(claimed, recipients)
+    # A held letter reserves its machine-generated change notices only after
+    # the release CAS and immediately before the first provider attempt. The
+    # filtered bytes and owner are frozen together; retries reuse them exactly.
+    if not state.get('briefing_change_owner'):
+        try:
+            from briefing_upgrades import changes_enabled_for_user
+            if changes_enabled_for_user(db, claimed.get('user_id')):
+                from briefing_changes import reserve_change_notices
+                owner = f'hold:{hold_id}'
+                frozen_html, frozen_text, change_ids = reserve_change_notices(
+                    db, claimed.get('user_id'), owner,
+                    claimed.get('html') or '', claimed.get('text_body'))
+                state['briefing_change_owner'] = owner
+                state['briefing_change_ids'] = change_ids
+                if not db.freeze_held_digest_change_notices(
+                        hold_id, frozen_html, frozen_text, state, claim_status):
+                    raise RuntimeError('release owner lost while freezing notices')
+                claimed['html'] = frozen_html
+                claimed['text_body'] = frozen_text
+        except Exception as exc:
+            # Suppress the passive machine box if durable reservation cannot be
+            # proven. The operational letter and manual approved note remain.
+            try:
+                from briefing_changes import strip_changes_html, strip_changes_text
+                claimed['html'] = strip_changes_html(claimed.get('html') or '')
+                claimed['text_body'] = strip_changes_text(
+                    claimed.get('text_body'))
+                state['briefing_change_owner'] = f'hold:{hold_id}:suppressed'
+                state['briefing_change_ids'] = []
+                db.freeze_held_digest_change_notices(
+                    hold_id, claimed['html'], claimed.get('text_body'),
+                    state, claim_status)
+            except Exception:
+                pass
+            print(f'[briefing-changes] held reservation suppressed: {exc}')
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
@@ -45533,6 +45568,11 @@ _KNOWN_FLAGS = (
     ('BRIEFING_UPGRADES_ENABLED', 'bool', None),
     ('BRIEFING_UPGRADES_ALLOWLIST', 'csv',
      'BRIEFING_UPGRADES_ENABLED'),
+    # Confirmed event date/start/end notices. Unlike the parent-control pilot,
+    # an explicit '*' means fleet rollout. SUNSET only after founder real-source
+    # replay and delivered pilot acceptance plus Alix's wider-release approval.
+    ('BRIEFING_CHANGES_ENABLED', 'bool', None),
+    ('BRIEFING_CHANGES_ALLOWLIST', 'csv', 'BRIEFING_CHANGES_ENABLED'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -47323,6 +47363,12 @@ _KNOWN_FLAGS = (
     #   link ships only when the email it points to contains the row's
     #   distinctive words (the 1.0 guarantee, restored as a check).
     ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
+    #   DIGEST_CONTROLS_V2 -- KILL SWITCH, unset = ON. Preserves exact
+    #   stored source/control identity through MEMORY and uses exact durable
+    #   row persistence. Set 0 to restore the pre-PR prompt and persistence
+    #   path; SOURCE_LINK_PROOF remains independent. SUNSET after historical
+    #   source repair and two clean weeks of delivered-link/control evidence.
+    ('DIGEST_CONTROLS_V2', 'killsw', None),
     #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
     #   one renderer choke point: stale to-dos, fragment titles and
     #   duplicate twins go to the Hidden page (recoverable); a kid's

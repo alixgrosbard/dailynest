@@ -89,6 +89,29 @@ def test_cleanup_tables_list_has_no_stale_entries(temp_db):
         assert table in present, f"{table} is in USER_ID_CLEANUP_TABLES but has no user_id column"
 
 
+def test_delete_user_removes_only_own_briefing_change_rows(temp_db):
+    removed = temp_db.create_user('schedule-removed@example.test',
+                                  'g-schedule-removed', 'Removed')
+    kept = temp_db.create_user('schedule-kept@example.test',
+                               'g-schedule-kept', 'Kept')
+    with temp_db._connection() as conn:
+        for uid, suffix in ((removed, 'removed'), (kept, 'kept')):
+            conn.execute('''INSERT INTO briefing_schedule_changes
+                (change_id,user_id,event_id,field,old_value,new_value,
+                 source_email_id,source_timestamp,evidence_quote,accepted_at)
+                VALUES (?,?,?,'start_time','old','new','mail','clock','quote','now')''',
+                         ('change-' + suffix, uid, 'event-' + suffix))
+            conn.execute('''INSERT INTO briefing_change_claims
+                (change_id,user_id,owner_id,claimed_at) VALUES (?,?,?,'now')''',
+                         ('claim-' + suffix, uid, 'owner-' + suffix))
+    assert temp_db.delete_user(removed)
+    with temp_db._connection() as conn:
+        assert conn.execute(
+            'SELECT user_id FROM briefing_schedule_changes').fetchall() == [(kept,)]
+        assert conn.execute(
+            'SELECT user_id FROM briefing_change_claims').fetchall() == [(kept,)]
+
+
 # ------------------------------------------------------- delete_user sweep
 
 def _insert(conn, sql, params=()):

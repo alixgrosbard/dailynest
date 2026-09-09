@@ -1511,15 +1511,27 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     and supplies stay. Never omit a source fact silently.\n'''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
+    from digest_controls_config import enabled as _digest_controls_v2
+    controls_v2 = _digest_controls_v2()
+    from briefing_upgrades import changes_enabled_for_email as _changes_for
+    schedule_changes = _changes_for(email)
+    event_schedule_fields = (', "end_time": "full ISO date/time or null"'
+                             if schedule_changes else '')
     series_fields = ''
     if one_brain and briefing_upgrades:
-        series_fields = (', "source_series_key": "issuer URL/URN or empty", '
-                         '"series_key_evidence": "exact source words or empty"')
+        series_fields = ((", \"item_id\": \"exact SHARED STATE ID or empty\""
+                          if not controls_v2 else '') +
+                         ', "source_series_key": "issuer URL/URN or empty", '
+                         '"series_key_evidence": "exact source words or empty"' +
+                         (', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}'
+                          if schedule_changes else ''))
         schema_extra += ''',
   "state_updates": [
     {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
       "status": "canceled|active for event, completed for action, or empty",
-      "values": {{"start_time": "full ISO date/time"}},
+      "confirmed": true or false,
+      "values": {"start_time": "full ISO date/time", "end_time": "full ISO date/time"},
+      "field_quotes": {"start_time": "exact source words", "end_time": "exact source words"},
       "linked_event_id": "exact event ID or empty",
       "source_email_nums": [1], "evidence_quote": "exact source words", "source_series_key": "issuer-namespaced URL/URN or empty",
       "series_key_evidence": "exact source words or empty"}
@@ -1533,9 +1545,55 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     Link preparation to an event only when the source proves that exact event, child, and occurrence. Never infer a series from title, sender, thread, or
     event group. A source_series_key must be an issuer-namespaced URL or URN
     stated in the source, with an exact series_key_evidence quote.\n'''
+    elif one_brain and schedule_changes:
+        series_fields = ((
+            ', "item_id": "exact SHARED STATE event ID or empty"'
+            if not controls_v2 else '') +
+            ', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}')
+        schema_extra += ''',
+  "state_updates": [
+    {"kind": "event", "item_id": "exact SHARED STATE event ID",
+      "confirmed": true,
+      "values": {"start_time": "full ISO date/time", "end_time": "full ISO date/time"},
+      "field_quotes": {"start_time": "exact source words", "end_time": "exact source words"},
+      "source_email_nums": [1], "evidence_quote": "exact source words"}
+  ]'''
+        extra_rules += '''\n15. CONFIRMED SCHEDULE CHANGES: emit an event state_update only for an exact
+    existing SHARED STATE event when a strictly newer current source clearly
+    confirms a changed date, start time, or end time. Set confirmed to true.
+    Copy a separate exact field_quote with event-identifying words, the calendar
+    date, and the exact clock for each new field value. Never
+    emit for proposals, questions, tentative plans, uncertain occurrences,
+    formatting differences, or unknown-to-known values. Emit no action,
+    completion, cancellation, linkage, child, location, or preparation update.
+    On each ordinary event row, schedule_field_evidence may quote the original
+    source only when the quote includes event-identifying words, calendar date,
+    and the exact start/end clock; omit evidence you cannot quote.\n'''
+
+    if one_brain and schedule_changes and briefing_upgrades:
+        extra_rules += '''\n16. CONFIRMED SCHEDULE CHANGES use confirmed=true,
+    values, and one exact field_quote per changed start_time or end_time. Each
+    quote must include event-identifying context, calendar date, and clock.
+    Apply the same strict rules: newer source, exact existing event, no
+    proposal, uncertainty, unknown-to-known value, or formatting-only change.
+    schedule_field_evidence on ordinary event rows must quote the original
+    source's event-identifying words, calendar date, and exact start/end clock;
+    omit evidence you cannot quote.\n'''
 
     today_line, calendar_block = _calendar_context(today_iso)
     cal_rule = _calendar_writer_rule()
+    source_identity_fields = (
+        ', "source_email_id": "exact stored SOURCE id or empty", '
+        '"item_id": "exact stored SOURCE item id or empty"'
+        if controls_v2 else '')
+    source_identity_rule = (
+        ' For a MEMORY row, copy its SOURCE item_id, source_email_id, and '
+        'source_subject exactly and leave source_email_num and source_quote '
+        'empty. Never borrow an EMAIL number, subject, or quote for a MEMORY '
+        'row. For a current EMAIL row, source_subject is that email\'s subject '
+        'line and source_email_id and item_id are empty.'
+        if controls_v2 else
+        ' "source_subject" is that email\'s subject line.')
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -1551,14 +1609,14 @@ Return STRICT JSON, nothing else, exactly this shape:
 {{
   "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy the quiet when any to-do or coming-up row is in the lists",
   "events": [
-    {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
+    {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1, "source_email_id": "exact stored SOURCE id or empty", "item_id": "exact stored SOURCE item id or empty", "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1, "source_email_id": "exact stored SOURCE id or empty", "item_id": "exact stored SOURCE item id or empty",
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields},
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}}}
   ]{schema_extra}
 }}
@@ -1644,11 +1702,8 @@ Rules:
    read in August is out of season — but an enrolled camp's end date, a
    first day, or a signup with a stated deadline is not; those stay.
 9. "source_email_num" is the EMAIL number (1, 2, 3...) that item came \
-from. For a MEMORY row, copy its SOURCE item_id, source_email_id, and \
-source_subject exactly and leave source_email_num empty. Never borrow an EMAIL \
-number or subject for a MEMORY row. For a current EMAIL row, source_subject is \
-that email's subject line and source_email_id is empty. "source_quote" is 5-12 \
-words copied EXACTLY from its body -- it proves the link; never paraphrase.
+from.{source_identity_rule} "source_quote" is 5-12 words copied EXACTLY from \
+its body -- it proves the link; never paraphrase.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. OPEN TO-DOS that are still true MUST appear in action_items. FUTURE
     STORED ITEMS are candidate facts — include a row if it is still true,
@@ -2999,6 +3054,8 @@ def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
+    from digest_controls_config import enabled as _digest_controls_v2
+    controls_v2 = _digest_controls_v2()
     events = []
     for e in (data.get('events') or []):
         if not isinstance(e, dict):
@@ -3024,7 +3081,8 @@ def _normalize_parsed(data, children, one_brain=False):
             # IDs in model JSON are claims, never signed links. Store them
             # only as diagnostic input; exact store identity or source proof
             # below must restore the public aliases.
-            'gmail_id': '',
+            'gmail_id': ('' if controls_v2 else _real_gmail_id(
+                e.get('gmail_id') or e.get('source_email_id'))),
             'source_email_id': '',
             '_source_email_id_claim': _real_gmail_id(
                 e.get('source_email_id') or e.get('gmail_id')),
@@ -3033,6 +3091,17 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(e.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(e.get('item_id') or '').strip(),
         }
+        if one_brain:
+            end_time = str(e.get('end_time') or '').strip()
+            if end_time:
+                row['end_time'] = end_time
+                row['end_date'] = end_time
+            field_evidence = e.get('schedule_field_evidence')
+            if isinstance(field_evidence, dict):
+                row['schedule_field_evidence'] = {
+                    field: str(field_evidence.get(field) or '').strip()
+                    for field in ('start_time', 'end_time')
+                    if str(field_evidence.get(field) or '').strip()}
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
         events.append(row)
@@ -3056,7 +3125,8 @@ def _normalize_parsed(data, children, one_brain=False):
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
             'source_email_num': a.get('source_email_num'),
-            'gmail_id': '',
+            'gmail_id': ('' if controls_v2 else _real_gmail_id(
+                a.get('gmail_id') or a.get('source_email_id'))),
             'source_email_id': '',
             '_source_email_id_claim': _real_gmail_id(
                 a.get('source_email_id') or a.get('gmail_id')),
@@ -3867,11 +3937,14 @@ def build_remember_block(db, user_id, user_email, today_iso,
     """Compact Remember block. Candidate facts, not text the model must repeat."""
     as_of = as_of or today_iso
     lines = []
+    from digest_controls_config import enabled as _digest_controls_v2
+    controls_v2 = _digest_controls_v2()
 
     try:
-        from briefing_upgrades import enabled_for_email
+        from briefing_upgrades import enabled_for_email, changes_enabled_for_email
         shared = (db.get_briefing_remember_state(user_id) or []
-                  if enabled_for_email(user_email) else [])
+                  if (enabled_for_email(user_email) or
+                      changes_enabled_for_email(user_email)) else [])
         if shared:
             lines.append('SHARED STATE (exact stored IDs; cite current source '
                          'evidence for any proposed update):')
@@ -3907,8 +3980,10 @@ def build_remember_block(db, user_id, user_email, today_iso,
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
     if open_actions:
-        lines.append('OPEN TO-DOS (still-true homework — include in action_items). '
-                     'Keep each SOURCE object on that exact row:')
+        lines.append(
+            'OPEN TO-DOS (still-true homework — include in action_items). '
+            'Keep each SOURCE object on that exact row:' if controls_v2 else
+            'OPEN TO-DOS (still-true homework — include in action_items):')
         for a in open_actions[:REMEMBER_OPEN_CAP]:
             task = (a.get('task') or '').strip()
             if not task:
@@ -3916,13 +3991,16 @@ def build_remember_block(db, user_id, user_email, today_iso,
             due = (a.get('deadline') or '')[:10]
             kid = (a.get('child_name') or '').strip()
             extra = ' '.join(x for x in (due, kid) if x)
-            source = {
-                'item_id': str(a.get('item_id') or a.get('id') or '').strip(),
-                'source_email_id': str(a.get('source_email_id') or '').strip(),
-                'source_subject': str(a.get('source_subject') or '').strip(),
-            }
+            source_suffix = ''
+            if controls_v2:
+                source = {
+                    'item_id': str(a.get('item_id') or a.get('id') or '').strip(),
+                    'source_email_id': str(a.get('source_email_id') or '').strip(),
+                    'source_subject': str(a.get('source_subject') or '').strip(),
+                }
+                source_suffix = f' SOURCE {json.dumps(source, sort_keys=True)}'
             lines.append(f'- {task}' + (f' ({extra})' if extra else '')
-                         + f' SOURCE {json.dumps(source, sort_keys=True)}')
+                         + source_suffix)
         lines.append('')
 
     open_events = []
@@ -3957,8 +4035,9 @@ def build_remember_block(db, user_id, user_email, today_iso,
         _stored_header = (
             'FUTURE STORED ITEMS (candidate facts — re-judge, do not copy '
             'blindly). A clock time in a line below came from her own '
-            'email: keep it in that row\'s "time". Keep each SOURCE '
-            'object on that exact row. Never invent one:'
+            'email: keep it in that row\'s "time". '
+            + ('Keep each SOURCE object on that exact row. '
+               if controls_v2 else '') + 'Never invent one:'
             if stored_clock.enabled() else
             'FUTURE STORED ITEMS (candidate facts — re-judge, do not copy blindly):')
         lines.append(_stored_header)
@@ -3983,14 +4062,15 @@ def build_remember_block(db, user_id, user_email, today_iso,
             # so handing it back is not inventing — and without it the
             # writer can only restate the title.
             detail = remember_detail_suffix(ev, title)
-            source = {
+            source = ({
                 'item_id': str(ev.get('event_id') or ev.get('id') or '').strip(),
                 'source_email_id': str(ev.get('source_email_id') or '').strip(),
                 'source_subject': str(ev.get('source_subject') or '').strip(),
-            }
+            } if controls_v2 else None)
             lines.append(f'- {title}' + (f' ({extra})' if extra else '')
                          + (f' — {detail}' if detail else '')
-                         + f' SOURCE {json.dumps(source, sort_keys=True)}')
+                         + (f' SOURCE {json.dumps(source, sort_keys=True)}'
+                            if source is not None else ''))
             shown += 1
             if shown >= REMEMBER_OPEN_CAP:
                 break
@@ -4017,12 +4097,15 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
-def register_fetched_source_baselines(db, user_id, actions, events, emails):
+def register_fetched_source_baselines(db, user_id, actions, events, emails,
+                                      include_actions=True):
     """Cold-start state clocks only from the exact fetched original source."""
     sources = {(e.get('gmail_id') or '').strip(): e for e in (emails or [])
                if isinstance(e, dict) and (e.get('gmail_id') or '').strip()}
     for kind, rows, id_key in (
             ('event', events, 'event_id'), ('action', actions, 'item_id')):
+        if kind == 'action' and not include_actions:
+            continue
         for row in rows or []:
             source = sources.get((row.get('source_email_id') or '').strip())
             item_id = row.get(id_key)
@@ -8529,6 +8612,34 @@ class _SourceQuoteProof(str):
 _SOURCE_QUOTE_PROOF = _SourceQuoteProof('verified-source-quote')
 
 
+class _StoredControlProof(str):
+    """Process-local identity token for one validated durable row."""
+
+
+_STORED_CONTROL_PROOF = _StoredControlProof('verified-stored-control')
+
+
+def _stored_control_snapshot(row, kind, row_id):
+    occurrence = (_normalize_date(row.get('deadline')) or ''
+                  if kind == 'action' else
+                  (_day_and_clock(row.get('date'), row.get('time')) or ''))
+    return (kind, str(row_id or '').strip(),
+            _real_gmail_id(row.get('source_email_id') or row.get('gmail_id')),
+            str(row.get('child') or '').strip().casefold(), occurrence)
+
+
+def verified_stored_control_id(row, kind):
+    """Return the exact stored ID only while its validated facts are intact."""
+    if not isinstance(row, dict) or row.get('_stored_control_proof') is not \
+            _STORED_CONTROL_PROOF:
+        return None
+    row_id = str(row.get('_stored_control_id') or '').strip()
+    if not row_id or row.get('_stored_control_snapshot') != \
+            _stored_control_snapshot(row, kind, row_id):
+        return None
+    return row_id
+
+
 def verified_source_update(row):
     """Return a durable source correction only for unique fetched quote proof.
 
@@ -8712,6 +8823,50 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         subj = (item.get('source_subject') or '').strip().lower()
         return _unique_substring(subj, strict=True)
 
+    def _quote_identifies_row(item, em):
+        """Require substance beyond boilerplate before a quote mints a link."""
+        try:
+            from source_link_repair import distinctive_tokens, link_support
+            verdict, detail = link_support(item, em)
+            found = {str(token) for token in (detail.get('found') or [])
+                     if any(ch.isalpha() for ch in str(token))}
+            if verdict == 'unsupported':
+                return False
+            if len(found) >= 2:
+                return True
+            quote_tokens = {
+                token for token in distinctive_tokens(item.get('source_quote'))
+                if any(ch.isalpha() for ch in token)}
+            if len(quote_tokens) < 2:
+                return False
+            title = item.get('title') or item.get('task') or ''
+            title_tokens = {
+                token for token in distinctive_tokens(title)
+                if any(ch.isalpha() for ch in token)}
+            hay = ' '.join(str(em.get(key) or '') for key in
+                           ('sender', 'subject', 'body')).casefold()
+            return any(re.search(r'\b%s\b' % re.escape(token), hay)
+                       for token in title_tokens)
+        except Exception as e:                            # noqa: BLE001
+            print(f'[source-link] quote support skipped: {e}')
+            return False
+
+    def _supports_stored_source_change(item, em, stable_id):
+        """A generic quote can locate an unrelated email. Moving durable
+        provenance also needs identifying substance from this exact row."""
+        if not em or _gid(em) == stable_id:
+            return False
+        try:
+            from source_link_repair import link_support
+            verdict, detail = link_support(item, em)
+            found = {str(token) for token in (detail.get('found') or [])
+                     if any(ch.isalpha() for ch in str(token))}
+            return (verdict == 'supported' and len(found) >= 2
+                    and _quote_identifies_row(item, em))
+        except Exception as e:                            # noqa: BLE001
+            print(f'[source-link] stored quote support skipped: {e}')
+            return False
+
     proof = bool(require_subject_proof) or source_link_proof_enabled()
     rows = [item for item in ((parsed.get('events') or [])
                               + (parsed.get('action_items') or []))
@@ -8726,16 +8881,33 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             quote = (item.get('source_quote') or '').strip()
             if quote:
                 em = _proven(item)
-                if em:
+                if em and not _quote_identifies_row(item, em):
+                    em = None
+                stored = bool(item.get('_stored_source_provenance') and
+                              stable_id)
+                source_change = (stored and
+                                 _supports_stored_source_change(
+                                     item, em, stable_id))
+                if em and (not stored or source_change):
                     _stamp(item, em, authoritative=True)
-                    item['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
-                    item['_source_quote_proof_source'] = (
-                        item.get('source_email_id') or '',
-                        item.get('source_subject') or '',
-                        item.get('source_sender') or '')
-                elif item.get('_stored_source_provenance') and stable_id:
+                    if source_change:
+                        item['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+                        item['_source_quote_proof_source'] = (
+                            item.get('source_email_id') or '',
+                            item.get('source_subject') or '',
+                            item.get('source_sender') or '')
+                elif stored:
                     item['gmail_id'] = stable_id
                     item['source_email_id'] = stable_id
+                else:
+                    # The quote was offered as proof and failed to identify
+                    # this row. Do not leave its accompanying subject behind
+                    # as a Gmail search for the same unrelated message.
+                    for key in ('gmail_id', 'source_email_id',
+                                'source_subject', 'source_sender'):
+                        item[key] = ''
+                    item.pop('_source_quote_proof', None)
+                    item.pop('_source_quote_proof_source', None)
                 continue
             # Only attach_source_from_store marks a source as durable. A
             # model-returned alias with the same spelling is still merely a
@@ -8888,6 +9060,14 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
             item['source_sender'] = sender
         if proof and (gid or subj):
             item['_stored_source_provenance'] = True
+            selected_id = str(
+                (row.get('event_id') or '') if kind == 'event' else
+                (row.get('item_id') or row.get('id') or '')).strip()
+            if selected_id:
+                item['_stored_control_id'] = selected_id
+                item['_stored_control_proof'] = _STORED_CONTROL_PROOF
+                item['_stored_control_snapshot'] = _stored_control_snapshot(
+                    item, kind, selected_id)
 
     for e in parsed.get('events') or []:
         _stamp(e, open_events, 'event')
@@ -9490,10 +9670,12 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     import uuid
     parsed = apply_saved_parent_decisions(db, user_id, parsed)
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
     hide_flags = hide_flags or []
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
@@ -9547,7 +9729,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         if not title:
             continue
         start = (_day_and_clock(item.get('date'), item.get('time'))
-                 if briefing_upgrades else item.get('date'))
+                 if (briefing_upgrades or schedule_changes) else item.get('date'))
         try:
             proposed_id = (item.get('_state_item_id')
                            if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
@@ -9555,6 +9737,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 event_id=proposed_id,
                 title=title,
                 start_time=start,
+                end_time=item.get('end_time') or item.get('end_date'),
                 description=item.get('description') or '',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
@@ -9664,10 +9847,12 @@ def apply_saved_parent_decisions(db, user_id, parsed):
     if not hasattr(db, 'get_parent_decisions_for_facts'):
         return parsed
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
     facts = []
     rows = []
     for kind, key, title_key in (('event', 'events', 'title'),
@@ -9754,10 +9939,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         for kind, key in (('event', 'events'), ('action', 'action_items'))
         for row in parsed.get(key) or [] if isinstance(row, dict))
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
 
     actions = []
     for original in parsed.get('action_items') or []:
@@ -9769,7 +9956,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
             try:
                 proposed_id = (item.get('_state_item_id')
                                if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
-                exact_store = getattr(db, 'persist_digest_control_row', None)
+                from digest_controls_config import enabled as _controls_v2
+                exact_store = (getattr(db, 'persist_digest_control_row', None)
+                               if _controls_v2() else None)
                 control_item = dict(item, _digest_unique_day=(
                     control_days[control_day_key(item, 'action')] == 1))
                 exact = (exact_store(user_id, 'action', control_item, proposed_id)
@@ -9841,7 +10030,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
             try:
                 proposed_id = (item.get('_state_item_id')
                                if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
-                exact_store = getattr(db, 'persist_digest_control_row', None)
+                from digest_controls_config import enabled as _controls_v2
+                exact_store = (getattr(db, 'persist_digest_control_row', None)
+                               if _controls_v2() else None)
                 control_item = dict(item, _digest_unique_day=(
                     control_days[control_day_key(item, 'event')] == 1))
                 exact = (exact_store(user_id, 'event', control_item, proposed_id)
@@ -9859,7 +10050,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 event_id = db.add_pending_event(
                     event_id=proposed_id, title=title,
                     start_time=(_day_and_clock(item.get('date'), item.get('time'))
-                                if briefing_upgrades else item.get('date')),
+                                if (briefing_upgrades or schedule_changes)
+                                else item.get('date')),
+                    end_time=item.get('end_time') or item.get('end_date'),
                     description=item.get('description') or '',
                     child_name=item.get('child'),
                     source_email_id=item.get('gmail_id') or '',
@@ -9884,8 +10077,42 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 stored = _persisted_writer_row_if_exact(
                     db, event_id, proposed_id, item, 'event')
                 if stored is not None:
+                    if (schedule_changes and not item.get('_state_id_accepted')
+                            and item.get('end_time')
+                            and (item.get('gmail_id') or '') ==
+                                (stored.get('source_email_id') or '')):
+                        try:
+                            from briefing_state import (
+                                _normalized_schedule_value,
+                                _quote_in_source,
+                                _quote_supports_schedule_value)
+                            desired_end = _normalized_schedule_value(
+                                'end_time', item.get('end_time'))
+                            end_quote = str((item.get(
+                                'schedule_field_evidence') or {}).get(
+                                    'end_time') or '').strip()
+                            source_quote = str(item.get('source_quote') or '')
+                            if (desired_end and end_quote and
+                                    _quote_in_source(end_quote, source_quote) and
+                                    _quote_supports_schedule_value(
+                                        'end_time', desired_end, end_quote)):
+                                with db._connection() as conn:
+                                    conn.execute(
+                                        'UPDATE pending_events SET end_time=? '
+                                        'WHERE event_id=? AND user_id=? AND '
+                                        'source_email_id=?',
+                                        (desired_end, event_id, user_id,
+                                         item.get('gmail_id') or ''))
+                                    conn.commit()
+                                stored = db.get_pending_event(event_id) or stored
+                        except Exception as exc:
+                            print('[briefing-state] ordinary end correction '
+                                  f'skipped: {exc}')
                     item['event_id'] = event_id
                     item['_briefing_new_store_row'] = event_id == proposed_id
+                    if item.get('_state_id_accepted') and stored.get('end_time'):
+                        item['end_time'] = stored['end_time']
+                        item['end_date'] = stored['end_time']
                     if 'dismissed_at' in stored:
                         item['dismissed_at'] = stored.get('dismissed_at')
                 elif event_id:
@@ -9955,8 +10182,10 @@ def _persist_one_brain_hidden(db, user_id, parsed):
 def apply_writer_state_updates(db, user_id, parsed, current_sources,
                                apply_updates=True):
     """Register new-row clocks, then accept source-proven writer updates."""
-    from briefing_upgrades import enabled_for_user
-    if not enabled_for_user(db, user_id):
+    from briefing_upgrades import enabled_for_user, changes_enabled_for_user
+    parent_state_enabled = enabled_for_user(db, user_id)
+    schedule_changes_enabled = changes_enabled_for_user(db, user_id)
+    if not parent_state_enabled and not schedule_changes_enabled:
         return parsed
     sources = {(e.get('gmail_id') or '').strip(): e
                for e in (current_sources or []) if isinstance(e, dict)
@@ -9964,13 +10193,18 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     for kind, key, id_key in (
             ('event', 'events', 'event_id'),
             ('action', 'action_items', '_action_id')):
+        if kind == 'action' and not parent_state_enabled:
+            continue
         for row in parsed.get(key) or []:
-            if not isinstance(row, dict) or not row.get('_briefing_new_store_row'):
+            if not isinstance(row, dict):
                 continue
             source = sources.get((row.get('gmail_id') or '').strip())
             item_id = row.get(id_key)
             if source and item_id:
                 try:
+                    source = dict(source)
+                    source['_schedule_field_evidence'] = (
+                        row.get('schedule_field_evidence') or {})
                     db.register_briefing_item_source(
                         user_id, kind, item_id, source)
                 except Exception as exc:
@@ -9978,8 +10212,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     updates = parsed.get('_state_updates') or []
     if apply_updates and updates:
         try:
-            parsed['_state_update_result'] = db.apply_briefing_state_updates(
-                user_id, updates, list(sources.values()))
+            results = []
+            schedule_updates = [
+                u for u in updates if isinstance(u, dict)
+                and u.get('kind') == 'event' and u.get('confirmed') is True]
+            if schedule_changes_enabled and schedule_updates:
+                results.append(db.apply_briefing_state_updates(
+                    user_id, schedule_updates, list(sources.values()),
+                    schedule_only=True))
+            if parent_state_enabled:
+                parent_updates = [u for u in updates if u not in schedule_updates]
+                if parent_updates:
+                    results.append(db.apply_briefing_state_updates(
+                        user_id, parent_updates, list(sources.values())))
+            parsed['_state_update_result'] = {
+                key: [row for result in results for row in result.get(key, [])]
+                for key in ('accepted', 'skipped', 'conflicts')}
         except Exception as exc:
             print(f'[briefing-state] updates skipped (non-fatal): {exc}')
             parsed['_state_update_result'] = {
@@ -9990,6 +10238,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     conflicts = {(x.get('kind'), x.get('item_id')) for x in
                  (parsed.get('_state_update_result') or {}).get('conflicts', [])}
     reconciled = accepted | conflicts
+    # Once an exact event ID has accepted source-owned state, that canonical
+    # occurrence remains authoritative on later writer rerenders. Reconcile it
+    # before persistence so stale source wording cannot create a duplicate at
+    # the old clock or date.
+    if schedule_changes_enabled:
+        try:
+            with db._connection() as conn:
+                known_events = {row[0] for row in conn.execute(
+                    'SELECT DISTINCT event_id FROM briefing_schedule_changes '
+                    'WHERE user_id=?', (user_id,)).fetchall()}
+            reconciled |= {
+                ('event', row.get('_state_item_id'))
+                for row in (parsed.get('events') or [])
+                if row.get('_state_item_id') in known_events}
+        except Exception as exc:
+            print(f'[briefing-state] canonical reconciliation skipped: {exc}')
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in parsed.get(key) or []:
             if (kind, row.get('_state_item_id')) in reconciled:
@@ -10013,6 +10277,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
         if stored.get('start_time'):
             row['date'] = stored['start_time']
             row['time'] = ''
+        if stored.get('end_time'):
+            row['end_time'] = stored['end_time']
+            row['end_date'] = stored['end_time']
         if stored.get('child_name') is not None:
             row['child'] = stored['child_name']
         try:
@@ -10263,10 +10530,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
         try:
-            from briefing_upgrades import enabled_for_user
-            if persist and enabled_for_user(db, user_id):
+            from briefing_upgrades import enabled_for_user, changes_enabled_for_user
+            parent_state = enabled_for_user(db, user_id)
+            schedule_state = changes_enabled_for_user(db, user_id)
+            if persist and (parent_state or schedule_state):
                 register_fetched_source_baselines(
-                    db, user_id, open_actions, open_events, emails)
+                    db, user_id, open_actions, open_events, emails,
+                    include_actions=parent_state)
         except Exception as exc:
             print(f'[briefing-state] baseline pass skipped: {exc}')
         remember = (build_remember_block(db, user_id, user_email, today_iso)

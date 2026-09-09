@@ -259,7 +259,9 @@ def test_old_index_migrates_without_changing_existing_row(account):
 def test_quote_proven_source_correction_persists_for_next_digest(account, kind):
     from oneshot_digest import attach_source_from_emails, attach_source_from_store
     db, uid = account
-    first = persist(db, uid, kind, source_sender='wrong@example.com')
+    identity = ({'title': 'Riverside soccer practice'} if kind == 'event' else
+                {'task': 'Return Riverside medical permission form'})
+    first = persist(db, uid, kind, source_sender='wrong@example.com', **identity)
     item_id = first.get('event_id') or first['_action_id']
     getter = db.get_pending_event if kind == 'event' else db.get_action_item
     dismiss = db.dismiss_event if kind == 'event' else db.dismiss_action_item
@@ -267,11 +269,15 @@ def test_quote_proven_source_correction_persists_for_next_digest(account, kind):
     if kind == 'action':
         db.mark_action_done(item_id)
     before = getter(item_id)
-    quote = 'Soccer families must return the signed medical permission form by Thursday.'
+    quote = 'Riverside soccer practice families must return the signed medical permission form by Thursday.'
     source = {'gmail_id': '2a23456789abcdef', 'subject': 'Correct source message',
               'sender': 'coach@example.com', 'body': quote}
     key = 'events' if kind == 'event' else 'action_items'
     current = {key: [dict(first, source_quote=quote)]}
+    attach_source_from_store(current,
+        open_events=[before] if kind == 'event' else [],
+        open_actions=[before] if kind == 'action' else [], require_exact=True)
+    assert current[key][0]['source_email_id'] == before['source_email_id']
     attach_source_from_emails(current, [source], require_subject_proof=True)
     result = persist_one_brain_letter(db, uid, current, 'https://dailynest.io')[key][0]
     assert (result.get('event_id') or result['_action_id']) == item_id
@@ -304,3 +310,85 @@ def test_unproven_writer_source_cannot_overwrite_exact_stored_row(account, kind)
                       source_subject='Unsupported new source', _source_quote_proof=True)
     assert (changed.get('event_id') or changed['_action_id']) == item_id
     assert getter(item_id) == before
+
+
+def test_gyfl_start_starts_wording_reuses_one_durable_fact_and_parent_hide(account):
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    assert db.dismiss_event(uid, first['event_id'])
+    before = db.get_pending_event(first['event_id'])
+    second = persist(db, uid, title='GYFL Flag Football season starts')
+    assert second['event_id'] == first['event_id']
+    assert second['dismissed_at']
+    assert second['title'] == 'GYFL Flag Football season starts'
+    assert db.get_pending_event(first['event_id']) == before
+
+
+@pytest.mark.parametrize('difference', [
+    {'child': 'Lucie'}, {'time': '5:00 PM'}, {'date': '2026-09-24'},
+    {'gmail_id': '2a23456789abcdef'},
+])
+def test_similar_wording_cannot_merge_different_source_child_or_occurrence(account, difference):
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    second = persist(db, uid, title='GYFL Flag Football season starts', **difference)
+    assert second['event_id'] != first['event_id']
+
+
+def test_similar_wording_cannot_cross_users(account):
+    db, uid = account
+    other = db.create_user('other-wording@example.com', 'other-wording')
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    second = persist(db, other, title='GYFL Flag Football season starts')
+    assert first['event_id'] != second['event_id']
+
+
+@pytest.mark.parametrize('second_title', [
+    'GYFL Flag Football season ends',
+    'GYFL Flag Football registration starts',
+    'GYFL Flag Football season does not start',
+    'GYFL Flag Football Grade 2 season starts',
+])
+def test_two_real_facts_from_one_email_and_day_do_not_collapse(account, second_title):
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    second = persist(db, uid, title=second_title)
+    assert second['event_id'] != first['event_id']
+
+
+def test_trusted_stored_id_preserves_paraphrased_fact_without_rewriting_store(account):
+    from oneshot_digest import attach_source_from_store
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    db.dismiss_event(uid, first['event_id'])
+    before = db.get_pending_event(first['event_id'])
+    current = {'events': [dict(first, title='Opening day for GYFL flag football',
+                               _state_item_id=first['event_id'])]}
+    attach_source_from_store(current, open_events=[before], require_exact=True)
+    result = persist_one_brain_letter(db, uid, current, '')['events'][0]
+    assert result['event_id'] == first['event_id']
+    assert result['dismissed_at']
+    assert result['title'] == 'Opening day for GYFL flag football'
+    assert db.get_pending_event(first['event_id']) == before
+
+
+def test_unvalidated_state_id_cannot_merge_a_different_title(account):
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    second = persist(db, uid, title='GYFL Flag Football registration starts',
+                     _state_item_id=first['event_id'], _state_id_accepted=True,
+                     _stored_control_proof=True)
+    assert second['event_id'] != first['event_id']
+
+
+def test_paraphrase_matching_abstains_with_multiple_equivalent_stored_candidates(account):
+    db, uid = account
+    first = persist(db, uid, title='GYFL Flag Football: season start')
+    with db._connection() as conn:
+        conn.execute("""INSERT INTO pending_events
+            (event_id,user_id,title,start_time,child_name,source_email_id)
+            VALUES (?,?,?,?,?,?)""", ('duplicate-old', uid,
+                'GYFL Flag Football season starts', '2026-09-17 16:00',
+                'Jack', '1a23456789abcdef'))
+    result = persist(db, uid, title='GYFL Flag Football, season start')
+    assert result['event_id'] not in (first['event_id'], 'duplicate-old')
