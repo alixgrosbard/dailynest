@@ -2808,6 +2808,44 @@ class PostgresDatabase:
                         (decision_id,))
             return cur.rowcount == 1
 
+    def get_parent_decisions_for_facts(self, user_id: str, facts: list) -> list:
+        """Postgres parity for exact occurrence-bound parent authority."""
+        from database import _normalize_event_title
+        out = []
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            for fact_index, fact in enumerate(facts or []):
+                kind = fact.get('kind')
+                source = (fact.get('gmail_id') or fact.get('source_email_id') or '').strip()
+                title = fact.get('title') if kind == 'event' else fact.get('task',fact.get('title'))
+                if kind not in ('event','action') or not source or not title:
+                    continue
+                child = fact.get('child_name',fact.get('child'))
+                date = fact.get('date') if kind == 'event' else fact.get('deadline')
+                cur.execute("""SELECT d.* FROM parent_item_decisions d
+                    WHERE d.user_id=%s AND d.item_kind=%s AND d.source_email_id=%s
+                      AND d.title_normalized=%s AND d.undone_at IS NULL
+                      AND d.sequence_id=(SELECT MAX(x.sequence_id) FROM parent_item_decisions x
+                        WHERE x.user_id=d.user_id AND x.item_kind=d.item_kind
+                          AND x.item_id=d.item_id AND x.undone_at IS NULL)
+                      AND EXISTS (SELECT 1 FROM parent_item_decisions a
+                        WHERE a.user_id=d.user_id AND a.item_kind=d.item_kind
+                          AND a.item_id=d.item_id AND a.undone_at IS NULL
+                          AND ((COALESCE(lower(trim(a.old_child)),'')=COALESCE(lower(trim(%s)),'')
+                                AND COALESCE(a.old_date,'')=COALESCE(%s,''))
+                               OR (COALESCE(lower(trim(a.new_child)),'')=COALESCE(lower(trim(%s)),'')
+                                   AND COALESCE(a.new_date,'')=COALESCE(%s,''))))
+                    ORDER BY d.sequence_id DESC LIMIT 1""",
+                    (user_id,kind,source,_normalize_event_title(title),child,date,child,date))
+                raw = cur.fetchone()
+                if raw:
+                    row = dict(raw)
+                    out.append({'fact_index':fact_index,'kind':kind,'item_id':row['item_id'],
+                                'source_email_id':source,'title':title,
+                                'decision_id':row['decision_id'],'scope':row['scope'],
+                                'values':{'child_name':row['new_child'],'date':row['new_date']}})
+        return out
+
     def mark_action_done(self, item_id: str):
         """Mark an action item as done."""
         with self._connection() as conn:
