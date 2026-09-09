@@ -1462,7 +1462,8 @@ Rules:
    and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
    ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description. Dated actions get the same header + bullet. Action
+   in description that never restates the date or time (the header
+   already shows them). Dated actions get the same header + bullet. Action
    titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.

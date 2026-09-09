@@ -47166,6 +47166,13 @@ _KNOWN_FLAGS = (
     #   for the pre-feature letter. SUNSET: retire when the Ledger
     #   renderer owns day framing.
     ('EVENING_LETTER_TOMORROW', 'killsw', None),
+    #   ONE_BRAIN_WHEN_ECHO_STRIP -- KILL SWITCH, unset = ON. A one-brain
+    #   row's detail line drops the part that only restates the row's
+    #   own date/time (already in the header). A different day or
+    #   clock time is kept. Founder 2026-09-09 (Emily Arsenault's first
+    #   letter). Set 0 for the old bytes. SUNSET: retire after two
+    #   clean weeks; keep the rule.
+    ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
     #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
     #   send (scheduled / catch-up / recovery, and the watchdog retries
     #   that inherit those triggers) finishing between 21:00 and 06:00

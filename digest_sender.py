@@ -25710,6 +25710,13 @@ class DigestSender:
         time_html = (f'<span class="dn-row-time"> &middot; '
                      f'{_esc(time_value)}</span>'
                      if time_value else '')
+        # The header already shows the date and the clock time; a bullet
+        # that only restates them is noise (founder 2026-09-09).
+        try:
+            from description_hygiene import strip_when_echo
+            description = strip_when_echo(description, date_value, time_value)
+        except Exception:
+            pass
         detail_parts = [value for value in (location, description) if value]
         if item.get('_changed_since_parent_edit'):
             detail_parts.append('Changed since your edit')
