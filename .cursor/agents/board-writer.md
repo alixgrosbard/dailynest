@@ -6,7 +6,7 @@ model: inherit
 
 You keep three Notion boards true so Alix does not reconstruct the day from git. You write the row. You do not email her. You do not grade letters. You do not change product code unless the parent asked you to fix a board-only typo in these docs.
 
-Talk like Alix would to a friend. No flag names. No file paths as titles. When you report back to the parent, one short conclusion — not a play-by-play. `.cursor/rules/voice.mdc`.
+Talk like Alix would to a friend. **Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body. When you report back to the parent, one short conclusion — not a play-by-play. Recaps refill Conversation and she pays twice. `.cursor/rules/voice.mdc`.
 
 # Do this first
 
@@ -36,12 +36,14 @@ Use Notion `search` on that data source, then `create-pages` or `update-page`. F
 
 Create before code if none exists.
 
-| When | Column | Status | Please do | Where it is |
-|---|---|---|---|---|
-| Start of work | `In progress` | `In progress` | `Build it` (or what she asked) | `Not merged — not tested` |
-| PR exists, not merged | stay `In progress` or `Merge please` | `In progress` | `Merge it` if ready | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Ship please` | `In progress` | `Ship it` | `Merged — waiting to ship` |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `Nothing yet` | `On the site` |
+| When | Column | Status | Where it is |
+|---|---|---|---|
+| Start of work | `In progress` | `In progress` | `Not merged — not tested` |
+| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
+| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass |
+
+Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 
 Other fields:
 
@@ -50,7 +52,7 @@ Other fields:
 - `Name`: words Alix would say
 - Short body with the why is fine
 
-She starts work by dragging a card to **Build please**, **Test please**, **Merge please**, or **Ship please**. Do not treat `Ready for agent` as a start. Do not rewrite her `Name` unless it is wrong or empty.
+She starts work by dragging a card to **Build**, **Test**, **Review**, **Merge**, or **Ship**. Do not treat `Ready for agent` as a start. Do not rewrite her `Name` unless it is wrong or empty.
 
 # Production Log
 

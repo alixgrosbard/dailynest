@@ -307,6 +307,24 @@ class MultiUserScheduler:
                 if last_job and last_job.get('status') == 'running':
                     continue  # Already in progress
 
+                # A letter that actually went out is the stop, even when
+                # the latest digest_jobs row is a later failed/orphan
+                # attempt. Catch-up used to read only that latest job, so
+                # Blair (already mailed at 15:40) and Jkorver got a second
+                # copy after a failed restack made the latest row look
+                # like a miss (2026-08-31). Same question recovery asks.
+                try:
+                    import digest_recovery as _drec
+                    if _drec.has_letter_today(
+                            self.db, primary, datetime.now(pytz.utc)):
+                        print(f"[Scheduler] no catch-up for household "
+                              f"{hh_id} ({email_for_log}): already has "
+                              f"today's letter")
+                        continue
+                except Exception as _hist_err:
+                    print(f"[Scheduler] today's-letter catch-up guard "
+                          f"failed open for household {hh_id}: {_hist_err}")
+
                 # Figure out when they should have last received a digest.
                 digest_time = (household.get('digest_time') or '07:00').split(',')[0].strip()
                 tz = pytz.timezone(timezone_str)
@@ -324,6 +342,56 @@ class MultiUserScheduler:
                 # a 19:00 scheduled digest the same evening.)
                 if now_user < scheduled_today:
                     continue
+
+                # YOU CANNOT MISS A SEND SCHEDULED BEFORE YOU EXISTED
+                # (2026-08-30). Everything below treats "no delivered job at
+                # or after today's slot" as a MISSED digest. For a brand-new
+                # account there is no delivered job by definition, so a
+                # customer who signs up after her own chosen send time was
+                # judged to have missed this morning's letter and got an
+                # instant catch-up — minutes after signup, while her 30-day
+                # backfill was still running. That is how Maisie (signed up
+                # 6:52pm, 7:00am slot) and Felicia (10:35pm, 7:00am slot) each
+                # got an empty "Quiet so far" as their first-ever impression,
+                # on the weekend school starts.
+                #
+                # UNCONDITIONAL, NOT FLAGGED. The blast radius is provably
+                # exactly the broken population: for any account that existed
+                # yesterday, created_at is in the past and scheduled_today is
+                # today, so this can never fire. It only suppresses a slot
+                # that genuinely predates the account.
+                #
+                # DELIBERATELY NOT the 6:55pm-signup/7:00pm-slot recovery the
+                # FIRST_DIGEST_ON_SCHEDULE_ENABLED block below exists to
+                # protect: there the slot is AFTER signup, so this guard does
+                # not fire and that catch-up still runs.
+                #
+                # Earliest member, not the primary: on a paired household the
+                # primary can be the newer row, and if ANY member existed
+                # before the slot the household could really have missed it.
+                # Fail-open — an unreadable created_at behaves exactly as
+                # before rather than silently withholding a real digest.
+                try:
+                    with self.db._connection() as _hh_conn:
+                        _born = _hh_conn.execute(
+                            "SELECT MIN(created_at) FROM users "
+                            "WHERE household_id = ? AND is_active = 1",
+                            (hh_id,)).fetchone()
+                    _born = _born[0] if _born else None
+                    if _born:
+                        if isinstance(_born, str):
+                            _born = datetime.fromisoformat(_born)
+                        if _born.tzinfo is None:
+                            _born = pytz.utc.localize(_born)
+                        if scheduled_today <= _born.astimezone(tz):
+                            print(f"[Scheduler] no catch-up for household "
+                                  f"{hh_id} ({email_for_log}): today's "
+                                  f"{digest_time} slot is before the account "
+                                  f"existed, so nothing was missed")
+                            continue
+                except Exception as _born_err:
+                    print(f"[Scheduler] account-age catch-up guard failed "
+                          f"open for household {hh_id}: {_born_err}")
 
                 expected_last = scheduled_today
 
@@ -371,13 +439,30 @@ class MultiUserScheduler:
                 # uses max_instances=1 by default, and a synchronous catch-up
                 # here previously wedged the entire interval reload (along
                 # with every other interval job behind it).
+                # ONE BUILD PER FAMILY AT A TIME (2026-09-02). Kristin's
+                # 7:30pm first letter was still being written at 00:00 UTC
+                # when this loop judged her "missed" and started a second
+                # build of the same letter beside it; the watchdog then
+                # added a third. A running job is not a missed digest.
+                try:
+                    if self.db.has_running_digest_job(primary_uid):
+                        print(f"[Scheduler] no catch-up for household "
+                              f"{hh_id} ({email_for_log}): a letter is "
+                              f"already being written")
+                        continue
+                except Exception as _run_err:  # noqa: BLE001
+                    print(f"[Scheduler] running-job guard failed open "
+                          f"for household {hh_id}: {_run_err}")
                 print(f"[Scheduler] Catching up missed digest for household {hh_id} ({email_for_log})")
                 job_id = self.db.create_digest_job(primary_uid, trigger_source='catch_up')
                 from main import run_digest_for_household
                 threading.Thread(
                     target=run_digest_for_household,
                     args=(hh_id,),
-                    kwargs={'job_id': job_id},
+                    kwargs={
+                        'job_id': job_id,
+                        '_job_trigger_source': 'catch_up',
+                    },
                     daemon=True,
                 ).start()
                 print(f"[Scheduler] Catch-up digest dispatched for household {hh_id}")
@@ -389,7 +474,7 @@ class MultiUserScheduler:
 
     def _latest_sending_digest_job(self, user_id: str):
         """The most recent digest_jobs row that represents a SENDING attempt:
-        excludes trigger_source='initial_scan' (the 30-day backfill never
+        excludes trigger_source='initial_scan' (the signup backfill never
         sends a digest) and status='skipped' (the first-send readiness gate's
         marker, main.run_digest_for_household). Used only by the catch-up
         delivered-check when FIRST_DIGEST_ON_SCHEDULE_ENABLED is on and the
@@ -670,7 +755,9 @@ class MultiUserScheduler:
 
             # Import here to avoid circular dependency
             from main import run_digest_for_household
-            run_digest_for_household(household_id, job_id=job_id)
+            run_digest_for_household(
+                household_id, job_id=job_id,
+                _job_trigger_source='scheduled')
 
         except Exception as e:
             print(f"[Scheduler] Error running digest for household {household_id}: {e}")
@@ -717,7 +804,9 @@ class MultiUserScheduler:
                 return
             job_id = self.db.create_digest_job(user_id, trigger_source='scheduled')
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=recipient_emails, job_id=job_id)
+            run_digest_for_user(
+                user_id, recipient_emails=recipient_emails, job_id=job_id,
+                _job_trigger_source='scheduled')
         except Exception as e:
             print(f"[Scheduler] Legacy _run_user_digest error for {user_id}: {e}")
             import traceback

@@ -57,6 +57,10 @@ def _sms_prompt():
     p = ClaudeParser(user_name='Alix', known_children=[{'name': 'Jack'}],
                      user_email='a@b.com', timezone='America/New_York',
                      user_submitted=True)
+    # Pin the clock. The 3000-char budget is load-bearing; a long weekday
+    # like "Tuesday, September 01, 2026" is 5 chars longer than the July
+    # date the sister test uses and would flake the ON fork on that day.
+    p.as_of_date = '2026-07-28'
     return p._build_user_submitted_prompt({'body': 'Some texted flyer'})
 
 

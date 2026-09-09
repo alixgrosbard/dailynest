@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}Reading your flyer - DailyNest{% endblock %}
+
+{% block extra_head %}
+<meta http-equiv="refresh" content="2">
+{% endblock %}
+
+{% block content %}
+<style>
+    .upload-wait {
+        max-width: 560px; padding: 48px 8px 24px;
+    }
+    .upload-wait h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 300;
+        font-size: 32px; line-height: 1.15; letter-spacing: -0.6px;
+        color: var(--coral); margin: 0 0 12px 0;
+    }
+    .upload-wait p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 17px; line-height: 1.55; color: var(--text-dim, #4A4A52);
+        margin: 0;
+    }
+</style>
+<div class="upload-wait">
+    <h1>Got it. Reading it now.</h1>
+    <p>This usually takes about half a minute. You can leave this page open — we'll show you the dates when they're ready.</p>
+</div>
+{% endblock %}

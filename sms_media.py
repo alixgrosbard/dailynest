@@ -13,8 +13,14 @@ retry). Nothing is written to disk; the bytes live in memory only for the call.
 """
 
 import base64
+import io
 
-import anthropic
+import llm_client
+
+# Phone photos are often 4–8MB. The model does not need that, and
+# base64-ing the original on a 2GB box is how /upload ran out of RAM.
+_OCR_MAX_EDGE = 1600
+_OCR_JPEG_QUALITY = 80
 
 
 # Content types we can hand to the Claude image block. Kept in sync with the
@@ -35,6 +41,38 @@ _OCR_PROMPT = (
     "summarize, interpret, or add anything that is not printed in the image. "
     "Do not invent a date. If the image has no legible text, reply with the "
     "single word NONE.")
+
+
+def _shrink_for_ocr(image_bytes: bytes, content_type: str):
+    """Downscale a phone photo so OCR does not copy 8MB into RAM twice.
+
+    Failure is identity: a tiny test JPEG, a truncated file, or a missing
+    Pillow still OCRs the original bytes.
+    """
+    if not image_bytes or len(image_bytes) < 32_000:
+        return image_bytes, content_type
+    try:
+        from PIL import Image
+    except Exception:
+        return image_bytes, content_type
+    try:
+        im = Image.open(io.BytesIO(image_bytes))
+        im.load()
+        if im.mode not in ('RGB', 'L'):
+            im = im.convert('RGB')
+        elif im.mode == 'L':
+            im = im.convert('RGB')
+        w, h = im.size
+        if max(w, h) > _OCR_MAX_EDGE:
+            im.thumbnail((_OCR_MAX_EDGE, _OCR_MAX_EDGE))
+        out = io.BytesIO()
+        im.save(out, format='JPEG', quality=_OCR_JPEG_QUALITY, optimize=True)
+        small = out.getvalue()
+        if small and len(small) < len(image_bytes):
+            return small, 'image/jpeg'
+    except Exception:  # noqa: BLE001
+        return image_bytes, content_type
+    return image_bytes, content_type
 
 
 def _model():
@@ -66,6 +104,8 @@ def ocr_image(image_bytes: bytes, content_type: str,
         print(f"[sms-media] unsupported OCR content-type {ctype!r} — skipping")
         return None
 
+    image_bytes, ctype = _shrink_for_ocr(image_bytes, ctype)
+
     try:
         b64 = base64.b64encode(image_bytes).decode('ascii')
     except Exception as e:                            # noqa: BLE001
@@ -74,7 +114,12 @@ def ocr_image(image_bytes: bytes, content_type: str,
 
     model = _model()
     try:
-        client = client or anthropic.Anthropic(timeout=120.0)
+        # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic()
+        # — the picture-to-words path missed when the org went dark. The
+        # same-day failover moved the scanner and the parser and skipped
+        # this one, so every texted photo failed silently and a photo with
+        # a caption fell through to the caption alone.
+        client = client or llm_client.make_client(timeout=120.0)
         response = client.messages.create(
             model=model,
             max_tokens=MAX_OCR_TOKENS,
@@ -89,7 +134,11 @@ def ocr_image(image_bytes: bytes, content_type: str,
             }],
         )
     except Exception as e:                            # noqa: BLE001
-        print(f"[sms-media] OCR call failed (returning None): {type(e).__name__}")
+        # The MESSAGE, not just the class. `AuthenticationError` alone reads
+        # like a transient blip; "organization has been disabled" is the
+        # sentence that would have named this outage on day one.
+        print(f"[sms-media] OCR call failed (returning None): "
+              f"{type(e).__name__}: {e}")
         return None
 
     try:
@@ -99,17 +148,9 @@ def ocr_image(image_bytes: bytes, content_type: str,
         pass
 
     try:
-        # Grok (and Sonnet 5) may lead with a thinking block. content[0].text
-        # AttributeError's there — same hole that killed a 2.0 shadow.
-        parts = []
-        for block in (getattr(response, 'content', None) or []):
-            btype = getattr(block, 'type', None) or ''
-            if btype in ('thinking', 'redacted_thinking'):
-                continue
-            chunk = getattr(block, 'text', None)
-            if isinstance(chunk, str) and chunk:
-                parts.append(chunk)
-        text = ''.join(parts).strip()
+        # Grok (and Sonnet 5) may lead with a thinking block; the shared
+        # helper skips it. One implementation, in llm_client (2026-08-30).
+        text = llm_client.response_text(response).strip()
     except Exception:
         return None
 

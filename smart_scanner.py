@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
 import anthropic
+import llm_client
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
@@ -379,7 +380,22 @@ class SmartScanner:
                  user_id: str = None, db=None):
         self.gmail = gmail_client
         self.service = gmail_client.service
-        self.client = anthropic.Anthropic(timeout=120.0)
+        # VENDOR FAILOVER (2026-08-30). Was `anthropic.Anthropic()`. The
+        # Anthropic organisation was disabled on 2026-08-26 and every
+        # classify call returned 400 organization_on_hold for four days.
+        # This classifier fails OPEN, so the outage never surfaced as an
+        # error anyone could see — it surfaced as "444 kid-related emails
+        # found" over an inbox of Hulu and Walgreens mail, and then as an
+        # empty first briefing telling three brand-new customers on
+        # 2026-08-29 that their inbox was quiet.
+        #
+        # llm_client.make_client is the SAME switch 2.0's writer already
+        # rides (ONESHOT_XAI_ENABLED) — which is exactly why the writer kept
+        # working while this did not. Switch OFF: returns a stock
+        # anthropic.Anthropic(timeout=120.0), byte-identical to before.
+        # Switch ON: the classifier follows the writer to Grok, with model
+        # names remapped by llm_client.resolve_model.
+        self.client = llm_client.make_client(timeout=120.0)
         self.model = model
         self.batch_size = 50  # Emails to classify at once
         # Optional: when provided, the scanner consults learned_senders
@@ -708,6 +724,7 @@ Categories to use:
 - Other (anything kid-related that doesn't fit above)
 
 IMPORTANT: When in doubt, INCLUDE the email. Be aggressive about including activity-related emails (dance studios, sports teams, music schools, etc.)
+Google Calendar notifications, reminders, and invitations about these kids are INCLUDE (a picnic, practice, dentist, spirit day). Canceled-event notices stay out.
 
 Skip emails that are clearly NOT kid-related (work, shopping, news, social media, banking, personal appointments for parents only).
 
@@ -738,7 +755,7 @@ Return ONLY the JSON, no other text."""
                 except Exception:
                     pass
 
-                response_text = response.content[0].text.strip()
+                response_text = llm_client.response_text(response).strip()
 
                 if response_text.startswith('```'):
                     lines = response_text.split('\n')
@@ -1450,9 +1467,11 @@ Return ONLY the JSON, no other text."""
         # split first and compress each piece (>=6 chars so a real camp name
         # must match, not an incidental short token).
         _camp_forms = set()
+        self._scan_children = []
         if self.user_id and self.db:
             try:
                 for ch in (self.db.get_user_children(self.user_id) or []):
+                    self._scan_children.append(ch)
                     raw_camp = (ch.get('camp') or '')
                     c = re.sub(r'[^a-z0-9]', '', raw_camp.lower())
                     if len(c) >= 5:
@@ -1751,6 +1770,25 @@ Return ONLY the JSON, no other text."""
                 _record_verdict(email, 'dropped', 'calendar_cancellation',
                                 'Google Calendar event-cancellation notice')
                 continue
+
+            # Kid Google Calendar notifications / reminders / invites
+            # (Patricia: shared-calendar soccer, dentist, spirit days
+            # produced zero rows). Cancels already continued above.
+            # Adult calendar (work 1:1, LIRR) stays out.
+            try:
+                import calendar_alert as _cal_alert
+                if _cal_alert.scanner_should_capture(
+                        email, getattr(self, '_scan_children', None)):
+                    print(
+                        f"[Scanner] tier=calendar_alert "
+                        f"user={(self.user_id or '')[:8]} "
+                        f"subject={(email.get('subject') or '')[:60]!r}")
+                    _record_verdict(email, 'captured', 'calendar_alert',
+                                    'kid Google Calendar notification')
+                    auto_include_ids.append(email['id'])
+                    continue
+            except Exception as _ca_e:
+                print(f"[Scanner] calendar-alert check failed (non-fatal): {_ca_e}")
 
             # Tier 2.1 (B-19): marketing-subdomain prefix block.
             # Catches the long tail of bulk-mail marketing senders
@@ -2412,7 +2450,7 @@ Return ONLY the JSON, no other text."""
                             model=model, user_id=self.user_id)
             except Exception:
                 pass
-            return response.content[0].text
+            return llm_client.response_text(response)
 
         verdicts = fl.classify_evidence(candidates, _llm)
         try:
@@ -2962,6 +3000,7 @@ An email is KID-RELATED if it's about:
 - Any email addressed to "families", "parents", or referencing "your child/student/camper/player"
 
 IMPORTANT: When in doubt, INCLUDE the email. Missing a school email is worse than including an irrelevant one.
+Google Calendar notifications, reminders, and invitations about these kids are INCLUDE (a picnic, practice, dentist, spirit day). Canceled-event notices stay out.
 
 An email is NOT kid-related if it's:
 - Work/professional emails, corporate meetings, professional development
@@ -2999,7 +3038,7 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                 except Exception:
                     pass
 
-                response_text = response.content[0].text.strip()
+                response_text = llm_client.response_text(response).strip()
 
                 # Handle markdown code blocks
                 if response_text.startswith('```'):

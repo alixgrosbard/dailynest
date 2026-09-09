@@ -89,11 +89,32 @@ def test_all_school_closure_never_demoted():
     assert _route(kids, item) == 'Jack'
 
 
-def test_rising_grade_kept_in_summer_window():
-    # Real "today" is in the May-Aug window for this build.
+def test_rising_grade_kept_in_summer_window(monkeypatch):
+    # Freeze June. Real today is not a test input — Sep 1 CI demoted Mae
+    # to Family because the summer window ended.
+    import grade_utils as gu
+    real = gu._rising_grade_exception
+
+    def _june(title, description, eff, named, now_month=None, now_day=None):
+        return real(title, description, eff, named, now_month=6, now_day=15)
+
+    monkeypatch.setattr(gu, '_rising_grade_exception', _june)
     kids = [{'name': 'Mae', 'school': 'ECFS', 'current_grade': '2nd grade'}]
     item = {'title': 'Rising 3rd Grade Welcome', 'child': 'Family', 'source_sender': ECFS}
     assert _route(kids, item) == 'Mae'
+
+
+def test_rising_grade_not_kept_in_september(monkeypatch):
+    import grade_utils as gu
+    real = gu._rising_grade_exception
+
+    def _sept(title, description, eff, named, now_month=None, now_day=None):
+        return real(title, description, eff, named, now_month=9, now_day=1)
+
+    monkeypatch.setattr(gu, '_rising_grade_exception', _sept)
+    kids = [{'name': 'Mae', 'school': 'ECFS', 'current_grade': '2nd grade'}]
+    item = {'title': 'Rising 3rd Grade Welcome', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Family'
 
 
 def test_schedule_change_not_division_gated():

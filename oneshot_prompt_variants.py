@@ -107,8 +107,11 @@ A. Never force a kid's name. Put a kid's name on a row ONLY when (a) that
    email names the kid, or (b) exactly one registered kid matches a grade,
    age, or school stated in that email — matching a stated grade or age
    band to the roster is good deduction. If several kids could match, or
-   none clearly does: use 'Family' for whole-household items, otherwise
-   'Unknown'. 'Unknown' is a good answer; a guessed name is a wrong answer.
+   none clearly does: 'Unknown'. Never use 'Family' as a stand-in for
+   "I don't know." Family only when the email is explicitly for every
+   registered kid. A school or organization already in the title is
+   enough; leave child Unknown. 'Unknown' is a good answer; a guessed
+   name is a wrong answer.
 B. If an item is aimed at an age, grade, or stage that fits NONE of the
    registered kids (a baby or toddler class when the youngest registered
    kid is in pre-k; a high-school program when the oldest is in 2nd
@@ -185,6 +188,13 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
     child_values = ', '.join(f"'{n}'" for n in kid_names) or '(none registered)'
 
+    emails = list(emails or [])
+    try:
+        import calendar_alert as _cal_ann
+        emails = _cal_ann.annotate_emails(emails, today_iso, children=children)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
         email_blocks.append(
@@ -216,6 +226,7 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
         pass
 
     today_line, calendar_block = od._calendar_context(today_iso)
+    cal_rule = od._calendar_writer_rule()
 
     return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -233,18 +244,22 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1}}
+      "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email"}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email",
       "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
 
 {TWO_RULES_BLOCK}The rest of the rules:
-1. "child" must be one of the registered names ({child_values}), 'Family',
-   or 'Unknown' — chosen by the two rules above.
+1. "child" must be one of the registered names ({child_values}),
+   'Family' (whole household only), or 'Unknown' — chosen by the two
+   rules above. Unsure = Unknown, never Family. A school or
+   organization in the title is enough; leave the kid blank.
 2. What belongs: dated events for these kids (today, tomorrow, the next
    few weeks), an enrolled program's first and last day, medical, dental
    and therapy appointments for a registered kid (never a diagnosis,
@@ -263,7 +278,7 @@ Return STRICT JSON, nothing else, exactly this shape:
    Skip "if interested", optional, donate, and photo-gallery items.
 4. Never invent a date. No date in the email = null — do not guess. Read
    every weekday off the CALENDAR strip, never compute one. Do not stamp
-   one deadline onto every bullet from the same email.
+   one deadline onto every bullet from the same email. {cal_rule}
 5. One entry per real-world event or task, even if several emails mention
    it — prefer the most recent, most complete version. An RSVP is a
    to-do, not a second calendar row. Never nest a to-do inside an event.
@@ -274,7 +289,9 @@ Return STRICT JSON, nothing else, exactly this shape:
 7. Past events (before {today_iso}) are out unless there is still
    something to do.
 8. "source_email_num" is the EMAIL number (1, 2, 3...) that item came
-   from. "source_subject" is that email's subject line.
+   from. "source_subject" is that email's subject line. "source_quote"
+   is 5-12 words copied EXACTLY from that email's body -- it proves the
+   "See email" link, so copy, never paraphrase.
 9. Honor PREFERENCES exactly. Never re-include DISMISSED items. OPEN
    TO-DOS that are still true MUST appear in action_items. FUTURE STORED
    ITEMS are candidate facts — include one only if it is still true,

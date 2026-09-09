@@ -71,7 +71,13 @@ def test_first_digest_renders_last_30_days_under_recently():
         assert 'all quiet' not in low
         assert 'all clear' not in low
         assert 'nothing on the radar' not in low
-        assert "Here's what we found" in visible
+        # Sunday intentionally replaces the ordinary lookback hero with the
+        # forward-looking weekly headline. Keep this date-independent.
+        normalized = ' '.join(visible.split())
+        if today.weekday() == 6:
+            assert 'The week ahead, Test.' in normalized
+        else:
+            assert "Here's what we found" in normalized
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

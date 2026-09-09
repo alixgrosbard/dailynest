@@ -18,6 +18,7 @@ from digest_qa_checks import Finding, classify_finding
 # (sim grader, class-audit passes, this review) so the rule can't drift.
 # sim_september is stdlib-only at module level, so this import is safe here.
 from sim_september import _model_accepts_temperature
+import llm_client
 
 REVIEW_MODEL = "claude-sonnet-4-6"
 
@@ -397,7 +398,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         return [], [], usage
 
     try:
-        text = resp.content[0].text
+        text = llm_client.response_text(resp)
         data = _extract_json(text)
     except Exception as e:
         print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
@@ -569,7 +570,7 @@ def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
     }
 
     try:
-        text = resp.content[0].text
+        text = llm_client.response_text(resp)
         data = _extract_json(text)
         raw = data.get("findings", []) if isinstance(data, dict) else []
     except Exception as e:

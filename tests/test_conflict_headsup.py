@@ -66,12 +66,15 @@ def test_flag_off_prompt_byte_identical(monkeypatch):
     monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
     profile = {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'}
     a = oneshot_digest.build_oneshot_prompt(
-        profile, CHILDREN, EMAILS, '2026-08-15', extra_rules='')
+        profile, CHILDREN, EMAILS, '2026-08-15')
     b = oneshot_digest.build_oneshot_prompt(
         profile, CHILDREN, EMAILS, '2026-08-15')
     assert a == b
     assert '"conflicts"' not in a
     assert 'overlapping times' not in a
+    # Kid Google Calendar alerts are a standing rule, not this flag.
+    import calendar_alert as _cal
+    assert _cal.WRITER_RULE in a
 
 
 def test_flag_on_adds_conflicts_schema(monkeypatch):

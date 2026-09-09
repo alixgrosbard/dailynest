@@ -24,6 +24,7 @@ import json
 from eval.judge_schema import JudgeVerdict
 from eval.judge_runner import load_cases
 from eval.judge_scorer import score_all
+import llm_client
 
 
 def _case_to_engine_input(case):
@@ -114,7 +115,7 @@ def main():
                  .get("model")) or "claude-sonnet-4-6"
     except Exception:
         model = "claude-sonnet-4-6"
-    client = anthropic.Anthropic(timeout=120.0)
+    client = llm_client.make_client(timeout=llm_client.client_timeout(120.0))
     rep = score_engine(client, model)
     _print_report(rep)
     return 0 if rep.passes() else 1

@@ -269,6 +269,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
     won't deliver twice. Recommended shape: deterministic hash of
     (user_id, ymd_local_send_date, recipient_email, trigger_source).
     """
+    from delivery_guard import assert_delivery_allowed
+    assert_delivery_allowed()
     api_key = os.environ.get('RESEND_API_KEY')
     if not api_key:
         raise RuntimeError(
@@ -1694,6 +1696,35 @@ def reauth_rescue_enabled() -> bool:
     email is gated. The /admin/preview-reauth endpoint ignores this flag."""
     return (os.environ.get('REAUTH_RESCUE_ENABLED', '') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
+
+
+def reauth_rescue_accounts() -> frozenset:
+    """REAUTH_RESCUE_ACCOUNTS: comma-separated emails. When SET, the AUTO
+    reconnect email goes ONLY to these accounts even with
+    REAUTH_RESCUE_ENABLED on; unset = every eligible account (the
+    behaviour before 2026-09-01). Built for the seven paying families
+    whose Gmail died 2026-08-29 with nobody telling them, so the flip can
+    reach exactly them without opening the fleet. Read at call time.
+    The manual /admin/preview-reauth send ignores this, as it ignores
+    the master flag. SUNSET: delete once the fleet-wide auto send has
+    been on two clean weeks, or keep as the named-only rollback."""
+    raw = os.environ.get('REAUTH_RESCUE_ACCOUNTS', '') or ''
+    return frozenset(a.strip().lower() for a in raw.split(',') if a.strip())
+
+
+def reauth_rescue_allows(email: str) -> bool:
+    """True when the auto reconnect email may go to this address under
+    the named-account list (no list = everyone)."""
+    accounts = reauth_rescue_accounts()
+    if not accounts:
+        return True
+    return (email or '').strip().lower() in accounts
+
+
+def reauth_rescue_scope() -> str:
+    """'named' when REAUTH_RESCUE_ACCOUNTS narrows the auto send to a
+    list, else 'fleet'. Resolved live by /admin/flags (enum)."""
+    return 'named' if reauth_rescue_accounts() else 'fleet'
 
 
 def _build_reauth_rescue_html(first_name: str) -> str:

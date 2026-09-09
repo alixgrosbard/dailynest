@@ -1419,12 +1419,11 @@ def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
         return None
     try:
         import yaml
-        import anthropic
+        import llm_client
         import judgment_layer  # noqa: F401 (ensure importable before the LLM call)
         model = (yaml.safe_load(open("config.yaml")).get("claude", {}).get("model")) \
             or "claude-sonnet-4-6"
-        client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
-                                     timeout=60.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
         # Shared roster+detected-camps context so the sweep judges with the SAME
         # context as this consumer (red-team F4a).
         kids = build_kids_context(db, user_id)

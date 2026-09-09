@@ -428,9 +428,10 @@ def _default_tag_batch(entries, model, client=None, temperature=_UNSET):
         400s on any temperature).
       - a number: pass it through.
     """
-    import anthropic
+    import llm_client
     if client is None:
-        client = anthropic.Anthropic(timeout=120.0)
+        client = llm_client.make_client(
+            timeout=llm_client.client_timeout(120.0))
     if temperature is _UNSET:
         temperature = DEFAULT_AUDIT_TEMPERATURE
     lines = []
@@ -455,7 +456,7 @@ def _default_tag_batch(entries, model, client=None, temperature=_UNSET):
                     model=model)
     except Exception:
         pass
-    return json.loads(_strip_fences(response.content[0].text))
+    return json.loads(_strip_fences(llm_client.response_text(response)))
 
 
 # ----------------------------------------------------------------------------
@@ -526,9 +527,10 @@ def _default_demand_batch(entries, model, client=None, temperature=_UNSET):
     """Demand pass for one batch of {'subject','sender','body','date'} dicts.
     Injectable. `temperature` pins the demand pass's sampling (measurement
     call) — same three-case _UNSET contract as _default_tag_batch."""
-    import anthropic
+    import llm_client
     if client is None:
-        client = anthropic.Anthropic(timeout=120.0)
+        client = llm_client.make_client(
+            timeout=llm_client.client_timeout(120.0))
     if temperature is _UNSET:
         temperature = DEFAULT_AUDIT_TEMPERATURE
     lines = []
@@ -554,7 +556,7 @@ def _default_demand_batch(entries, model, client=None, temperature=_UNSET):
                     model=model)
     except Exception:
         pass
-    return json.loads(_strip_fences(response.content[0].text))
+    return json.loads(_strip_fences(llm_client.response_text(response)))
 
 
 def _strip_fences(text):

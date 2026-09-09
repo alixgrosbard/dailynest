@@ -777,7 +777,10 @@ CREATE TABLE held_digests (
                     rerun_attempted_commit TEXT,
                     reminder_sent_at TIMESTAMP,
                     released_at TIMESTAMP
-                , resolved_followup_sent_at TIMESTAMP);
+                , resolved_followup_sent_at TIMESTAMP,
+                    release_claimed_at TIMESTAMP,
+                    delivery_state TEXT,
+                    digest_history_id BIGINT);
 CREATE INDEX idx_held_digests_status ON held_digests(status, created_at DESC);
 CREATE INDEX idx_held_digests_user ON held_digests(user_id, status, created_at DESC);
 CREATE TABLE digest_quality_events (

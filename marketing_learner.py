@@ -16,6 +16,7 @@ docs/superpowers/specs/2026-06-05-learned-marketing-senders-design.md.
 from typing import List, Dict, Optional, Callable
 
 from attribution_rules import _CAMP_PLATFORM_ROOTS, _MARKETING_DOMAINS
+import llm_client
 
 _MODEL = 'claude-sonnet-4-6'   # CLAUDE.md convention; classification only
 
@@ -300,17 +301,15 @@ def ai_confirm_marketing(
     )
     try:
         if client is None:
-            import os
-            api_key = os.environ.get('ANTHROPIC_API_KEY')
-            if not api_key:
+            if not llm_client.active_vendor_key_present():
                 return ('keep', 'no api key (fail-open)')
-            import anthropic
-            client = anthropic.Anthropic(api_key=api_key)
+            client = llm_client.make_client(
+                timeout=llm_client.client_timeout(120.0))
         resp = client.messages.create(
             model=model, max_tokens=120,
             messages=[{'role': 'user', 'content': prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content).strip()
+        text = llm_client.response_text(resp).strip()
         m = _json.loads(text[text.find('{'): text.rfind('}') + 1])
         verdict = str(m.get('verdict', 'keep')).lower().strip()
         reason = str(m.get('reason', ''))[:80]

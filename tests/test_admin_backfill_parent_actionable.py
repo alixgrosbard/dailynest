@@ -222,13 +222,18 @@ def test_classify_prompt_contains_actionable_definition():
         def __init__(self, *a, **k):
             self.messages = _FakeMessages()
 
-    import anthropic
-    orig = anthropic.Anthropic
-    anthropic.Anthropic = _FakeClient
+    # Stub the SEAM the code actually builds through. This used to patch
+    # anthropic.Anthropic directly; after the 2026-08-30 vendor failover
+    # every call site goes through llm_client.make_client, and a test
+    # pinned to the old constructor was asserting about a client the
+    # product no longer builds.
+    import llm_client
+    orig = llm_client.make_client
+    llm_client.make_client = lambda *a, **k: _FakeClient()
     os.environ['ANTHROPIC_API_KEY'] = 'test-key'
     try:
         web_server._todo_actionable_classify_batch(
             [{'title': 'Register', 'source_subject': 'x'}])
     finally:
-        anthropic.Anthropic = orig
+        llm_client.make_client = orig
     assert PARENT_ACTIONABLE_RUBRIC in captured['prompt']

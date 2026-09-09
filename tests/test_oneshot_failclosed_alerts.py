@@ -22,6 +22,7 @@ import oneshot_digest
 @pytest.fixture(autouse=True)
 def _clear_flag(monkeypatch):
     monkeypatch.delenv('ONESHOT_FAILCLOSED_ALERTS', raising=False)
+    monkeypatch.delenv('NEVER_CLAIM_DAY_CLEAR', raising=False)
 
 
 def test_flag_off_by_default():
@@ -55,6 +56,22 @@ def test_maybe_alert_muted_when_off(monkeypatch):
         'See https://docs.anthropic.com/en/api/errors#long-requests')
     assert sent_ok is False
     assert sent == []
+
+
+def test_never_claim_day_clear_unmutes_failclosed(monkeypatch):
+    """A broken write must be visible the same day. This kill switch
+    unmutes founder fail-closed alerts even when the storm-mute is off."""
+    sent = []
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
+        'APITimeoutError: Request timed out.')
+    assert oneshot_digest.failclosed_alerts_enabled() is True
+    assert sent_ok is True
+    assert len(sent) == 1
 
 
 def test_maybe_alert_sends_when_on(monkeypatch):
@@ -135,18 +152,36 @@ def test_flag_is_registered():
     assert "('ONESHOT_FAILCLOSED_ALERTS', 'bool', None)" in text
 
 
-def test_watchdog_sweep_waits_25_minutes():
+def test_watchdog_sweep_waits_for_the_shared_threshold():
+    """Renamed from ..._waits_25_minutes on 2026-08-31: the threshold moved
+    to 40 because letters were measured taking up to 24-25 minutes, so 25
+    was killing live jobs. The point of the test is that the sweep and the
+    default are the SAME number, not what that number happens to be."""
     import inspect
-    from database import Database, STALE_DIGEST_JOB_MINUTES
+    import os
+    from database import (Database, STALE_DIGEST_JOB_MINUTES,
+                          stale_job_minutes)
     from pathlib import Path
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
     default = inspect.signature(
         Database.expire_stale_digest_jobs
     ).parameters['max_age_minutes'].default
-    assert default == 25
+    assert default == STALE_DIGEST_JOB_MINUTES
+    # 2026-09-01: the sweep now reads stale_job_minutes(), which returns
+    # the same constant unless an env var overrides it. The invariant this
+    # test exists for is unchanged — sweep and default are the SAME number
+    # — but it is now "same by default" rather than "same literal", because
+    # school terms move the slowest real build and a constant meant a
+    # restart inside a send window to change it.
+    prior = os.environ.pop('STALE_DIGEST_JOB_MINUTES', None)
+    try:
+        assert stale_job_minutes() == STALE_DIGEST_JOB_MINUTES
+    finally:
+        if prior is not None:
+            os.environ['STALE_DIGEST_JOB_MINUTES'] = prior
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
-    assert 'max_age_minutes=STALE_DIGEST_JOB_MINUTES' in text
+    assert 'max_age_minutes=stale_job_minutes()' in text
 
 
 def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
@@ -156,6 +191,13 @@ def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna',
         display_name='Jenna')
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
     with db._connection() as conn:
@@ -183,6 +225,13 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna2',
         display_name='Jenna')
+    with db._connection() as _c:
+        for _days in (30, 15):
+            _c.execute(
+                "INSERT INTO digest_history (user_id, email_count, "
+                "items_extracted, digest_content, sent_at) "
+                f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
+                (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
     with db._connection() as conn:

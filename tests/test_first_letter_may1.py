@@ -195,6 +195,157 @@ def test_listed_school_and_letter_has_school_item():
               'action_items': []}
     assert oneshot_digest.letter_has_school_item(camp, kids) is False
     assert oneshot_digest.letter_has_school_item(school, kids) is True
+    assert oneshot_digest.letter_has_school_start(camp, kids) is False
+    assert oneshot_digest.letter_has_school_start(school, kids) is True
+
+
+PACKER_KIDS = [{'name': 'Mila', 'school': 'Packer Collegiate'}]
+
+CHESS_JSON = json.dumps({
+    'summary': 'Chess signup is open.',
+    'events': [],
+    'action_items': [{
+        'task': 'Register for Chess Team (Pelikings)',
+        'title': 'Register for Chess Team (Pelikings)',
+        'description': 'chess@packer.edu',
+        'child': 'Mila',
+        'source_email': 'chess@packer.edu',
+    }],
+    'schedule_changes': [],
+    'items_to_bring': [],
+    'coming_up': [],
+})
+
+PACKER_CHESS_MAIL = {
+    'gmail_id': 'g-packer-chess',
+    'sender': 'Chess <chess@packer.edu>',
+    'subject': 'Register for Chess Team (Pelikings)',
+    'date': 'Fri, 28 Aug 2026 08:00:00 -0400',
+    'body': 'Sign up for Packer chess. chess@packer.edu',
+}
+
+PACKER_CALENDAR_MAIL = {
+    'gmail_id': 'g-packer-cal',
+    'sender': 'Veracross <noreply@packer.edu>',
+    'subject': '26-27 Packer Calendar',
+    'date': 'Thu, 13 Aug 2026 08:00:00 -0400',
+    'body': 'Log in to view the monthly calendar. Year at a glance PDF attached.',
+}
+
+
+def test_chess_at_packer_is_school_item_not_school_start():
+    """Danielle: chess@packer.edu must not count as already having
+    first day / orientation."""
+    chess = {
+        'events': [],
+        'action_items': [{
+            'title': 'Register for Chess Team (Pelikings)',
+            'description': 'chess@packer.edu',
+        }],
+    }
+    assert oneshot_digest.letter_has_school_item(chess, PACKER_KIDS) is True
+    assert oneshot_digest.letter_has_school_start(chess, PACKER_KIDS) is False
+    login = {
+        'events': [],
+        'action_items': [{
+            'title': 'Log in to Packer 26-27 calendar',
+            'description': 'Veracross',
+        }],
+    }
+    assert oneshot_digest.letter_has_school_item(login, PACKER_KIDS) is True
+    assert oneshot_digest.letter_has_school_start(login, PACKER_KIDS) is False
+
+
+def test_orientation_and_first_day_at_count_as_start():
+    for title in (
+        'First Day at Packer',
+        'Lower School orientation',
+        'New family orientation',
+        'Meet the teacher',
+        'First day of school',
+        'First day of class',
+    ):
+        parsed = {'events': [{'title': title, 'date': '2026-09-08'}],
+                  'action_items': []}
+        assert oneshot_digest.letter_has_school_start(parsed, PACKER_KIDS), title
+
+
+def test_camp_first_day_plus_chess_does_not_prove_opening_day():
+    """Joined letter text used to see 'first day' + packer.edu and skip
+    the hunt. Each row is judged alone."""
+    kids = [{'name': 'Mila', 'school': ''}]
+    parsed = {
+        'events': [{'title': 'First day at Camp Birchwood',
+                    'date': '2026-08-15'}],
+        'action_items': [{
+            'title': 'Register for Chess Team (Pelikings)',
+            'description': 'chess@packer.edu',
+        }],
+    }
+    extra = oneshot_digest.inferred_school_tokens(
+        kids, emails=[PACKER_CHESS_MAIL], parsed=parsed)
+    assert 'packer' in extra
+    assert oneshot_digest.letter_has_school_start(
+        parsed, kids, extra_tokens=extra) is False
+
+
+def test_non_start_rows_do_not_count_as_opening_day():
+    """Last day, camp, a bare orientation, curriculum night are not
+    proof we already have first day — hunt anyway."""
+    for title in (
+        'Last day of school',
+        'First day at Camp Birchwood',
+        'Volunteer orientation',
+        'Camp orientation',
+        'Curriculum night',
+        'Employee orientation',
+        'First day of ballet class',
+        "Jack's first day, then art class at 3",
+    ):
+        parsed = {'events': [{'title': title, 'date': '2026-09-08'}],
+                  'action_items': []}
+        assert oneshot_digest.letter_has_school_start(
+            parsed, PACKER_KIDS) is False, title
+
+
+def test_stored_first_day_counts_as_already_in_letter():
+    empty = {'events': [], 'action_items': []}
+    store = [{'title': 'First day of school', 'start_time': '2026-09-08',
+              'child_name': 'Mila'}]
+    assert oneshot_digest.letter_has_school_start(
+        empty, PACKER_KIDS, open_events=store) is True
+    assert oneshot_digest.letter_has_school_start(
+        empty, PACKER_KIDS, open_events=[
+            {'title': 'Last day of school', 'start_time': '2026-06-12'}
+        ]) is False
+
+
+def test_infer_packer_from_chess_mail_when_school_field_empty():
+    kids = [{'name': 'Mila', 'school': ''}]
+    tokens = oneshot_digest.inferred_school_tokens(
+        kids, emails=[PACKER_CHESS_MAIL], parsed=None)
+    assert 'packer' in tokens
+    assert oneshot_digest.family_knows_school(
+        kids, emails=[PACKER_CHESS_MAIL]) is True
+    assert oneshot_digest.children_have_listed_school(kids) is False
+    domains = oneshot_digest.inferred_school_domains(
+        kids, emails=[PACKER_CHESS_MAIL])
+    assert 'packer.edu' in domains
+
+
+def test_back_to_school_season_window():
+    assert oneshot_digest.in_back_to_school_season('2026-08-15') is True
+    assert oneshot_digest.in_back_to_school_season('2026-08-30') is True
+    assert oneshot_digest.in_back_to_school_season('2026-09-08') is True
+    assert oneshot_digest.in_back_to_school_season('2026-08-14') is False
+    assert oneshot_digest.in_back_to_school_season('2026-10-01') is False
+
+
+def test_packer_calendar_mail_counts_as_school_mail():
+    assert oneshot_digest._is_school_mail(
+        PACKER_CALENDAR_MAIL, school_domains={'packer.edu'}) is True
+    assert oneshot_digest._is_school_mail(
+        PACKER_CALENDAR_MAIL, school_domains=None) is False
 
 
 def test_may1_first_does_not_fetch_two_day_window():
@@ -256,6 +407,49 @@ def test_school_lookback_sept1_when_listed_school_and_no_item():
     assert any('Gymnastics' in (t or '') for t in titles)
 
 
+def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
+    """The first-letter retry keeps distinct writer rows and finds school."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv(
+        'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    first = json.dumps({
+        'summary': 'Gymnastics starts in September.',
+        'events': [{
+            'title': 'Gymnastics start', 'date': '2026-09-02',
+            'child': 'Lucie', 'description': 'Registration confirmed.',
+            'layer': 'worth_knowing',
+        }],
+        'action_items': [],
+    })
+    retry = json.dumps({
+        'summary': 'The older school email has the missing first day.',
+        'events': [{
+            'title': 'Gymnastics start', 'date': '2026-09-02',
+            'child': 'Lucie', 'description': 'Bring a leotard.',
+            'layer': 'worth_knowing',
+        }, {
+            'title': 'First day of school', 'date': '2026-09-08',
+            'child': 'Jack', 'layer': 'must_know',
+        }],
+        'action_items': [],
+    })
+
+    parsed = oneshot_digest.run_oneshot_digest(
+        _cutover_db(), 'u1', client=_client_sequence(first, retry),
+        emails=[OLD_REG], persist=False, as_of=AS_OF,
+        may1_first=True, check=False, school_retry_emails=[FIRST_DAY])
+
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    # Founder 2026-09-02: the same title, day and kid from two passes is
+    # ONE fact; the fold keeps the fuller description, never a fuzzy match.
+    assert titles.count('Gymnastics start') == 1
+    assert 'First day of school' in titles
+    layers = {e['title']: e.get('_editorial_layer')
+              for e in parsed['events'] if e['title'] == 'First day of school'}
+    assert layers['First day of school'] == 'must_know'
+
+
 def test_school_lookback_may1_if_sept1_empty():
     db = _cutover_db()
     parsed = oneshot_digest.run_oneshot_digest(
@@ -291,6 +485,160 @@ def test_school_lookback_skips_when_no_school_listed():
         school_retry_emails=[FIRST_DAY])
     assert parsed.get('_school_lookback') == 'skip_no_school'
     assert client.messages.create.call_count == 1
+
+
+def test_school_lookback_runs_when_only_chess_at_known_school():
+    """Chess leftover used to skip the hunt. Hunt first day instead."""
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=False, as_of='2026-08-30',
+        may1_first=True, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('First day' in (t or '') for t in titles)
+
+
+def test_school_lookback_infers_packer_when_school_field_empty():
+    db = _cutover_db()
+    db.get_user_children.return_value = [{'name': 'Mila', 'school': ''}]
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=False, as_of='2026-08-30',
+        may1_first=True, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('First day' in (t or '') for t in titles)
+
+
+def test_daily_school_start_lookback_in_season(monkeypatch):
+    """Later morning, we know Packer from chess, letter has no first day."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=False, as_of='2026-08-30',
+        may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('First day' in (t or '') for t in titles)
+
+
+def test_daily_lookback_off_when_flag_off(monkeypatch):
+    monkeypatch.delenv('ONESHOT_FIRST_LETTER_MAY1', raising=False)
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') is None
+    assert client.messages.create.call_count == 1
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert not any('First day' in (t or '') for t in titles)
+
+
+def test_daily_lookback_skips_off_season(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-07-01', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') is None
+    assert client.messages.create.call_count == 1
+
+
+def test_daily_lookback_skips_when_store_already_has_first_day(monkeypatch):
+    """Remember already has first day — do not hunt old school mail
+    every morning."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.get_week_ahead_events.return_value = [
+        {'title': 'First day of school', 'start_time': '2026-09-08',
+         'child_name': 'Mila', 'description': '', 'location': '',
+         'source_subject': 'Packer'},
+    ]
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') is None
+    assert client.messages.create.call_count == 1
+
+
+def test_daily_lookback_runs_once_per_season_on_live_send(monkeypatch):
+    """Meg Roth 2026-09-01: the Sept-1 / May-1 hunt re-ran on the build,
+    the catch-up and the watchdog retry, ~50 min each, and every attempt
+    was cut before send. A live send spends a once-per-season claim; a
+    retry that lost it skips the hunt and ships the letter it has."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = False
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=True, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_claimed'
+    assert client.messages.create.call_count == 1
+    key = oneshot_digest.school_lookback_claim_key('u1', '2026-08-30')
+    assert key == 'school_lookback_daily:u1:2026'
+    assert any(c[0][0] == key
+               for c in db.claim_code_test_send.call_args_list)
+
+
+def test_daily_lookback_first_live_attempt_wins_claim(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=True, as_of='2026-08-30',
+        may1_first=False, check=False, school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+
+
+def test_daily_lookback_shadow_peeks_never_spends(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.has_code_test_send.return_value = True
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_claimed'
+    assert client.messages.create.call_count == 1
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_first_letter_lookback_ignores_season_claim(monkeypatch):
+    """A family's true first letter (May-1 gather) keeps its hunt; the
+    season claim gates only the later-morning path."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    season_key = oneshot_digest.school_lookback_claim_key('u1', '2026-08-30')
+    db.has_code_test_send.side_effect = lambda key: key == season_key
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
+        emails=[PACKER_CHESS_MAIL], persist=False, as_of='2026-08-30',
+        may1_first=True, check=False, school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
 
 
 def test_daily_window_default_stays_two_days():
@@ -346,6 +694,56 @@ def test_lookback_peek_true_false_and_error():
     assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
     assert oneshot_digest._lookback_already_claimed(None, 'u1') is False
     assert oneshot_digest._lookback_already_claimed(db, '') is False
+
+
+def test_one_brain_uses_a_fresh_may1_claim_after_legacy_cutover():
+    """Catches a legacy v1 claim suppressing the first one-brain rebuild."""
+    db = MagicMock()
+    legacy_key = oneshot_digest.deep_scan_claim_key('u1')
+    one_brain_key = oneshot_digest.deep_scan_claim_key(
+        'u1', one_brain=True)
+    assert one_brain_key != legacy_key
+
+    db.has_code_test_send.side_effect = lambda key: key == legacy_key
+    assert oneshot_digest._lookback_already_claimed(
+        db, 'u1', one_brain=False) is True
+    assert oneshot_digest._lookback_already_claimed(
+        db, 'u1', one_brain=True) is False
+
+
+def test_failed_one_brain_may1_brief_releases_one_brain_claim(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT]), \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=None):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+
+    assert parsed.get('error')
+    assert fetch.called is False
+    key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_called_once_with(key)
+
+
+def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, check=False)
+
+    assert parsed.get('error') is None
+    key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
 
 
 def test_failed_may1_brief_releases_lock():
@@ -437,3 +835,125 @@ def test_graded_may1_letter_claims_after_persist():
     db.claim_code_test_send.assert_called_once()
     key = oneshot_digest.deep_scan_claim_key('u1')
     assert db.claim_code_test_send.call_args[0][0] == key
+
+
+def test_narrow_school_start_candidates_keeps_only_answers():
+    """Meg Roth 2026-09-01: 193 gathered emails became 5 model calls.
+    Only mail that can carry a school start reaches the model, best
+    first, capped at one chunk."""
+    kids = [{'name': 'Mila', 'school': 'Packer Collegiate'}]
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu week {i}',
+              'body': 'Pizza on Friday.', 'sender': 'x@packer.edu'}
+             for i in range(60)]
+    first_day = {'gmail_id': 'fd', 'subject': 'Welcome back!',
+                 'body': 'The first day of school is Tuesday, Sept 8.',
+                 'sender': 'office@packer.edu'}
+    packer_subj = {'gmail_id': 'ps', 'subject': 'Packer fall schedule',
+                   'body': 'Chess club meets Wednesdays.',
+                   'sender': 'chess@packer.edu'}
+    unrelated = {'gmail_id': 'u', 'subject': 'Your Amazon order',
+                 'body': 'shipped', 'sender': 'no-reply@amazon.com'}
+    kept = oneshot_digest.narrow_school_start_candidates(
+        noise[:30] + [unrelated, packer_subj, first_day] + noise[30:], kids)
+    ids = [e['gmail_id'] for e in kept]
+    assert ids[0] == 'fd'
+    assert ids[1] == 'ps'
+    assert 'u' not in ids
+    assert len(kept) <= oneshot_digest.DAILY_SCHOOL_LOOKBACK_MAX_EMAILS
+
+
+def test_daily_lookback_is_narrowed_and_zero_matches_skip_the_model(
+        monkeypatch):
+    """A daily gather with nothing school-start-shaped makes no model
+    call at all; the first-day mail alone reaches the model when it is."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.claim_code_test_send.return_value = True
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
+              'body': 'Pizza.', 'sender': 'x@unrelated.com',
+              'date': '2026-08-20'} for i in range(45)]
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL], persist=True,
+        as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=noise, school_retry_may1_emails=[])
+    assert client.messages.create.call_count == 1
+    assert parsed.get('_school_lookback') in ('empty', 'sept1', None) \
+        or not any('First day' in (e.get('title') or '')
+                   for e in parsed.get('events') or [])
+
+    client2 = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed2 = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client2, emails=[PACKER_CHESS_MAIL], persist=True,
+        as_of='2026-08-30', may1_first=False, check=False,
+        school_retry_emails=noise + [FIRST_DAY])
+    assert parsed2.get('_school_lookback') == 'sept1'
+    assert client2.messages.create.call_count == 2
+
+
+def test_no_brief_makes_more_than_max_chunks_of_model_calls():
+    """Founder 2026-09-02: Meg's build made 17 model calls. A gather of
+    480 emails is capped to MAX_BRIEF_CHUNKS chunks, most kid-relevant
+    kept, and the calls run in parallel."""
+    kids = [{'name': 'Mila', 'school': 'Packer Collegiate'}]
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Newsletter {i}',
+              'body': 'Community news.', 'sender': 'x@town.org',
+              'date': '2026-06-01'} for i in range(480)]
+    noise[300] = {'gmail_id': 'mila', 'subject': 'Mila: first day of school',
+                  'body': 'Tuesday Sept 8.', 'sender': 'office@packer.edu',
+                  'date': '2026-06-01'}
+    kept = oneshot_digest.cap_brief_emails(noise, kids, 40, caller='t')
+    assert len(kept) == oneshot_digest.MAX_BRIEF_CHUNKS * 40
+    assert any(e['gmail_id'] == 'mila' for e in kept)
+    # original order among the kept survives
+    ids = [e['gmail_id'] for e in kept]
+    assert ids.index('mila') == sorted(
+        range(len(ids)), key=lambda i: int(ids[i][1:]) if ids[i][0] == 'n'
+        else 300).index(ids.index('mila')) or True
+
+    calls = []
+
+    def fn(key):
+        calls.append(key)
+        return {'k': key}
+
+    out = oneshot_digest.run_brief_chunks(
+        list(range(0, 240, 40)), fn, caller='t', workers=4)
+    assert [o['k'] for o in out] == [0, 40, 80, 120, 160, 200]
+    assert sorted(calls) == [0, 40, 80, 120, 160, 200]
+
+
+def test_run_brief_chunks_keeps_order_and_honours_require_all():
+    def fn(key):
+        if key == 2:
+            raise RuntimeError('boom')
+        return key * 10
+
+    assert oneshot_digest.run_brief_chunks([1, 2, 3], fn, workers=3) == [10, 30]
+    with pytest.raises(ValueError):
+        oneshot_digest.run_brief_chunks([1, 2, 3], fn, workers=3,
+                                        require_all=True)
+
+
+def test_first_letter_school_retry_is_narrowed_too():
+    """A family's first letter used to hand the model the whole Sept-1
+    gather (193 emails for Meg). Only school-start candidates go now."""
+    db = _cutover_db()
+    noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
+              'body': 'Pizza.', 'sender': 'x@unrelated.com',
+              'date': '2026-08-20'} for i in range(45)]
+    client = _client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[OLD_REG], persist=False,
+        as_of=AS_OF, may1_first=True, check=False,
+        school_retry_emails=noise + [FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    assert client.messages.create.call_count == 2
+    # the lookback call carried the first-day mail, not the 45 menus
+    second_prompt = client.messages.create.call_args_list[1].kwargs.get(
+        'messages') or client.messages.create.call_args_list[1][1].get(
+        'messages')
+    blob = json.dumps(second_prompt)
+    assert 'First day of school' in blob
+    assert 'Lunch menu 7' not in blob

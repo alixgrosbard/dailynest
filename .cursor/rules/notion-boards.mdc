@@ -7,6 +7,8 @@ alwaysApply: true
 
 Alix reads these boards. If you skip them, she has to reconstruct the session from git. That is a shipping defect.
 
+**Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
+
 Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
 
 Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes. It does not email her a list.
@@ -18,8 +20,8 @@ If a card names what a letter said, that text comes from **Resend HTML** (what s
 Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English.
 
 - Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. Name it in words Alix would say. Put the PR in `Link`.
-- Merged, not on the site yet: `Where it is` = `Merged — waiting to ship`. Column `Ship please`. Please do `Ship it`.
-- Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. Column `Done`. Status `Done`. Please do `Nothing yet`.
+- Merged, not on the site yet: Column `Done`. Status `Done`. `Where it is` = `Merged — waiting to ship`. Your job on the card ends here; do not wait for the deploy.
+- Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. A sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass.
 - Lane is the workstream (`Digest 2.0`, `CRM`, `Cleanup`, `Site`, `How to use`).
 
 ## 2. Production Log — what happened to the system

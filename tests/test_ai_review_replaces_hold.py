@@ -164,6 +164,12 @@ PARSED_MOCK = {'summary': 'x', 'events': [
     'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
     'reminders': [], 'coming_up': []}
 
+# These tests exercise AI-review routing, not renderer failure. Use a real row
+# marker so the independent empty-letter guard does not correctly classify the
+# old `<div>digest</div>` stub as a swallowed one-row letter.
+_RENDERED_DIGEST = (
+    '<div data-dn-one-brain-row="1">Soccer Practice</div>')
+
 
 def _leftover_finding(msg='Wrong kid on the picnic row.'):
     return Finding(check_id='first_digest_ai_review', layer='pre_send',
@@ -509,7 +515,7 @@ def test_leftovers_flow_to_gate_on_regular_send(tmp, monkeypatch,
     gate.stash_first_digest_ai_findings(
         uid, [_leftover_finding('Wrong kid on the picnic row.')])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -530,7 +536,7 @@ def test_hold_leftovers_do_not_alert_on_regular_send(tmp, monkeypatch,
     gate.stash_first_digest_ai_findings(
         uid, [_park_leftover_finding('This briefing is for the wrong family.')])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -549,7 +555,7 @@ def test_leftovers_do_not_hold_under_strict(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [_park_leftover_finding()])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -561,7 +567,7 @@ def test_clean_stash_consumed_no_alert(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -578,7 +584,7 @@ def test_flag_off_stash_not_consumed_on_regular_send(tmp, monkeypatch,
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -597,7 +603,7 @@ def test_first_digest_branch_consumes_quietly(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [_park_leftover_finding()])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'],
         trigger_source=gate.FIRST_DIGEST_SENTINEL)
@@ -633,7 +639,7 @@ def test_sender_carried_leftovers_beat_the_stash(tmp, monkeypatch,
         uid, [_leftover_finding('STALE finding from another run.')])
     # ...but THIS run carries a hold leftover.
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'],
         presend_ai_leftovers=[_park_leftover_finding('THIS run finding.')])

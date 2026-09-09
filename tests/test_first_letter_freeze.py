@@ -1,0 +1,943 @@
+"""First-letter freeze (FIRST_LETTER_FREEZE, 2026-08-30).
+
+Build a new family's first two letters early, park the exact bytes,
+send the frozen snapshot at their slot. Pins the flag-off no-op, the
+due/not-due release clock, the eligibility guards (first two, not the
+fleet), the sender stamp, the releaser branch, the skip on
+run_digest_for_user before the 2.0 live branch, and the immutability
+of non-held rows.
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import first_letter_freeze as flf
+from database import Database
+
+FLAG = 'FIRST_LETTER_FREEZE'
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(db_path=str(tmp_path / 'freeze.db'))
+
+
+@pytest.fixture(autouse=True)
+def clear_worker_build_registry():
+    """A mocked dispatcher must not leak fake worker capacity to later tests."""
+    with flf._in_flight_lock:
+        flf._in_flight.clear()
+    yield
+    with flf._in_flight_lock:
+        flf._in_flight.clear()
+
+
+def _mk_user(db, email='frozen@example.com', gid='g-frozen',
+             digest_time='07:00', tz='America/New_York'):
+    uid = db.create_user(email, gid, 'Frozen Parent')
+    db.update_user(uid, onboarding_complete=1)
+    with db._connection() as conn:
+        conn.execute("INSERT INTO user_tokens (user_id, access_token, "
+                     "refresh_token) VALUES (?, ?, ?)", (uid, 'a', 'r'))
+        conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
+                     "WHERE id = ?", (digest_time, tz, uid))
+    return uid
+
+
+def _freeze_reason(release_at):
+    return flf.REASON_PREFIX + '|' + json.dumps({
+        'release_at': release_at, 'email_count': 5, 'items_count': 3,
+        'digest_state': 'normal', 'base_subject': 'Test subject'})
+
+
+def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
+    return db.create_held_digest(
+        uid, email, _freeze_reason(release_at), html,
+        subject='Test subject', text_body='frozen letter',
+        recipients=json.dumps([email]))
+
+
+def _park_advance(db, uid, email, release_at,
+                  html='<p>advance letter</p>'):
+    reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+        'release_at': release_at, 'letter_ledger_version': 1,
+    })
+    return db.create_held_digest(
+        uid, email, reason, html, subject='Advance subject',
+        text_body='advance letter', recipients=json.dumps([email]))
+
+
+# ------------------------------------------------------------- flag off
+
+class TestFlagOff:
+    def test_tick_is_idle(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        out = flf.freeze_tick(db)
+        assert out['dispatched'] == 0
+        assert 'flag off' in out['skips']
+
+    def test_sender_never_stamped(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+        assert not hasattr(s, '_freeze_park')
+
+    def test_scheduled_path_never_skips(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+    def test_live_ledger_advance_marker_is_not_a_review_flag(self, db,
+                                                              monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        monkeypatch.setattr(
+            flf, 'release_at_for',
+            lambda _user: '2026-09-02T11:01:00+00:00')
+
+        class S:
+            pass
+
+        sender = S()
+        slot = datetime.now(timezone.utc) + timedelta(hours=2)
+        assert flf.maybe_mark_advance_sender(
+            sender, db, db.get_user(uid), jid,
+            advance_context={
+                'slot_at': slot.isoformat(),
+                'release_at': (slot + timedelta(minutes=1)).isoformat(),
+            }) is True
+        assert sender._freeze_park['automatic_advance_snapshot'] is True
+
+    def test_orphaned_freeze_job_fails_closed_instead_of_sending_early(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+
+        with pytest.raises(RuntimeError, match='cannot arm a parked snapshot'):
+            flf.arm_sender_for_job(
+                S(), db, db.get_user(uid), jid, automatic=False)
+
+    def test_normal_sender_survives_an_unavailable_job_lookup(
+            self, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise RuntimeError('database busy')
+
+        class S:
+            pass
+
+        assert flf.arm_sender_for_job(
+            S(), BrokenDB(), {'email': 'normal@example.com'}, 'job-normal',
+            automatic=False) is False
+
+    def test_enabled_freeze_keeps_an_unavailable_job_lookup_fail_closed(
+            self, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise RuntimeError('database busy')
+
+        class S:
+            pass
+
+        with pytest.raises(RuntimeError, match='database busy'):
+            flf.arm_sender_for_job(
+                S(), BrokenDB(), {'email': 'normal@example.com'},
+                'job-normal', automatic=False)
+
+    def test_known_scheduled_job_never_reads_the_optional_advance_row(
+            self, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise AssertionError('ordinary scheduled send queried job')
+
+        class S:
+            pass
+
+        assert flf.arm_sender_for_job(
+            S(), BrokenDB(), {'email': 'normal@example.com'}, 'job-normal',
+            automatic=False, trigger_source='scheduled') is False
+
+
+# ------------------------------------------------------------ due clock
+
+class TestFreezeDue:
+    def test_not_due_before_release_at(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        assert flf.freeze_due(_freeze_reason(later)) is False
+
+    def test_due_after_release_at(self):
+        earlier = (datetime.now(timezone.utc)
+                   - timedelta(minutes=1)).isoformat()
+        assert flf.freeze_due(_freeze_reason(earlier)) is True
+
+    def test_naive_now_is_treated_as_utc(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        assert flf.freeze_due(_freeze_reason(later),
+                              now=datetime.utcnow()) is False
+
+    def test_unreadable_release_at_is_due(self):
+        """A frozen letter must never strand past its morning."""
+        assert flf.freeze_due(flf.REASON_PREFIX + '|{"release_at": "??"}') \
+            is True
+        assert flf.freeze_due(flf.REASON_PREFIX) is True
+
+    def test_automatic_advance_snapshot_uses_the_same_timed_releaser(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'release_at': later})
+        assert flf.is_freeze_hold(reason) is True
+        assert flf.is_reviewable_freeze_hold(reason) is False
+        assert flf.freeze_due(reason) is False
+
+    def test_automatic_snapshot_with_bad_release_time_is_expired(self):
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|{"release_at": "??"}'
+
+        assert flf.automatic_snapshot_expired(reason) is True
+
+    def test_automatic_snapshot_cannot_send_after_its_staleness_ceiling(self):
+        now = datetime(2026, 9, 1, 20, 0, tzinfo=timezone.utc)
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'release_at': '2026-09-01T11:00:00+00:00',
+        })
+
+        assert flf.automatic_snapshot_expired(reason, now=now) is True
+
+    def test_normal_first_letter_keeps_legacy_due_behavior(self):
+        assert flf.automatic_snapshot_expired(
+            flf.REASON_PREFIX + '|{"release_at": "??"}') is False
+
+
+# ---------------------------------------------------------- eligibility
+
+class TestEligibility:
+    def _now_before_slot(self, db, uid, minutes_before):
+        """An aware 'now' that lands minutes_before the user's next slot."""
+        import digest_recovery
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot <= now.astimezone(slot.tzinfo):
+            slot = slot + timedelta(days=1)
+        return (slot - timedelta(minutes=minutes_before)) \
+            .astimezone(timezone.utc)
+
+    def test_new_family_in_window_is_eligible(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok, why
+
+    def test_live_ledger_founder_gets_an_advance_build_without_review_flag(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '0')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok, why
+        assert uid in flf._candidates(db)
+
+    def test_live_ledger_cannot_dispatch_when_20_master_is_off(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, _why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok is False
+        assert uid not in flf._candidates(db)
+
+    def test_live_ledger_cannot_dispatch_a_multi_slot_account(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder',
+            digest_time='07:00,19:00')
+        now = self._now_before_slot(db, uid, 120)
+
+        ok, _why = flf.eligible(db, db.get_user(uid), now)
+
+        assert ok is False
+        assert uid not in flf._candidates(db)
+
+    def test_live_flag_cannot_dispatch_a_legacy_first_letter_family(
+            self, db, monkeypatch):
+        """Live ledger scope and legacy review scope are separate gates."""
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        founder = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        customer = _mk_user(
+            db, email='new-family@example.com', gid='g-customer')
+
+        candidates = flf._candidates(db)
+
+        assert founder in candidates
+        assert customer not in candidates
+        now = self._now_before_slot(db, customer, 120)
+        ok, why = flf.eligible(db, db.get_user(customer), now)
+        assert ok is False
+        assert why == 'legacy freeze flag off'
+
+    def test_too_close_to_slot_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 5)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'too close' in why
+
+    def test_outside_lead_window_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 60 * (flf.lead_hours() + 2))
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok
+
+    def test_established_family_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        for _ in range(flf.freeze_count()):
+            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'first-letters' in why
+
+    def test_open_freeze_hold_blocks_a_second_build(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'already waiting' in why
+
+    def test_accounts_env_narrows(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_ACCOUNTS',
+                           'someoneelse@example.com')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'ACCOUNTS' in why
+
+
+# ----------------------------------------------------------- sender mark
+
+class TestSenderMark:
+    def test_automatic_advance_context_uses_the_job_day(self):
+        class Db:
+            def get_digest_job(self, _job_id):
+                return {
+                    'trigger_source': 'freeze_build',
+                    'created_at': '2026-09-01 09:00:00',
+                }
+
+        user = {
+            'email': 'alixgrosbard@gmail.com',
+            'timezone': 'America/New_York', 'digest_time': '07:00',
+        }
+
+        context = flf.require_advance_build_context(
+            Db(), user, 'job-1',
+            now=datetime(2026, 9, 1, 9, 5, tzinfo=timezone.utc))
+
+        assert context['delivery_day'] == '2026-09-01'
+        assert context['release_at'] == '2026-09-01T11:01:00+00:00'
+
+    def test_stale_automatic_build_cannot_roll_forward_to_tomorrow(self):
+        class Db:
+            def get_digest_job(self, _job_id):
+                return {
+                    'trigger_source': 'freeze_build',
+                    'created_at': '2026-09-01 09:00:00',
+                }
+
+        user = {
+            'email': 'alixgrosbard@gmail.com',
+            'timezone': 'America/New_York', 'digest_time': '07:00',
+        }
+
+        with pytest.raises(RuntimeError, match='scheduled slot has passed'):
+            flf.require_advance_build_context(
+                Db(), user, 'job-1',
+                now=datetime(2026, 9, 1, 11, 1, tzinfo=timezone.utc))
+
+    def test_advance_job_lookup_error_refuses_the_early_send(self):
+        class Db:
+            def get_digest_job(self, _job_id):
+                raise RuntimeError('database unavailable')
+
+        class S:
+            pass
+
+        with pytest.raises(RuntimeError, match='database unavailable'):
+            flf.arm_sender_for_job(
+                S(), Db(), {'id': 'u1'}, 'job-1', automatic=True)
+
+    def test_freeze_build_trigger_stamps(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is True
+        assert s._freeze_park['release_at']
+        # release_at parses and sits in the future
+        release = datetime.fromisoformat(s._freeze_park['release_at'])
+        assert release > datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    def test_ordinary_trigger_does_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+        assert not hasattr(s, '_freeze_park')
+
+    def test_past_window_family_sends_instead_of_parking(self, db,
+                                                         monkeypatch):
+        """A manual send that landed between dispatch and render moves
+        the family past the window — the build must send, not park #3."""
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        for _ in range(flf.freeze_count()):
+            db.log_digest(5, 3, '<p>old</p>', user_id=uid)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+
+
+# ------------------------------------------------------- scheduled skip
+
+class TestFreezeCount:
+    """Founder 2026-08-31: first two letters only, not the fleet."""
+
+    def test_unset_is_two(self, monkeypatch):
+        monkeypatch.delenv('FIRST_LETTER_FREEZE_COUNT', raising=False)
+        assert flf.freeze_count() == 2
+
+    def test_clamps_to_five(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '99')
+        assert flf.freeze_count() == 5
+
+    def test_zero_is_a_real_off(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '0')
+        assert flf.freeze_count() == 0
+
+    def test_junk_falls_back_to_two(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', 'nope')
+        assert flf.freeze_count() == 2
+
+    def test_the_sweep_does_not_scan_the_fleet(self):
+        """Keep it for the first two. Growing _candidates past that
+        window is the fleet expand Alix said no to."""
+        import inspect
+        src = inspect.getsource(flf._candidates)
+        assert 'freeze_count()' in src
+        assert '-30 days' in src
+        elig = inspect.getsource(flf.eligible)
+        assert 'within_first_letters' in elig
+
+
+class TestScheduledSkip:
+    def test_open_freeze_row_skips_the_rebuild(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        assert flf.skip_for_open_freeze(db, uid) is True
+
+    def test_freeze_build_job_is_exempt(self, db, monkeypatch):
+        """The freeze build itself must reach the renderer."""
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        assert flf.skip_for_open_freeze(db, uid, jid) is False
+
+    def test_no_hold_means_normal_build(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+    def test_advance_snapshot_skips_scheduled_rebuild_without_review_flag(
+            self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
+        monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+        uid = _mk_user(
+            db, email='alixgrosbard@gmail.com', gid='g-founder')
+        _park_advance(
+            db, uid, 'alixgrosbard@gmail.com',
+            datetime.now(timezone.utc).isoformat())
+        scheduled = db.create_digest_job(uid, trigger_source='scheduled')
+        advance = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        assert flf.skip_for_open_freeze(db, uid, scheduled) is True
+        assert flf.skip_for_open_freeze(db, uid, advance) is False
+
+
+class TestAbandonRebuild:
+    """The one skip seam both send paths call. A parked letter must
+    close the rebuild as skipped so 7am does not rewrite it."""
+
+    def test_marks_the_job_skipped(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.abandon_rebuild(db, uid, jid, where='test') is True
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+        assert 'frozen first letter' in (job.get('error') or '')
+
+    def test_freeze_build_is_not_abandoned(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        assert flf.abandon_rebuild(db, uid, jid) is False
+        assert db.get_digest_job(jid)['status'] != 'skipped'
+
+    def test_flag_off_is_a_no_op(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.abandon_rebuild(db, uid, jid) is False
+
+    def test_user_path_skips_before_the_live_branch(self):
+        """Felicia / Rachel hole: 2.0 live returns inside
+        run_digest_for_user and never saw the household skip."""
+        import inspect
+        import main
+        src = inspect.getsource(main.run_digest_for_user)
+        assert 'abandon_rebuild' in src
+        assert src.find('abandon_rebuild') < src.find(
+            '_run_oneshot_live_digest')
+        hh = inspect.getsource(main.run_digest_for_household)
+        assert 'abandon_rebuild' in hh
+
+    def test_run_digest_for_user_returns_without_rebuilding(
+            self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        import main
+        monkeypatch.setattr(main, 'Database', lambda *a, **kw: db)
+        uid = _mk_user(db, email='skipuser@example.com', gid='g-skip')
+        _park(db, uid, 'skipuser@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class _CredsCalled(Exception):
+            pass
+
+        def _boom(_uid):
+            raise _CredsCalled(_uid)
+
+        import auth
+        monkeypatch.setattr(auth, 'get_user_credentials', _boom)
+        assert main.run_digest_for_user(uid, job_id=jid) is None
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+
+    def test_admin_preview_is_not_skipped(self, db, monkeypatch):
+        """A non-prod render_variant still rebuilds so she can look."""
+        monkeypatch.setenv(FLAG, '1')
+        import main
+        monkeypatch.setattr(main, 'Database', lambda *a, **kw: db)
+        uid = _mk_user(db, email='preview@example.com', gid='g-prev')
+        _park(db, uid, 'preview@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='direct')
+
+        class _CredsCalled(Exception):
+            pass
+
+        import auth
+        monkeypatch.setattr(auth, 'get_user_credentials',
+                            lambda _uid: (_ for _ in ()).throw(
+                                _CredsCalled(_uid)))
+        with pytest.raises(_CredsCalled):
+            main.run_digest_for_user(
+                uid, job_id=jid, render_variant='new')
+
+
+# ------------------------------------------------------------- releaser
+
+class TestReleaser:
+    def _run_releaser(self, db, monkeypatch):
+        import web_server
+        sent_calls = []
+        monkeypatch.setattr(
+            web_server, '_send_held_digest_snapshot',
+            lambda hold, recipients: (
+                sent_calls.append((hold['id'], list(recipients)))
+                or (list(recipients), [])))
+        monkeypatch.setattr(web_server, 'Database', lambda: db)
+        web_server._release_expired_review_holds()
+        return sent_calls
+
+    def test_due_freeze_row_sends_exact_snapshot(self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent and sent[0][0] == hid
+        hold = db.get_held_digest(hid)
+        assert hold['status'] == 'released'
+        # The release wrote the same history row a normal send writes.
+        with db._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
+                (uid,)).fetchone()
+        assert row[0] == 1
+        # ...and minted a success job row so the catch-up loop reads
+        # today as delivered instead of re-firing every 30 minutes.
+        job = db.get_latest_digest_job(uid)
+        assert job['trigger_source'] == 'freeze_release'
+        assert job['status'] == 'success'
+
+    def test_not_yet_due_freeze_row_waits(self, db, monkeypatch):
+        uid = _mk_user(db)
+        future = (datetime.now(timezone.utc)
+                  + timedelta(hours=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', future)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+    def test_stale_automatic_snapshot_expires_and_alerts_without_sending(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        stale = (datetime.now(timezone.utc)
+                 - timedelta(hours=7)).isoformat()
+        hid = _park_advance(db, uid, 'frozen@example.com', stale)
+        alerts = []
+        monkeypatch.setattr(
+            flf, 'alert_advance_failure',
+            lambda subject, body: alerts.append((subject, body)) or True)
+
+        sent = self._run_releaser(db, monkeypatch)
+
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'expired'
+        assert len(alerts) == 1
+        assert 'stale' in alerts[0][0].lower()
+
+    def test_already_lettered_family_is_superseded_not_double_sent(
+            self, db, monkeypatch):
+        """A manual send raced ahead — the frozen copy must die quietly."""
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past)
+        import digest_recovery
+        monkeypatch.setattr(digest_recovery, 'has_letter_today',
+                            lambda db_, user, now: True)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+
+    def test_hand_edit_is_what_sends(self, db, monkeypatch):
+        """The whole point: the stored (edited) bytes go out verbatim."""
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past,
+                    html='<p>machine draft</p>')
+        assert db.update_held_digest_content(
+            hid, html='<p>hand-fixed</p>') is True
+
+        import web_server
+        captured = {}
+        monkeypatch.setattr(
+            web_server, '_send_held_digest_snapshot',
+            lambda hold, recipients: (
+                captured.update(html=hold['html'])
+                or (list(recipients), [])))
+        monkeypatch.setattr(web_server, 'Database', lambda: db)
+        web_server._release_expired_review_holds()
+        assert captured.get('html') == '<p>hand-fixed</p>'
+
+
+# ------------------------------------------------------------ edit rules
+
+class TestReviewSurface:
+    """The founder is NOT the reviewer (2026-08-30). The letter's whole
+    contents must reach the app log, and nothing may be emailed to her."""
+
+    def test_manifest_prints_every_row(self, capsys):
+        parsed = {
+            'events': [{'title': 'First day at Riverside',
+                        'child': 'Paisley', 'date': '2026-09-02'}],
+            'action_items': [{'task': 'Sign the media release form',
+                              'child': 'Paisley', 'deadline': '2026-09-01'}],
+            'schedule_changes': [{'title': 'Early dismissal',
+                                  'child': 'Family', 'date': '2026-09-04'}],
+            'items_to_bring': [{'item': 'Water bottle', 'child': 'Paisley'}],
+            'summary': 'Two forms are due before the first day.',
+            '_email_count': 41,
+        }
+        flf.log_review_manifest(7, 'felicia@example.com', 'Subj',
+                                '2026-08-30T11:01:00+00:00',
+                                parsed_data=parsed, html='<p>x</p>')
+        out = capsys.readouterr().out
+        assert 'BEGIN hold_id=7' in out and 'END hold_id=7' in out
+        assert 'rows=4' in out and 'emails_read=41' in out
+        # 2026-09-01: counts only. The log is a third party's pipeline and
+        # it was carrying medication notes; no row text may appear.
+        for needle in ('First day at Riverside', 'Sign the media release',
+                       'Early dismissal', 'Water bottle', 'Paisley',
+                       'Two forms are due', 'Subj'):
+            assert needle not in out
+        assert 'events=1' in out and 'todos=1' in out
+        assert 'user=felicia' in out and 'felicia@example.com' not in out
+
+    def test_no_founder_email_helper_survives(self):
+        """Pinned: reintroducing an email-the-founder path is the defect."""
+        assert not hasattr(flf, 'notify_founder_frozen')
+        import inspect
+        import digest_sender
+        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        assert 'notify_founder_frozen' not in src
+        assert 'log_review_manifest' in src
+
+    def test_manifest_survives_a_junk_payload(self, capsys):
+        assert flf.log_review_manifest(1, 'a@b.c', 's', 'when',
+                                       parsed_data=None, html='') is True
+
+
+class TestDiscardLever:
+    def test_named_hold_is_superseded_and_rebuilds(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    (datetime.now(timezone.utc)
+                     + timedelta(hours=2)).isoformat())
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', str(hid))
+        assert flf.discard_rejected_holds(db) == 1
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        # ...and with no open hold the family is buildable again.
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+    def test_discarded_snapshot_dispatches_again_on_the_same_tick(
+            self, db, monkeypatch):
+        import digest_recovery
+
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot <= now.astimezone(slot.tzinfo):
+            slot += timedelta(days=1)
+        now = (slot - timedelta(hours=2)).astimezone(timezone.utc)
+        hid = _park(
+            db, uid, 'frozen@example.com',
+            (slot + timedelta(minutes=1)).astimezone(timezone.utc).isoformat())
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', str(hid))
+        dispatched = []
+        monkeypatch.setattr(
+            flf, '_dispatch',
+            lambda _db, got_uid: dispatched.append(got_uid) or 'replacement')
+
+        result = flf.freeze_tick(db, now=now)
+
+        assert result['discarded'] == 1
+        assert result['dispatched'] == 1
+        assert dispatched == [uid]
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+
+    def test_unset_lever_touches_nothing(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv('FREEZE_DISCARD_HOLDS', raising=False)
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        assert flf.discard_rejected_holds(db) == 0
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+    def test_unknown_id_is_a_no_op(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', '999999')
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        assert flf.discard_rejected_holds(db) == 0
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+
+class TestEditRules:
+    def test_released_rows_are_immutable(self, db):
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        db.update_held_digest_status(hid, 'released')
+        assert db.update_held_digest_content(hid, html='<p>x</p>') is False
+
+
+# -------------------------------------------------- wasted May-1 lookback
+
+class TestWastedLookback:
+    def test_empty_store_releases_a_spent_claim(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        released = {}
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: True)
+        monkeypatch.setattr(oneshot_digest, '_release_may1_lookback',
+                            lambda db_, u: released.setdefault('uid', u))
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is True
+        assert released['uid'] == uid
+
+    def test_a_full_store_keeps_its_claim(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: True)
+        monkeypatch.setattr(
+            flf, '_store_row_count',
+            lambda db_, u, t: flf.EMPTY_STORE_MAX_ROWS + 5)
+        called = {}
+        monkeypatch.setattr(oneshot_digest, '_release_may1_lookback',
+                            lambda db_, u: called.setdefault('hit', True))
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is False
+        assert not called
+
+    def test_unspent_claim_is_left_alone(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: False)
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is False
+
+
+# ------------------------------------------- a park is not a sent letter
+
+class TestParkIsNotASentLetter:
+    """A parked build delivered nothing.
+
+    Found in live review 2026-08-30: a park finalized its job as 'success',
+    so digest_recovery.has_letter_today read the family as already served.
+    That silently blocked Felicia's rebuild after her hold was discarded —
+    and, far worse, would have told the recovery sweep a family had a
+    letter on a morning its release failed and they had none.
+    """
+
+    def test_parked_sender_closes_the_job_as_skipped(self, db, monkeypatch):
+        import main
+        uid = _mk_user(db, email='park@example.com', gid='g-park')
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            _freeze_parked = True
+
+        assert main._finalize_freeze_park(db, jid, S()) is True
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+
+    def test_a_real_send_is_untouched(self, db):
+        import main
+        uid = _mk_user(db, email='sent@example.com', gid='g-sent')
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class S:
+            pass
+
+        assert main._finalize_freeze_park(db, jid, S()) is False
+        job = db.get_digest_job(jid)
+        assert job['status'] != 'skipped'
+
+    def test_a_parked_family_does_not_read_as_lettered(self, db,
+                                                       monkeypatch):
+        """The property that matters: after a park, the recovery sweep and
+        the freeze's own eligibility must still see an unserved family."""
+        import digest_recovery
+        import main
+        from datetime import datetime, timezone
+        uid = _mk_user(db, email='unserved@example.com', gid='g-unserved')
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            _freeze_parked = True
+
+        main._finalize_freeze_park(db, jid, S())
+        user = db.get_user(uid)
+        assert digest_recovery.has_letter_today(
+            db, user, datetime.now(timezone.utc)) is False
+
+    def test_a_success_job_still_reads_as_lettered(self, db):
+        """Inverse: a genuine send must still stop the sweep."""
+        import digest_recovery
+        from datetime import datetime, timezone
+        uid = _mk_user(db, email='served@example.com', gid='g-served')
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        db.complete_digest_job(jid, status='success')
+        user = db.get_user(uid)
+        assert digest_recovery.has_letter_today(
+            db, user, datetime.now(timezone.utc)) is True
+
+    def test_the_sender_sets_the_flag_on_park(self):
+        """Pinned at source: the park block must stamp _freeze_parked, or
+        the caller silently records a delivery that never happened."""
+        import inspect
+        import digest_sender
+        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        assert '_freeze_parked = True' in src

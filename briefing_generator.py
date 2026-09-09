@@ -17,6 +17,7 @@ import pytz
 import stripe
 
 from database import Database
+import llm_client
 
 
 # Model used for the one-line summary. Swap here to change globally.
@@ -248,7 +249,7 @@ def _interval_to_months(interval: str, interval_count: int) -> float:
 
 def _generate_summary(metrics: Dict) -> str:
     """Ask Claude for a brief, calm status update (max 20 words)."""
-    client = anthropic.Anthropic(timeout=30.0)  # Uses ANTHROPIC_API_KEY
+    client = llm_client.make_client(timeout=llm_client.client_timeout(30.0))
 
     mrr_dollars = metrics['mrr_cents'] / 100
     total_digests = metrics['digests_sent_24h'] + metrics['digests_failed_24h']
@@ -308,7 +309,7 @@ Write the update. Just the update text, no preamble."""
     except Exception:
         pass
 
-    text = response.content[0].text.strip()
+    text = llm_client.response_text(response).strip()
     # Strip quotes if Claude wraps the sentence
     if text.startswith('"') and text.endswith('"'):
         text = text[1:-1]

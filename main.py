@@ -19,7 +19,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -224,6 +224,184 @@ def _door_kid_source_of(item):
         return None
     src = (item.get('door_kid_source') or '').strip()
     return src or None
+
+
+def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
+                                     log_prefix='[InitialScan]'):
+    """Write parser output the way the signup/admin initial scan does.
+
+    No digest, no customer email. One persistence rule for initial scan
+    and the 2026-08-26 exact-ID outage replay. Counts `events_persisted`
+    the same way the initial scan always has (every successful add_*
+    call, including a dedup hit). Also reports added vs deduped so
+    recovery never calls a folded twin a new row.
+    """
+    parsed_data = parsed_data or {}
+    counts = {
+        'events_persisted': 0,
+        'action_items_persisted': 0,
+        'events_added': 0,
+        'events_deduped': 0,
+        'actions_added': 0,
+        'actions_deduped': 0,
+        'persist_errors': [],
+    }
+    today_str = today_iso(user_tz)
+    for event in parsed_data.get('events', []):
+        try:
+            event_date = (event.get('date') or '').strip()
+            if not event_date:
+                continue
+            if event_date[:10] < today_str:
+                continue
+            title = (event.get('title') or '').strip() or 'Event'
+            memory_type = (event.get('memory_type') or 'durable').strip().lower()
+            if memory_type not in ('durable', 'milestone', 'transactional'):
+                memory_type = 'durable'
+            new_id = str(uuid.uuid4())
+            returned = db.add_pending_event(
+                event_id=new_id,
+                title=title,
+                start_time=event_date,
+                end_time=event.get('end_date'),
+                description=event.get('description') or '',
+                all_day=event.get('all_day', True),
+                child_name=event.get('child'),
+                source_email_id=event.get('gmail_id') or '',
+                source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                source_sender=event.get('source_sender') or '',
+                user_id=user_id,
+                memory_type=memory_type,
+                activity_type=_normalize_activity_type(event.get('activity_type')),
+                priority=bool(event.get('priority')),
+                thread_id=event.get('thread_id') or '',
+                event_group_id=event.get('event_group_id'),
+                door_kid_source=_door_kid_source_of(event),
+            )
+            counts['events_persisted'] += 1
+            if returned == new_id:
+                counts['events_added'] += 1
+            else:
+                counts['events_deduped'] += 1
+        except Exception as e:
+            import traceback as _tb
+            _title = (event.get('title') or '').strip() or 'Event'
+            _date = (event.get('date') or '').strip()
+            msg = (
+                f"{log_prefix} persist-fail event uid={user_id} "
+                f"title={_title!r} kid={event.get('child')!r} "
+                f"date={_date!r} src_email={event.get('gmail_id')!r} "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            print(msg)
+            _tb.print_exc()
+            counts['persist_errors'].append(msg)
+            continue
+
+    for item in parsed_data.get('action_items', []):
+        try:
+            task = (item.get('task') or '').strip()
+            if not task:
+                continue
+            new_id = str(uuid.uuid4())
+            returned = db.add_action_item(
+                item_id=new_id,
+                task=task,
+                user_id=user_id,
+                deadline=item.get('deadline'),
+                urgency=item.get('urgency', 'low'),
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject_full') or '',
+                item_type='action',
+                activity_type=_normalize_activity_type(item.get('activity_type')),
+                priority=bool(item.get('priority')),
+                thread_id=item.get('thread_id') or '',
+                event_group_id=item.get('event_group_id'),
+                parent_actionable=item.get('parent_actionable'),
+                door_kid_source=_door_kid_source_of(item),
+            )
+            counts['action_items_persisted'] += 1
+            if returned == new_id:
+                counts['actions_added'] += 1
+            else:
+                counts['actions_deduped'] += 1
+        except Exception as e:
+            import traceback as _tb
+            _task = (item.get('task') or '').strip() or '(empty)'
+            msg = (
+                f"{log_prefix} persist-fail action uid={user_id} "
+                f"task={_task!r} kid={item.get('child')!r} "
+                f"deadline={item.get('deadline')!r} "
+                f"src_email={item.get('gmail_id')!r} "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            print(msg)
+            _tb.print_exc()
+            counts['persist_errors'].append(msg)
+            continue
+
+    try:
+        db.save_history_items(user_id, parsed_data)
+    except Exception as e:
+        print(f"{log_prefix} history items save failed: {e}")
+        counts['persist_errors'].append(f'history: {e}')
+
+    try:
+        for ent in parsed_data.get('entities', []) or []:
+            etype = (ent.get('type') or '').strip().lower()
+            name = (ent.get('name') or '').strip()
+            kid = (ent.get('child') or 'Family').strip()
+            if not etype or not name:
+                continue
+            db.upsert_extracted_entity(
+                user_id=user_id,
+                child_name=kid,
+                entity_type=etype,
+                name=name,
+                role_hint=(ent.get('role_hint') or None),
+                source_email_id=(ent.get('gmail_id') or None),
+            )
+        for sig in parsed_data.get('kid_profile_signals', []) or []:
+            kid = (sig.get('child') or '').strip()
+            if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                continue
+            activities = sig.get('activities') or []
+            db.update_kid_profile(
+                user_id=user_id,
+                child_name=kid,
+                school=sig.get('school'),
+                teacher=sig.get('teacher'),
+                grade=sig.get('grade'),
+                classroom=sig.get('classroom'),
+                activities=activities if activities else None,
+                source_email_id=(sig.get('gmail_id') or None),
+                resolution_source=(sig.get('kid_resolution_source') or None),
+                resolution_detail=(sig.get('kid_resolution_detail') or None),
+            )
+    except Exception as e:
+        print(f"{log_prefix} entity/profile save failed: {e}")
+        counts['persist_errors'].append(f'entity/profile: {e}')
+
+    try:
+        for cl in parsed_data.get('class_life', []) or []:
+            kid = (cl.get('child') or '').strip()
+            narrative = (cl.get('narrative') or '').strip()
+            if not kid or not narrative:
+                continue
+            db.upsert_class_life_entry(
+                user_id=user_id,
+                child_name=kid,
+                narrative=narrative,
+                headline_phrase=cl.get('headline_phrase') or None,
+                source_email_id=cl.get('gmail_id') or None,
+                source_subject=cl.get('source_subject') or None,
+            )
+    except Exception as e:
+        print(f"{log_prefix} class_life save failed: {e}")
+        counts['persist_errors'].append(f'class_life: {e}')
+
+    return counts
 
 
 def _surfacing_gate_pass(distinct_email_count: int,
@@ -612,6 +790,35 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
     parsed_data['items_to_bring'] = filtered_bring
 
 
+def _finalize_freeze_park(db, job_id, sender):
+    """True when this run PARKED a frozen letter instead of sending one.
+
+    The job is then closed as 'skipped', not 'success' (2026-08-30). A
+    parked build has delivered nothing, and a success row makes
+    digest_recovery.has_letter_today read the family as already served —
+    which silently blocked a rebuild after a hold was discarded, and would
+    have told the recovery sweep a family had a letter on a morning its
+    release failed and they had none. 'skipped' is the same non-sending
+    status the first-send readiness gate uses, and scheduler's
+    _latest_sending_digest_job already excludes it. Never raises."""
+    try:
+        if not getattr(sender, '_freeze_parked', False):
+            return False
+        automatic = bool((getattr(sender, '_freeze_park', None) or {}).get(
+            'automatic_advance_snapshot'))
+        reason = ('parked: automatic advance snapshot releases at the slot'
+                  if automatic else
+                  'parked: frozen for review, releases at the slot')
+        db.complete_digest_job(job_id, status='skipped', error=reason)
+        label = 'advance snapshot' if automatic else 'frozen letter'
+        print(f"[freeze] job {job_id} closed as skipped "
+              f"({label} parked, not sent)")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] park job-status write failed (non-fatal): {e}")
+        return True
+
+
 def _finalize_digest_job(db, job_id, cleanup=False):
     """Record post-delivery bookkeeping. NEVER raises (audit V4, 2026-05-29):
     the digest/email has already been delivered by the time this runs, so a
@@ -636,76 +843,131 @@ def _finalize_digest_job(db, job_id, cleanup=False):
 
 # Trigger sources whose sends the duplicate guard may skip. A watchdog
 # retry inherits its parent's trigger, so a retry of a scheduled job is
-# 'scheduled' here. Manual / direct / initial_scan sends are deliberate
-# and never skipped.
-_DUP_GUARD_TRIGGERS = ('scheduled', 'catch_up')
-_DUP_GUARD_WINDOW_HOURS = 6
+# 'scheduled' here. week_ahead / code_test send a different letter and
+# stay out. An unknown or empty trigger fails open (we cannot tell what
+# this job is). repeat=1 on /admin/send-digest is the human "yes I mean
+# a second copy" and bypasses the guard without living on this list.
+_DUP_GUARD_TRIGGERS = (
+    'scheduled', 'catch_up', 'admin', 'recovery', 'manual', 'direct',
+    'freeze_release', 'freeze_build', 'billing_success', 'onboarding',
+    'connect_attach', 'onboarding_no_card',
+)
 
 
 def duplicate_send_guard_enabled():
-    """DUPLICATE_SEND_GUARD (unset = ON). Right before an AUTOMATED send,
-    re-read digest_history: if a letter already went out in the last 6
-    hours, skip this one. Four families got their letter twice on
-    2026-08-24 (betty, emilyschiller27, erinlorrainebone, lcfreeman)
-    because the watchdog declared slow-but-alive Grok jobs orphans and
-    the retry sent a second copy after the original finished. The
-    25-minute orphan cutoff shrinks the window; this guard makes the
-    second EMAIL structurally impossible whenever the two sends are
-    more than a few seconds apart. Set 0 to disable. SUNSET: permanent
-    kill switch — the guard is a correctness floor on delivery, same
-    category as the fail-closed rule."""
+    """DUPLICATE_SEND_GUARD (unset = ON). Right before a send, ask
+    digest_recovery.history_has_letter_today: if this family already
+    got today's briefing in their own timezone, skip this one.
+
+    Aug 31 2026: eleven families got the same letter more than once.
+    Admin/manual used to skip the guard entirely (a loop hitting
+    /admin/send-digest mailed Becky four times). The old 6-hour window
+    let a late catch-up mail Felicia a second copy of the morning
+    letter. The watchdog can auto-resolve a job while its thread is
+    still writing — that thread must not still send.
+
+    Send-path proof is digest_history only (Resend was called). A
+    success job without that row is a hold, a quiet-start, or a
+    parked freeze — the 2h hold rerun and a failed orphan with an
+    empty inbox must still mail. Recovery still uses has_letter_today.
+
+    Trade: one late letter over a duplicate, and over silence. A
+    genuine second copy the same day requires repeat=1. Set 0 to
+    disable. SUNSET: permanent kill switch — the guard is a
+    correctness floor on delivery.
+    """
     raw = (os.environ.get('DUPLICATE_SEND_GUARD') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
-def _already_sent_recently(db, user_id, job_id, user_email=''):
-    """True when this automated job is about to email a letter the family
-    already received within the guard window — the caller must then skip
-    the send and mark the job 'skipped_duplicate'.
+def _already_sent_recently(db, user_id, job_id, user_email='',
+                          allow_repeat=False):
+    """True when this job is about to email a letter the family already
+    received today — the caller must then skip the send and mark the
+    job 'skipped_duplicate' (unless the watchdog already closed it).
 
-    Reads trigger_source off the job row (retries inherit it) and
-    MAX(sent_at) fresh from digest_history, so a copy sent while THIS
-    job was still rendering is seen. Fail-open: any error sends as
-    before — a missed skip is a duplicate letter, a wrong skip is a
-    missing one.
+    Proof is digest_recovery.history_has_letter_today (same send-slot
+    window as recovery, history row only — a letter for LAST night's
+    slot that landed after midnight does not count for tonight's). A success/failed job with
+    no history is not a mailed letter. A job the watchdog already
+    closed must not have its status overwritten.
+
+    Fail-open on a missing user, a missing job, or an unexpected
+    error: a missed skip is a duplicate, a wrong skip is a missing
+    letter.
     """
     if not duplicate_send_guard_enabled():
+        return False
+    if allow_repeat:
+        print(f"[dup-send-guard] repeat=1, sending anyway for "
+              f"{user_email or user_id} (job {job_id})")
         return False
     try:
         job = db.get_digest_job(job_id) if job_id else None
         trigger = ((job or {}).get('trigger_source') or '').strip()
         if trigger not in _DUP_GUARD_TRIGGERS:
             return False
-        last = db.get_last_digest_sent_at(user_id)
-        if not last:
+        # Only a real stored status can stop a running thread. A MagicMock
+        # or missing value must fail open — otherwise every mocked job
+        # looks "already closed" and the letter never sends.
+        status_raw = (job or {}).get('status')
+        status = status_raw.strip().lower() if isinstance(status_raw, str) else 'running'
+        if not status:
+            status = 'running'
+        user = db.get_user(user_id) if user_id else None
+        if not user:
             return False
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        # A pre-build (freeze_build) runs HOURS before its slot, so the
+        # question is "has the UPCOMING slot been served", never "the
+        # slot just past" — otherwise every 7am pre-build at 02:00 ET
+        # reads yesterday's 7am letter as today's and skips (Alix and
+        # Heather, 2026-09-02 06:04 UTC, the first morning after the
+        # slot-window rule shipped). Same `upcoming` the pre-builder's
+        # own eligibility check asks with.
+        _upcoming = (trigger == 'freeze_build')
+        if not digest_recovery.history_has_letter_today(
+                db, user, now, upcoming=_upcoming):
+            return False
+        last = None
         try:
-            last_dt = datetime.fromisoformat(
-                str(last).replace('Z', '+00:00'))
-        except ValueError:
-            return False
-        if last_dt.tzinfo is not None:
-            # digest_history.sent_at is stored as naive UTC; normalize.
-            last_dt = last_dt.astimezone(pytz.UTC).replace(tzinfo=None)
-        age = datetime.utcnow() - last_dt
-        if timedelta(0) <= age < timedelta(hours=_DUP_GUARD_WINDOW_HOURS):
-            print(f"[dup-send-guard] SKIP {trigger} send for "
-                  f"{user_email or user_id} — a letter already went out "
-                  f"{int(age.total_seconds() // 60)} min ago (job {job_id})")
-            try:
-                db.complete_digest_job(
-                    job_id, status='skipped_duplicate',
-                    error=f'duplicate send guard: last letter sent {last}')
-            except Exception:
-                pass
+            hist = db.get_user_digest_history(user_id, limit=1) or []
+            last = (hist[0] or {}).get('sent_at') if hist else None
+        except Exception:
+            last = 'today'
+        print(f"[dup-send-guard] SKIP {trigger} send for "
+              f"{user_email or user_id} — already has today's letter"
+              f"{f' (sent {last})' if last else ''} (job {job_id})")
+        if job and status not in ('running',):
+            print(f"[dup-send-guard] job {job_id} already {status}; "
+                  f"not overwriting")
             return True
+        try:
+            db.complete_digest_job(
+                job_id, status='skipped_duplicate',
+                error=f'duplicate send guard: last letter sent {last}')
+        except Exception:
+            pass
+        return True
     except Exception as e:                                # noqa: BLE001
         print(f"[dup-send-guard] check skipped (fail-open): {e}")
     return False
 
 
+def _one_brain_dual_trial_must_fail_closed(user_email):
+    """A one-brain trial may fail, but it may never become a 1.0 send.
+
+    Founder-only on purpose (oneshot_digest.one_brain_strict_for), even
+    now that the engine runs for every 2.0 family: a brand-new customer
+    whose trial errors must still get a 1.0 first letter, not nothing."""
+    import oneshot_digest
+    return oneshot_digest.one_brain_strict_for(user_email)
+
+
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
-                             recipient_emails, config, graded=None):
+                             recipient_emails, config, graded=None,
+                             allow_repeat=False, job_trigger_source=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -722,6 +984,57 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
+    # LETTER LEDGER LIVE (default off, founder only). This path is allowed to
+    # write the letter only from the hours-early freeze job. A scheduled,
+    # direct, or recovery job may release a stored snapshot elsewhere, but it
+    # may never reconstruct the letter at send time.
+    _letter_ledger_live = None
+    _use_letter_ledger = False
+    _advance_context = None
+    _ledger_switch = str(
+        os.environ.get('LETTER_LEDGER_LIVE_ENABLED') or '').strip().lower()
+    if _ledger_switch in ('1', 'true', 'yes', 'on'):
+        import letter_ledger_live as _letter_ledger_live
+        try:
+            _use_letter_ledger = _letter_ledger_live.enabled_for(
+                user_email, user=user, db=db, strict=True)
+        except Exception as _eligibility_err:
+            error = f'live letter ledger eligibility failed: {_eligibility_err}'
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            import first_letter_freeze as _flf_alert
+            _flf_alert.alert_advance_failure(
+                f'DailyNest: advance build eligibility failed for {user_email}',
+                error)
+            return None
+    # A release that already delivered this morning owns the send. Check
+    # before the send-time ledger refusal so the scheduler records a truthful
+    # duplicate skip instead of a false architecture failure.
+    if _already_sent_recently(db, user_id, job_id, user_email,
+                             allow_repeat=allow_repeat):
+        return None
+    if _use_letter_ledger:
+        try:
+            import first_letter_freeze as _flf_context
+            _advance_context = _flf_context.require_advance_build_context(
+                db, user, job_id)
+        except Exception as _context_err:
+            error = ('live letter ledger requires a current advance snapshot '
+                     f'build: {_context_err}')
+            print(f"[letter-ledger-live] refusing send-time or stale rebuild "
+                  f"for {user_email} (job {job_id}): {_context_err}")
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            _flf_context.alert_advance_failure(
+                f"DailyNest: advance snapshot missing for {user_email}",
+                "The scheduled send found no delivered or parked advance "
+                "snapshot, so nothing shipped.\n\n" + str(_context_err))
+            return None
+
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
     # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
     # THAT — the lookback is in the letter, not a background job for
@@ -734,28 +1047,48 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # flag is on); do not rebuild them on a 2-day slice. Dual-trial
     # persist=False never spends the claim; the live persist of that
     # graded letter does.
-    may1_first = (
-        graded is None and oneshot_digest.first_letter_may1_enabled())
-    try:
-        if not may1_first:
-            oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
-    except Exception as _deep_err:
-        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
+    if _use_letter_ledger:
+        if graded is not None:
+            parsed = {'error': (
+                'live letter ledger cannot accept a separately written '
+                'graded letter')}
+        else:
+            parsed = _letter_ledger_live.build_letter(
+                db, user_id, user_email,
+                day=_advance_context['delivery_day'], base_url=base_url)
+    else:
+        may1_first = (
+            graded is None and oneshot_digest.first_letter_may1_enabled())
+        try:
+            if not may1_first:
+                oneshot_digest.maybe_spawn_cutover_deep_scan(
+                    user_id, user_email)
+        except Exception as _deep_err:
+            print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
-    # first_double_check is always on: the engine itself decides whether
-    # this family still has an unspent opening-letter slot. It used to be
-    # `graded is None`, which meant a new family's graded FIRST letter —
-    # the one that decides whether they stay — was the only letter the
-    # deep read never saw, and the pass landed on letter 2 instead.
-    parsed = oneshot_digest.run_oneshot_digest(
-        db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest',
-        first_double_check=True,
-        parsed=graded,
-        may1_first=may1_first)
+        # first_double_check is always on: the engine itself decides whether
+        # this family still has an unspent opening-letter slot. It used to be
+        # `graded is None`, which meant a new family's graded FIRST letter was
+        # the only letter the deep read never saw.
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, user_id, days=2, persist=True, base_url=base_url,
+            caller_prefix='oneshot_digest',
+            first_double_check=True,
+            parsed=graded,
+            may1_first=may1_first)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
+        # A dead Google token is a PAUSE, not a failure to alarm on every
+        # retry (same rule the 1.0 path applies): stamp reauth_required_at,
+        # mark the job skipped_reauth, alert the founder once, queue the
+        # reconnect email. The 2.0 path used to alert hourly instead.
+        if _is_reauth_error(err):
+            try:
+                return _handle_reauth_pause(db, user_id, user, job_id,
+                                            RuntimeError(str(err)))
+            except Exception as _rp_err:
+                print(f"[reauth-pause] 2.0 handler failed (non-fatal): {_rp_err}")
         oneshot_digest.maybe_alert_failclosed(
             f"DailyNest: 2.0 digest failed closed for {user_email}",
             f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
@@ -767,22 +1100,73 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             pass
         return None
 
-    if _already_sent_recently(db, user_id, job_id, user_email):
-        return None
-
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
+    # A freeze_build parks final bytes for the exact-snapshot releaser. Every
+    # advance build fails closed if it cannot arm that contract. The live
+    # ledger uses the separate automatic advance marker.
+    _freeze_marked = False
+    try:
+        import first_letter_freeze as _flf_mark
+        _freeze_marked = _flf_mark.arm_sender_for_job(
+            sender, db, user, job_id, automatic=_use_letter_ledger,
+            advance_context=_advance_context,
+            trigger_source=job_trigger_source)
+    except Exception as _flf_err:
+        error = str(_flf_err)
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error[:500])
+        except Exception:
+            pass
+        print(f"[freeze] advance build refused: {_flf_err}")
+        raise
+    if _use_letter_ledger and not (
+            _freeze_marked and getattr(sender, '_freeze_park', None)):
+        error = 'live letter ledger advance build could not arm its snapshot'
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error)
+        except Exception:
+            pass
+        raise RuntimeError(error)
+    # OVERNIGHT HOLD (founder 2026-09-02): an automatic send finishing
+    # between 9pm and 6am local parks for 06:00 instead of mailing at
+    # 1am. Never overrides a freeze park. Fail-open = sends now.
+    try:
+        import overnight_hold as _onh
+        _onh.maybe_park(sender, db, user, job_id,
+                        trigger_source=job_trigger_source)
+    except Exception as _onh_err:  # noqa: BLE001
+        print(f"[overnight-hold] skipped (non-fatal): {_onh_err}")
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
+    # The early check avoids wasting a full writer call when another job
+    # already completed. The existing 2.0 path still needs this late check:
+    # two jobs can overlap for minutes and both can pass the early read before
+    # the first one writes digest_history. Advance builds park bytes instead
+    # of sending, so their release CAS owns duplicate prevention separately.
+    if (not _use_letter_ledger and _already_sent_recently(
+            db, user_id, job_id, user_email,
+            allow_repeat=allow_repeat)):
+        return None
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
-    print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    if _use_letter_ledger and not getattr(sender, '_freeze_parked', False):
+        raise RuntimeError(
+            'live letter ledger returned without storing its advance snapshot')
+    print(f"[oneshot] LIVE output completed for {recipient_emails} "
+          f"for {user_email}")
+    # A parked freeze is not a delivered letter: close the job as
+    # non-sending and skip the delivery bookkeeping below.
+    if _finalize_freeze_park(db, job_id, sender):
+        return parsed
     try:
-        from lifecycle import note_founder_checkin_digest
-        note_founder_checkin_digest(db, user)
+        # A quiet-start placeholder is not a briefing; do not tick.
+        if not getattr(sender, '_quiet_start_took_over', False):
+            from lifecycle import note_founder_checkin_digest
+            note_founder_checkin_digest(db, user)
     except Exception as _fc_err:
         print(f"[founder-checkin] note skipped: {_fc_err}")
     _finalize_digest_job(db, job_id, cleanup=True)
@@ -1750,8 +2134,8 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         f"RECENT RELEVANT EMAILS: {_json.dumps(recent)[:90000]}"
     )
 
-    from anthropic import Anthropic
-    client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'))
+    import llm_client as _llm
+    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
     resp = client.messages.create(model=model, max_tokens=4000,
                                   messages=[{'role': 'user', 'content': prompt}])
     try:
@@ -1759,7 +2143,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         _log(resp, caller='holistic_briefing', model=model, user_id=user_id)
     except Exception:
         pass
-    raw = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
+    raw = _llm.response_text(resp).strip()
     # Strip a stray markdown/code fence if the model added one, then parse JSON.
     raw = re.sub(r'^```[a-z]*\n?|\n?```$', '', raw).strip()
     try:
@@ -1882,7 +2266,13 @@ def _is_reauth_error(exc) -> bool:
         return ('re-authenticate' in msg
                 or 'no oauth tokens' in msg
                 or 'invalid_grant' in msg
-                or 'expired or revoked' in msg)
+                or 'expired or revoked' in msg
+                # A token row with an access_token and NO refresh_token can
+                # never self-heal (google-auth: "The credentials do not
+                # contain the necessary fields need to refresh the access
+                # token"). alixanfang, 2026-09-02: every hourly retry raised
+                # this, was treated as a transient failure, and alarmed.
+                or 'necessary fields need to refresh' in msg)
     except Exception:
         return False
 
@@ -1969,7 +2359,8 @@ def _maybe_send_reauth_email(db, user_id):
         print(f"[reauth-pause] money-protection reconnect failed "
               f"(non-fatal): {_le}")
     try:
-        from email_service import reauth_rescue_enabled, send_reauth_reconnect_email
+        from email_service import (reauth_rescue_enabled, reauth_rescue_allows,
+                                   send_reauth_reconnect_email)
     except Exception as _ie:
         print(f"[reauth-pause] email module import failed (non-fatal): {_ie}")
         return
@@ -1979,6 +2370,11 @@ def _maybe_send_reauth_email(db, user_id):
     if not user or not user.get('email'):
         return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    # REAUTH_RESCUE_ACCOUNTS (2026-09-01): named accounts only when set.
+    if not reauth_rescue_allows(user.get('email')):
+        print(f"[reauth-pause] {user.get('email')} not in "
+              f"REAUTH_RESCUE_ACCOUNTS; reconnect email skipped")
         return
     send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
     try:
@@ -2027,7 +2423,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          force_todo_surface: bool = False,
                          force_enrollment_pill: bool = False,
                          force_layout_refresh: bool = False,
-                         _inbox_health_failures: list = None):
+                         _inbox_health_failures: list = None,
+                         allow_repeat: bool = False,
+                         _job_trigger_source: str = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -2069,6 +2467,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     'Ongoing' undated render section in digest_sender — so the founder can
     preview a user's real to-do list without the fleet env flip. Default
     False = deployed behavior.
+
+    allow_repeat: /admin/send-digest?repeat=1 — a deliberate second
+    copy after today's letter already went. Default False.
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -2079,6 +2480,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     # If no job_id provided, create one so errors are always tracked
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='direct')
+        _job_trigger_source = 'direct'
 
     try:
         user = db.get_user(user_id)
@@ -2129,6 +2531,38 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 print(f"[oneshot-shadow] pause-skip spawn skipped "
                       f"(non-fatal): {_oshadow_err}")
             return None
+
+        # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, 2026-08-30;
+        # skip moved onto this path 2026-08-31). Watchdog retry, Send
+        # Now, recovery, and the 2.0 live branch all land here and used
+        # to rebuild over a parked first letter (Felicia / Rachel,
+        # Sunday 2026-08-30). Admin previews (render_variant != prod)
+        # still rebuild so she can look; freeze_build is exempt inside
+        # skip_for_open_freeze. Fail-open: any error builds as today.
+        if (render_variant or 'prod') == 'prod':
+            try:
+                import first_letter_freeze as _flf_skip
+                if _flf_skip.abandon_rebuild(
+                        db, user_id, job_id,
+                        where=user_email or user_id):
+                    return None
+            except Exception as _flf_skip_err:
+                print(f"[freeze] skip check failed open (building): "
+                      f"{_flf_skip_err}")
+            # OVERNIGHT, MORNING-SLOT FAMILY (2026-09-02): a 7am family's
+            # letter retried at 22:00 must not be built now and parked
+            # for 06:01 — that mails a stale letter and then blocks the
+            # fresh 07:00 one as a duplicate. Skip; their slot is hours
+            # away and builds fresh. Fail-open = build as today.
+            try:
+                import overnight_hold as _onh_skip
+                if _onh_skip.abandon_for_morning_slot(
+                        db, user, job_id,
+                        trigger_source=_job_trigger_source):
+                    return None
+            except Exception as _onh_skip_err:  # noqa: BLE001
+                print(f"[overnight-hold] morning-slot skip failed open "
+                      f"(building): {_onh_skip_err}")
 
         # NEVER-CONNECTED GUARD (2026-07-31, email-first signup). An account
         # can now exist before Gmail is attached. household_is_onboarded keeps
@@ -2187,7 +2621,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             if _oneshot.user_on_live_path(user_email, user=user, db=db):
                 return _run_oneshot_live_digest(
                     db, user, user_id, user_email, job_id,
-                    recipient_emails, config)
+                    recipient_emails, config,
+                    allow_repeat=allow_repeat,
+                    job_trigger_source=_job_trigger_source)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2299,13 +2735,19 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     return _run_oneshot_live_digest(
                         db, user, user_id, user_email, job_id,
                         recipient_emails, config,
-                        graded=_dual.get('oneshot_result'))
+                        graded=_dual.get('oneshot_result'),
+                        allow_repeat=allow_repeat,
+                        job_trigger_source=_job_trigger_source)
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "
                     f"{((_dual.get('grade') or {}).get('winner') or '')}"
                 )
         except Exception as _dual_err:
+            if _one_brain_dual_trial_must_fail_closed(user_email):
+                print(f"[one-brain] dual trial failed closed for "
+                      f"{user_email}: {_dual_err}")
+                raise
             print(f"[Digest] dual trial skipped (non-fatal): {_dual_err}")
 
         if not emails:
@@ -4495,6 +4937,33 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        # FIRST-LETTER FREEZE (2026-08-30): same stamp as the 2.0 site —
+        # a freeze_build run parks its final bytes instead of sending.
+        # Covers the dual-trial-kept-1.0 family. A freeze_build that cannot
+        # park fails closed, because an hours-early build may never send now.
+        try:
+            import first_letter_freeze as _flf_mark
+            _flf_mark.arm_sender_for_job(
+                sender, db, user, job_id, automatic=False,
+                trigger_source=_job_trigger_source)
+        except Exception as _flf_err:
+            error = str(_flf_err)
+            try:
+                db.complete_digest_job(
+                    job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            print(f"[freeze] advance build refused: {_flf_err}")
+            raise
+        # OVERNIGHT HOLD (founder 2026-09-02): same rule as the 2.0 site —
+        # an automatic send finishing between 9pm and 6am local parks for
+        # 06:00. Never overrides a freeze park. Fail-open = sends now.
+        try:
+            import overnight_hold as _onh
+            _onh.maybe_park(sender, db, user, job_id,
+                            trigger_source=_job_trigger_source)
+        except Exception as _onh_err:  # noqa: BLE001
+            print(f"[overnight-hold] skipped (non-fatal): {_onh_err}")
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
         # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
         # rescoped 2026-08-04 (first-touch redesign) — see
@@ -4687,7 +5156,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             print(f"[first-digest-ai] pre-render pass skipped "
                   f"(non-fatal): {_fdai_err}")
 
-        if _already_sent_recently(db, user_id, job_id, user_email):
+        if _already_sent_recently(db, user_id, job_id, user_email,
+                                 allow_repeat=allow_repeat):
             return
 
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
@@ -4697,8 +5167,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         print(f"Digest sent to {recipient_emails}")
         try:
-            from lifecycle import note_founder_checkin_digest
-            note_founder_checkin_digest(db, user)
+            # A quiet-start placeholder is not a briefing; do not tick.
+            if not getattr(sender, '_quiet_start_took_over', False):
+                from lifecycle import note_founder_checkin_digest
+                note_founder_checkin_digest(db, user)
         except Exception as _fc_err:
             print(f"[founder-checkin] note skipped: {_fc_err}")
 
@@ -4804,11 +5276,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _js_model = None
                 try:
                     import yaml as _js_yaml
-                    import anthropic as _js_anthropic
+                    # VENDOR FAILOVER (2026-08-30): the judge sweep followed
+                    # the dead Anthropic org too. llm_client remaps the
+                    # config model name for the active vendor; OFF = stock
+                    # Anthropic on ANTHROPIC_API_KEY, byte-identical.
+                    import llm_client as _js_llm
                     _js_model = (_js_yaml.safe_load(open("config.yaml"))
                                  .get("claude", {}).get("model")) or "claude-sonnet-4-6"
-                    _js_client = _js_anthropic.Anthropic(
-                        api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+                    if not _js_llm.active_vendor_key_present():
+                        raise RuntimeError("no key for the active vendor")
+                    _js_client = _js_llm.make_client(timeout=60.0)
                 except Exception as _jce:
                     print(f"[judge-sweep] client unavailable (skip): {_jce}")
                     _js_client = None
@@ -4939,6 +5416,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[Memory] Warning: failed to persist class_life: {e}")
 
+        # A parked freeze is not a delivered letter (see
+        # _finalize_freeze_park) — close it non-sending, skip the
+        # delivery bookkeeping.
+        if _finalize_freeze_park(db, job_id, sender):
+            return parsed_data
+
         _finalize_digest_job(db, job_id, cleanup=True)
         return parsed_data
 
@@ -4991,7 +5474,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
-                             job_id: str = None, force_saturday_recap: bool = False):
+                             job_id: str = None, force_saturday_recap: bool = False,
+                             _job_trigger_source: str = None):
     """Run the digest workflow for a whole household: ONE digest, pulling from
     every active member's inbox, deduplicated, sent to every household
     recipient (members + co-parents/sitters from digest_recipients).
@@ -5047,6 +5531,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         if not job_id:
             job_id = db.create_digest_job(_stop_owner_uid,
                                           trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-stopped] skipping household digest for household "
               f"{household_id} (job {job_id}) — account holder stopped digests")
         try:
@@ -5057,10 +5542,25 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
             print(f"[digests-stopped] job mark failed (non-fatal): {_stop_err}")
         return None
 
+    # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, default OFF,
+    # 2026-08-30). When a frozen first letter is already parked for this
+    # household's primary, the scheduled/catch-up run must NOT rebuild —
+    # the 1-minute releaser sends the reviewed snapshot at their slot.
+    # Same helper as run_digest_for_user (watchdog / 2.0 live path).
+    # Fail-open: any error builds as today.
+    try:
+        import first_letter_freeze as _flf_skip
+        if _flf_skip.abandon_rebuild(
+                db, _stop_owner_uid, job_id,
+                where=f'household {household_id}'):
+            return None
+    except Exception as _flf_skip_err:
+        print(f"[freeze] skip check failed open (building): {_flf_skip_err}")
+
     # FIRST-SEND READINESS GATE (FIRST_DIGEST_ON_SCHEDULE_ENABLED, default
     # OFF, 2026-08-04). Under the first-touch redesign a brand-new customer's
     # first REAL digest is the next regularly scheduled one — but only once
-    # her 30-day backfill has finished, so it isn't a thin "Your day's clear"
+    # her signup backfill has finished, so it isn't a thin "Your day's clear"
     # first impression. One seam here, BEFORE the solo shortcut, so scheduled
     # AND catch_up both route through it (direct run_digest_for_user callers
     # — admin manual sends — deliberately bypass; that path stays the manual
@@ -5091,6 +5591,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
                 if not job_id:
                     job_id = db.create_digest_job(_stop_owner_uid,
                                                   trigger_source='direct')
+                    _job_trigger_source = 'direct'
                 print(f"[first-digest-gate] skipping household digest for "
                       f"household {household_id} (job {job_id}) — first-send "
                       f"backfill still running; catch-up will send after it "
@@ -5118,6 +5619,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
             recipient_emails=recipient_emails,
             job_id=job_id,
             force_saturday_recap=force_saturday_recap,
+            _job_trigger_source=_job_trigger_source,
         )
 
     # FULL-PAUSE SWITCH (DIGESTS_PAUSED): the paired path scans EVERY member
@@ -5131,6 +5633,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         skip_user_id = members[0]['id']
         if not job_id:
             job_id = db.create_digest_job(skip_user_id, trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-paused] skipping household digest for "
               f"household {household_id} (job {job_id}) — DIGESTS_PAUSED is on")
         try:
@@ -5200,6 +5703,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         force_saturday_recap=force_saturday_recap,
         _preloaded_emails=merged_emails,
         _inbox_health_failures=_health_failures,
+        _job_trigger_source=_job_trigger_source,
     )
 
 
@@ -5469,153 +5973,10 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         )
         parsed_data = parser.parse_emails(emails)
 
-        # Persist events directly — no digest_sender, no email
-        today_str = today_iso(user_tz)  # V11: parent-local day, not server UTC
-        for event in parsed_data.get('events', []):
-            try:
-                event_date = (event.get('date') or '').strip()
-                if not event_date:
-                    continue
-                # Skip past events — pending_events is for upcoming only
-                if event_date[:10] < today_str:
-                    continue
-                title = (event.get('title') or '').strip() or 'Event'
-                memory_type = (event.get('memory_type') or 'durable').strip().lower()
-                if memory_type not in ('durable', 'milestone', 'transactional'):
-                    memory_type = 'durable'
-                db.add_pending_event(
-                    event_id=str(uuid.uuid4()),
-                    title=title,
-                    start_time=event_date,
-                    end_time=event.get('end_date'),
-                    description=event.get('description') or '',
-                    all_day=event.get('all_day', True),
-                    child_name=event.get('child'),
-                    source_email_id=event.get('gmail_id') or '',
-                    source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
-                    source_sender=event.get('source_sender') or '',
-                    user_id=user_id,
-                    memory_type=memory_type,
-                    activity_type=_normalize_activity_type(event.get('activity_type')),
-                    priority=bool(event.get('priority')),
-                    thread_id=event.get('thread_id') or '',
-                    event_group_id=event.get('event_group_id'),
-                    door_kid_source=_door_kid_source_of(event),
-                )
-                counts['events_persisted'] += 1
-            except Exception as e:
-                import traceback as _tb
-                _title = (event.get('title') or '').strip() or 'Event'
-                _date = (event.get('date') or '').strip()
-                print(
-                    f"[InitialScan persist-fail event] uid={user_id} "
-                    f"title={_title!r} kid={event.get('child')!r} "
-                    f"date={_date!r} src_email={event.get('gmail_id')!r} "
-                    f"exc_type={type(e).__name__} exc={e!r}"
-                )
-                _tb.print_exc()
-                continue
-
-        # Persist action items so they show in the next digest
-        for item in parsed_data.get('action_items', []):
-            try:
-                task = (item.get('task') or '').strip()
-                if not task:
-                    continue
-                db.add_action_item(
-                    item_id=str(uuid.uuid4()),
-                    task=task,
-                    user_id=user_id,
-                    deadline=item.get('deadline'),
-                    urgency=item.get('urgency', 'low'),
-                    child_name=item.get('child'),
-                    source_email_id=item.get('gmail_id') or '',
-                    source_subject=item.get('source_subject_full') or '',
-                    item_type='action',
-                    activity_type=_normalize_activity_type(item.get('activity_type')),
-                    priority=bool(item.get('priority')),
-                    thread_id=item.get('thread_id') or '',
-                    event_group_id=item.get('event_group_id'),
-                    parent_actionable=item.get('parent_actionable'),
-                    door_kid_source=_door_kid_source_of(item),
-                )
-                counts['action_items_persisted'] += 1
-            except Exception as e:
-                import traceback as _tb
-                _task = (item.get('task') or '').strip() or '(empty)'
-                print(
-                    f"[InitialScan persist-fail action] uid={user_id} "
-                    f"task={_task!r} kid={item.get('child')!r} "
-                    f"deadline={item.get('deadline')!r} "
-                    f"src_email={item.get('gmail_id')!r} "
-                    f"exc_type={type(e).__name__} exc={e!r}"
-                )
-                _tb.print_exc()
-                continue
-
-        # Save to child history timeline for permanent record
-        try:
-            db.save_history_items(user_id, parsed_data)
-        except Exception as e:
-            print(f"[InitialScan] history items save failed: {e}")
-
-        # Persist extracted entities + kid_profile signals (same logic as
-        # the live digest path). Failure is non-fatal.
-        try:
-            for ent in parsed_data.get('entities', []) or []:
-                etype = (ent.get('type') or '').strip().lower()
-                name = (ent.get('name') or '').strip()
-                kid = (ent.get('child') or 'Family').strip()
-                if not etype or not name:
-                    continue
-                db.upsert_extracted_entity(
-                    user_id=user_id,
-                    child_name=kid,
-                    entity_type=etype,
-                    name=name,
-                    role_hint=(ent.get('role_hint') or None),
-                    source_email_id=(ent.get('gmail_id') or None),
-                )
-            for sig in parsed_data.get('kid_profile_signals', []) or []:
-                kid = (sig.get('child') or '').strip()
-                if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
-                    continue
-                activities = sig.get('activities') or []
-                db.update_kid_profile(
-                    user_id=user_id,
-                    child_name=kid,
-                    school=sig.get('school'),
-                    teacher=sig.get('teacher'),
-                    grade=sig.get('grade'),
-                    classroom=sig.get('classroom'),
-                    activities=activities if activities else None,
-                    source_email_id=(sig.get('gmail_id') or None),
-                    # Same provenance forwarding as the live digest path.
-                    resolution_source=(sig.get('kid_resolution_source') or None),
-                    resolution_detail=(sig.get('kid_resolution_detail') or None),
-                )
-        except Exception as e:
-            print(f"[InitialScan] entity/profile save failed: {e}")
-
-        # Same class_life persistence as the live digest path — backfill
-        # populates the 7-day window so a brand-new user's first
-        # Saturday recap has narrative material to draw on.
-        try:
-            for cl in parsed_data.get('class_life', []) or []:
-                kid = (cl.get('child') or '').strip()
-                narrative = (cl.get('narrative') or '').strip()
-                if not kid or not narrative:
-                    continue
-                db.upsert_class_life_entry(
-                    user_id=user_id,
-                    child_name=kid,
-                    narrative=narrative,
-                    headline_phrase=cl.get('headline_phrase') or None,
-                    source_email_id=cl.get('gmail_id') or None,
-                    source_subject=cl.get('source_subject') or None,
-                )
-        except Exception as e:
-            print(f"[InitialScan] class_life save failed: {e}")
+        persisted = persist_parsed_like_initial_scan(
+            db, user_id, parsed_data, user_tz)
+        counts['events_persisted'] = persisted['events_persisted']
+        counts['action_items_persisted'] = persisted['action_items_persisted']
 
         print(f"[InitialScan] Persisted {counts['events_persisted']} event(s) "
               f"and {counts['action_items_persisted']} action(s) for {user.get('email')}")
@@ -5799,5 +6160,3 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             pass
 
         raise
-
-

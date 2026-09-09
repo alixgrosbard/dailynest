@@ -310,3 +310,51 @@ writes an HTML letter and a JSON report per day to
 W4's live flag replaces it — or is deleted outright if the go/no-go (rows
 saved vs mistakes frozen; 7-to-1 ships, close-to-even goes back to
 design) sends the design back.
+
+
+## What the 2026-09-02 founder shadow found (graded D), and what changed
+
+One forced Alix-only run on the merged PR #294 code: 51 ledger rows
+against 30 shipped; 14 published-school-calendar rows through June 2027;
+an OTC medication form and a 20-minute reading task weeks past their
+dates; an H&M delivery, Cocoon swag/profile tasks, a Moke rental and a
+GOAT delivery estimate; several HIGH carried rows whose evidence was one
+of our own letters; twin baseball pickup reminders; and no Homecoming.
+
+Five classes, each now code in the engine and each pinned in
+`tests/test_letter_ledger_shadow_d_fixes.py`:
+
+| what the letter did | why | now |
+|---|---|---|
+| printed June 2027 | "due" meant "open" | 60-day due window (`DUE_HORIZON_DAYS`); the tail stays on the ledger as CARRIED rows and becomes due when the window reaches it; the diff never counts a carried row as a loss |
+| kept an expired form | only events aged; "an overdue task remains open" had no end | a to-do ages after row hygiene's 3-day grace, imported by name |
+| showed a delivery estimate | no deterministic floor for parent-life admin | `parent_life_findings`: deliveries, orders, rentals, swag; never on a row naming a registered kid, school-shaped, or carrying kid vocabulary |
+| cited our own letter as evidence | the round-up detector waves our sender through, and a forward carries a different outer sender | `is_own_letter` by shape; `is_primary` refuses it; the shadow drops it from the window; `demote_own_letter_evidence` runs every morning |
+| rendered a twin twice | the engine never folds and conservation forbids the renderer's fold | `same_source_twins`: same email, kid, date, kind, same-thing titles, not task-vs-subject; newer twin floored naming the survivor; Undo immunizes |
+
+And the two-day memory: a run that missed a night lost that night's mail
+(now `incremental_fetch_days`, every night since the last run plus one,
+minimum 7, one rule for shadow and live), and a shadow seeded from a
+two-day window never learned the season (an opening ledger now reads
+back to May 1 like a real first letter). Legacy state is set aside, never
+deleted, with `/admin/letter-ledger/run?…&rebuild=1&execute=1` (bypasses the day claim like `&force=1`; the May-1 opening seed is a chunked brief, so that first morning is several capped calls, not one).
+
+Not addressed here: the school-calendar web fetcher's second review
+before any account beyond Alix, and a hand-graded frozen-wrong column on
+three clean nights — the 7-to-1 number is still unmeasured.
+
+
+## The first rebuilt shadow (2026-09-02, graded C+), and what changed
+
+Rebuilt from May 1 on the fixes above: 370 emails, 13 minutes, 37 open
+rows (26 due, 11 carried), Homecoming present, June 2027 gone. Six
+blocking items; five are now engine code, one needs the run's JSON:
+
+| what the letter did | why | now |
+|---|---|---|
+| two August 5 forms at the top | aging ran before the seed existed | age again after seeding and admission |
+| Yom Kippur / Indigenous Peoples' Day twice | email row and calendar row were two rows | `_published_twin`: the calendar attaches to the email row; a writer add of a calendar fact corroborates it |
+| picnic, basketball class, Harvest Festival missing | the delivered letter had them from the STORE; the shadow seeded from mail alone and the cap dropped 49 emails | `seed_from_store` opens the ledger from the family's durable rows (LOW, no evidence, See email kept) |
+| 13 minutes per family | May-1 gather (9 min of Gmail) + 8 capped chunks | a family with a store opens from store + a 7-day brief; May-1 only for a family with no store |
+| recall number untrustworthy | delivered HTML repeats rows and appends clocks | `dedupe_shipped` + `display_title`; raw and folded counts reported |
+| undated generic baseball row | unknown without the op log | open — read the run JSON |

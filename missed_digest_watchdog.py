@@ -34,10 +34,13 @@ Deliberate scope choices:
   onboarded, weekly on another day) has NO expected send today, so the
   watchdog abstains rather than false-alarms — mirroring the scheduler is
   the contract.
-- Reauth-paused households (scheduler deliberately skips them) ARE alerted,
-  with reason 'reauth_required': they are exactly the silently-dark class
-  this watchdog exists for. Dedup caps the noise at one alert per household
-  per day.
+- Reauth-paused households (scheduler deliberately skips them) are NOT
+  alerted (skip reason 'reauth_required', changed 2026-09-02). They used to
+  be, on the theory that they were exactly the silently-dark class this
+  watchdog exists for, but a dead Gmail connection is intentional quiet —
+  the same state digest_recovery._intentionally_quiet calls "needs to
+  reconnect Gmail" — and it already has its own reconnect-rescue emails;
+  paging the founder here was a second, noisier alarm for the same thing.
 - Entitlement-skipped households are NOT alerted (skip reason
   'not_entitled'). When ENTITLEMENT_ENFORCEMENT_ENABLED is on, the scheduler
   deliberately skips unentitled households, so a missing success row is the
@@ -232,7 +235,7 @@ def _check_household(db, household: dict, now_utc: datetime):
 
     # FIRST DIGEST STILL PENDING (FIRST_DIGEST_ON_SCHEDULE_ENABLED,
     # 2026-08-04). Under the first-touch redesign a brand-new signup's first
-    # send deliberately waits for her 30-day backfill: the scheduled run
+    # send deliberately waits for her signup backfill: the scheduled run
     # records a gate skip (status='skipped'), and catch-up sends within ~30
     # minutes of the backfill completing. In that gap there is no success
     # row today, which would read as a missed digest. Mirror of the existing
@@ -261,7 +264,41 @@ def _check_household(db, household: dict, now_utc: datetime):
     except Exception:                             # noqa: BLE001 — fail-open
         pass
 
-    sent = db.has_digest_job_since(primary_uid, since_utc, statuses=_SENT_STATUSES)
+    # LETTER PARKED FOR A LATER SLOT (first-letter freeze, 2026-08-30/31,
+    # widened 2026-09-01 with FREEZE_COHORT_HOURS). A pre-built letter
+    # waits in held_digests for its OWN release_at, not a missed send —
+    # the 1-minute releaser (web_server._release_expired_review_holds)
+    # only mints a success digest_jobs row once it actually sends, so
+    # while a letter is correctly parked there is nothing yet in
+    # digest_jobs to say so and the checks below would read "no success
+    # job today" and false-alarm on a family whose letter is sitting
+    # there exactly as designed, waiting for their slot (norafmurphy@,
+    # karyn.marciniak@, 2026-09-01, hold 271/272). Fail-open: any error
+    # here falls through to the normal alert logic.
+    try:
+        import first_letter_freeze as _flf_mdw
+        _open_hold = db.get_open_hold_for_user(primary_uid)
+        if (_open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons'))
+                and not _flf_mdw.freeze_due(_open_hold.get('reasons'),
+                                            now=now_utc)):
+            return {'_skip': 'letter_parked_for_later_slot'}
+    except Exception:                             # noqa: BLE001 — fail-open
+        pass
+
+    # "Sent today" and "still running" are both asked over the SLOT window
+    # (digest_recovery.slot_window_start_utc), the same per-slot question
+    # has_letter_today asks elsewhere, not local midnight. A 7pm family's
+    # retried letter landing at 00:46 local the next calendar day used to
+    # fall outside "since local midnight" on the evening it actually
+    # mattered; the slot window follows the slot instead of the clock.
+    # Fail-open: a computation error falls back to the midnight window.
+    try:
+        import digest_recovery as _drec_mdw
+        slot_since_utc = _drec_mdw.slot_window_start_utc(household, now_utc)
+    except Exception:                             # noqa: BLE001 — fail-open
+        slot_since_utc = since_utc
+
+    sent = db.has_digest_job_since(primary_uid, slot_since_utc, statuses=_SENT_STATUSES)
     if sent is None:
         return {'_skip': 'jobs_query_error'}
     if sent:
@@ -269,7 +306,7 @@ def _check_household(db, household: dict, now_utc: datetime):
 
     # A run started today and still in flight (catch-up or retry) resolves
     # within the stale-job TTL; let the next sweep judge it.
-    running = db.has_digest_job_since(primary_uid, since_utc, statuses=('running',))
+    running = db.has_digest_job_since(primary_uid, slot_since_utc, statuses=('running',))
     if running:
         return {'_skip': 'job_running_today'}
 
@@ -316,17 +353,25 @@ def _check_household(db, household: dict, now_utc: datetime):
             return {'_skip': 'digests_stopped'}
     except Exception:                             # noqa: BLE001 — fail-open
         pass
+    try:
+        # A dead/expired Gmail connection — the same "needs to reconnect
+        # Gmail" state digest_recovery._intentionally_quiet treats as
+        # intentional quiet, not an outage to page on (changed 2026-09-02;
+        # this used to alert with reason='reauth_required' on the theory
+        # that it was exactly the silently-dark class the watchdog exists
+        # for, but that made it a duplicate, noisier alarm for a state the
+        # reconnect-rescue emails already own). Fail-open: a check error
+        # KEEPS the alert.
+        if db.is_reauth_required(primary_uid):
+            return {'_skip': 'reauth_required'}
+    except Exception:                             # noqa: BLE001 — fail-open
+        pass
     if _billing_canceled(primary_uid):
         return {'_skip': 'billing_canceled'}
     if _entitlement_skipped(db, primary_uid, household_id=hh_id):
         return {'_skip': 'not_entitled'}
 
     reason = 'no_success_job_today'
-    try:
-        if db.is_reauth_required(primary_uid):
-            reason = 'reauth_required'
-    except Exception:                             # noqa: BLE001 — fail-soft
-        pass
 
     last_job = None
     try:

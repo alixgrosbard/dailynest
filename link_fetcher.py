@@ -288,6 +288,24 @@ def extract_from_blob(raw: bytes, content_type: str = '', url: str = '') -> str:
         return ''
 
 
+def _extraction_coverage(raw: bytes, content_type: str, url: str,
+                         text: str) -> str:
+    """Report only truncation we can prove from an enforced extractor cap."""
+    if len(text or '') >= MAX_EXTRACT_CHARS:
+        return 'partial'
+    ct = (content_type or '').lower()
+    ext = _path_ext(urlparse(url).path) if url else ''
+    if 'pdf' not in ct and ext != '.pdf' and raw[:5] != b'%PDF-':
+        return 'unknown'
+    try:
+        from pypdf import PdfReader
+        if len(PdfReader(io.BytesIO(raw)).pages) > MAX_PDF_PAGES:
+            return 'partial'
+    except Exception:
+        pass
+    return 'unknown'
+
+
 # ===================== safe fetch =====================================
 
 def _header(headers, name):
@@ -391,15 +409,201 @@ def select_candidate_links(html, sender='', subject='', max_links=8):
 
 # ===================== orchestrator (camp-gated) ======================
 
+# 2026-09-01: `packing`, `drop-off` and `pick-up` were REMOVED from this
+# list. They are shipping words, not camp words -- they are why a Wayfair
+# "FedEx return pickup" and a Pottery Barn delivery notice both read as
+# camp mail and cost eight web fetches each inside a live letter build.
+# `packing list` stays: that phrase really is a camp artifact.
 _CAMP_RE = re.compile(
-    r'\b(camps?|day\s*camp|sleepaway|parent\s+guide|packing\s+list|packing|'
+    r'\b(camps?|day\s*camp|sleepaway|parent\s+guide|packing\s+list|'
     r'theme\s+day|visiting\s+day|color\s+war|campers?|counselors?|'
-    r'cabin|bunk|drop-?off|pick-?up|session\s+dates?|bunk\s+assignment|'
+    r'cabin|bunk|session\s+dates?|bunk\s+assignment|'
     r'cabin\s+assignment|camper\s+guide)\b', re.I)
 
 
 _SENDER_DISPLAY_CAMP_RE = re.compile(
     r'\b(day\s*camp|sleep-?away|camp(?!aign|us)\w*)\b', re.I)
+
+
+# School words strong enough to stand on their own in a SENDER or SUBJECT.
+# Deliberately institutional: a retailer does not put "PTA" or "principal"
+# in its from-line. "school" alone is fine here because it is being read
+# off the sender or the subject, never the body -- "back to school sale"
+# in a Gap blast never reaches this test.
+_SCHOOL_RE = re.compile(
+    r'\b(school|schools|pta|pto|principal|headmaster|head\s+of\s+school|'
+    r'classroom|kindergarten|pre-?k|preschool|elementary|middle\s+school|'
+    r'high\s+school|academy|montessori|district|superintendent|'
+    r'back-?to-?school|first\s+day|parent\s+teacher|report\s+card|'
+    r'dismissal|early\s+release|homeroom)\b', re.I)
+
+
+# Our own mail. We send these; re-reading the pages linked in our own past
+# briefings is pure waste, and it is invisible to every marketing test
+# because digest@dailynest.io is obviously not a retailer.
+_OWN_SENDER_DOMAINS = ('dailynest.io',)
+
+
+# The signal sources trusted enough to spend web fetches on. Body text is
+# NOT among them, on purpose -- see _trusted_signal_only().
+_TRUSTED_SIGNALS = ('platform', 'domain', 'display', 'school', 'subject')
+
+
+def _camp_signal_source(sender, subject, body_text):
+    """WHERE the school/camp signal came from, strongest first:
+    'platform', 'domain', 'display', 'school', 'subject', 'text', or None.
+
+    Split out 2026-09-01 so the link reader can tell a real camp from a
+    retailer that merely used the word, then widened the same day to cover
+    SCHOOL (there was no school branch at all -- the reader was camp-only)
+    and to separate a SUBJECT match from a body-text one. That separation
+    is the whole game: a camp's name in the subject is a claim the sender
+    made about the email; the same word in the body is usually a footer.
+    """
+    try:
+        sender_l = (sender or '').lower()
+        # Our own briefings are never a reason to go read the web.
+        m = re.search(r'@([a-z0-9.\-]+)', sender_l)
+        domain = m.group(1).rstrip('.>') if m else ''
+        if domain and any(domain == d or domain.endswith('.' + d)
+                          for d in _OWN_SENDER_DOMAINS):
+            return None
+    except Exception:  # noqa: BLE001 -- a junk sender is not a camp signal
+        sender_l, domain = '', ''
+    try:
+        from attribution_rules import _CAMP_PLATFORM_ROOTS
+        if domain:
+            root = '.'.join(domain.split('.')[-2:])
+            if root in _CAMP_PLATFORM_ROOTS:
+                return 'platform'
+            if re.search(r'camp(?!aign|us)\w*\.', domain):
+                return 'domain'
+            # A school's own mail server. .edu is definitional; a k12 or
+            # schools-flavoured domain is the common US public-district
+            # shape. Not .org -- far too broad, and a real school .org
+            # still passes on its display name or subject.
+            if (domain.endswith('.edu')
+                    or '.k12.' in domain
+                    or re.search(r'\b(school|schools|academy|district)\b',
+                                 domain.replace('.', ' ').replace('-', ' '))):
+                return 'school'
+        display = sender_l.split('<', 1)[0]
+        if display and _SENDER_DISPLAY_CAMP_RE.search(display):
+            return 'display'
+        if display and _SCHOOL_RE.search(display):
+            return 'school'
+    except Exception:
+        pass
+    try:
+        subj = subject if isinstance(subject, str) else ''
+        if _CAMP_RE.search(subj) or _SCHOOL_RE.search(subj):
+            return 'subject'
+        body = body_text if isinstance(body_text, str) else ''
+        return 'text' if _CAMP_RE.search(body) else None
+    except Exception:  # noqa: BLE001 -- junk in, no signal out
+        return None
+
+
+def _trusted_signal_only() -> bool:
+    """CAMP_LINK_TRUSTED_ONLY kill switch, unset = ON.
+
+    ON, a link is followed only when the SENDER or the SUBJECT says this
+    is school or camp mail. A word buried in the body is no longer a
+    reason to go and read somebody's website.
+
+    Why an allowlist and not a bigger blocklist: the first cut at this
+    (2026-09-01 morning) refused body-text-only signals *from bulk-mail
+    senders*, which is a list of every retailer on the internet and can
+    never be finished. Inside one live build that afternoon it still let
+    through a friend forwarding a Pottery Barn delivery notice (a real
+    person's address), a Wayfair mail from plain service@wayfair.com (no
+    marketing subdomain), and a dozen of DailyNest's own past briefings.
+    Turning the question around -- "who is allowed to cost us eight web
+    fetches?" -- answers all three at once and needs no maintenance.
+
+    What it costs: a camp or school email whose subject and sender both
+    say nothing, where the only clue is a word in the body. Those exist,
+    and they are the trade. A camp's name is in the subject line
+    essentially always.
+
+    Set to 0 to restore the body-text-triggers-a-fetch behaviour.
+    """
+    raw = (os.environ.get('CAMP_LINK_TRUSTED_ONLY') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _skip_marketing_link_fetch() -> bool:
+    """CAMP_LINK_SKIP_MARKETING kill switch, unset = ON.
+
+    A retailer whose blast happens to contain the word 'camp' (DICK'S
+    sells camping gear) used to pass the camp gate on body text alone and
+    then cost up to 8 web fetches. Measured 2026-08-30 on ONE morning:
+    168KB pulled from Ulta Beauty, 153KB from a candle company, 96KB from
+    Travelzoo, and 8 failed requests against DICK'S Clearance -- all of it
+    inside the build, on the one worker that writes every letter, and none
+    of it about anybody's child.
+
+    That waste was affordable when a letter took 7 minutes. On 2026-09-01
+    the first day of school doubled the mail per family and letters
+    started crossing the watchdog's timeout, so it stopped being free.
+
+    Set to 0 to restore the old fetch-everything behaviour.
+    """
+    raw = (os.environ.get('CAMP_LINK_SKIP_MARKETING') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+# Bulk-mail subdomain prefixes retailers actually use. Deliberately a
+# LOCAL list rather than widening attribution_rules.is_marketing_sender:
+# that one also gates smart_scanner Tier 2.1, where a false positive DROPS
+# an email, and school newsletters ship on Mailchimp. Here the only
+# consequence of a false positive is that we do not follow a link, so the
+# bar can be lower. Measured senders that the shared detector misses:
+# e.dcsg.com, e.ulta.com, em.shutterfly.com, eml.walgreens.com,
+# email.travelzoo.com, beauty.sephora.com.
+_BULK_MAIL_PREFIXES = (
+    'e', 'em', 'eml', 'email', 'mail', 'mailer', 'news', 'newsletter',
+    'marketing', 'promo', 'promos', 'offers', 'deals', 'shop', 'store',
+    'reply', 'noreply', 'no-reply', 'info', 'hello', 'campaigns', 'mg',
+    'transactional', 'notifications', 'updates',
+)
+
+
+_BULK_MAIL_LOCALPARTS = (
+    'shop', 'deals', 'offers', 'promo', 'promos', 'sales', 'marketing',
+    'newsletter', 'news', 'u-mail', 'umail', 'do-not-reply', 'donotreply',
+)
+
+
+def _bulk_mail_sender(sender) -> bool:
+    """True for mail sent off bulk-marketing infrastructure.
+
+    Schools and non-profits are exempt (.edu / .org), the same carve-out
+    attribution_rules.is_marketing_sender makes, because a real school
+    newsletter on Mailchimp must still have its links read.
+    """
+    s = (sender or '').lower()
+    m = re.search(r'@([a-z0-9.\-]+)', s)
+    if not m:
+        return False
+    domain = m.group(1).rstrip('.>')
+    if domain.endswith('.edu') or domain.endswith('.org'):
+        return False
+    parts = domain.split('.')
+    if len(parts) > 2 and parts[0] in _BULK_MAIL_PREFIXES:
+        return True
+    # Brand-specific broadcast subdomains (beauty.sephora.com) defeat any
+    # prefix list, but their local part gives them away: shop@, deals@,
+    # u-mail@. Chasing subdomains is whack-a-mole; the mailbox a retailer
+    # broadcasts from is not one a parent writes back to.
+    local = s.split('@', 1)[0].split('<')[-1].strip().strip('"\' ')
+    if len(parts) > 2 and local in _BULK_MAIL_LOCALPARTS:
+        return True
+    try:
+        from attribution_rules import is_marketing_sender
+        return bool(is_marketing_sender(sender))
+    except Exception:
+        return False
 
 
 def _looks_like_camp(sender, subject, body_text):
@@ -447,8 +651,34 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
     error skips that link and never raises. `outcomes` is a list of
     {url, reason, chars} for instrumentation."""
     body_text = _html_to_text(html or '')
-    if not _looks_like_camp(sender, subject, body_text):
+    signal = _camp_signal_source(sender, subject, body_text)
+    if not signal:
         return ('', [])
+    # Only the SENDER or the SUBJECT may buy web fetches. A word in the
+    # body is a footer far more often than it is a camp.
+    if signal not in _TRUSTED_SIGNALS:
+        try:
+            if _trusted_signal_only():
+                print(f"[CampLinkReader] skipped {(sender or '')[:50]!r} "
+                      f"subj={(subject or '')[:40]!r} -- school/camp wording "
+                      f"appeared in body text only")
+                return ('', [{'url': '', 'reason': 'untrusted_signal',
+                              'chars': 0}])
+        except Exception as e:  # noqa: BLE001 -- fail toward fetching
+            print(f"[CampLinkReader] trusted-signal check failed open: {e}")
+        # Legacy narrower rule, still honoured when the switch above is
+        # off: refuse a body-only signal from a bulk-mail sender.
+        if _skip_marketing_link_fetch():
+            try:
+                if _bulk_mail_sender(sender):
+                    print(f"[CampLinkReader] skipped marketing sender "
+                          f"{(sender or '')[:50]!r} "
+                          f"subj={(subject or '')[:40]!r} "
+                          f"-- 'camp' appeared in body text only")
+                    return ('', [{'url': '', 'reason': 'marketing_sender',
+                                  'chars': 0}])
+            except Exception as e:  # noqa: BLE001 -- fail toward fetching
+                print(f"[CampLinkReader] marketing check failed open: {e}")
     outcomes = []
     pieces = []
     seen_sig = set()
@@ -473,7 +703,10 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
                 continue
             seen_sig.add(sig)
             pieces.append(f"\n\n--- LINKED CAMP CONTENT ({reason}) ---\n\n{text}")
-            outcomes.append({'url': fetch_url, 'reason': reason, 'chars': len(text)})
+            outcomes.append({'url': fetch_url, 'reason': reason,
+                             'chars': len(text), 'text': text,
+                             'coverage': _extraction_coverage(
+                                 data, ct, fetch_url, text)})
         except Exception as e:
             outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
     return ('\n'.join(pieces), outcomes)

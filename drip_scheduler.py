@@ -55,6 +55,114 @@ def crm_emails_paused() -> bool:
         return True
 
 
+# ---------------------------------------------------------------------------
+# EXPIRING THE BACKLOG (founder, 2026-09-07: "yes expire the july backlog").
+#
+# The pause above skips a due letter WITHOUT marking it sent, so every row it
+# skipped is still due. Measured on the mirror 2026-09-06: 166 pending rows
+# across drips 1/4/5/6/7/8/9, the oldest due since May. Unpausing with those
+# in place does not resume a sequence, it fires 166 letters in one tick — the
+# Aug 31 shape again, an order of magnitude larger.
+#
+# So this expires them: status 'skipped', which is the terminal state the
+# processor already ignores. It cannot send anything; it can only stop a send.
+# Rows are left exactly where they are otherwise, so the history of who was
+# due what is still readable.
+#
+# It runs from the watchdog sweep on a one-shot token rather than an admin URL
+# because the endpoint needs the admin key pasted by hand, which is how the
+# July backlog survived two redesigns. DRIP_BACKLOG_EXPIRE_NOW is free text on
+# the DIGEST_RECOVERY_RUN_NOW idiom: set it to any new value and the next
+# sweep expires the backlog once. The honoured value is remembered on the
+# persistent disk, so the same value never fires twice and a restart cannot
+# spend a second run.
+#
+# NOT scoped to July. "Overdue and still pending" is the whole class, and a
+# row due last week is exactly as dangerous as one due in July.
+#
+# SUNSET: delete the token, this block and expire_backlog_tick once the
+# nurture sequence is either deleted or replaced by lifecycle.py for good —
+# a backlog can only build again while a paused sequence still holds rows.
+# ---------------------------------------------------------------------------
+def _expire_marker_dir():
+    folder = '/tmp'
+    try:
+        import oneshot_digest
+        folder = oneshot_digest.shadow_artifact_dir()
+    except Exception:
+        pass
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:
+        folder = '/tmp'
+    return folder
+
+
+def _expire_token_marker_path():
+    return os.path.join(_expire_marker_dir(), '.drip_backlog_expire_now')
+
+
+def expire_backlog_requested() -> bool:
+    """Did someone ask for the backlog to be expired, once?
+
+    Returns True at most once per distinct token value. Refuses when the
+    honoured value cannot be written down: firing on every sweep forever
+    is worse than not firing, and the operator can see the refusal.
+    """
+    token = (os.environ.get('DRIP_BACKLOG_EXPIRE_NOW') or '').strip()
+    if not token:
+        return False
+    path = _expire_token_marker_path()
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read().strip() == token:
+                return False
+    except Exception:
+        pass
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(token)
+    except Exception:
+        return False
+    return True
+
+
+def expire_backlog(db: Database = None) -> dict:
+    """Mark every overdue pending drip row 'skipped'. Returns what it did,
+    broken down per drip number so the count is readable rather than a
+    single total nobody can check."""
+    db = db or Database()
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT drip_number, count(*) FROM user_drips
+               WHERE status = 'pending' AND scheduled_at <= datetime('now')
+               GROUP BY drip_number ORDER BY drip_number"""
+        )
+        by_drip = {int(r[0]): int(r[1]) for r in cursor.fetchall()}
+        cursor.execute(
+            """UPDATE user_drips SET status = 'skipped'
+               WHERE status = 'pending' AND scheduled_at <= datetime('now')"""
+        )
+        expired = cursor.rowcount
+        conn.commit()
+    print(f"[drip-backlog] expired={expired} by_drip={by_drip}")
+    return {'expired': expired, 'by_drip': by_drip}
+
+
+def expire_backlog_tick(db: Database = None) -> dict:
+    """Watchdog hook. Does nothing unless a fresh token is set."""
+    if not expire_backlog_requested():
+        return {'ran': False}
+    try:
+        out = expire_backlog(db)
+        out['ran'] = True
+        return out
+    except Exception as e:
+        print(f"[drip-backlog] expire failed: {e}")
+        return {'ran': True, 'error': str(e)}
+
+
 def schedule_drip_emails(user_id: str, signup_date: datetime = None, db: Database = None):
     """
     Schedule all drip emails for a new trial user.
@@ -507,6 +615,7 @@ def process_reauth_rescue(db: Database = None):
     # Phase 2 — reconnect email (flag-gated, once per episode).
     try:
         from email_service import (reauth_rescue_enabled,
+                                   reauth_rescue_allows,
                                    send_reauth_reconnect_email)
     except Exception as e:
         print(f"[ReauthRescue] email module import failed: {e}")
@@ -521,6 +630,13 @@ def process_reauth_rescue(db: Database = None):
     if eligible:
         print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
     for u in eligible:
+        # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
+        # accounts get the auto email. Not stamped, so they are still
+        # eligible the day the list widens.
+        if not reauth_rescue_allows(u.get('email')):
+            print(f"[ReauthRescue] {u.get('email')} not in "
+                  f"REAUTH_RESCUE_ACCOUNTS; skipped")
+            continue
         try:
             send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
             db.mark_reauth_email_sent(u['id'])
