@@ -436,3 +436,141 @@ def suppress_sentences_present_in(text, others, threshold: float = 0.85):
         return ' '.join(kept)
     except Exception:
         return text
+
+
+# --------------------------------------------------------------------------
+# A detail line never restates the row's own date and time.
+#
+# Founder, 2026-09-09, reading Emily Arsenault's first letter: "You repeat
+# date and time in some of the other events. You don't need to be the
+# date/time in the context if you already have it in the event header."
+# The one-brain row prints the date above the title and the clock time
+# beside it; the writer's one context bullet then often opens with the
+# same "Wednesday, September 10 at 6:00 PM". Presentation, not editorial:
+# nothing is removed unless every word of it is already in the header.
+#
+# Kill switch ONE_BRAIN_WHEN_ECHO_STRIP, unset = ON. Set 0 for the old bytes.
+# --------------------------------------------------------------------------
+WHEN_ECHO_FLAG = 'ONE_BRAIN_WHEN_ECHO_STRIP'
+
+_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday']
+_WEEKDAY_ABBR = {'monday': ['mon'], 'tuesday': ['tue', 'tues'],
+                 'wednesday': ['wed', 'weds'], 'thursday': ['thu', 'thur', 'thurs'],
+                 'friday': ['fri'], 'saturday': ['sat'], 'sunday': ['sun']}
+_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+           'august', 'september', 'october', 'november', 'december']
+_MONTH_ABBR = {'january': ['jan'], 'february': ['feb'], 'march': ['mar'],
+               'april': ['apr'], 'may': [], 'june': ['jun'], 'july': ['jul'],
+               'august': ['aug'], 'september': ['sep', 'sept'],
+               'october': ['oct'], 'november': ['nov'], 'december': ['dec']}
+# Words that carry no fact of their own inside a when-phrase.
+_WHEN_FILLER = frozenset({
+    'on', 'at', 'from', 'to', 'until', 'till', 'the', 'of', 'a', 'an', 'is',
+    'be', 'will', 'held', 'takes', 'take', 'place', 'this', 'next', 'starts',
+    'begins', 'begin', 'start', 'time', 'date', 'pm', 'am', 'p', 'm',
+    'oclock', 'and', 'in', 'it', 'its', 'that', 'day', 'happens', 'scheduled',
+    'for', 'set', 'runs', 'occurs', 'when', 'evening', 'morning',
+    'afternoon', 'night', 'tonight', 'today', 'tomorrow',
+})
+_WHEN_PREFIX_SPLIT_RE = re.compile(r'^(.{3,80}?)(?:\s*[:\u2013\u2014-]\s+|:\s*)(.+)$')
+
+
+def when_echo_enabled() -> bool:
+    return (os.environ.get(WHEN_ECHO_FLAG, '') or '').strip().lower() \
+        not in ('0', 'false', 'no', 'off')
+
+
+def _row_date_words(date_iso):
+    """Every spelling of the row's own date: weekday, month, day, year."""
+    from datetime import datetime as _dt
+    words = set()
+    try:
+        d = _dt.strptime(str(date_iso or '')[:10], '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return words
+    wd = _WEEKDAYS[d.weekday()]
+    words.add(wd)
+    words.update(_WEEKDAY_ABBR[wd])
+    mo = _MONTHS[d.month - 1]
+    words.add(mo)
+    words.update(_MONTH_ABBR[mo])
+    day = str(d.day)
+    words.update({day, f'{d.day:02d}', day + 'st', day + 'nd', day + 'rd',
+                  day + 'th'})
+    words.add(str(d.year))
+    words.add(f'{d.month}/{d.day}')
+    words.add(f'{d.month}/{d.day}/{d.year}')
+    words.add(f'{d.month}/{d.day}/{str(d.year)[2:]}')
+    words.add(f'{d.month:02d}/{d.day:02d}')
+    return words
+
+
+def _clock_keys(text):
+    """Clock times in `text` as comparable keys: '6:00 PM' -> '6', '6:30pm'
+    -> '6:30', '18:00' -> '18'. am/pm is dropped on purpose so a bullet's
+    '6 pm' matches a header's '6:00 PM'."""
+    out = []
+    for m in _CLOCK_RE.finditer(text or ''):
+        raw = m.group(0).lower()
+        digits = re.sub(r'[^0-9:]', '', raw)
+        if ':' in digits:
+            h, mnt = digits.split(':', 1)
+            key = h.lstrip('0') or '0'
+            if mnt and mnt.strip('0'):
+                key += ':' + mnt[:2]
+        else:
+            key = digits.lstrip('0') or '0'
+        out.append(key)
+    return out
+
+
+def _is_when_echo(sentence, date_words, time_keys) -> bool:
+    """True when every word of `sentence` is the row's own date, the row's
+    own time, or filler. A different date or a different clock time is
+    information and keeps the sentence."""
+    s = _DASHES_RE.sub('-', sentence or '')
+    for key in _clock_keys(s):
+        if key not in time_keys:
+            return False
+    s = _CLOCK_RE.sub(' ', s)
+    tokens = re.findall(r"[a-z0-9/']+", s.lower())
+    for tok in tokens:
+        t = tok.strip("'")
+        if not t:
+            continue
+        if t in date_words or t in _WHEN_FILLER:
+            continue
+        if t.isdigit() and t in date_words:
+            continue
+        return False
+    return bool(tokens)
+
+
+def strip_when_echo(description, date_iso, time_value):
+    """Drop the part of a detail line that only repeats the row's own date
+    and/or time. Sentence by sentence; a leading when-prefix ("Wed, Sep 10
+    at 6 PM: bring cleats") is trimmed and the rest kept. Anything that
+    names a different day, a different clock time, or any other fact is
+    left exactly as written. Fail-open: the original text on any error."""
+    text = (description or '').strip()
+    if not text or not when_echo_enabled():
+        return text
+    try:
+        date_words = _row_date_words(date_iso)
+        time_keys = set(_clock_keys(str(time_value or '')))
+        if not date_words and not time_keys:
+            return text
+        kept = []
+        for sentence in split_sentences(text):
+            if _is_when_echo(sentence, date_words, time_keys):
+                continue
+            m = _WHEN_PREFIX_SPLIT_RE.match(sentence)
+            if m and _is_when_echo(m.group(1), date_words, time_keys):
+                rest = m.group(2).strip()
+                if rest:
+                    sentence = rest[0].upper() + rest[1:]
+            kept.append(sentence)
+        return ' '.join(kept).strip()
+    except Exception:
+        return text

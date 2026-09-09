@@ -307,6 +307,145 @@ def make_lookback_matcher(base_matcher, extra_terms):
 
     return _match
 
+
+# ---------------------------------------------------------------------------
+# A kid whose first name is also a month (or an ordinary word) still gets
+# searched for -- by the shapes a month never takes.
+#
+# Founder 2026-09-09, Emily Arsenault's first letter: "The kid's name is
+# August." The stoplist above keeps "august" out of the older-mail query
+# (it would fetch every "in August" newsletter), so nothing older than the
+# recent window that said "August's teacher" or "August will need cleats"
+# was ever read. This widens the query with NAME-SHAPED phrases and the
+# matcher with a name-shaped regex, and never with the bare word:
+#
+#   kept:  August's · Dear August · August Arsenault · August will / has /
+#          loves / goes / needs / plays / starts / attends ... · August and Molly
+#   not:   in August · August 10 · August 2026 · early/late/mid August ·
+#          August Newsletter / Update / Edition · through August · august
+#
+# The recent window is still read in full, so this only ever ADDS older
+# emails. Same on/off as the family-term widening (LOOKBACK_FAMILY_TERMS).
+# ---------------------------------------------------------------------------
+_NAME_SHAPED_QUERY_PHRASES = ("{n}'s", "dear {n}", "{n} will", "{n} has",
+                              "{n} loves", "{n} needs", "{n} and")
+_NAME_VERBS = (
+    'will|has|had|loves|loved|goes|went|needs|needed|plays|played|starts|'
+    'started|attends|attended|joins|joined|did|does|got|gets|wants|wanted|'
+    'made|likes|liked|enjoys|enjoyed|finished|completed|earned|received|'
+    'is registered|is enrolled|is signed|was registered|was enrolled|'
+    'can|cannot|should|would|could|says|said|asked|asks'
+)
+_MONTH_NOUNS = (
+    'newsletter|update|updates|edition|issue|events|calendar|schedule|menu|'
+    'menus|invoice|statement|bill|billing|payment|payments|activities|'
+    'session|sessions|camp|camps|programs|program|recap|highlights|news|'
+    'birthday|birthdays|hours|dates|deadline|deadlines|meeting|meetings|'
+    'schedules|classes|class|registration|report|reminder|reminders|'
+    'lunch|breakfast|photos|pictures'
+)
+_MONTH_LEAD = (
+    r'(?:in|this|last|next|early|late|mid|of|through|thru|until|till|by|'
+    r'since|during|from|for|to|into|before|after|end of|beginning of|'
+    r'start of|first of|month of)'
+)
+
+
+def generic_kid_names(db, user_id):
+    """Title-case first names of THIS family's kids that the stoplist keeps
+    out of the plain query. Fail-soft to []."""
+    out = []
+    try:
+        for child in (db.get_user_children(user_id) or []):
+            first = re.sub(r'\s+', ' ', str(child.get('name') or '')).strip()
+            first = first.split(' ')[0].strip('.,;:"\'')
+            if (len(first) >= _LOOKBACK_MIN_TERM_LEN
+                    and first.lower() in _GENERIC_NAME_STOPLIST
+                    and first.title() not in out):
+                out.append(first.title())
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] generic kid names: children read failed: {e}')
+    return out
+
+
+def _name_shaped_re(name):
+    n = re.escape(name)
+    return re.compile(
+        rf"(?<![A-Za-z])(?:{n}'s\b"
+        rf"|(?:dear|hi|hello|hey|congratulations|congrats|welcome|thanks|"
+        rf"thank you|go)[,!]?\s+{n}\b(?!\s+\d)"
+        rf"|{n}\s+(?:{_NAME_VERBS})\b"
+        rf"|{n}\s+and\s+[A-Z][a-z]+"
+        rf"|[A-Z][a-z]+\s+and\s+{n}\b(?!\s+\d)"
+        rf"|{n}\s+(?!(?:{_MONTH_NOUNS})\b)(?!\d)"
+        rf"(?!(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b)[A-Z][a-z]{{2,}}\b)",
+        re.IGNORECASE)
+
+
+def _month_context(text, start, name):
+    """True when the `name` occurrence at/after `start` sits in a month
+    phrase: led by in/this/next/through..., or followed by a number."""
+    m = re.compile(re.escape(name), re.IGNORECASE).search(text, start)
+    pos = m.start() if m else start
+    before = text[max(0, pos - 20):pos].lower()
+    after = text[pos + len(name):pos + len(name) + 12]
+    if re.search(rf'\b{_MONTH_LEAD}\s*$', before):
+        return True
+    if re.match(r'\s*,?\s*\d', after):
+        return True
+    return False
+
+
+def name_shaped_mention(text, name) -> bool:
+    """True when `text` uses `name` the way a person's name is used, not the
+    way a month or a common word is used. The name must be capitalised."""
+    try:
+        if not text or not name:
+            return False
+        name = str(name).strip().title()
+        pattern = _name_shaped_re(name)
+        for m in pattern.finditer(text):
+            frag = text[m.start():m.end()]
+            if name not in frag:            # 'august' in lower case
+                continue
+            if not _month_context(text, m.start(), name):
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def name_shaped_query_terms(names):
+    """Quoted Gmail phrases a month never takes, one set per name."""
+    out = []
+    for name in names or []:
+        for tpl in _NAME_SHAPED_QUERY_PHRASES:
+            out.append(tpl.format(n=name))
+    return out
+
+
+def widen_matcher_for_generic_names(base_matcher, names):
+    """Client-side twin of name_shaped_query_terms: keep anything the base
+    matcher keeps, PLUS any email whose subject/body names the kid in a
+    name-shaped way."""
+    names = [n for n in (names or []) if n]
+    if not names:
+        return base_matcher
+
+    def _match(email):
+        try:
+            if base_matcher and base_matcher(email):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            blob = _mail_blob(email)
+            return any(name_shaped_mention(blob, n) for n in names)
+        except Exception:  # noqa: BLE001
+            return False
+
+    return _match
+
 # School-item retry (founder 2026-08-23): if they listed a school and
 # the first letter still has no school row, look again with this query
 # — first back to Sept 1, then May 1 if that still found nothing.
@@ -1487,7 +1626,8 @@ Rules:
    and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
    ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description. Dated actions get the same header + bullet. Action
+   in description that never restates the date or time (the header
+   already shows them). Dated actions get the same header + bullet. Action
    titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
@@ -10074,6 +10214,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = validate_source_series_metadata(parsed, emails)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
+            # The second read of a family's opening letters (founder
+            # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
+            # the emails' own words. Live builds only; fail-open.
+            if first_double_check and persist:
+                try:
+                    from first_letter_read import second_read
+                    parsed = second_read(
+                        db, parsed, emails, children, today_iso,
+                        user_id=user_id, user_email=user_email)
+                except Exception as _sr_e:  # noqa: BLE001
+                    print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=True)
@@ -11537,6 +11688,22 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     if extra_terms:
         extra_query = build_lookback_query(extra_query, extra_terms)
         keep_older = make_lookback_matcher(keep_older, extra_terms)
+    # A kid named August / May / Grace: searched by name SHAPE, never by
+    # the bare word (see name_shaped_mention).
+    generic_names = []
+    if lookback_family_terms_enabled():
+        try:
+            from database import Database as _LbDatabase2
+            generic_names = generic_kid_names(_LbDatabase2(), user_id)
+        except Exception as e:  # noqa: BLE001
+            print(f'[oneshot] {label} generic-name widening skipped: {e}')
+            generic_names = []
+    if generic_names:
+        extra_query = build_lookback_query(
+            extra_query, name_shaped_query_terms(generic_names))
+        keep_older = widen_matcher_for_generic_names(keep_older, generic_names)
+        print(f'[oneshot] {label} generic kid name(s) searched by shape: '
+              f'{", ".join(generic_names)}')
     if emails is not None:
         return select_lookback_emails(
             emails, as_of=as_of, matcher=keep_older)

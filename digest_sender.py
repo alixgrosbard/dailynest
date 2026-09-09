@@ -25922,6 +25922,13 @@ class DigestSender:
         time_html = (f'<span class="dn-row-time"> &middot; '
                      f'{_esc(display_time)}</span>'
                      if display_time else '')
+        # The header already shows the date and the clock time; a bullet
+        # that only restates them is noise (founder 2026-09-09).
+        try:
+            from description_hygiene import strip_when_echo
+            description = strip_when_echo(description, display_date, display_time)
+        except Exception:
+            pass
         detail_parts = ([state_status.capitalize()] if terminal_status else [])
         detail_parts.extend(
             value for value in (location, description) if value)
