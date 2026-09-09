@@ -139,3 +139,74 @@ converting an unconfirmed hypothesis into either a confirmed cause or a ruled-ou
 **Status:** paused. Alix is holding further deploys/attempts for a later window. Nothing
 here blocks the pause — SQLite remains untouched and authoritative regardless of how many
 rehearsal attempts happen.
+
+---
+
+## 2026-09-09 translation session (migration step 3)
+
+**Claim:** every public method on the SQLite `Database` class now has a
+same-named Postgres twin, except the five boot-only bootstrap routines that
+have no Postgres meaning. Nothing in `database.py` changed, so the SQLite
+path is byte-identical; dual-write stays off; no production credential,
+deploy, env var or Render service was touched.
+
+**Numbers.** Start of session: 94 names on `Database` with no twin on
+`PostgresDatabase` (87 public + 7 private helpers; the brief's "~87" was the
+public diff). End of session: 8, all SQLite-only internals (`_get_connection`,
+`_init_db` and its two guard constants, `backfill_households`,
+`backfill_household_schedules`, `normalize_school_names`, and one constant the
+twin already reads off the SQLite class). Full ranking, exclusions, the
+raw-SQL file map (34 / 43 / 39 / 69 depending on the filter, all four stated)
+and the `Database(` construction count (539 sites in 52 files outside tests
+and scripts) are in `docs/postgres/TRANSLATION_INVENTORY_2026-09-09.md`.
+
+**What was translated (87 public + 2 private, three commits):** batch A, the
+letter-send / watchdog / recovery / family-ledger / judge-cache / census
+reads and claims (28); batch B, billing webhooks, CRM lifecycle sends and
+dunning, trial-ending eligibility, connect tokens, the card-before-trial
+experiment, partner rewards, onboarding funnel (39); batch C, texting
+corrections, weekly-number snapshots, grade-ask stamps, the two founder
+account audits, orphaned-reference cleanup and the three one-time
+remediation sweeps (20). Shared constants and pure-Python helpers are read
+off the SQLite class by name (measurement-parity rule), never copied.
+
+**Needs a migration:** nothing. Every table and column these methods touch
+exists at Alembic head 0043 (checked on a fresh `alembic upgrade head`
+database: 89 tables, 949 columns).
+
+**A real Postgres ran.** Postgres 16.13 in the sandbox, `alembic upgrade head`
+applied cleanly to 0043. New file `tests/test_database_dual_translation.py`:
+47 test functions, each run against SQLite AND that Postgres, 94/94 passing.
+The tests caught one real translation bug before commit (a `%`-formatted
+`IN` list that ate the `user_id` placeholder in `get_census_bodies`).
+
+**Regression, same Postgres.** Every test file that imports `database_pg`
+or `dual_write`, plus `test_database_dual`, `test_schema_drift`,
+`test_gate_selectors_dual_variant`: **1713 passed, 9 failed**. The 9 are the
+identical set that fails on `main` before this session's first commit
+(baseline run: 1078 passed, 9 failed on the four dual/drift files) — the
+`add_action_item` stage-1 dedup case, `has_running_digest_job_false_when_idle`,
+two `delete_user` household-invite cases, and the five orphaned-household
+find/repair cases, all `[postgres]`. Pre-existing, not touched here, listed
+so the next session does not mistake them for new.
+
+**What remains after this step:**
+- `dual_write.WRITE_METHODS` on `main` was deliberately not edited (the PR
+  branch carries the re-audited list; editing here would only conflict).
+  Running the PR branch's audit script against this tree: nothing in
+  WRITE_METHODS is missing from either backend; only the two bootstrap
+  routines lack a twin (down from 33). **Two names it calls "safe to add"
+  are not:** `mint_connect_token` (generates the token itself) and
+  `save_weekly_number_snapshot` (returns a database-generated id the caller
+  passes back) — the same id-generation class as the documented 28, in a
+  shape the audit regex does not see. Recorded in the inventory for the
+  Checkpoint 3 review.
+- One caller does not tolerate the Postgres twin's datetime yet:
+  `lifecycle.py:734` slices `trial_ends_at[:10]`. One-line fix when that
+  path is wired; not changed here because it is a caller and the SQLite
+  bytes must not move.
+- The 39 non-backend files with raw SQL (7 of them on the letter-send path)
+  still need the file-by-file "fail closed on Postgres by design" pass the
+  worker-split design describes. That is the next step, not this one.
+- The wiring gap the dual-write enable plan named (no shared `Database`
+  factory, 539 construction sites) is unchanged.
