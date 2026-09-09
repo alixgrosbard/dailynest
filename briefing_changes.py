@@ -21,7 +21,8 @@ _FIELDS = (
     ("time", ("time", "start_time", "event_time")),
     ("end time", ("end_time",)),
     ("location", ("location", "venue")),
-    ("status", ("status", "event_status", "cancellation_status")),
+    ("status", ("_state_status", "status", "event_status",
+                "cancellation_status")),
     ("deadline", ("deadline", "due_date", "due")),
     ("prep", ("prep", "preparation", "items_to_bring", "bring")),
 )
@@ -70,11 +71,8 @@ def build_snapshot(rendered_items, rendered_at):
         # snapshot does too.
         event_datetime = values.get("date", "") if kind == "event" else ""
         if event_datetime:
-            parsed_event = _parse_event_datetime(event_datetime)
-            if parsed_event:
-                values["date"] = parsed_event.strftime("%Y-%m-%d")
-                if not values.get("time") and _datetime_has_clock(event_datetime):
-                    values["time"] = parsed_event.strftime("%-I:%M %p")
+            values["date"], values["time"] = normalize_event_date_time(
+                event_datetime, values.get("time"))
         raw_status = values.get("status", "").lower()
         cancelled = item.get("cancelled") or item.get("canceled") or \
             raw_status in ("cancelled", "canceled", "cancelled")
@@ -228,6 +226,30 @@ def _parse_event_datetime(value):
         return datetime.fromisoformat(raw)
     except ValueError:
         return None
+
+
+def normalize_event_date_time(date_value, time_value=""):
+    """Return the calendar day and display clock a one-brain row shows."""
+    raw_date = _text(date_value)
+    parsed = _parse_event_datetime(raw_date)
+    day = parsed.strftime("%Y-%m-%d") if parsed else raw_date[:10]
+    raw_time = _text(time_value)
+    if not raw_time and parsed and _datetime_has_clock(raw_date):
+        raw_time = parsed.strftime("%-I:%M %p")
+    return day, _normal_value("time", raw_time)
+
+
+def event_start_for_calendar(date_value, time_value=""):
+    """Combine split writer fields without changing an existing datetime."""
+    raw_date = _text(date_value)
+    if _datetime_has_clock(raw_date) or not _text(time_value):
+        return raw_date
+    day, clock = normalize_event_date_time(raw_date, time_value)
+    try:
+        parsed_clock = datetime.strptime(clock, "%I:%M %p")
+        return f'{day} {parsed_clock.strftime("%H:%M:%S")}'
+    except ValueError:
+        return raw_date
 
 
 def _normal_value(field, value):

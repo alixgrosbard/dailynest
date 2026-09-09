@@ -32,12 +32,61 @@ def _event(child="Ada", **overrides):
     return row
 
 
+def _enable_upgrades(monkeypatch, email):
+    monkeypatch.setenv("BRIEFING_UPGRADES_ENABLED", "1")
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", email)
+
+
 def test_snapshot_round_trips_as_nonvisible_encoded_metadata():
     snapshot = build_snapshot([("event", _event())], "2026-09-09T11:00:00-04:00")
     html = embed_snapshot("<html><body>Letter</body></html>", snapshot)
 
     assert "Soccer practice" not in html.split("Letter", 1)[1]
     assert extract_snapshot(html) == snapshot
+
+
+def test_private_upgrade_gate_is_default_off_and_exact_email_only(monkeypatch):
+    from briefing_upgrades import enabled_for_email
+
+    monkeypatch.delenv("BRIEFING_UPGRADES_ENABLED", raising=False)
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "parent@example.com")
+    assert enabled_for_email("parent@example.com") is False
+
+    monkeypatch.setenv("BRIEFING_UPGRADES_ENABLED", "1")
+    monkeypatch.delenv("BRIEFING_UPGRADES_ALLOWLIST", raising=False)
+    assert enabled_for_email("parent@example.com") is False
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "")
+    assert enabled_for_email("parent@example.com") is False
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "parent@example.com")
+    assert enabled_for_email(" Parent@Example.com ") is True
+    assert enabled_for_email("other@example.com") is False
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "*")
+    assert enabled_for_email("parent@example.com") is False
+
+
+def test_outsider_one_brain_ui_is_unchanged(tmp_path, monkeypatch):
+    from database import Database
+    from digest_sender import DigestSender
+
+    monkeypatch.setenv("BRIEFING_UPGRADES_ENABLED", "1")
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "pilot@example.com")
+    db = Database(db_path=str(tmp_path / "outsider.db"))
+    user_id = db.create_user("outside@example.com", "google-outside", "O")
+    db.add_pending_event(event_id="e1", user_id=user_id, title="Practice",
+                         start_time="2026-09-10", source_email_id="mail-1")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T07:00:00-04:00")
+    rendered = sender._generate_html_v2_one_brain({
+        "_one_brain_two_layer": True,
+        "events": [{"event_id": "e1", "title": "Practice",
+                    "date": "2026-09-10", "source_email_id": "mail-1"}],
+        "action_items": [],
+    }, 1)
+
+    assert "dn-briefing-snapshot" not in rendered
+    assert "Correct this" not in rendered
+    assert "What did you still have to look up" not in rendered
+    assert "See something wrong? Reply and tell us." in rendered
 
 
 def test_first_letter_and_no_material_change_render_no_summary():
@@ -210,6 +259,19 @@ def test_normalizes_equivalent_dates_and_times_but_detects_cancellation():
         {"field": "status", "current": "canceled", "old": "active"}]
 
 
+def test_shared_state_status_is_used_for_cancellation():
+    previous = build_snapshot(
+        [("event", _event(date="2026-09-10 15:00:00"))],
+        "2026-09-08T11:00:00-04:00")
+    current = build_snapshot(
+        [("event", _event(date="2026-09-10 15:00:00",
+                          _state_status="canceled"))],
+        "2026-09-09T11:00:00-04:00")
+
+    assert compare_snapshots(current, previous)[0]["changes"] == [
+        {"field": "status", "current": "canceled", "old": "active"}]
+
+
 def test_ledger_id_and_datetime_clock_are_snapshotted_as_typed_values():
     snapshot = build_snapshot([("event", {
         "_ledger_id": "remember-7", "title": "Pickup", "child": "Ada",
@@ -242,12 +304,14 @@ def test_yesterday_heading_uses_et_calendar_dates():
     assert changes_heading(current, previous) == "What changed since yesterday"
 
 
-def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path):
+def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path,
+                                                                   monkeypatch):
     from database import Database
     from digest_sender import DigestSender
 
     db = Database(db_path=str(tmp_path / "sender.db"))
     user_id = db.create_user("parent@example.com", "google-parent", "Pat")
+    _enable_upgrades(monkeypatch, "parent@example.com")
     sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
     sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T11:00:00-04:00")
     sender._briefing_changes_baseline = build_snapshot(
@@ -271,12 +335,14 @@ def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path):
     assert len(snapshot["items"]) == 1
 
 
-def test_legacy_v2_formatted_visible_row_remains_in_final_snapshot(tmp_path):
+def test_legacy_v2_formatted_visible_row_remains_in_final_snapshot(tmp_path,
+                                                                   monkeypatch):
     from database import Database
     from digest_sender import DigestSender
 
     db = Database(db_path=str(tmp_path / "legacy-v2.db"))
     user_id = db.create_user("legacy@example.com", "google-legacy", "Lee")
+    _enable_upgrades(monkeypatch, "legacy@example.com")
     sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T07:00:00-04:00")
@@ -307,15 +373,15 @@ def test_updated_snapshot_prevents_repeating_the_same_change():
     assert compare_snapshots(rerender, delivered_updated) == []
 
 
-def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path):
+def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path,
+                                                                   monkeypatch):
     import uuid
     import oneshot_digest
     from database import Database
     from digest_sender import DigestSender
 
     db = Database(db_path=str(tmp_path / "correction.db"))
-    user_id = str(uuid.uuid4())
-    db.create_user(user_id, "parent@example.com")
+    user_id = db.create_user("parent@example.com", str(uuid.uuid4()))
     db.add_pending_event(event_id="e1", user_id=user_id, title="Karate",
                          start_time="2026-09-10", child_name="Jack",
                          source_email_id="mail-1")
@@ -330,6 +396,7 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path):
     assert parsed["events"][0]["event_id"] == "e1"
 
     sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._briefing_upgrades_enabled = lambda: True
     sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T11:00:00-04:00")
     sender._briefing_changes_baseline = build_snapshot([("event", {
         "event_id": "e1", "title": "Karate", "date": "2026-09-10",
@@ -351,10 +418,11 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
 
     monkeypatch.setenv("SECRET_KEY", "correction-link-secret")
     db = Database(db_path=str(tmp_path / "controls.db"))
-    user_id = str(uuid.uuid4())
-    db.create_user(user_id, "parent@example.com")
+    user_id = db.create_user("parent@example.com", str(uuid.uuid4()))
+    monkeypatch.setenv("BRIEFING_UPGRADES_ENABLED", "1")
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "parent@example.com")
     db.add_pending_event(event_id="e1", user_id=user_id, title="Practice",
-                         start_time="2026-09-10", child_name="Ada",
+                         start_time="2026-09-10 15:15:00", child_name="Ada",
                          source_email_id="mail-1")
     db.add_action_item(item_id="a1", task="Return form", user_id=user_id,
                        child_name="Ada", source_email_id="mail-2")
@@ -362,6 +430,7 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
 
     event_html = sender._v2_one_brain_row({
         "event_id": "e1", "title": "Practice", "date": "2026-09-10",
+        "time": "3:15 PM",
         "child": "Ada", "source_email_id": "mail-1",
     }, "event")
     action_html = sender._v2_one_brain_row({
@@ -378,15 +447,26 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
         query = parse_qs(urlparse(url).query)
         assert verify_fix_token(user_id, kind, item_id, query["t"][0])
 
+    assert "3:15 PM" in event_html
+    assert "dates=20260910T151500" in html.unescape(event_html)
 
-def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path):
+    wrong_clock = sender._v2_one_brain_row({
+        "event_id": "e1", "title": "Practice", "date": "2026-09-10",
+        "time": "2:00 PM", "child": "Ada", "source_email_id": "mail-1",
+    }, "event")
+    assert "Correct this" not in wrong_clock
+
+
+def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path,
+                                                                          monkeypatch):
     import uuid
     from database import Database
     from digest_sender import DigestSender
 
     db = Database(db_path=str(tmp_path / "preview-controls.db"))
-    user_id = str(uuid.uuid4())
-    db.create_user(user_id, "parent@example.com")
+    user_id = db.create_user("parent@example.com", str(uuid.uuid4()))
+    monkeypatch.setenv("BRIEFING_UPGRADES_ENABLED", "1")
+    monkeypatch.setenv("BRIEFING_UPGRADES_ALLOWLIST", "parent@example.com")
     sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
     unbound = sender._v2_one_brain_row({
         "event_id": "missing", "title": "Practice", "date": "2026-09-10",

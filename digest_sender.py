@@ -4707,9 +4707,18 @@ class DigestSender:
                 'live letter ledger has no valid delivery-day render clock'
             ) from err
 
+    def _briefing_upgrades_enabled(self):
+        try:
+            from briefing_upgrades import enabled_for_user
+            return enabled_for_user(self.db, self.user_id)
+        except Exception:
+            return False
+
     def _briefing_changes_finalize(self, letter_html: str,
                                     letter_text: str = None):
         """Add a passive comparison and snapshot from rows in this render."""
+        if not self._briefing_upgrades_enabled():
+            return letter_html, letter_text
         try:
             from briefing_changes import (
                 build_snapshot, compare_snapshots, embed_snapshot,
@@ -6581,8 +6590,12 @@ class DigestSender:
                     lines.append('  ' + self._v2_source_link_label(item)
                                  + ': ' + source_url)
                 lines.append('')
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing?'
+            if self._briefing_upgrades_enabled()
+            else 'See something wrong? Just reply to this email and let us know.')
         lines.extend([
-            'What did you still have to look up after reading today’s briefing?',
+            feedback_line,
             '',
             'Open Dashboard: ' + self.base_url + '/dashboard',
             'Digest Settings: ' + self.base_url + '/settings',
@@ -6920,7 +6933,10 @@ class DigestSender:
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
-        lines.append("What did you still have to look up after reading today’s briefing?")
+        lines.append(
+            "What did you still have to look up after reading today’s briefing?"
+            if self._briefing_upgrades_enabled()
+            else "See something wrong? Just reply to this email and let us know.")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -25479,7 +25495,8 @@ class DigestSender:
 
     def _one_brain_stored_correction_id(self, item: Dict, kind: str):
         """Return a DB-bound row id only when this rendered fact is exact."""
-        if (getattr(self, '_oneshot_read_only', False) or not self.user_id
+        if (not self._briefing_upgrades_enabled()
+                or getattr(self, '_oneshot_read_only', False) or not self.user_id
                 or not self.db or item.get('_ledger_id')):
             return None
         item_id = ((item.get('event_id') or item.get('_event_id'))
@@ -25502,10 +25519,23 @@ class DigestSender:
         date_key = 'date' if kind == 'event' else 'deadline'
         stored_date_key = 'start_time' if kind == 'event' else 'deadline'
         source = item.get('source_email_id') or item.get('gmail_id') or ''
+        if kind == 'event':
+            try:
+                from briefing_changes import normalize_event_date_time
+                visible_occurrence = normalize_event_date_time(
+                    item.get('date'), item.get('time'))
+                stored_occurrence = normalize_event_date_time(
+                    stored.get('start_time'), '')
+                date_matches = visible_occurrence == stored_occurrence
+            except Exception:
+                date_matches = False
+        else:
+            date_matches = (
+                str(item.get(date_key) or '')[:10]
+                == str(stored.get(stored_date_key) or '')[:10])
         exact = (
             _words(item.get(title_key)) == _words(stored.get(title_key))
-            and str(item.get(date_key) or '')[:10]
-                == str(stored.get(stored_date_key) or '')[:10]
+            and date_matches
             and _words(item.get('child'))
                 == _words(stored.get('child_name') or stored.get('child'))
             and (not source or source == (stored.get('source_email_id') or ''))
@@ -25518,13 +25548,21 @@ class DigestSender:
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
+        display_date, display_time = date_value, time_value
+        if kind == 'event':
+            try:
+                from briefing_changes import normalize_event_date_time
+                display_date, display_time = normalize_event_date_time(
+                    date_value, time_value)
+            except Exception:
+                pass
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
 
         try:
             date_label = datetime.strptime(
-                date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
+                display_date[:10], '%Y-%m-%d').strftime('%a, %b %-d')
         except (TypeError, ValueError):
             date_label = ''
         pill = ''
@@ -25559,10 +25597,16 @@ class DigestSender:
         links = []
         if date_value:
             try:
+                calendar_start = date_value
+                if kind == 'event':
+                    from briefing_changes import event_start_for_calendar
+                    calendar_start = event_start_for_calendar(
+                        date_value, time_value)
                 cal_url = _gcal_url(
-                    title=title, start=date_value, end=item.get('end_date'),
+                    title=title, start=calendar_start, end=item.get('end_date'),
                     description=description or None,
-                    all_day=(' ' not in date_value and 'T' not in date_value),
+                    all_day=(' ' not in calendar_start and
+                             'T' not in calendar_start),
                     child_name=(child if child.lower() not in
                                 ('', 'family', 'unknown', 'both') else None))
                 if cal_url:
@@ -25627,8 +25671,8 @@ class DigestSender:
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
             'vertical-align:1px;"></span>' if todo else '')
         time_html = (f'<span class="dn-row-time"> &middot; '
-                     f'{_esc(time_value)}</span>'
-                     if time_value else '')
+                     f'{_esc(display_time)}</span>'
+                     if display_time else '')
         detail_parts = [value for value in (location, description) if value]
         # Typed by shared state as bool. Do not let a string like "false"
         # become a customer-visible change claim.
@@ -25797,6 +25841,10 @@ class DigestSender:
         self._v2_rendered_count_available = True
         self._v2_truth_items = list(self._v2_rendered_op_items)
 
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing? '
+            'Reply and tell us.' if self._briefing_upgrades_enabled()
+            else 'See something wrong? Reply and tell us.')
         one_brain_html = (
             '<!doctype html><html lang="en"><head>'
             '<meta charset="UTF-8"><meta name="viewport" '
@@ -25859,7 +25907,7 @@ class DigestSender:
             ' &middot; '
             f'<a href="{self.base_url}/settings" style="color:#4A7AE5;'
             'text-decoration:none;font-weight:700;">Digest Settings</a><br>'
-            'What did you still have to look up after reading today’s briefing? Reply and tell us.<br>'
+            f'{feedback_line}<br>'
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
@@ -27779,18 +27827,22 @@ class DigestSender:
         # from it." sign-off was STRIPPED 2026-07-28 (founder: strip the
         # "we learn from it" language) — both variants. The remaining Hide +
         # reply sentence stands on its own.
+        feedback_line = (
+            'What did you still have to look up after reading today’s briefing? '
+            'Reply and tell us.' if self._briefing_upgrades_enabled()
+            else 'See something wrong? Just reply and tell us.')
         if self._is_new_variant():
             # letter-spacing:0 on the serif line (item 6, Georgia-first).
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:0;">\n'
-                '    Hide anything that isn\'t yours. What did you still have to look up after reading today’s briefing? Reply and tell us.</td></tr>\n'
+                f'    Hide anything that isn\'t yours. {feedback_line}</td></tr>\n'
             )
         else:
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
                 '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
                 '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
-                '    What did you still have to look up after reading today’s briefing? Reply and tell us.</td></tr>\n'
+                f'    {feedback_line}</td></tr>\n'
             )
 
         # NEW VARIANT footer sign-off (founder design, brief item 5): a warm,
