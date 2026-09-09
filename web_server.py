@@ -24448,6 +24448,76 @@ kid_profile_signals:
     return debug_header + digest_html
 
 
+@app.route('/admin/week-view-preview')
+def admin_week_view_preview():
+    """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
+    block from the family's SAVED rows (upcoming events + open to-dos) so
+    the founder can see the shape before her first Sunday letter carries
+    it. No Gmail read, no model call, no write, no send.
+
+    Usage: /admin/week-view-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &today=YYYY-MM-DD  the anchor day (defaults to now in
+                                        the family's timezone); the block
+                                        covers the seven days after it.
+    Does not check the flag or the allowlist: it is a preview of a block,
+    not a customer surface.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    from week_view import (build_week, render_week_html, render_week_text,
+                           store_rows_for_preview)
+    today_raw = (request.args.get('today') or '').strip()
+    try:
+        anchor = datetime.strptime(today_raw, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        try:
+            import pytz
+            tz = pytz.timezone((user.get('timezone') or '').strip()
+                               or 'America/New_York')
+            anchor = datetime.now(tz).date()
+        except Exception:
+            anchor = datetime.now().date()
+    as_of = anchor.strftime('%Y-%m-%d')
+    events = db.get_week_ahead_events(user['id'], as_of=as_of,
+                                      horizon_days=8) or []
+    actions = db.get_open_action_items(user['id'], horizon_days=8,
+                                       as_of=as_of) or []
+    rows = store_rows_for_preview(events, actions)
+    days = build_week(rows, anchor)
+    from digest_sender import DigestSender as _WeekSender
+    sender = _WeekSender(None, request.url_root.rstrip('/'), db,
+                         user_id=user['id'])
+    block = render_week_html(days, sender._v2_kid_pill_colors) or (
+        '<p style="font-family:Nunito,Arial,sans-serif;color:#8A8A94;">'
+        'Nothing saved for the seven days after %s.</p>' % as_of)
+    text = '\n'.join(render_week_text(days))
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Week view preview</title></head>'
+        '<body style="margin:0;background:#FDF8F3;">'
+        '<div style="max-width:600px;margin:0 auto;padding:24px 16px;">'
+        '<p style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+        'color:#8A8A94;margin:0 0 12px 0;">Preview from saved rows for '
+        f'{html.escape(target_email)}, anchored on {as_of}. Not a letter; '
+        'not sent.</p>'
+        f'{block}'
+        '<details style="margin-top:24px;font-family:Nunito,Arial,sans-serif;'
+        'font-size:12px;color:#8A8A94;"><summary>Plain-text twin</summary>'
+        f'<pre>{html.escape(text)}</pre></details>'
+        '</div></body></html>')
+    return page
+
+
 @app.route('/admin/oneshot-preview')
 def admin_oneshot_preview():
     """ONE-SHOT DIGEST EXPERIMENT (2026-08-14). Runs the whole briefing as a
@@ -46118,6 +46188,7 @@ _KNOWN_FLAGS = (
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
     #   -- inbound/texted content (never suppressed, but the parse path moves)
     ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    ('SUBMITTED_ONESHOT_EXTRACT', 'bool', None),
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -46576,6 +46647,17 @@ _KNOWN_FLAGS = (
     #     vocabulary. Unset = ON. Set 0 for the pre-floor letter.
     #     SUNSET: retire the switch after two clean weeks; keep the rule.
     ('ONE_BRAIN_PARENT_LIFE_FLOOR', 'killsw', None),
+    #   ONESHOT_CREATOR_PITCH_FLOOR — a brand pitching the parent for a
+    #     paid collab, an affiliate deal or free product leaves the
+    #     visible letter into the Hidden footer, one tap back
+    #     (2026-09-07: a new customer is a teacher, a mum of four and a
+    #     paid UGC creator, so most of her inbox is collab pitches and
+    #     none of it matched the parent-life needles). The kid-shaped
+    #     exemption reads the row's own words, not the sender's subject,
+    #     because these pitches court her in kid vocabulary. Unset = ON.
+    #     Set 0 for the pre-floor letter. SUNSET: retire the switch
+    #     after two clean weeks, then fold into the parent-life floor.
+    ('ONESHOT_CREATOR_PITCH_FLOOR', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,
@@ -47393,6 +47475,15 @@ _KNOWN_FLAGS = (
     #     while the one thing stays on the test list.
     ('ONE_THING_ENABLED', 'bool', None),
     ('RECEIPT_LINE_ENABLED', 'bool', None),
+    #   SUNDAY_WEEK_VIEW (2026-09-06, default OFF, founder-only,
+    #     week_view.week_view_enabled_for) — on a Sunday the one-brain 2.0
+    #     letter opens with Monday-to-Sunday at a glance, built from the
+    #     letter's own visible rows. SUNDAY_WEEK_VIEW_ACCOUNTS may only
+    #     narrow the frozenset. Preview from saved rows, no model call:
+    #     /admin/week-view-preview?key=...&user=EMAIL[&today=YYYY-MM-DD].
+    #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
+    #     widen; delete when it is the default Sunday shape on 2.0.
+    ('SUNDAY_WEEK_VIEW', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason
@@ -49713,6 +49804,21 @@ def admin_sms_extraction_bench():
     restores whatever was actually set. &prompt=shared forces the old
     shared-prompt path for an A/B read; omit for whatever is live now.
 
+    Add &prompt=oneshot to force the 2.0 extraction engine (
+    SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) for this run,
+    BEFORE flipping it on for real traffic. This swaps ONLY the
+    extraction call inside claude_parser._parse_batch_single onto the 2.0
+    writer client (submitted_extract.extract_submitted_buckets) — every
+    post-extraction step (routing, promoters, audience veto, dedup,
+    past-date filter, urgency recompute, summary) runs unchanged, since
+    the real parser this bench builds still owns all of it. &prompt=
+    dedicated / &prompt=shared both force SUBMITTED_ONESHOT_EXTRACT OFF
+    too, so an A/B against the 1.0 dedicated-prompt extraction stays
+    honest even after the new flag is on in prod; omit &prompt for
+    whatever is actually set. Because the rest of the pipeline is held
+    constant either way, this is a clean A/B on the extraction engine
+    alone.
+
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
     off, the save_the_date_is_an_event case is EXPECTED to fail — that is
@@ -49736,11 +49842,14 @@ def admin_sms_extraction_bench():
         return {'ok': False, 'error': 'no_such_user'}
     prompt_arg = (request.args.get('prompt') or '').strip().lower()
     force = {'dedicated': True, 'shared': False}.get(prompt_arg)
+    force_oneshot = {'oneshot': True, 'dedicated': False,
+                     'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule)
+        force_dedicated_prompt=force, force_event_vs_task=force_rule,
+        force_oneshot=force_oneshot)
 
 
 @app.route('/admin/activity-routing/bench')
