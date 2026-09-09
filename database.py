@@ -20762,7 +20762,9 @@ class Database:
     def log_held_digest_once(self, hold_id, user_id: str,
                              email_count: int, items_extracted: int,
                              content: str, digest_state: str = None,
-                             subject: str = None):
+                             subject: str = None,
+                             resend_message_id: str = None,
+                             sent_at: str = None):
         """Atomically attach exactly one digest_history row to a hold."""
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -20777,10 +20779,11 @@ class Database:
             cursor.execute(
                 """INSERT INTO digest_history
                    (user_id, email_count, items_extracted, digest_content,
-                    digest_state, resend_message_id, subject)
-                   VALUES (?, ?, ?, ?, ?, NULL, ?)""",
+                    digest_state, resend_message_id, subject, sent_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?,
+                           COALESCE(?, CURRENT_TIMESTAMP))""",
                 (user_id, email_count, items_extracted, content,
-                 digest_state, subject))
+                 digest_state, resend_message_id, subject, sent_at))
             history_id = cursor.lastrowid
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = ? WHERE id = ?",

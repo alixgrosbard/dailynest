@@ -42146,7 +42146,7 @@ def admin_digest_gate_release():
             'sent_to': sent, 'errors': errors}
 
 
-def _write_history_for_released_hold(db, hold):
+def _write_history_for_released_hold(db, hold, delivery_state=None):
     """Review fix 2026-08-14: a released hold must write the SAME
     digest_history row a normal send writes - Recent days, open-rate
     reconciliation, and the is-first-digest check all key on it. Meta
@@ -42163,6 +42163,15 @@ def _write_history_for_released_hold(db, hold):
                 meta = json.loads(reason.split('|', 1)[1])
             except (TypeError, ValueError):
                 meta = {}
+        state = delivery_state
+        if not isinstance(state, dict):
+            try:
+                state = json.loads(hold.get('delivery_state') or '{}')
+            except (TypeError, ValueError):
+                state = {}
+        primary = str((state or {}).get('primary') or '').strip().lower()
+        primary_progress = ((state or {}).get('recipients') or {}).get(
+            primary) or {}
         db.log_held_digest_once(
             hold.get('id'),
             user_id=hold.get('user_id'),
@@ -42172,6 +42181,8 @@ def _write_history_for_released_hold(db, hold):
             digest_state=meta.get('digest_state'),
             subject=(meta.get('base_subject')
                      or (hold.get('subject') or '').strip() or None),
+            resend_message_id=primary_progress.get('provider_message_id'),
+            sent_at=primary_progress.get('sent_at'),
         )
         return True
     except Exception as e:  # noqa: BLE001
@@ -42255,7 +42266,11 @@ def _send_held_digest_snapshot(hold, recipients):
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
-    sent, errors = [], []
+    class _SentRecipients(list):
+        pass
+
+    sent, errors = _SentRecipients(), []
+    sent.receipts = {}
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -42308,7 +42323,7 @@ def _send_held_digest_snapshot(hold, recipients):
             text_to_send = hold.get('text_body') or None
             extra_headers = None
         try:
-            email_service.send_email(
+            provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
                 html_body=html_to_send,
@@ -42316,6 +42331,14 @@ def _send_held_digest_snapshot(hold, recipients):
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
             )
+            provider_id = ((provider_result or {}).get('id')
+                           if isinstance(provider_result, dict) else None)
+            if provider_id:
+                from datetime import datetime as _dt, timezone as _tz
+                sent.receipts[(recipient or '').strip().lower()] = {
+                    'provider_message_id': str(provider_id),
+                    'sent_at': _dt.now(_tz.utc).isoformat(),
+                }
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
@@ -42506,7 +42529,12 @@ def _claim_and_release_held_digest(db, hold, recipients):
             claimed, [progress.get('address')])
         if sent:
             progress['status'] = 'sent'
-            progress['sent_at'] = _dt.now(_tz.utc).isoformat()
+            receipt = getattr(sent, 'receipts', {}).get(key) or {}
+            progress['sent_at'] = (receipt.get('sent_at') or
+                                   _dt.now(_tz.utc).isoformat())
+            if receipt.get('provider_message_id'):
+                progress['provider_message_id'] = \
+                    receipt['provider_message_id']
             progress.pop('error', None)
             newly_sent_keys.add(key)
         else:
@@ -42526,7 +42554,8 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['primary_newly_delivered'] = primary in newly_sent_keys
 
     if primary_delivered and not state.get('history_written'):
-        if _write_history_for_released_hold(db, claimed):
+        if _write_history_for_released_hold(
+                db, claimed, delivery_state=state):
             state['history_written'] = True
             _persist_held_delivery_state(db, hold_id, state, claim_status)
         else:
