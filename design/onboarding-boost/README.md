@@ -45,8 +45,15 @@ These checks cover child draft completeness, same-school suggestions, welcome pr
 
 September 9, 2026:
 
+- Removed only the hero pricing line. The complete pricing section remains in place.
+- Reworked the hero draft into a ten-second filtering sequence: a full-width fictional desktop Gmail inbox appears first, unrelated rows collapse away, four family messages remain as checked flat rows in Gmail's native pale blue, and the unchanged Sarah sample digest appears in the phone for the final hold.
+- Kept the existing pause and play control, reduced-motion static digest, 9:41 status bar, and synchronized “Your inbox,” “The updates that matter,” and “Your DailyNest briefing” captions.
+- Restyled the existing Lauren quote in normal bold Nunito without changing its text or attribution.
+- Renamed the texting section “Beyond email” and “Capture from anywhere,” with direct copy explaining what parents can text into a briefing. The existing SMS examples remain unchanged.
+- Changed the closing section to the same black field used by “What makes the cut,” with a coral button and light text.
+- Replaced the earlier two-row cut section with three concrete included-content groups: schedule changes, forms and deadlines, and what to bring or know. This draft adds no exclusion rules or one-child rule.
 - Tightened only the current homepage copy: removed the hero eyebrow, explained the daily briefing in concrete terms, simplified the delivery and Gmail helper lines, clarified all three “How it works” steps, and made the partner value direct.
-- This pass does not change motion or layout. The current homepage hero motion remains a design draft, and the separate Instagram animation remains paused pending direction.
+- Kept this homepage work as a local design draft. The separate Instagram animation remains paused pending direction.
 - Added `current-home.html` as a local, review-only snapshot based on the public homepage HTML saved at `/tmp/dailynest-current-home.html` after a successful `dailynest.io` fetch.
 - Preserved the current public page layout, copy, sections, pricing display, trust content, and footer. Removed analytics, tracking pixels, inline scripts, event handlers, and all live signup destinations from the local snapshot.
 - Pointed signup calls to the local onboarding prototype. Other internal site links open the public read-only page in a new tab, while the email link is visibly disabled in this draft.

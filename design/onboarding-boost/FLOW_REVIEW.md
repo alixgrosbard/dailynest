@@ -92,3 +92,23 @@ Alix requested more direct homepage copy and removal of “Stop being the only o
 Principal reviewed the exact text diff and desktop/390px browser presentation, including the setup steps. The removed eyebrow is absent; new text wraps without horizontal document overflow at 390px. No behavior, CSS, JavaScript or provider changes were made, so no new tests or provider checks were needed. Whitespace check passed.
 
 The earlier animation drafts remain visually unapproved. The live hero's larger transition remains the reference for a future revision; Instagram animation work is paused. This copy pass does not approve, revise or publish either animation. No merge or deployment.
+
+## Homepage content and contrast refinement, September 9, 2026 ET
+
+- Removed the offer sentence from the top hero only. The pricing section remains intact.
+- Preserved Lauren's quote and attribution exactly, with larger upright Nunito text. Principal verified normal font style and the desktop presentation at 24px.
+- Replaced the abstract inclusion examples with events and schedule changes; forms, fees and deadlines; and what to bring and know. Concrete examples include camp dates, pickup changes, permission slips, payments, packing lists, and updates from teachers and coaches.
+- Promoted “Capture from anywhere” to the texting headline and clarified texting details into the next briefing. Existing SMS examples are unchanged.
+- Changed the closing banner to the same near-black color as the inclusion section, with cream text and a coral button. Principal verified matching computed backgrounds and reviewed the banner and texting section visually.
+
+The intermediate mobile inbox with rounded selected-email cards was rejected during review because it did not look like Gmail. It is superseded by the desktop Gmail direction. Instagram motion remains paused.
+
+## Desktop Gmail revision verified September 9, 2026 ET
+
+- Principal reviewed a standalone desktop Gmail recreation with normal rows, sidebar, toolbar, SVG icons, checkboxes and stars. It uses labeled fictional messages. The inbox is no longer inside phone hardware; the phone appears for the DailyNest briefing phase.
+- The ten-second loop has a distinct middle stage. At the inspected middle frame the four unrelated rows had zero height and opacity, all four relevant rows remained flat and pale blue with checked boxes, Gmail opacity was one, and phone opacity was zero. The later frame showed the phone at full opacity and Gmail hidden. The public sample's text is unchanged.
+- Pause froze the pane, phone and every email-row animation; play resumed them. Computed duration is ten seconds with infinite repetition. Reduced-motion CSS provides a static phone; the operating-system setting was not exercised.
+- Desktop and 390px screenshots were inspected. Fixed two mobile bounds issues before completion: the pane now contains the last email, and the phone no longer overlaps the pause control. Both conditions passed the final browser check. At 320px the Gmail pane stayed inside the viewport, the document had no horizontal overflow, and all three inclusion examples wrapped correctly.
+- All images loaded during mobile review. The first quote uses upright 20px type on mobile. The black closing button still reaches the local Family details draft. HTML text comparison preserved Lauren's words and attribution and the public sample body. No forms or provider actions were added.
+
+This is a new visual draft for Alix to assess, not a statement of visual approval or production readiness. No onboarding logic, billing configuration, security claims, Instagram animation, live flags, merge or deployment changed.
