@@ -2183,6 +2183,130 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
+    def get_pipeline_stored_since(self, user_id: str, since_utc_iso: str) -> Dict:
+        """Mirror of database.py's get_pipeline_stored_since. `start_time`
+        and `deadline` are TEXT columns on both backends, so the [:10]
+        slicing behaves identically."""
+        events, actions = [], []
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT title, start_time, child_name FROM pending_events "
+                    "WHERE user_id = %s AND created_at >= %s "
+                    "AND dismissed_at IS NULL", (user_id, since_utc_iso))
+                for title, start_time, child in cur.fetchall():
+                    events.append({'title': title or '',
+                                   'date': (start_time or '')[:10] or None,
+                                   'child': child or ''})
+                cur.execute(
+                    "SELECT task, deadline, child_name FROM action_items "
+                    "WHERE user_id = %s AND created_at >= %s "
+                    "AND dismissed_at IS NULL", (user_id, since_utc_iso))
+                for task, deadline, child in cur.fetchall():
+                    actions.append({'task': task or '',
+                                    'deadline': (deadline or '')[:10] or None,
+                                    'child': child or ''})
+        except Exception as e:
+            print(f'[DB] get_pipeline_stored_since failed (non-fatal): {e}')
+        return {'events': events, 'action_items': actions}
+
+    def get_today_safety_net_events(self, user_id: str, today_str: str,
+                                     hide_authority: bool = False):
+        """Mirror of database.py's get_today_safety_net_events."""
+        with self._connection() as conn:
+            plain = conn.cursor()
+            hidden_count = 0
+            if hide_authority:
+                plain.execute(
+                    """SELECT count(*) FROM pending_events
+                       WHERE user_id = %s
+                         AND substr(start_time, 1, 10) = %s
+                         AND dismissed_at IS NULL
+                         AND (memory_type IS NULL OR memory_type != 'schedule_change')
+                         AND hidden_at IS NOT NULL
+                         AND user_unhidden_at IS NULL""",
+                    (user_id, today_str))
+                hidden_count = (plain.fetchone() or [0])[0] or 0
+            hide_pred = (
+                " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
+                if hide_authority else "")
+            cur = self._dict_cursor(conn)
+            cur.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = %s
+                     AND substr(start_time, 1, 10) = %s
+                     AND dismissed_at IS NULL
+                     AND (memory_type IS NULL OR memory_type != 'schedule_change')"""
+                + hide_pred,
+                (user_id, today_str))
+            rows = [dict(r) for r in cur.fetchall()]
+        return hidden_count, rows
+
+    def get_today_safety_net_actions(self, user_id: str, today_str: str,
+                                      hide_authority: bool = False):
+        """Mirror of database.py's get_today_safety_net_actions."""
+        with self._connection() as conn:
+            plain = conn.cursor()
+            hidden_count = 0
+            if hide_authority:
+                plain.execute(
+                    """SELECT count(*) FROM action_items
+                       WHERE user_id = %s
+                         AND substr(deadline, 1, 10) = %s
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NOT NULL
+                         AND user_unhidden_at IS NULL""",
+                    (user_id, today_str))
+                hidden_count = (plain.fetchone() or [0])[0] or 0
+            hide_pred = (
+                " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
+                if hide_authority else "")
+            cur = self._dict_cursor(conn)
+            cur.execute(
+                """SELECT * FROM action_items
+                   WHERE user_id = %s
+                     AND substr(deadline, 1, 10) = %s
+                     AND (done IS NULL OR done = 0)
+                     AND dismissed_at IS NULL"""
+                + hide_pred,
+                (user_id, today_str))
+            rows = [dict(r) for r in cur.fetchall()]
+        return hidden_count, rows
+
+    def get_pending_events_sender_cohort_raw(self, user_id: str,
+                                              lookback_days: int) -> list:
+        """Mirror of database.py's get_pending_events_sender_cohort_raw.
+        §2.4 catalog: date('now', ?) -> (NOW() AT TIME ZONE 'UTC')::date +
+        %s::interval."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT child_name, source_sender
+                   FROM pending_events
+                   WHERE user_id = %s
+                     AND COALESCE(source_sender, '') != ''
+                     AND COALESCE(child_name, '') != ''
+                     AND created_at >= (NOW() AT TIME ZONE 'UTC')::date + %s::interval""",
+                (user_id, f'-{int(lookback_days)} days'))
+            return [(r[0], r[1]) for r in cursor.fetchall()]
+
+    def get_past_event_anchors(self, user_id: str, cutoff_str: str,
+                                today_str: str) -> list:
+        """Mirror of database.py's get_past_event_anchors."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT title, child_name, start_time, source_email_id
+                   FROM pending_events
+                   WHERE user_id = %s
+                     AND substr(start_time, 1, 10) >= %s
+                     AND substr(start_time, 1, 10) < %s
+                     AND dismissed_at IS NULL""",
+                (user_id, cutoff_str, today_str))
+            return [dict(r) for r in cursor.fetchall()]
+
     def get_week_ahead_events(self, user_id: str, as_of: str = None,
                               horizon_days: int = None) -> list:
         """Get all upcoming pending events for a user (next 60 days by
@@ -2388,6 +2512,26 @@ class PostgresDatabase:
             except Exception as e:
                 print(f"[DB] undismiss_event failed: {e}")
                 return False
+
+    def is_item_hidden_and_not_recovered(self, user_id: str, key: str) -> bool:
+        """Mirror of database.py's is_item_hidden_and_not_recovered."""
+        if not key or not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                for tbl, idcol in (('pending_events', 'event_id'),
+                                   ('action_items', 'item_id')):
+                    cur.execute(
+                        f"SELECT hidden_at, user_unhidden_at FROM {tbl} "
+                        f"WHERE {idcol} = %s AND user_id = %s",
+                        (key, user_id))
+                    r = cur.fetchone()
+                    if r and r[0] and not r[1]:
+                        return True
+        except Exception:
+            return False
+        return False
 
     def mark_event_hidden(self, user_id: str, event_id: str, reason: str) -> bool:
         """Set hidden_at + hidden_reason on a pending_event. Idempotent.
@@ -3403,6 +3547,18 @@ class PostgresDatabase:
                 "SELECT * FROM digest_jobs WHERE user_id = %s ORDER BY created_at DESC LIMIT 1",
                 (user_id,)
             )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_latest_sending_digest_job(self, user_id: str) -> Optional[Dict]:
+        """Mirror of database.py's get_latest_sending_digest_job."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = %s "
+                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -5914,6 +6070,21 @@ class PostgresDatabase:
             except Exception as e:
                 print(f"[update_pattern_state] failed: {e}")
                 return False
+
+    def get_pending_activation_footer_patterns(self, user_id: str) -> list:
+        """Mirror of database.py's get_pending_activation_footer_patterns."""
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            cur.execute(
+                """SELECT id, display_label, became_active_at
+                   FROM learned_patterns
+                   WHERE user_id = %s
+                     AND state = 'active'
+                     AND activation_footer_sent_at IS NULL
+                   ORDER BY became_active_at ASC""",
+                (user_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
 
     def mark_activation_footer_sent(self, pattern_id: int) -> bool:
         """Set activation_footer_sent_at, but only if currently NULL — the
@@ -11901,6 +12072,89 @@ class PostgresDatabase:
             print(f"[DB] has_digest_job_since failed: {e}")
             return None
 
+    def has_digest_history(self, user_id: str) -> bool:
+        """Mirror of database.py's has_digest_history."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM digest_history WHERE user_id = %s LIMIT 1",
+                (user_id,))
+            row = cursor.fetchone()
+        return row is not None
+
+    def count_digest_history(self, user_id: str):
+        """Mirror of database.py's count_digest_history. Fail-soft -> None."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM digest_history WHERE user_id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history failed: {e}")
+            return None
+
+    def has_digest_history_for_any(self, user_ids) -> bool:
+        """Mirror of database.py's has_digest_history_for_any."""
+        ids = list(user_ids or [])
+        if not ids:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            qmarks = ','.join('%s' for _ in ids)
+            cursor.execute(
+                f"SELECT 1 FROM digest_history WHERE user_id IN ({qmarks}) "
+                f"LIMIT 1", ids)
+            row = cursor.fetchone()
+        return row is not None
+
+    def has_running_initial_scan_job(self, user_id: str) -> bool:
+        """Mirror of database.py's has_running_initial_scan_job."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                "AND trigger_source = 'initial_scan' "
+                "AND status = 'running' LIMIT 1",
+                (user_id,))
+            row = cursor.fetchone()
+        return row is not None
+
+    def has_successful_initial_scan(self, user_id: str) -> bool:
+        """Mirror of database.py's has_successful_initial_scan."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                "AND trigger_source = 'initial_scan' "
+                "AND status = 'success' LIMIT 1",
+                (user_id,))
+            row = cursor.fetchone()
+        return row is not None
+
+    def count_digest_jobs_since(self, user_id: str, trigger_source: str,
+                                 since_utc_iso: str, exclude_status: str = None):
+        """Mirror of database.py's count_digest_jobs_since. Fail-soft -> None
+        so `digest_recovery.attempts_today` can tell an error apart from a
+        genuine zero and fail CLOSED (assume attempts are spent)."""
+        try:
+            sql = ("SELECT COUNT(*) FROM digest_jobs WHERE user_id = %s "
+                   "AND trigger_source = %s AND created_at >= %s")
+            params = [user_id, trigger_source, since_utc_iso]
+            if exclude_status is not None:
+                sql += " AND COALESCE(status, '') != %s"
+                params.append(exclude_status)
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(sql, params)
+                row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_jobs_since failed: {e}")
+            return None
+
     def has_quality_event_since(self, user_id: str, kind: str,
                                 since_utc_iso: str):
         """Dedup-marker read for the missed-digest watchdog. Fail-soft -> None
@@ -12555,14 +12809,18 @@ class PostgresDatabase:
     CONNECT_TOKEN_TTL_DAYS = _SQLiteDatabase.CONNECT_TOKEN_TTL_DAYS
     _hash_connect_token = staticmethod(_SQLiteDatabase._hash_connect_token)
 
-    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
+    def mint_connect_token(self, user_id: str, ttl_days: int = None,
+                            raw_token: str = None) -> str:
         """Create a connect link and return the RAW token, once. Generates
         the token internally (secrets.token_urlsafe) — an id-generator in
-        dual_write.py's sense, so it must never be mirrored blindly."""
+        dual_write.py's sense, so it must never be mirrored blindly. Same
+        `raw_token` override as the SQLite twin (2026-09-09): lets a future
+        dual-write shim pass the primary's already-generated token through
+        instead of drawing a second, different one here. Default unchanged."""
         if not user_id:
             raise ValueError("mint_connect_token requires a user_id")
         ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
-        raw = secrets.token_urlsafe(32)
+        raw = raw_token if raw_token is not None else secrets.token_urlsafe(32)
         token_hash = self._hash_connect_token(raw)
         expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
             '%Y-%m-%d %H:%M:%S')
@@ -13226,6 +13484,54 @@ class PostgresDatabase:
             print(f"[DB] count_active_household_members failed: {e}")
             return 0
 
+    def household_earliest_active_member_created_at(self, household_id: str):
+        """Mirror of database.py's household_earliest_active_member_created_at.
+        Returns a datetime (Postgres timestamp), same convention as every
+        other timestamp read here; the caller already tolerates either
+        shape."""
+        if not household_id:
+            return None
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT MIN(created_at) FROM users "
+                    "WHERE household_id = %s AND is_active = 1",
+                    (household_id,))
+                row = cursor.fetchone()
+            return row[0] if row else None
+        except Exception as e:
+            print(f"[DB] household_earliest_active_member_created_at failed: {e}")
+            return None
+
+    def first_letters_candidate_user_ids(self, max_letters: int,
+                                          recent_days: int = 30) -> list:
+        """Mirror of database.py's first_letters_candidate_user_ids.
+        §2.4 catalog: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC') +
+        %s::interval, same idiom as get_dismissed_items_detailed."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT u.id FROM users u "
+                "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
+                "AND u.created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval "
+                "AND (SELECT COUNT(*) FROM digest_history h "
+                "     WHERE h.user_id = u.id) < %s",
+                (f'-{int(recent_days)} days', max_letters))
+            rows = cursor.fetchall()
+        return [r[0] for r in rows]
+
+    def active_onboarded_user_ids(self) -> list:
+        """Mirror of database.py's active_onboarded_user_ids."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT u.id FROM users u "
+                "WHERE u.is_active = 1 AND u.onboarding_complete = 1"
+            )
+            rows = cursor.fetchall()
+        return [r[0] for r in rows]
+
     # ---- lifecycle send log (lifecycle.py) ----
 
     def insert_lifecycle_send(self, *, id: str, user_id: str,
@@ -13517,20 +13823,42 @@ class PostgresDatabase:
 
     _WEEKLY_NUMBER_COLUMNS = _SQLiteDatabase._WEEKLY_NUMBER_COLUMNS
 
-    def save_weekly_number_snapshot(self, **fields) -> int:
+    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
         """INSERT a snapshot row and return its id (RETURNING id in place
-        of lastrowid — §2.21 identity PK)."""
+        of lastrowid — §2.21 identity PK).
+
+        `id` override, same reason and shape as the SQLite twin (2026-09-09):
+        an id-generator dual_write.py's audit cannot see (it only scans
+        database.py's source, where this method's SQLite twin uses
+        `lastrowid`, not a text pattern the regex matches), so it wrongly
+        reports this "safe to add" to WRITE_METHODS. Default unchanged; a
+        future dual-write shim can pass the primary's generated id through.
+
+        `id`'s column is `GENERATED ALWAYS AS IDENTITY` here (SQLite's
+        `INTEGER PRIMARY KEY AUTOINCREMENT` accepts an explicit value with
+        no special syntax; Postgres's GENERATED ALWAYS refuses one outright
+        unless the INSERT says `OVERRIDING SYSTEM VALUE` -- confirmed
+        against a real Postgres before this shipped, since it is exactly
+        the kind of dialect gap this migration exists to catch).
+        """
         cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
         unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
         if unknown:
             raise ValueError(
                 f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        if not cols:
+            cols = ['run_status']
+            fields = {'run_status': 'running'}
         with self._connection() as conn:
             cursor = conn.cursor()
-            if not cols:
+            if id is not None:
+                insert_cols = ['id'] + cols
                 cursor.execute(
-                    "INSERT INTO weekly_number_snapshots (run_status) "
-                    "VALUES ('running') RETURNING id")
+                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
+                    f"OVERRIDING SYSTEM VALUE "
+                    f"VALUES ({', '.join('%s' for _ in insert_cols)}) RETURNING id",
+                    (id,) + tuple(fields[c] for c in cols),
+                )
                 return cursor.fetchone()[0]
             cursor.execute(
                 f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "

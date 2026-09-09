@@ -6503,7 +6503,8 @@ class Database:
         import hashlib
         return hashlib.sha256((raw_token or '').encode('utf-8')).hexdigest()
 
-    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
+    def mint_connect_token(self, user_id: str, ttl_days: int = None,
+                            raw_token: str = None) -> str:
         """Create a connect link for `user_id` and return the RAW token, once.
 
         A new mint does NOT revoke prior live tokens. It used to (2026-07-31
@@ -6522,11 +6523,33 @@ class Database:
 
         There is no way to read this value back later; a caller that loses it
         must mint a new one.
+
+        `raw_token` (2026-09-09, Postgres migration): this method is an
+        id-generator in dual_write.py's sense -- the raw token IS the id,
+        minted inside the method with no way for a caller to supply one.
+        `dual_write.py`'s own audit only greps `database.py`'s SOURCE TEXT
+        for `uuid.uuid4()` / `RETURNING id`; `secrets.token_urlsafe(...)` is
+        a different shape the regex never sees, so the audit wrongly reports
+        this method "safe to add" to WRITE_METHODS today. It is NOT: a naive
+        dual-write shim calling this twice (once per backend, each with its
+        own CSPRNG draw) would leave SQLite and Postgres holding two
+        different tokens for what should be one link, and only one would
+        ever verify. This optional override is the actual fix, same shape
+        already asked for on the documented 28 id-generators
+        (`dual_write.py`'s module docstring): default is unchanged
+        (`raw_token=None` still calls `secrets.token_urlsafe(32)` here), so
+        every existing caller and the SQLite-only behavior stay
+        byte-identical; a future dual-write shim can capture the primary's
+        generated raw token and pass it as `raw_token=` into the secondary
+        call so both stores end up with the SAME token. Still not added to
+        WRITE_METHODS by this change -- that remains a Checkpoint 3 review
+        decision, and dual_write.py's audit script does not live on this
+        branch to update.
         """
         if not user_id:
             raise ValueError("mint_connect_token requires a user_id")
         ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
-        raw = secrets.token_urlsafe(32)
+        raw = raw_token if raw_token is not None else secrets.token_urlsafe(32)
         token_hash = self._hash_connect_token(raw)
         expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
             '%Y-%m-%d %H:%M:%S')
@@ -9285,6 +9308,170 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
+    def get_pipeline_stored_since(self, user_id: str, since_utc_iso: str) -> Dict:
+        """Non-dismissed pending_events + action_items CREATED at/after
+        `since_utc_iso`, trimmed to just the fields `oneshot_digest.
+        stored_window_parsed` compares against a fresh 2.0 extraction.
+        Built 2026-09-09, replacing that function's own two inline SELECTs
+        against `db._connection()` (SQLite-only placeholders). Diagnostic
+        comparator only (the `/admin/oneshot-*` compare tool), not on the
+        send path; fail-soft to empty lists on error, matching the
+        caller's own prior behavior."""
+        events, actions = [], []
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT title, start_time, child_name FROM pending_events "
+                    "WHERE user_id = ? AND created_at >= ? "
+                    "AND dismissed_at IS NULL", (user_id, since_utc_iso))
+                for title, start_time, child in cur.fetchall():
+                    events.append({'title': title or '',
+                                   'date': (start_time or '')[:10] or None,
+                                   'child': child or ''})
+                cur.execute(
+                    "SELECT task, deadline, child_name FROM action_items "
+                    "WHERE user_id = ? AND created_at >= ? "
+                    "AND dismissed_at IS NULL", (user_id, since_utc_iso))
+                for task, deadline, child in cur.fetchall():
+                    actions.append({'task': task or '',
+                                    'deadline': (deadline or '')[:10] or None,
+                                    'child': child or ''})
+        except Exception as e:
+            print(f'[DB] get_pipeline_stored_since failed (non-fatal): {e}')
+        return {'events': events, 'action_items': actions}
+
+    def get_today_safety_net_events(self, user_id: str, today_str: str,
+                                     hide_authority: bool = False):
+        """Raw pending_events rows dated `today_str`, non-dismissed,
+        non-schedule-change -- the exact read `digest_sender.py`'s TODAY
+        SAFETY NET (May 8 2026 incident) uses to re-inject a row the
+        filter/dedup pipeline may have silently dropped. Built 2026-09-09,
+        replacing that block's own inline SQL against `self.db._connection()`
+        (a SQLite-only `sqlite3.Row` row factory). Every downstream
+        decision (intentional-drop check, re-injection, logging) stays in
+        digest_sender.py unchanged -- this is only the read.
+
+        `hide_authority` mirrors HIDE_AUTHORITY_ENABLED: when True, a
+        hidden-and-not-user-recovered row is excluded from the returned
+        rows (matching the caller's own predicate), and the separate
+        hidden-count read runs too. Returns (hidden_count, rows) --
+        hidden_count is 0 when hide_authority is False (that count is
+        never queried in that case, matching prior behavior exactly).
+        Raises on error; the one caller already wraps this whole block in
+        a broad except that fails open (no re-injection)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            hidden_count = 0
+            if hide_authority:
+                cur.execute(
+                    """SELECT count(*) FROM pending_events
+                       WHERE user_id = ?
+                         AND substr(start_time, 1, 10) = ?
+                         AND dismissed_at IS NULL
+                         AND (memory_type IS NULL OR memory_type != 'schedule_change')
+                         AND hidden_at IS NOT NULL
+                         AND user_unhidden_at IS NULL""",
+                    (user_id, today_str))
+                hidden_count = (cur.fetchone() or [0])[0] or 0
+            hide_pred = (
+                " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
+                if hide_authority else "")
+            cur.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = ?
+                     AND substr(start_time, 1, 10) = ?
+                     AND dismissed_at IS NULL
+                     AND (memory_type IS NULL OR memory_type != 'schedule_change')"""
+                + hide_pred,
+                (user_id, today_str))
+            rows = [dict(r) for r in cur.fetchall()]
+        return hidden_count, rows
+
+    def get_today_safety_net_actions(self, user_id: str, today_str: str,
+                                      hide_authority: bool = False):
+        """Raw action_items rows deadlined `today_str`, non-dismissed,
+        not done -- the action-side counterpart of
+        get_today_safety_net_events, same caller, same TODAY SAFETY NET.
+        Built 2026-09-09, replacing that block's own inline SQL. Returns
+        (hidden_count, rows), same convention. Raises on error; the one
+        caller already fails open around the whole block."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            hidden_count = 0
+            if hide_authority:
+                cur.execute(
+                    """SELECT count(*) FROM action_items
+                       WHERE user_id = ?
+                         AND substr(deadline, 1, 10) = ?
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NOT NULL
+                         AND user_unhidden_at IS NULL""",
+                    (user_id, today_str))
+                hidden_count = (cur.fetchone() or [0])[0] or 0
+            hide_pred = (
+                " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
+                if hide_authority else "")
+            cur.execute(
+                """SELECT * FROM action_items
+                   WHERE user_id = ?
+                     AND substr(deadline, 1, 10) = ?
+                     AND (done IS NULL OR done = 0)
+                     AND dismissed_at IS NULL"""
+                + hide_pred,
+                (user_id, today_str))
+            rows = [dict(r) for r in cur.fetchall()]
+        return hidden_count, rows
+
+    def get_pending_events_sender_cohort_raw(self, user_id: str,
+                                              lookback_days: int) -> list:
+        """(child_name, source_sender) pairs from pending_events with a
+        non-empty sender and kid, created within the last `lookback_days`
+        -- the raw read behind `digest_sender.py`'s per-kid sender cohort
+        (event_clustering's same-kid-same-sender signal). Built 2026-09-09,
+        replacing that method's own inline SQL against `self.db._connection()`
+        (SQLite's `date('now', ?)`, which has no Postgres equivalent by that
+        name -- the Postgres twin uses `(NOW() AT TIME ZONE 'UTC')::date +
+        INTERVAL`, the house idiom). Raises on error; the one caller already
+        wraps this in a broad except that fails open (empty cohort)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT child_name, source_sender
+                   FROM pending_events
+                   WHERE user_id = ?
+                     AND COALESCE(source_sender, '') != ''
+                     AND COALESCE(child_name, '') != ''
+                     AND created_at >= date('now', ?)""",
+                (user_id, f'-{int(lookback_days)} days'))
+            return [(r['child_name'], r['source_sender']) for r in cur.fetchall()]
+
+    def get_past_event_anchors(self, user_id: str, cutoff_str: str,
+                                today_str: str) -> list:
+        """Non-dismissed pending_events rows for this user with
+        start_time's date in [cutoff_str, today_str) -- the stale-today
+        filter's "past anchor" pool (`digest_sender._v2_load_past_event_anchors`).
+        Built 2026-09-09, replacing that method's own inline SQL against
+        `self.db._connection()` (a SQLite-only `sqlite3.Row` row factory).
+        Raises on error; the one caller already fails open (empty list, so
+        the today event renders as-is with no stale-match)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT title, child_name, start_time, source_email_id
+                   FROM pending_events
+                   WHERE user_id = ?
+                     AND substr(start_time, 1, 10) >= ?
+                     AND substr(start_time, 1, 10) < ?
+                     AND dismissed_at IS NULL""",
+                (user_id, cutoff_str, today_str))
+            return [dict(r) for r in cur.fetchall()]
+
     def get_week_ahead_events(self, user_id: str, as_of: str = None,
                               horizon_days: int = None) -> list:
         """
@@ -11976,6 +12163,36 @@ class Database:
 
     # ============ B-9 transparency: hide / unhide ============
 
+    def is_item_hidden_and_not_recovered(self, user_id: str, key: str) -> bool:
+        """True iff `key` is either a pending_events.event_id or an
+        action_items.item_id for this user, is hidden (hidden_at set), and
+        has NOT been user-recovered via the footer Add button
+        (user_unhidden_at still NULL). A sha-hash key (no durable row)
+        matches nothing on either table and returns False.
+
+        Built 2026-09-09 for `digest_sender._contract_key_is_hidden`,
+        which previously ran this same two-table check inline against
+        `self.db._connection()` with a SQLite-only `sqlite3.Row` row
+        factory. Fail-open: False on any error or missing key (never
+        assert a hide the caller cannot re-check)."""
+        if not key or not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                for tbl, idcol in (('pending_events', 'event_id'),
+                                   ('action_items', 'item_id')):
+                    cur.execute(
+                        f"SELECT hidden_at, user_unhidden_at FROM {tbl} "
+                        f"WHERE {idcol} = ? AND user_id = ?",
+                        (key, user_id))
+                    r = cur.fetchone()
+                    if r and r[0] and not r[1]:
+                        return True
+        except Exception:
+            return False
+        return False
+
     def mark_event_hidden(self, user_id: str, event_id: str, reason: str) -> bool:
         """Set hidden_at + hidden_reason on a pending_event so it's
         suppressed from normal digest sections but rendered in the
@@ -13945,6 +14162,29 @@ class Database:
                 print(f"[update_pattern_state] failed: {e}")
                 return False
 
+    def get_pending_activation_footer_patterns(self, user_id: str) -> list:
+        """learned_patterns rows for this user that just went Active but
+        haven't had their one-time activation footer fired yet
+        (state='active' AND activation_footer_sent_at IS NULL), oldest
+        first. Built 2026-09-09 for
+        `digest_sender._lup_render_activation_footer`, which previously
+        ran this SELECT inline with a SQLite-only `sqlite3.Row` row
+        factory. Raises on error; the one caller already fails open
+        around it (an empty footer, never a re-fired one)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT id, display_label, became_active_at
+                   FROM learned_patterns
+                   WHERE user_id = ?
+                     AND state = 'active'
+                     AND activation_footer_sent_at IS NULL
+                   ORDER BY became_active_at ASC""",
+                (user_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
     def mark_activation_footer_sent(self, pattern_id: int) -> bool:
         """Phase D.4 — set activation_footer_sent_at = CURRENT_TIMESTAMP
         on a learned_patterns row, but only if currently NULL. This
@@ -15194,6 +15434,27 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_latest_sending_digest_job(self, user_id: str) -> Optional[Dict]:
+        """The most recent digest_jobs row that represents a SENDING
+        attempt: excludes trigger_source='initial_scan' (the signup backfill
+        never sends a digest) and status='skipped' (the first-send readiness
+        gate's marker). Built 2026-09-09 for `scheduler._latest_sending_digest_job`,
+        which previously ran this SELECT inline with a SQLite-only
+        `sqlite3.Row` row_factory. Deliberately does NOT call
+        `expire_stale_digest_jobs` first (unlike `get_latest_digest_job`) --
+        that sweep already ran when the caller fetched the unfiltered latest
+        job moments earlier. Raises on error; the one caller fails open."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = ? "
+                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def has_digest_job_since(self, user_id: str, since_utc_iso: str,
                              statuses=('success', 'duplicate_blocked'),
                              exclude_triggers=()):
@@ -15228,6 +15489,116 @@ class Database:
             return row is not None
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[DB] has_digest_job_since failed: {e}")
+            return None
+
+    def has_digest_history(self, user_id: str) -> bool:
+        """True iff this user has ever had a digest_history row (a real send,
+        ever). Built 2026-09-09 for `missed_digest_watchdog.py`'s
+        first-digest-pending check, which previously ran this SELECT inline
+        against `db._connection()` (SQLite-only placeholders)."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
+                (user_id,)).fetchone()
+        return row is not None
+
+    def count_digest_history(self, user_id: str):
+        """How many digest_history rows this user has, ever. Built
+        2026-09-09 for `first_letter_freeze.letters_sent`, which previously
+        ran this SELECT inline against `db._connection()` (SQLite-only
+        placeholders). Fail-soft: None on any error, matching
+        `letters_sent`'s own documented contract ("None on a read error --
+        the caller treats unknown as NOT a first-letters family")."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
+                    (user_id,)).fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history failed: {e}")
+            return None
+
+    def has_digest_history_for_any(self, user_ids) -> bool:
+        """True iff ANY of these user_ids has ever had a digest_history row.
+        Household version of has_digest_history -- built 2026-09-09 for
+        `main.py`'s first-send readiness gate, which previously built its
+        own `IN (...)` placeholder string against `db._connection()`
+        (SQLite-only `?` marks). Empty/None input is trivially False (no
+        query run)."""
+        ids = list(user_ids or [])
+        if not ids:
+            return False
+        with self._connection() as conn:
+            qmarks = ','.join('?' for _ in ids)
+            row = conn.execute(
+                f"SELECT 1 FROM digest_history WHERE user_id IN ({qmarks}) "
+                f"LIMIT 1", ids).fetchone()
+        return row is not None
+
+    def has_running_initial_scan_job(self, user_id: str) -> bool:
+        """True iff this user has a digest_jobs row with
+        trigger_source='initial_scan' AND status='running' -- the signup
+        backfill actively in flight. Built 2026-09-09 for `main.py`'s
+        first-send readiness gate, which previously ran this SELECT inline.
+        Distinct from `has_running_digest_job` (which does not filter by
+        trigger_source)."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                "AND trigger_source = 'initial_scan' "
+                "AND status = 'running' LIMIT 1",
+                (user_id,)).fetchone()
+        return row is not None
+
+    def has_successful_initial_scan(self, user_id: str) -> bool:
+        """True iff this user has a digest_jobs row with
+        trigger_source='initial_scan' AND status='success' -- the signup
+        backfill completed cleanly at least once. Built 2026-09-09 for
+        `digest_sender.py`'s quiet-start guard
+        (QUIET_START_REQUIRES_BACKFILL), which previously ran this SELECT
+        inline against `self.db._connection()` (SQLite-only placeholders).
+        Raises on error; the one caller already fails open around it (a
+        failed check declines the quiet-start email and sends the ordinary
+        digest, never the other way)."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                "AND trigger_source = 'initial_scan' "
+                "AND status = 'success' LIMIT 1",
+                (user_id,)).fetchone()
+        return row is not None
+
+    def count_digest_jobs_since(self, user_id: str, trigger_source: str,
+                                 since_utc_iso: str, exclude_status: str = None):
+        """How many digest_jobs rows for `user_id` with this exact
+        `trigger_source` were created at/after `since_utc_iso`
+        ('YYYY-MM-DD HH:MM:SS', UTC). Built 2026-09-09 for
+        `digest_recovery.attempts_today`, replacing that function's own raw
+        SQL (SQLite-only placeholders) so the Postgres twin has a real
+        answer instead of a bare exception. Fail-soft like
+        `has_digest_job_since`: returns None (not 0) on any error so a
+        caller that needs to fail CLOSED toward "assume attempts are spent"
+        can tell an error apart from a genuine zero.
+
+        `exclude_status` (added the same day for
+        `first_letter_freeze._freeze_jobs_today`): when given, a row whose
+        status equals it is not counted -- a pre-build the duplicate guard
+        SKIPPED never built anything and must not count against the cap.
+        Default None keeps every existing caller's count unchanged.
+        """
+        try:
+            sql = ("SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
+                   "AND trigger_source = ? AND created_at >= ?")
+            params = [user_id, trigger_source, since_utc_iso]
+            if exclude_status is not None:
+                sql += " AND COALESCE(status, '') != ?"
+                params.append(exclude_status)
+            with self._connection() as conn:
+                row = conn.execute(sql, params).fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_jobs_since failed: {e}")
             return None
 
     def is_user_entitled(self, user_id: str) -> bool:
@@ -17595,6 +17966,69 @@ class Database:
             return 0
             return minted
 
+    def household_earliest_active_member_created_at(self, household_id: str):
+        """MIN(created_at) across a household's active members -- when the
+        oldest still-active row in this household was created, so a
+        scheduler catch-up can tell "this slot predates the account" from
+        "this slot was genuinely missed." Built 2026-09-09 for
+        `scheduler.py`'s account-age catch-up guard, which previously ran
+        this SELECT inline against `self.db._connection()` (SQLite-only
+        placeholders). Returns whatever the column comes back as -- text on
+        SQLite, a datetime on the Postgres twin -- same as every other
+        timestamp read in this file; the caller already normalizes either
+        shape. Fail-soft: None on any error or no matching row, same as
+        "nothing to compare against."
+        """
+        if not household_id:
+            return None
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT MIN(created_at) FROM users "
+                    "WHERE household_id = ? AND is_active = 1",
+                    (household_id,)).fetchone()
+            return row[0] if row else None
+        except Exception as e:
+            print(f"[DB] household_earliest_active_member_created_at failed: {e}")
+            return None
+
+    def first_letters_candidate_user_ids(self, max_letters: int,
+                                          recent_days: int = 30) -> list:
+        """Active, onboarded users created within `recent_days` who have
+        sent fewer than `max_letters` digest_history rows -- the "could be
+        in their first-letters window" pool. Built 2026-09-09 for
+        `first_letter_freeze._candidates`, which previously ran this
+        SELECT inline (SQLite's `datetime('now', '-N days')`, which has no
+        Postgres equivalent by that name -- the Postgres twin uses
+        `(NOW() AT TIME ZONE 'UTC') + INTERVAL`, the house idiom for every
+        other relative-date read in database_pg.py). Raises on error; the
+        one caller already fails open (empty list) around its whole block.
+        """
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT u.id FROM users u "
+                "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
+                "AND u.created_at >= datetime('now', ?) "
+                "AND (SELECT COUNT(*) FROM digest_history h "
+                "     WHERE h.user_id = u.id) < ?",
+                (f'-{int(recent_days)} days', max_letters)).fetchall()
+        return [r[0] for r in rows]
+
+    def active_onboarded_user_ids(self) -> list:
+        """Every active, onboarded user id. Built 2026-09-09 for
+        `first_letter_freeze._candidates`'s FREEZE_COHORT_HOURS branch,
+        which previously ran this SELECT inline against
+        `db._connection()` (a SQLite-only `conn.execute(...)` shortcut --
+        no dialect-specific SQL here, but the raw call itself does not
+        exist on a Postgres connection). Raises on error; the one caller
+        already fails open around its whole block."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT u.id FROM users u "
+                "WHERE u.is_active = 1 AND u.onboarding_complete = 1"
+            ).fetchall()
+        return [r[0] for r in rows]
+
     def insert_lifecycle_send(self, *, id: str, user_id: str,
                               household_id: str = None, campaign: str,
                               step: str, trigger: str = None,
@@ -18129,22 +18563,48 @@ class Database:
         'basis', 'extra_items_downgraded', 'detail_json',
     )
 
-    def save_weekly_number_snapshot(self, **fields) -> int:
+    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
         """INSERT a weekly-number snapshot row and return its rowid. Called at
         run START with run_status='running' so an aborted run (mid-run deploy
-        restart) still leaves a visible record."""
+        restart) still leaves a visible record.
+
+        `id` (2026-09-09, Postgres migration): this is an id-generator in
+        dual_write.py's sense -- it returns a database-generated id
+        (`cursor.lastrowid` here, `RETURNING id` on the Postgres twin) that
+        the caller then feeds into `finish_weekly_number_snapshot`. Mirrored
+        naively, the two backends would hand back two different ids for the
+        same run and a mirrored finish would update the wrong (or no) row on
+        one side. `dual_write.py`'s audit only regex-matches `uuid.uuid4()` /
+        `RETURNING id` against THIS file's source text, so a `lastrowid`
+        return is invisible to it and it wrongly calls this "safe to add" to
+        WRITE_METHODS -- it is not. This optional override, same shape as
+        the fix on `mint_connect_token`, is the actual fix: default is
+        unchanged (`id=None` still auto-generates via `lastrowid`), so every
+        existing caller stays byte-identical; a future dual-write shim can
+        capture the primary's generated id and pass it as `id=` into the
+        secondary INSERT so both stores agree. Still not added to
+        WRITE_METHODS here -- that is a Checkpoint 3 decision.
+        """
         cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
         unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
         if unknown:
             raise ValueError(
                 f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        if not cols:
+            # Same implicit default either path: an empty-fields call means
+            # "starting a run," which has always meant run_status='running'.
+            cols = ['run_status']
+            fields = {'run_status': 'running'}
         with self._connection() as conn:
             cursor = conn.cursor()
-            if not cols:
+            if id is not None:
+                insert_cols = ['id'] + cols
                 cursor.execute(
-                    "INSERT INTO weekly_number_snapshots (run_status) "
-                    "VALUES ('running')")
-                return cursor.lastrowid
+                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
+                    f"VALUES ({', '.join('?' for _ in insert_cols)})",
+                    (id,) + tuple(fields[c] for c in cols),
+                )
+                return id
             cursor.execute(
                 f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' for _ in cols)})",
