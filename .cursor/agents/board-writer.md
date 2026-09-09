@@ -91,7 +91,9 @@ Named a new project (not a piece of one we already have):
 - A `Priority` (`P0` / `P1` / `P2` / `Urgent`)
 - `Source page` = the Important Projects page URL
 - `Notes` = what is blocking it or the next concrete step
-- `Task` in words Alix would say
+- `Task` is a sentence that names the outcome (Alix would say it to a friend), never a code word
+
+When a whole existing project is being built: Status `In progress` (`Building` is a leftover option).
 
 A piece of an existing project: append to that Source page. Do not add another P0/P1/P2.
 
