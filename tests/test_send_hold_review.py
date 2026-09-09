@@ -264,6 +264,36 @@ def test_held_snapshot_recipients_always_start_with_household_address():
     }) == ['Primary@Example.com']
 
 
+def test_two_held_releases_send_machine_change_notice_only_once(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'one@example.com')
+    db = Database(db_path=str(tmp_path / 'notice-race.db'))
+    uid = db.create_user('one@example.com', 'g-notice', 'One')
+    html = ('<div data-dn-briefing-changes="1">Heading'
+            '<!--dn-briefing-change:c1--><div>Changed</div></div>'
+            '<!--dn-briefing-changes-end--><p>Normal event</p>'
+            '<div data-dn-approved-schedule-note="1">Manual note</div>')
+    first = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+                                  html, subject='First')
+    second = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+                                   html, subject='Second')
+    sent_html = []
+    monkeypatch.setattr(email_service, 'send_email', lambda **kw:
+                        (sent_html.append(kw['html_body']) or
+                         {'id': f're-{len(sent_html)}'}))
+    ws._claim_and_release_held_digest(
+        db, db.get_held_digest(first), ['one@example.com'])
+    ws._claim_and_release_held_digest(
+        db, db.get_held_digest(second), ['one@example.com'])
+    assert 'dn-briefing-change:c1' in sent_html[0]
+    assert 'dn-briefing-change:c1' not in sent_html[1]
+    assert all('Normal event' in body and 'Manual note' in body
+               for body in sent_html)
+
+
 def test_partial_recipient_retry_never_resends_the_successful_parent(
         monkeypatch, tmp_path):
     import email_service

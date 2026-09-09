@@ -5669,6 +5669,8 @@ class Database:
         'trial_experiment_log',
         'parent_item_decisions',
         'briefing_item_state',
+        'briefing_schedule_changes',
+        'briefing_change_claims',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -10376,12 +10378,14 @@ class Database:
         return out
 
     def apply_briefing_state_updates(self, user_id: str, updates: list,
-                                     current_sources: list) -> dict:
+                                     current_sources: list,
+                                     schedule_only: bool = False) -> dict:
         from briefing_state import apply_state_updates
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             return apply_state_updates(
-                conn, user_id, updates, current_sources)
+                conn, user_id, updates, current_sources,
+                schedule_only=schedule_only)
 
     def register_briefing_item_source(self, user_id: str, item_kind: str,
                                       item_id: str, source: dict) -> bool:
@@ -20788,6 +20792,17 @@ class Database:
                 cur = conn.execute(
                     "UPDATE held_digests SET delivery_state = ? WHERE id = ?",
                     (payload, hold_id))
+            return cur.rowcount > 0
+
+    def freeze_held_digest_change_notices(self, hold_id, html, text_body,
+                                          state, expected_status) -> bool:
+        """Atomically freeze reserved notice bytes before provider attempt."""
+        payload = json.dumps(state or {}, sort_keys=True, separators=(',', ':'))
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET html=?,text_body=?,delivery_state=? "
+                "WHERE id=? AND status=?",
+                (html, text_body, payload, hold_id, expected_status))
             return cur.rowcount > 0
 
     def log_held_digest_once(self, hold_id, user_id: str,

@@ -414,10 +414,11 @@ def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path,
     rendered, plain = sender._briefing_changes_finalize(rendered, plain)
     snapshot = extract_snapshot(rendered)
 
-    assert "What changed since yesterday" in rendered
-    assert rendered.index("2:00 PM") < rendered.index("It was 3:15 PM")
-    assert "What changed since yesterday" in plain
-    assert plain.index("2:00 PM") < plain.index("It was 3:15 PM")
+    # Rendered inequality alone is no longer enough to make a customer-facing
+    # claim. The final snapshot still seeds a future source-proven comparison.
+    assert "What changed since yesterday" not in rendered
+    assert "It was 3:15 PM" not in rendered
+    assert "What changed since yesterday" not in plain
     assert snapshot["items"][0]["values"]["time"] == "2:00 PM"
     assert len(snapshot["items"]) == 1
 
@@ -492,8 +493,10 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path,
     parsed["_one_brain_two_layer"] = True
     rendered = sender._generate_html_v2_one_brain(parsed, 1)
 
-    assert "What changed since yesterday" in rendered
-    assert "Date is now Sat, Sep 12. It was Thu, Sep 10." in rendered
+    # A parent's own correction is canonical state, not an organizer-confirmed
+    # schedule change, so it does not create a passive change claim.
+    assert "What changed since yesterday" not in rendered
+    assert "Date is now Sat, Sep 12. It was Thu, Sep 10." not in rendered
 
 
 def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
