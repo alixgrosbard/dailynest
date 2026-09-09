@@ -143,20 +143,29 @@ def test_the_senders_subject_cannot_rescue_a_pitch(monkeypatch):
             row, row['task'], blob, CHILDREN) is True
 
 
-def test_a_kid_pill_the_writer_wrote_still_exempts(monkeypatch):
-    """Same rule as the parent-life floor: a pill on a row the writer
-    wrote this morning is the writer's word and is trusted; a pill on a
-    store-carried row is whatever an earlier morning guessed."""
+def test_a_kid_pill_alone_never_saves_a_row(monkeypatch):
+    """Same rule as the parent-life floor beside it: the pill is
+    whoever last guessed, the row's words are the evidence.
+
+    A store marker is not the dividing line either. The writer re-emits
+    Remember-block rows as its own output with no marker on them, which
+    is how the Rosenbergs' Paris rows shipped pilled 'Reid' on
+    2026-09-08. Only the kid's name in the row's own words keeps it.
+    """
     monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
     parsed = _letter(actions=[
         {'task': 'Confirm the gifting campaign package', 'child': 'Bodey'},
         {'task': 'Confirm the other gifting campaign shipment',
          'child': 'Bodey', '_from_store': True},
+        # The kid's own name in the words keeps the row.
+        {'task': "Confirm Bodey's gifting campaign shipment",
+         'child': 'Bodey'},
         {'task': "Sign Bodey's field trip form", 'child': 'Bodey'},
     ])
     titles = {f['title']
               for f in od.creator_pitch_findings(parsed, CHILDREN)}
-    assert titles == {'Confirm the other gifting campaign shipment'}
+    assert titles == {'Confirm the gifting campaign package',
+                      'Confirm the other gifting campaign shipment'}
 
 
 def test_teacher_and_school_rows_survive_their_needles(monkeypatch):

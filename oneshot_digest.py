@@ -5519,8 +5519,8 @@ def creator_pitch_findings(parsed, children=None):
     is not kid-shaped, so the exemption still wins.
 
     A registered kid in the row's own words, a school-shaped row, or
-    kid vocabulary exempts, and so does a kid pill the writer put on a
-    row it wrote this morning. Off = no findings.
+    kid vocabulary exempts. A kid PILL never exempts a row on its own:
+    the pill is whoever last guessed. Off = no findings.
     """
     if not creator_pitch_floor_enabled():
         return []
