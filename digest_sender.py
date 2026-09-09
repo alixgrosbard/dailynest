@@ -25917,6 +25917,9 @@ class DigestSender:
             except Exception:
                 pass
 
+        if not terminal_status and not links:
+            links.append(('+ Calendar', None))
+
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
             str(item.get('source_subject') or ''), item=item)
@@ -25973,20 +25976,21 @@ class DigestSender:
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        if not links and not terminal_status:
+        if not terminal_status and not any(href for _, href in links):
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
         unavailable_reason = {
+            '+ Calendar': 'Calendar unavailable',
             self._v2_source_link_label(item): (
                 'Published calendar unavailable'
                 if _is_school_calendar_source('', item)
                 else 'Original email unavailable'),
-            'Hide': 'Hide unavailable: item not saved',
+            'Hide': 'Hide unavailable: not saved',
         }
-        links_html = ' &middot; '.join(
+        links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'
              f'{_esc(label)}</a>' if href else
-             f'<span aria-disabled="true" '
+             f'<span aria-disabled="true" style="color:gray" '
              f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
              f'{_esc(label)}</span>') for label, href in links)
         checkbox = (
@@ -26210,7 +26214,6 @@ class DigestSender:
             '.dn-headline{font-size:24px!important} }'
             '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
-            '.dn-row-links [aria-disabled]{opacity:.55;font-weight:700;color:#4A7AE5}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
             '.dn-row-date{margin:0 0 8px;font:800 13px Nunito,Arial,sans-serif;'

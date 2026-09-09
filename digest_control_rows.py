@@ -4,6 +4,7 @@ The legacy stores intentionally use fuzzy matching. A Hide control cannot:
 it must target this child and occurrence without changing another item.
 """
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime
@@ -53,6 +54,25 @@ def _title_key(value, child, children, kind):
         if _text(child) in ('family', 'both', 'unknown', ''):
             value, _ = strip_generic_label_prefix(value)
     return _text(value).replace("'", '').replace('"', '')
+
+
+def _same_wording(left, right):
+    """Equivalent ordered words, never an overlap or semantic similarity score.
+
+    This narrowly covers punctuation and ordinary present-tense inflection
+    such as "GYFL Flag Football: season start" / "season starts". All
+    names, numbers, negations, and other words must remain in the same order.
+    Short titles and broader paraphrases require a trusted stored ID.
+    """
+    inflections = {'starts': 'start', 'begins': 'begin', 'ends': 'end',
+                   'opens': 'open', 'closes': 'close'}
+
+    def words(value):
+        return tuple(inflections.get(word, word)
+                     for word in re.findall(r'\w+', _text(value)))
+
+    left_words, right_words = words(left), words(right)
+    return len(left_words) >= 3 and left_words == right_words
 
 
 def legacy_decision_is_unique(db, user_id, fact):
@@ -134,7 +154,9 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
         execute(f"""SELECT * FROM {table} WHERE user_id=?
                     AND substr(COALESCE({date_col},''),1,10)=?""",
                 (user_id, str(occurrence)[:10]))
-        matches, same_day = [], []
+        from oneshot_digest import verified_stored_control_id
+        trusted_id = verified_stored_control_id(row, kind)
+        matches, same_day, trusted_matches, wording_matches = [], [], [], []
         for candidate in cur.fetchall():
             candidate = dict(candidate)
             identity = (_title_key(candidate[title_col], candidate.get('child_name'), children, kind),
@@ -144,6 +166,20 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
                 matches.append(candidate)
             if identity[:2] == wanted[:2]:
                 same_day.append(candidate)
+            same_context = (source and candidate.get('source_email_id') == source
+                            and identity[1:] == wanted[1:])
+            if same_context:
+                if trusted_id and candidate[id_col] == trusted_id:
+                    trusted_matches.append(candidate)
+                if occurrence and _same_wording(identity[0], wanted[0]):
+                    wording_matches.append(candidate)
+        # Source attachment can prove an explicit durable ID despite a
+        # rewritten title. Recheck every non-title identity fact here before
+        # giving it authority over the parent's controls.
+        if len(trusted_matches) == 1:
+            matches = trusted_matches
+        elif not matches and len(wording_matches) == 1:
+            matches = wording_matches
         # Before clocks were persisted, a parent's Hide/Done could belong
         # to a date-only copy. Fill the missing clock only when both the
         # stored day and this letter contain exactly one matching source

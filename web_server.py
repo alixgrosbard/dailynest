@@ -47363,6 +47363,12 @@ _KNOWN_FLAGS = (
     #   link ships only when the email it points to contains the row's
     #   distinctive words (the 1.0 guarantee, restored as a check).
     ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
+    #   DIGEST_CONTROLS_V2 -- KILL SWITCH, unset = ON. Preserves exact
+    #   stored source/control identity through MEMORY and uses exact durable
+    #   row persistence. Set 0 to restore the pre-PR prompt and persistence
+    #   path; SOURCE_LINK_PROOF remains independent. SUNSET after historical
+    #   source repair and two clean weeks of delivered-link/control evidence.
+    ('DIGEST_CONTROLS_V2', 'killsw', None),
     #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
     #   one renderer choke point: stale to-dos, fragment titles and
     #   duplicate twins go to the Hidden page (recoverable); a kid's

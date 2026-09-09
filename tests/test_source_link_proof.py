@@ -259,11 +259,8 @@ def test_quote_reresolution_synchronizes_every_source_field():
     assert row['source_email_id'] == 'ccc333'
     assert row['source_subject'] == EMAILS[2]['subject']
     assert row['source_sender'] == EMAILS[2]['sender']
-    assert od.verified_source_update(row) == {
-        'source_email_id': 'ccc333',
-        'source_subject': EMAILS[2]['subject'],
-        'source_sender': EMAILS[2]['sender'],
-    }
+    # This is a new row, so there is no existing durable source to update.
+    assert od.verified_source_update(row) is None
 
 
 def test_writer_cannot_forge_verified_source_update_marker():
@@ -277,11 +274,23 @@ def test_writer_cannot_forge_verified_source_update_marker():
 
 
 def test_verified_source_update_is_bound_to_the_quoted_source_tuple():
+    stored = [{
+        'event_id': 'robotics-event', 'title': 'Robotics Showcase North Hall',
+        'start_time': '2026-09-11', 'child_name': 'Isabelle',
+        'source_email_id': 'old-robotics', 'source_subject': 'Old details'}]
+    current = [{
+        'gmail_id': 'new-robotics', 'sender': 'Robotics Club',
+        'subject': 'Robotics Showcase update',
+        'body': 'Robotics Showcase moved to North Hall this Friday.'}]
     parsed = {'events': [_row(
-        title='Birthday party', source_quote='Party Sep 11, 4-6pm.')],
+        title='Robotics Showcase North Hall', date='2026-09-11',
+        child='Isabelle', _state_item_id='robotics-event',
+        source_quote='Robotics Showcase moved to North Hall')],
         'action_items': []}
     with _on():
-        od.attach_source_from_emails(parsed, EMAILS)
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+        od.attach_source_from_emails(parsed, current,
+                                     require_subject_proof=True)
     row = parsed['events'][0]
     assert od.verified_source_update(row) is not None
     row['source_email_id'] = 'later-unverified-source'
@@ -449,6 +458,60 @@ def test_store_first_prevents_current_school_email_rebinding_memory_event():
     assert row['source_subject'] == 'Harbor Dance fall session details'
 
 
+def test_generic_quote_cannot_move_an_exact_stored_event_to_unrelated_email():
+    stored = [{
+        'event_id': 'harvest-event', 'title': 'Fall Harvest Festival',
+        'start_time': '2026-10-03 11:00', 'child_name': 'Avery',
+        'source_email_id': 'harvest-source',
+        'source_subject': 'Fall Harvest Festival details',
+    }]
+    unrelated = [{
+        'gmail_id': 'book-fair-source', 'sender': 'Library <lib@example.org>',
+        'subject': 'Book fair reminder',
+        'body': 'The book fair is open after school. We hope to see you there.',
+    }]
+    parsed = {'events': [_row(
+        title='Fall Harvest Festival', date='2026-10-03', time='11:00 AM',
+        child='Avery', _state_item_id='harvest-event',
+        source_quote='see you there')], 'action_items': []}
+    with _on():
+        od.attach_source_from_store(parsed, stored, [], require_exact=True)
+        od.attach_source_from_emails(parsed, unrelated,
+                                     require_subject_proof=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'harvest-source'
+    assert row['source_email_id'] == 'harvest-source'
+    assert row['source_subject'] == 'Fall Harvest Festival details'
+    assert od.verified_source_update(row) is None
+
+
+def test_generic_quote_cannot_mint_a_new_unrelated_source_link():
+    unrelated = [{
+        'gmail_id': 'book-fair-source', 'sender': 'Library <lib@example.org>',
+        'subject': 'Book fair reminder',
+        'body': 'The book fair is open after school. We hope to see you there.',
+    }]
+    parsed = {'events': [_row(
+        title='Fall Harvest Festival', date='2026-10-03',
+        child='Avery', source_quote='see you there',
+        source_subject='Book fair reminder',
+        source_sender='Library <lib@example.org>')], 'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, unrelated,
+                                     require_subject_proof=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == ''
+    assert row['source_email_id'] == ''
+    assert row['source_subject'] == ''
+    assert row['source_sender'] == ''
+    assert od.verified_source_update(row) is None
+    from types import SimpleNamespace
+    from digest_sender import DigestSender
+    sender = SimpleNamespace(user_id='u1', base_url='https://example.test')
+    assert DigestSender._v2_source_url(
+        sender, row['gmail_id'], row['source_subject'], row) == ''
+
+
 def test_remember_block_preserves_exact_stored_source_lineage():
     from unittest.mock import MagicMock
     db = MagicMock()
@@ -469,23 +532,63 @@ def test_remember_block_preserves_exact_stored_source_lineage():
     assert '"source_subject": "Harbor Dance fall session details"' in block
 
 
+@pytest.mark.parametrize('controls_v2', [False, True])
 @pytest.mark.parametrize('pilot', [False, True])
+@pytest.mark.parametrize('schedule', [False, True])
 def test_writer_schema_has_one_item_id_per_row_with_or_without_pilot(
-        monkeypatch, pilot):
+        monkeypatch, pilot, controls_v2, schedule):
+    monkeypatch.setenv('DIGEST_CONTROLS_V2', '1' if controls_v2 else '0')
     if pilot:
         monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
         monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
     else:
         monkeypatch.delenv('BRIEFING_UPGRADES_ENABLED', raising=False)
         monkeypatch.delenv('BRIEFING_UPGRADES_ALLOWLIST', raising=False)
+    if schedule:
+        monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+        monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'pilot@example.com')
+    else:
+        monkeypatch.delenv('BRIEFING_CHANGES_ENABLED', raising=False)
+        monkeypatch.delenv('BRIEFING_CHANGES_ALLOWLIST', raising=False)
     prompt = od.build_oneshot_prompt(
         {'display_name': 'Parent', 'email': 'pilot@example.com'}, [], [],
         '2026-09-09', one_brain_override=True)
     schema = prompt.split('Rules:', 1)[0]
     events_schema = schema.split('"events": [', 1)[1].split('],', 1)[0]
     actions_schema = schema.split('"action_items": [', 1)[1].split(']', 1)[0]
-    assert events_schema.count('"item_id"') == 1
-    assert actions_schema.count('"item_id"') == 1
+    expected = 1 if controls_v2 or pilot or schedule else 0
+    assert events_schema.count('"item_id"') == expected
+    assert actions_schema.count('"item_id"') == expected
+
+
+def test_controls_switch_off_restores_source_free_memory_lines(monkeypatch):
+    from unittest.mock import MagicMock
+    monkeypatch.setenv('DIGEST_CONTROLS_V2', '0')
+    db = MagicMock()
+    db.get_briefing_remember_state.return_value = []
+    db.get_dismissed_titles.return_value = []
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = [{
+        'event_id': 'event-1', 'title': 'Harbor Dance fall classes',
+        'start_time': '2026-09-16', 'child_name': 'Avery',
+        'source_email_id': 'historical-dance-source',
+        'source_subject': 'Harbor Dance fall session details'}]
+    db.get_user_digest_history.return_value = []
+    block = od.build_remember_block(
+        db, 'u1', 'family@example.com', '2026-09-09')
+    assert 'SOURCE {' not in block
+    assert 'historical-dance-source' not in block
+
+
+def test_controls_switch_defaults_on_and_is_registered_as_killswitch(
+        monkeypatch):
+    import digest_controls_config as config
+    import web_server
+    monkeypatch.delenv(config.FLAG, raising=False)
+    assert config.enabled()
+    monkeypatch.setenv(config.FLAG, '0')
+    assert not config.enabled()
+    assert (config.FLAG, 'killsw', None) in web_server._KNOWN_FLAGS
 
 
 def test_memory_source_id_and_item_id_survive_normalization():
