@@ -1,6 +1,6 @@
 # DailyNest onboarding and homepage design review
 
-Date: September 6, 2026
+Date: September 8, 2026
 
 This is a private, local design prototype for a proposed DailyNest homepage and signup flow. It lets reviewers inspect a complete example briefing before the payment step, while keeping school and grade details in the family setup.
 
@@ -42,6 +42,14 @@ node --test design/onboarding-boost/logic.test.js
 These checks cover child draft completeness, same-school suggestions, welcome preference persistence, US phone format validation for text opt-in, Instagram continuation, and source-aware preview return routes. Browser review remains the main check for layout, focus, back navigation, and interactive flow behavior.
 
 ## Revision log
+
+September 8, 2026:
+
+- Replaced the homepage’s floating email slips and invented phone letter with a high-fidelity fictional Gmail inbox and a crisp upright phone showing the current public sample digest.
+- Reused one public-sample renderer in the hero phone and the larger “From inbox to briefing” section so both presentations contain the same Sarah, Ethan, Lily, Pre-K, and changed-soccer content.
+- Replaced the old invented lower demo with the fictional Gmail inbox beside the public sample and added a direct “Read the full sample” link to `https://dailynest.io/sample-digest`.
+- Changed “See how it works” from a toy modal trigger to a normal link that scrolls to the genuine sample section.
+- The digest markup is attributed in `app.js` to `templates/sample_digest.html`, checked against the public sample on September 8, 2026. Gmail chrome is a local visual recreation with fictional messages and no Google or inbox connection.
 
 September 6, 2026:
 

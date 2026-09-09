@@ -148,6 +148,39 @@
     `;
   }
 
+  function gmailMark() {
+    return `<svg class="gmail-mark" viewBox="0 0 28 22" aria-hidden="true"><path fill="#4285f4" d="M2 5.2v14.3c0 1 .8 1.8 1.8 1.8h3.1V9.9L2 6.2z"/><path fill="#34a853" d="M21.1 9.9v11.4h3.1c1 0 1.8-.8 1.8-1.8V6.2z"/><path fill="#fbbc04" d="M21.1 9.9 14 15.2 6.9 9.9V5.3L14 10.6l7.1-5.3z"/><path fill="#ea4335" d="M2 6.2V4.8c0-2.2 2.5-3.4 4.2-2.1L14 8.5l7.8-5.8C23.5 1.4 26 2.6 26 4.8v1.4l-4.9 3.7L14 15.2 6.9 9.9z"/></svg>`;
+  }
+
+  function sampleInbox() {
+    const rows = [
+      ["Health Office", "School health forms due", "Please complete Ethan’s annual forms", "9:42 AM", "relevant"],
+      ["The Daily Brief", "Today’s top stories", "Your weekday news roundup", "8:18 AM", "ordinary"],
+      ["Westside Ballet", "Fall ballet class starts tomorrow", "Lily’s class begins at 3:15 pm", "Yesterday", "relevant"],
+      ["Maple Grove Pre-K", "Pre-K Phase Begins", "Thursday pickup is at 11:30 am", "Yesterday", "relevant"],
+      ["River City Soccer", "Practice time changed", "Ethan’s Saturday practice moved to 11:00 am", "Aug 28", "relevant"],
+      ["Neighborhood Market", "Your weekend savings", "Fresh picks and local specials", "Aug 28", "ordinary"]
+    ];
+    return `<div class="gmail-window" aria-label="Fictional Gmail sample inbox">
+      <div class="gmail-topbar"><span class="gmail-menu" aria-hidden="true">☰</span><span class="gmail-brand">${gmailMark()}<b>Gmail</b></span><div class="gmail-search"><span aria-hidden="true">⌕</span><span>Search mail</span><b aria-hidden="true">⌄</b></div><div class="gmail-tools" aria-hidden="true"><span>?</span><span>⚙</span><span>⋮</span><i>S</i></div></div>
+      <div class="gmail-body"><aside class="gmail-sidebar"><span class="gmail-compose"><b>＋</b> Compose</span><span class="selected">▰ <b>Inbox</b><i>7</i></span><span>☆ Starred</span><span>◷ Snoozed</span><span>▷ Sent</span><span>▱ Drafts</span></aside><div class="gmail-main"><div class="gmail-mailbar"><span>☐</span><span>↻</span><span>⋮</span><span class="gmail-count">1-50 of 2,184</span></div><div class="gmail-tabs"><span class="active"><i>▣</i> Primary</span><span><i>⌁</i> Promotions</span><span><i>♙</i> Social</span></div><div class="gmail-sample-label">Sample inbox · fictional messages</div><div class="gmail-rows">${rows.map(([sender, subject, previewText, time, kind]) => `<div class="gmail-row ${kind}"><span class="gmail-check">☐</span><span class="gmail-star">☆</span><strong>${sender}</strong><span class="gmail-message"><b>${subject}</b><span> - ${previewText}</span></span><time>${time}</time></div>`).join("")}</div></div></div>
+    </div>`;
+  }
+
+  // Mirrors templates/sample_digest.html, verified against the public sample on September 8, 2026.
+  function publicSampleDigest(size = "large") {
+    const actions = `<div class="sample-actions"><span>+ Calendar</span><span class="sample-secondary"><i>Hide</i><i>See email</i></span></div>`;
+    return `<article class="public-sample-digest ${size === "phone" ? "phone-digest" : "large-digest"}">
+      <div class="sample-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
+      <h3>This week ahead, Sarah.</h3><div class="sample-divider"><i></i><i></i><i></i></div>
+      <p class="sample-eyebrow">Today</p><div class="sample-item"><div class="sample-item-top"><p class="sample-title">School health forms due</p><span class="sample-kid ethan">Ethan</span></div>${actions}</div>
+      <p class="sample-eyebrow">Tomorrow</p><div class="sample-item"><div class="sample-item-top"><p class="sample-title">Fall ballet class starts <span class="sample-time">· 3:15 pm</span></p><span class="sample-kid lily">Lily</span></div>${actions}</div>
+      <p class="sample-eyebrow">Next week</p><div class="sample-item"><div class="sample-item-top"><span class="sample-date">Thu, Sep 3</span><span class="sample-kid lily">Lily</span></div><p class="sample-title">Pre-K Phase Begins</p><p class="sample-meta">Pick up at 11:30 am</p>${actions}</div>
+      <div class="sample-item"><div class="sample-item-top"><span class="sample-date">Sat, Sep 5</span><span class="sample-kid ethan">Ethan</span></div><p class="sample-title">Soccer practice <span class="sample-time">· 11:00 am</span></p><p class="sample-meta">Time changed, was 9:00 am</p>${actions}</div>
+      <div class="sample-signoff">You're on top of it. Enjoy your day.</div>
+    </article>`;
+  }
+
   function home() {
     return `
       <section class="hero">
@@ -158,19 +191,14 @@
             <p class="lede">One practical daily briefing for school, activities, and the evening reminders that are easiest to miss.</p>
             <div class="button-row">
               <a class="btn btn-primary" href="#family">See my first briefing <span class="arrow">→</span></a>
-              <button class="btn btn-secondary" type="button" data-action="demo">See how it works</button>
+              <a class="btn btn-secondary" href="#how-it-works">See how it works</a>
             </div>
             <p class="micro-note">See your first briefing before you choose a plan.</p>
           </div>
-          <div class="story-stage" aria-label="Sample school emails becoming one DailyNest briefing">
-            <div class="postmark">Sorted<br>for tonight</div>
-            <div class="inbox-stack">
-              <article class="email-slip"><div class="email-head"><span><i class="sender-dot"></i>Maple Grove</span><span>3:42 PM</span></div><h2 class="email-subject">Early dismissal this Friday</h2><div class="email-copy">Pickup begins at 12:15. Buses run on the adjusted schedule.</div></article>
-              <article class="email-slip"><div class="email-head"><span><i class="sender-dot"></i>Coach Rivera</span><span>5:06 PM</span></div><h2 class="email-subject">Saturday game details</h2><div class="email-copy">Blue jersey, water bottle, and arrival by 8:40.</div></article>
-              <article class="email-slip"><div class="email-head"><span><i class="sender-dot"></i>Room 12</span><span>6:18 PM</span></div><h2 class="email-subject">The Friday folder</h2><div class="email-copy">Library day moved to Wednesday. Please return books.</div></article>
-            </div>
-            <div class="sort-line"></div>
-            <div class="digest-phone" aria-hidden="true"><div class="phone-screen"><div class="phone-status"><span>7:00</span><span>•••</span></div><div class="phone-letter"><div class="mini-logo">Daily<span>Nest</span></div><div class="letter-date">Tuesday · family briefing</div><h3>Good morning, Maya.</h3><div class="today-card"><strong>Friday is an early dismissal</strong><span>Pickup begins at 12:15 PM.</span></div><div class="letter-item"><i class="kid-mark"></i><div><b>Bring library books Wednesday</b><small>Sage · Room 12</small></div></div><div class="letter-item"><i class="kid-mark coral"></i><div><b>Saturday: arrive by 8:40</b><small>Theo · Blue jersey</small></div></div></div></div></div>
+          <div class="story-stage" aria-label="Fictional Gmail inbox beside the public DailyNest sample briefing">
+            <div class="hero-gmail" aria-hidden="true">${sampleInbox()}</div>
+            <div class="iphone" aria-hidden="true"><i class="iphone-button action"></i><i class="iphone-button volume-up"></i><i class="iphone-button volume-down"></i><div class="iphone-screen"><div class="iphone-status"><span>9:41</span><span class="dynamic-island"></span><span class="status-icons"><svg viewBox="0 0 57 12"><g fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="6" width="3" height="6" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" width="3" height="12" rx="1"/></g><path d="M25 4.2a10 10 0 0 1 13 0M28 7.2a5.8 5.8 0 0 1 7 0M31.5 10.2h.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="43" y="2" width="11" height="8" rx="2" fill="none" stroke="currentColor"/><rect x="44.5" y="3.5" width="7.5" height="5" rx="1" fill="currentColor"/><path d="M55.2 4.5v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span></div><div class="iphone-content">${publicSampleDigest("phone")}</div><span class="home-indicator"></span></div></div>
+            <p class="story-caption">Fictional sample inbox · Public sample briefing</p>
           </div>
         </div>
       </section>
@@ -180,19 +208,9 @@
         <div class="benefit"><span class="benefit-num">03</span><p><strong>Keep the source</strong>Open the original email anytime.</p></div>
       </div></section>
       <section id="how-it-works" class="demo-section"><div class="container">
-        <div class="split-heading"><div><p class="eyebrow">From inbox to morning</p><h2 class="section-title">The useful part,<br><em>already pulled out.</em></h2></div><p class="lede">DailyNest looks across the school and activity emails you choose to connect, then gives you one readable plan. This is sample content.</p></div>
-        <div class="demo-desk">
-          <div class="demo-inbox"><div class="desk-label"><span>Connected inbox</span><span class="sample-pill">Sample</span></div>
-            <button class="mail-row active" data-source="dismissal"><i class="sender-dot"></i><span><strong>Early dismissal this Friday</strong><span>Maple Grove Elementary</span></span><time>3:42</time></button>
-            <button class="mail-row" data-source="newsletter"><i class="sender-dot"></i><span><strong>The Friday folder</strong><span>Room 12 · Ms. Ortiz</span></span><time>6:18</time></button>
-            <button class="mail-row" data-source="soccer"><i class="sender-dot"></i><span><strong>Saturday game details</strong><span>Coach Rivera</span></span><time>5:06</time></button>
-          </div>
-          <div class="demo-brief"><div class="desk-label"><span>Tuesday briefing</span><span>Good morning, Maya</span></div><h3>Two things to know.</h3><p>Plus one reminder for later this week.</p>
-            <article class="brief-row"><span class="day-chip">Friday</span><div><h4>Early dismissal at 12:15 PM</h4><p>Pickup begins at the usual car line. Buses follow the adjusted schedule.</p></div><button class="source-link" data-source="dismissal">Original</button></article>
-            <article class="brief-row"><span class="day-chip">Wed</span><div><h4>Return Sage's library books</h4><p>Library day moved from Thursday to Wednesday this week.</p></div><button class="source-link" data-source="newsletter">Original</button></article>
-            <article class="brief-row"><span class="day-chip">Sat</span><div><h4>Soccer arrival at 8:40 AM</h4><p>Bring the blue jersey and a labeled water bottle.</p></div><button class="source-link" data-source="soccer">Original</button></article>
-          </div>
-        </div>
+        <div class="split-heading"><div><p class="eyebrow">From inbox to briefing</p><h2 class="section-title">The useful part,<br><em>already pulled out.</em></h2></div><p class="lede">DailyNest looks across the school and activity emails you choose to connect, then gives you one readable plan. This is sample content.</p></div>
+        <div class="product-proof"><div class="proof-inbox" aria-hidden="true">${sampleInbox()}</div><div class="proof-email"><div class="proof-email-bar"><span><i></i><i></i><i></i></span><strong>DailyNest · This week ahead</strong><span>Sample</span></div>${publicSampleDigest("large")}</div></div>
+        <div class="proof-caption"><span>Fictional messages show how relevant updates can appear among ordinary email.</span><a href="https://dailynest.io/sample-digest" target="_blank" rel="noopener">Read the full sample <span aria-hidden="true">↗</span></a></div>
       </div></section>
       <section class="cases"><div class="container"><p class="eyebrow">What makes the cut</p><h2 class="section-title">The notes that shape<br><em>your family's week.</em></h2><div class="case-list">
         <div class="case-row"><span class="case-no">01</span><h3>A date moved</h3><p>Early dismissal, a rescheduled practice, or library day on Wednesday this time.</p></div>

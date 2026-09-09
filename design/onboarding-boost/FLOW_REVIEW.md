@@ -57,3 +57,17 @@ Inspected against base checkout `434055ea`; these are source findings, not live 
 - Recipient addition must preserve the existing self-recipient, duplicate and prior-opt-out checks. Do not treat the visible 'Invite a partner' field as interchangeable with the separate household-pairing/billing operation.
 - Moving settings after signup must keep both card-required and card-free completion paths, failed/cancelled checkout, existing/returning users and Instagram resumption correct. Do not start a trial or send an invite from a design-preview route.
 - Exact source references: `web_server.py:5485` plan finalization, `:5725` welcome, `:7322` digest settings, `:8450` recipient settings, and the separate `/household/invite` route after recipient settings.
+
+
+## Homepage imagery revision verified September 9, 2026 ET
+
+Requested September 8 ET: keep the homepage direction and replace the illustrative graphics with recognizable Gmail, realistic phone hardware, and the existing public sample digest.
+
+- Principal visually reviewed the revised desktop hero and lower Gmail/sample comparison, plus the phone at 390px. The signup CTA remains visible in the first 1280x720 screen; the phone no longer hides every inbox subject.
+- At 390px and 320px there is no horizontal document overflow or clipped main link, button, Gmail frame or phone. The mobile figure caption is below the phone hardware.
+- The large sample's content matches the existing public `/sample-digest` text after normalizing markup whitespace and straight/curly apostrophes. Both homepage samples use the same renderer and the existing brand logo. This is a public example, not a delivered customer's digest.
+- Gmail is a visual reconstruction with labeled fictional messages. Its decorative controls, and the sample's Calendar/Hide/See email labels, do not perform account actions.
+- The homepage signup CTA reaches Family details; browser Back returns to the homepage. See how it works scrolls to the revised sample section; Read the full sample targets the existing public sample URL in a new tab.
+- All brand images loaded. Principal ran the existing seven native helper tests successfully; final syntax and whitespace checks passed. Production templates, onboarding state logic, server/CSP and external providers were not changed.
+
+These checks cover the draft visual revision. The PR remains draft; no merge, deployment or live flag changes were authorized or performed.
