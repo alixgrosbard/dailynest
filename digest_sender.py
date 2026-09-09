@@ -6548,6 +6548,167 @@ class DigestSender:
         self._one_brain_week_active_cache = active
         return active
 
+    # ---- the Sunday planning letter (SUNDAY_WEEK_VIEW) -------------------
+    _WEEK_TAG_RES = (
+        (re.compile(r'\b(no school|school(s)? (is |are )?closed|closed for|'
+                    r'school holiday|no classes)\b', re.I), 'No school'),
+        (re.compile(r'\b(half[- ]day|early dismissal|early release|'
+                    r'noon dismissal)\b', re.I), 'Half day'),
+    )
+
+    def _one_brain_week_day_headings(self) -> dict:
+        """heading -> date for the seven days of the week letter."""
+        try:
+            from week_view import week_headings
+            return dict(week_headings(self._v2_now_local().date()))
+        except Exception:
+            return {}
+
+    def _v2_glance_title(self, title: str) -> str:
+        """Drop the registered school's own name from the front of a title
+        in the compact week rows: the family knows which school it is, and
+        the prefix is what made every line start with the same nine words.
+        Only the exact registered school (children.school) is dropped."""
+        text = str(title or '').strip()
+        try:
+            for kid in self._render_children() or []:
+                school = str((kid or {}).get('school') or '').strip()
+                if len(school) < 4:
+                    continue
+                prefix = school + ':'
+                if text.lower().startswith(prefix.lower()) and \
+                        len(text) > len(prefix) + 2:
+                    return text[len(prefix):].strip()
+        except Exception:
+            pass
+        return text
+
+    @classmethod
+    def _v2_glance_tag(cls, title: str) -> str:
+        for pattern, tag in cls._WEEK_TAG_RES:
+            if pattern.search(str(title or '')):
+                return tag
+        return ''
+
+    def _v2_one_brain_glance_row(self, item: Dict, kind: str,
+                                 when: str = '') -> str:
+        """One compact line: when, title, kid. No description, no buttons.
+        The daily letter carries the detail; this one carries the shape
+        of the week."""
+        raw_title = str(item.get('title' if kind == 'event' else 'task')
+                        or '').strip()
+        title = self._v2_glance_title(raw_title)
+        child = str(item.get('child') or '').strip()
+        pills = ''
+        if child and child.lower() not in ('unknown', 'none', '?', 'family',
+                                           'both'):
+            chips = []
+            for name in [n.strip() for n in child.split(',') if n.strip()]:
+                colors = self._v2_kid_pill_colors(name)
+                chips.append(
+                    f'<span class="dn-kid" style="background:{colors["bg"]};'
+                    f'color:{colors["fg"]};">{_esc(name)}</span>')
+            pills = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
+        lead = ''
+        if kind == 'action':
+            lead = ('<span style="font:800 10px Nunito,Arial,sans-serif;'
+                    'letter-spacing:1.2px;text-transform:uppercase;'
+                    'color:#4A7AE5;margin-right:6px;">Due</span>')
+        tag = self._v2_glance_tag(raw_title)
+        tag_html = (f' <span style="font:800 10px Nunito,Arial,sans-serif;'
+                    f'letter-spacing:1.2px;text-transform:uppercase;'
+                    f'color:#E8726A;margin-left:6px;white-space:nowrap;">'
+                    f'{_esc(tag)}</span>' if tag else '')
+        return (
+            '<table class="dn-glance" role="presentation" cellpadding="0" '
+            'cellspacing="0" style="width:100%;border-collapse:collapse;">'
+            '<tr>'
+            '<td style="width:66px;vertical-align:top;padding:0 8px 9px 0;'
+            'font:700 12px/1.5 Nunito,Arial,sans-serif;color:#8A8A94;'
+            f'white-space:nowrap;">{_esc(when)}</td>'
+            '<td style="vertical-align:top;padding:0 10px 9px 0;'
+            'font:500 16px/1.35 Fraunces,Georgia,serif;color:#1A1A1F;">'
+            f'{lead}{_esc(title)}{tag_html}</td>'
+            '<td class="dn-kid-cell" style="vertical-align:top;'
+            'text-align:right;padding:0 0 9px 0;white-space:nowrap;">'
+            f'{pills}</td>'
+            '</tr></table>')
+
+    def _one_brain_week_summary_html(self, grouped) -> str:
+        """One factual line under the hero: how many things, which day is
+        busiest, how many to-dos are due. Counts only, never a mood."""
+        text = self._one_brain_week_summary_text(grouped)
+        if not text:
+            return ''
+        return ('<p data-dn-week-summary="1" style="font-family:Nunito,'
+                'Arial,sans-serif;font-size:16px;line-height:1.55;'
+                f'color:#4A4A52;margin:22px 0 0 0;">{_esc(text)}</p>')
+
+    def _one_brain_week_summary_text(self, grouped) -> str:
+        days = self._one_brain_week_day_headings()
+        if not days:
+            return ''
+        counts = {h: len(rows) for h, rows in grouped if h in days}
+        total = sum(counts.values())
+        if not total:
+            return ''
+        due = sum(1 for h, rows in grouped if h in days
+                  for kind, _item in rows if kind == 'action')
+        busy_days = sum(1 for c in counts.values() if c)
+        parts = [f'{total} thing{"s" if total != 1 else ""} across '
+                 f'{busy_days} day{"s" if busy_days != 1 else ""} this week.']
+        if busy_days > 1:
+            busiest = max(counts, key=lambda h: counts[h])
+            parts.append(f'{busiest.split(",")[0]} is the busiest.')
+        if due:
+            parts.append(f'{due} to-do{"s" if due != 1 else ""} due '
+                         f'{"this week" if due != 1 else "this week"}.')
+        return ' '.join(parts)
+
+    def _one_brain_week_sections_html(self, grouped, section_fn) -> str:
+        """Today in full, the week compact under one eyebrow per day,
+        Later compact, then Date to confirm and To do in full."""
+        days = self._one_brain_week_day_headings()
+        from week_view import EMPTY_DAY_NOTE
+
+        def _eyebrow(title, color='#E8726A'):
+            return (
+                '<!--dn-eyebrow-->'
+                f'<div class="dn-section-heading" style="font-family:Nunito,'
+                f'Arial,sans-serif;font-size:12px;font-weight:800;'
+                f'color:{color};letter-spacing:2.4px;text-transform:uppercase;'
+                f'margin:26px 0 10px 0;">{_esc(title)}</div>')
+
+        out = []
+        for heading, rows in grouped:
+            if heading in days:
+                block = _eyebrow(heading)
+                if rows:
+                    block += ''.join(
+                        self._v2_one_brain_glance_row(
+                            item, kind, when=str(item.get('time') or '').strip())
+                        for kind, item in rows)
+                else:
+                    block += ('<div style="font:13px/1.45 Nunito,Arial,'
+                              'sans-serif;color:#8A8A94;margin:0 0 4px 0;">'
+                              f'{_esc(EMPTY_DAY_NOTE)}</div>')
+                out.append(block)
+            elif heading == 'Later' and rows:
+                block = _eyebrow('Later')
+                for kind, item in rows:
+                    raw = str(item.get('date' if kind == 'event'
+                                       else 'deadline') or '').strip()
+                    try:
+                        when = datetime.strptime(raw[:10], '%Y-%m-%d') \
+                            .strftime('%b %-d')
+                    except (TypeError, ValueError):
+                        when = ''
+                    block += self._v2_one_brain_glance_row(item, kind, when=when)
+                out.append(block)
+            elif rows:
+                out.append(section_fn(heading, rows))
+        return ''.join(out)
+
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
@@ -6557,6 +6718,12 @@ class DigestSender:
             hero = _week_hero.upper()
         lines = ['DAILYNEST', today, '', hero, '']
         sections = self._one_brain_chronological_sections(parsed_data)
+        week_days = {}
+        if self._one_brain_week_active(parsed_data):
+            week_days = self._one_brain_week_day_headings()
+            summary = self._one_brain_week_summary_text(sections)
+            if summary:
+                lines.extend([summary, ''])
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -6572,6 +6739,28 @@ class DigestSender:
             if not rows:
                 from week_view import EMPTY_DAY_NOTE as _empty_note
                 lines.extend([_empty_note, ''])
+                continue
+            if heading in week_days or (week_days and heading == 'Later'):
+                for kind, item in rows:
+                    _item_n += 1
+                    raw_title = str(item.get(
+                        'title' if kind == 'event' else 'task') or '').strip()
+                    bits = []
+                    if heading == 'Later':
+                        bits.append(str(item.get(
+                            'date' if kind == 'event' else 'deadline')
+                            or '').strip()[:10])
+                    elif str(item.get('time') or '').strip():
+                        bits.append(str(item.get('time')).strip())
+                    if kind == 'action':
+                        bits.append('Due:')
+                    bits.append(self._v2_glance_title(raw_title))
+                    kid = str(item.get('child') or '').strip()
+                    if kid and kid.lower() not in ('unknown', 'family',
+                                                   'both', 'none'):
+                        bits.append(f'({kid})')
+                    lines.append('  ' + ' '.join(b for b in bits if b))
+                lines.append('')
                 continue
             for kind, item in rows:
                 _item_n += 1
@@ -25681,17 +25870,8 @@ class DigestSender:
                     f'{len(rows)} open</span>')
             rendered = ''.join(
                 self._v2_one_brain_row(
-                    item, kind, todo=(title == 'To do'),
-                    show_date=(title not in week_day_headings))
+                    item, kind, todo=(title == 'To do'))
                 for kind, item in rows)
-            if not rows:
-                # SUNDAY_WEEK_VIEW: an empty weekday keeps its heading.
-                from week_view import EMPTY_DAY_NOTE as _empty_note
-                rendered = (
-                    '<div class="dn-row-detail" style="font:13px/1.45 '
-                    'Nunito,Arial,sans-serif;color:#8A8A94;'
-                    'margin:0 0 30px 0;">'
-                    f'{_esc(_empty_note)}</div>')
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
@@ -25700,26 +25880,25 @@ class DigestSender:
                 f'text-transform:uppercase;margin:26px 0 10px 0;">'
                 f'{heading}</div>{rendered}')
 
-        week_day_headings = set()
-        if self._one_brain_week_active(parsed_data):
-            try:
-                from week_view import week_headings
-                week_day_headings = {
-                    h for h, _d in week_headings(self._v2_now_local().date())}
-            except Exception:
-                week_day_headings = set()
-        sections = ''.join(
-            _section(title, rows)
-            for title, rows in self._one_brain_chronological_sections(
-                parsed_data))
-        # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): the sections above
-        # are already grouped by day; this only swaps the hero words and
-        # stamps a marker. Byte-identical when inactive.
         hero_text = 'Your daily briefing.'
+        summary_html = ''
         if self._one_brain_week_active(parsed_data):
+            # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): a planning
+            # letter, not the daily one with day labels (founder
+            # 2026-09-08). Today in full, then the week at a glance in
+            # compact rows (title, time, kid; no description, no
+            # buttons), then Later compact, then what needs you.
             from week_view import HERO as _week_hero, WEEK_VIEW_MARKER
             hero_text = _week_hero
-            sections = WEEK_VIEW_MARKER + sections
+            grouped = self._one_brain_chronological_sections(parsed_data)
+            summary_html = self._one_brain_week_summary_html(grouped)
+            sections = WEEK_VIEW_MARKER + self._one_brain_week_sections_html(
+                grouped, _section)
+        else:
+            sections = ''.join(
+                _section(title, rows)
+                for title, rows in self._one_brain_chronological_sections(
+                    parsed_data))
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
@@ -25847,7 +26026,7 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{explanation_html}{sections}{hidden_html}'
+            f'</div>{summary_html}{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'

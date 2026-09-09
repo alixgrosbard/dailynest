@@ -138,31 +138,45 @@ def test_sunday_founder_letter_is_grouped_by_day_with_nothing_repeated(monkeypat
         'Thursday, Sep 10', 'Friday, Sep 11', 'Saturday, Sep 12',
         'Sunday, Sep 13',
         'Later', 'To do']
-    # Same row markup as every other day: the ordinary row table.
-    assert 'data-dn-one-brain-row="1"' in html
+    # Today and To do keep the ordinary full row; the week and Later are
+    # compact glance rows (title, time, kid; no description, no buttons).
+    assert 'class="dn-row-title">Sunday itself' in html
+    todo_part = html[html.index('>To do<'):]
+    assert 'data-dn-one-brain-row="1"' in todo_part and 'Undated to-do' in todo_part
+    week_part = html[html.index('Monday, Sep 7'):html.index('>To do<')]
+    assert 'data-dn-one-brain-row="1"' not in week_part
+    assert 'class="dn-glance"' in week_part
+    assert '+ Calendar' not in week_part and 'Hide' not in week_part
     # Every week row appears exactly once; nothing under Tomorrow / Later.
     for title in ('Monday assembly', 'Soccer practice', 'Picture day',
-                  'Curriculum night', 'Sign the field trip form'):
-        assert html.count(f'class="dn-row-title">{title}') == 1, title
+                  'Curriculum night', 'Sign the field trip form',
+                  'Harvest festival'):
+        assert html.count(f'>{title}<') + html.count(f'>{title} <') \
+            + html.count(f'{title}</td>') >= 1, title
+        assert week_part.count(title) == 1, title
     assert 'Dismissed thing' not in html
-    # Today's own row stays under Today; the October row goes to Later.
+    # Today's own row stays first; the October row goes to Later, compact
+    # with its date instead of a clock.
     assert html.index('Sunday itself') < html.index('Monday assembly')
     assert html.index('Harvest festival') > html.index('Sunday, Sep 13')
-    # The dated to-do sits in its day, the undated one under To do.
+    assert '>Oct 3</td>' in html
+    # Times ride the glance rows; the dated to-do sits in its day with Due.
+    assert '>9:00 AM</td>' in html and '>4:00 PM</td>' in html
     assert html.index('Friday, Sep 11') < html.index('Sign the field trip form') \
         < html.index('Saturday, Sep 12')
-    assert html.index('Undated to-do') > html.index('Later')
+    assert '>Due</span>Sign the field trip form' in html
+    assert html.index('Undated to-do') > html.index('>To do<')
     # Empty days keep their heading with a quiet note.
     assert html.count('Nothing scheduled.') == 3     # Wed, Sat, Sun
-    # The day is printed once, as the heading: no per-row date label inside
-    # a week-day section. Today and Later keep theirs.
-    week_part = html[html.index('Monday, Sep 7'):html.index('>Later<')]
-    assert 'class="dn-row-date"' not in week_part
-    assert 'class="dn-row-date">Sun, Sep 6' in html
-    assert 'class="dn-row-date">Sat, Oct 3' in html
+    # One factual line under the hero.
+    assert '5 things across 4 days this week. Tuesday is the busiest. ' \
+           '1 to-do due this week.' in html
     text = sender._generate_text_one_brain(_letter())
     assert 'YOUR WEEK AHEAD.' in text
     assert 'THURSDAY, SEP 10' in text and 'TOMORROW' not in text
+    assert '  9:00 AM Picture day (Lucie)' in text
+    assert '  Due: Sign the field trip form (Lucie)' in text
+    assert '5 things across 4 days this week.' in text
     assert sender._generate_subject(_letter()) == \
         'DailyNest: Your week ahead · Soccer practice'
 
@@ -232,3 +246,31 @@ def test_store_rows_read_the_store_field_names():
                        'child': 'Jack', 'location': '', 'description': ''}]
     assert actions == [{'task': 'Pay for lunch', 'deadline': '2026-09-10',
                         'child': 'Lucie'}]
+
+
+def test_glance_rows_drop_the_registered_school_prefix_and_tag_closures(monkeypatch):
+    monkeypatch.setenv('SUNDAY_WEEK_VIEW', '1')
+    sender = _sender()
+    sender._v2_local_now_cache = SUNDAY
+    sender._render_children_cache = [
+        {'name': 'Jack', 'school': 'Ethical Culture Fieldston School'}]
+    parsed = _letter()
+    parsed['events'] = [
+        {'title': 'Ethical Culture Fieldston School: 2nd Grade half day',
+         'date': '2026-09-10', 'time': '12:00 PM', 'child': 'Jack'},
+        {'title': 'Ethical Culture Fieldston School: Yom Kippur, school closed',
+         'date': '2026-09-11', 'child': ''},
+        {'title': 'Ethical Culture Fieldston School: Homecoming',
+         'date': '2026-10-03', 'child': ''},
+        {'title': 'Sunday itself', 'date': '2026-09-06', 'child': 'Jack'},
+    ]
+    parsed['action_items'] = []
+    html = sender._generate_html_v2(parsed, 4)
+    week_part = html[html.index('Monday, Sep 7'):]
+    assert 'Ethical Culture Fieldston School:' not in week_part
+    assert '2nd Grade half day' in week_part and '>Half day</span>' in week_part
+    assert '>No school</span>' in week_part
+    # Today keeps the full title untouched.
+    assert 'class="dn-row-title">Sunday itself' in html
+    text = sender._generate_text_one_brain(parsed)
+    assert '  12:00 PM 2nd Grade half day (Jack)' in text
