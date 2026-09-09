@@ -660,6 +660,40 @@ class TestReleaser:
         assert sent == []
         assert db.get_held_digest(hid)['status'] == 'held'
 
+    def test_due_zero_row_automatic_snapshot_is_blocked(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park_advance(
+            db, uid, 'frozen@example.com', past,
+            html='<html><p>We found nothing.</p></html>')
+        alerts = []
+        monkeypatch.setattr(
+            flf, 'alert_advance_failure',
+            lambda subject, body: alerts.append((subject, body)) or True)
+
+        sent = self._run_releaser(db, monkeypatch)
+
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'release_failed_empty'
+        assert len(alerts) == 1
+        assert 'zero-row' in alerts[0][0].lower()
+
+    def test_due_automatic_snapshot_with_a_rendered_row_releases(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park_advance(
+            db, uid, 'frozen@example.com', past,
+            html='<table data-dn-one-brain-row="1"><tr></tr></table>')
+
+        sent = self._run_releaser(db, monkeypatch)
+
+        assert sent and sent[0][0] == hid
+        assert db.get_held_digest(hid)['status'] == 'released'
+
     def test_stale_automatic_snapshot_expires_and_alerts_without_sending(
             self, db, monkeypatch):
         uid = _mk_user(db)

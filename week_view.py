@@ -149,7 +149,7 @@ def _kid_names(item):
     return [name.strip() for name in child.split(',') if name.strip()]
 
 
-def build_week(rows, today):
+def build_week(rows, today, terminal_states=False):
     """Place the letter's visible rows onto the coming seven days.
 
     `rows` is a list of (kind, item) exactly as the one-brain renderer
@@ -171,10 +171,18 @@ def build_week(rows, today):
         if not title:
             continue
         rank, clock = _row_clock(kind, item)
+        status = ''
+        if terminal_states:
+            status = str(item.get('_state_status') or '').strip().lower()
+            if status == 'cancelled':
+                status = 'canceled'
+            if status not in ('canceled', 'completed'):
+                status = ''
         by_day[day].append((rank, sequence, {
             'kind': kind, 'title': title, 'time': clock,
             'kids': _kid_names(item),
             'location': str(item.get('location') or '').strip(),
+            'status': status,
         }))
         sequence += 1
     out = []
@@ -238,7 +246,7 @@ def render_week_html(days, kid_colors=None):
             lines = []
             for entry in day['items']:
                 lead = ''
-                if entry['kind'] == 'action':
+                if entry['kind'] == 'action' and entry.get('status') != 'completed':
                     lead = ('<span style="color:#4A7AE5;font-weight:800;'
                             'font-size:12px;letter-spacing:1px;'
                             'text-transform:uppercase;margin-right:6px;">'
@@ -247,8 +255,14 @@ def render_week_html(days, kid_colors=None):
                          f'margin-right:6px;">{esc(entry["time"])}</span>'
                          if entry['time'] else '')
                 pills = ''.join(_pill(name) for name in entry['kids'])
+                status = entry.get('status') or ''
+                status_html = (
+                    f'<span style="color:#8A8A94;font-size:12px;'
+                    f'font-weight:800;text-transform:uppercase;'
+                    f'margin-right:6px;">{esc(status)}</span>'
+                    if status else '')
                 lines.append(
-                    f'<div style="margin:0 0 6px 0;">{lead}{clock}'
+                    f'<div style="margin:0 0 6px 0;">{status_html}{lead}{clock}'
                     f'<span style="font-weight:700;">{esc(entry["title"])}'
                     f'</span>{pills}</div>')
             items_html = ''.join(lines)
@@ -277,7 +291,10 @@ def render_week_text(days):
             lines.append('  Nothing on the calendar')
         for entry in day['items']:
             bits = []
-            if entry['kind'] == 'action':
+            status = entry.get('status') or ''
+            if status:
+                bits.append(status.capitalize() + ':')
+            elif entry['kind'] == 'action':
                 bits.append('Due:')
             if entry['time']:
                 bits.append(entry['time'])
