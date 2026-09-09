@@ -45,6 +45,8 @@ These checks cover child draft completeness, same-school suggestions, welcome pr
 
 September 9, 2026:
 
+- Tightened only the current homepage copy: removed the hero eyebrow, explained the daily briefing in concrete terms, simplified the delivery and Gmail helper lines, clarified all three “How it works” steps, and made the partner value direct.
+- This pass does not change motion or layout. The current homepage hero motion remains a design draft, and the separate Instagram animation remains paused pending direction.
 - Added `current-home.html` as a local, review-only snapshot based on the public homepage HTML saved at `/tmp/dailynest-current-home.html` after a successful `dailynest.io` fetch.
 - Preserved the current public page layout, copy, sections, pricing display, trust content, and footer. Removed analytics, tracking pixels, inline scripts, event handlers, and all live signup destinations from the local snapshot.
 - Pointed signup calls to the local onboarding prototype. Other internal site links open the public read-only page in a new tab, while the email link is visibly disabled in this draft.

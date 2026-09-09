@@ -84,3 +84,11 @@ The current public homepage is now the base for the proposed homepage work. The 
 - The Instagram draft is a separate 4:5 feed animation. Principal reviewed the browser presentation and opening, transition and final-hold export frames. Corrected the export's screen-corner clipping and unsupported status glyphs, then reviewed the new final hold. The final MP4 decodes all 300 frames without error: 1080 by 1350, 30 fps, ten seconds, H.264/yuv420p and no audio. These are local export checks; no Instagram upload or platform transcoding was tested.
 
 Broader homepage recommendations are recorded separately on the canonical Notion project as proposals. They include clearer email-to-briefing examples, a higher shared-parent benefit, parent proof near the demo, shorter security copy, clearer pricing wording and separate explanations of the two texting uses. They are not implemented by this revision.
+
+## Homepage copy pass, September 9, 2026 ET
+
+Alix requested more direct homepage copy and removal of “Stop being the only one who remembers.” Removed that eyebrow, replaced the lead with the concrete email-to-briefing description, shortened the delivery/Gmail helper lines and setup steps, and clarified adding a partner. The existing main headline, pricing, security, testimonials and two approved examples are preserved.
+
+Principal reviewed the exact text diff and desktop/390px browser presentation, including the setup steps. The removed eyebrow is absent; new text wraps without horizontal document overflow at 390px. No behavior, CSS, JavaScript or provider changes were made, so no new tests or provider checks were needed. Whitespace check passed.
+
+The earlier animation drafts remain visually unapproved. The live hero's larger transition remains the reference for a future revision; Instagram animation work is paused. This copy pass does not approve, revise or publish either animation. No merge or deployment.
