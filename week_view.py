@@ -25,8 +25,9 @@ Sunday shape for every 2.0 family.
 """
 import html as _html
 import os
-import re
-from datetime import date as _date, datetime, timedelta
+from datetime import datetime, timedelta
+
+from stored_clock import clock_hhmm
 
 WEEK_VIEW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
@@ -120,22 +121,20 @@ def _clock_label(hhmm):
 
 
 def _row_clock(kind, item):
-    """(sort rank in minutes, label). All-day rows sort last with no label."""
-    raw_date = str(item.get('date' if kind == 'event' else 'deadline')
-                   or item.get('start_time') or '').strip()
+    """(sort rank in minutes, label). All-day rows sort last with no label.
+
+    The clock comes from `stored_clock.clock_hhmm`, imported by name so
+    the week block and the rest of the engine agree on what counts as a
+    stated time. That comparator reads midnight as "no time stated": a
+    school-closed day stored with a zero clock prints no time here, the
+    same way it prints none in the letter, instead of an invented
+    "12 am" that would also sort it to the top of the day."""
     hhmm = ''
-    if len(raw_date) > 10:
-        part = raw_date.replace('T', ' ')[11:16]
-        if re.match(r'^\d{2}:\d{2}$', part):
-            hhmm = part
-    if not hhmm:
-        value = str(item.get('time') or '').strip().upper()
-        for fmt in ('%I:%M %p', '%I %p', '%H:%M', '%I:%M%p', '%I%p'):
-            try:
-                hhmm = datetime.strptime(value, fmt).strftime('%H:%M')
-                break
-            except (TypeError, ValueError):
-                continue
+    for key in ('date' if kind == 'event' else 'deadline',
+                'start_time', 'time'):
+        hhmm = clock_hhmm(item.get(key))
+        if hhmm:
+            break
     if not hhmm:
         return 24 * 60, ''
     hour, minute = hhmm.split(':')

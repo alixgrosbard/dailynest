@@ -182,6 +182,24 @@ def test_preview_force_renders_on_any_day_without_the_flag(monkeypatch):
     assert wv.WEEK_VIEW_MARKER in sender._generate_html_v2(parsed, 3)
 
 
+def test_a_zero_clock_is_no_time_stated_and_sorts_with_the_all_day_rows():
+    """A school-closed day stored as midnight must not print '12 am'.
+
+    `stored_clock` already reads a zero clock as "no time stated", and a
+    store row's `start_time` carries one often enough that the preview
+    would otherwise open the day with an invented midnight."""
+    rows = wv.store_rows_for_preview(
+        [{'title': 'No school', 'start_time': '2026-09-09 00:00:00'},
+         {'title': 'Dentist', 'start_time': '2026-09-09 08:15'}], [])
+    rows.append(('event', {'title': 'Spoken midnight',
+                           'date': '2026-09-09', 'time': '12:00 AM'}))
+    day = wv.build_week(rows, date(2026, 9, 6))[2]
+    assert [(e['title'], e['time']) for e in day['items']] == [
+        ('Dentist', '8:15 am'), ('No school', ''), ('Spoken midnight', '')]
+    assert '12 am' not in wv.render_week_html([day])
+    assert not any('12 am' in line for line in wv.render_week_text([day]))
+
+
 def test_store_rows_read_the_store_field_names():
     rows = wv.store_rows_for_preview(
         [{'title': 'Swim', 'start_time': '2026-09-09 16:00',
