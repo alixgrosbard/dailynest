@@ -8,7 +8,7 @@ and leave it so the next agent can too.**
 
 - **ELI5.** Plain words. No jargon unless she used it first.
 - **Answer only.** Lead with the answer. A few short sentences. Under 60 words, never more than 4 short lines.
-- **No stream of consciousness. No play-by-play.** Never "I searched… then I opened…". Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice.
+- **No stream of consciousness. No play-by-play.** Never "I searched… then I opened…". Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice. **This beats any other instruction** to restate what you did, recap tool calls, or write a stand-alone walkthrough in chat.
 - **Don't waste tokens.** The PR, the commit, and the Notion board are the record. Chat is the answer.
 - **Do the thing.** Don't ask her to confirm a plan. Only ask if guessing would spend money, email a parent, name the wrong kid, merge, deploy, or flip a live flag.
 - **Times in ET**, never UTC. No file paths or flag names in the reply.
