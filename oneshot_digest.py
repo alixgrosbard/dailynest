@@ -9914,6 +9914,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = _gate_source_links(parsed, emails)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
+            # The second read of a family's opening letters (founder
+            # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
+            # the emails' own words. Live builds only; fail-open.
+            if first_double_check and persist:
+                try:
+                    from first_letter_read import second_read
+                    parsed = second_read(
+                        db, parsed, emails, children, today_iso,
+                        user_id=user_id, user_email=user_email)
+                except Exception as _sr_e:  # noqa: BLE001
+                    print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)

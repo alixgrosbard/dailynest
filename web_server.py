@@ -47173,6 +47173,15 @@ _KNOWN_FLAGS = (
     #   letter). Set 0 for the old bytes. SUNSET: retire after two
     #   clean weeks; keep the rule.
     ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
+    #   family's first two letters (one-brain engine) get a second
+    #   read for what the writer LEFT OUT or DOUBLED: missing kid
+    #   items and details are added with the email's own words as
+    #   proof, exact twins fold to the Hidden footer. Never hides
+    #   for any other reason. Founder 2026-09-09 (Emily Arsenault).
+    #   Set 0 to skip. SUNSET: keep the rule; retire the switch after
+    #   two clean weeks of new signups.
+    ('FIRST_LETTERS_SECOND_READ', 'killsw', None),
     #   OVERNIGHT_HOLD_ENABLED -- KILL SWITCH, unset = ON. An automatic
     #   send (scheduled / catch-up / recovery, and the watchdog retries
     #   that inherit those triggers) finishing between 21:00 and 06:00
