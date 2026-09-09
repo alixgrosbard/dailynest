@@ -475,6 +475,7 @@ def test_unset_is_on_for_everyone(monkeypatch):
     monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
     monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
     monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_LOOKUP', raising=False)
     assert sc.school_calendar_spine_enabled() is True
     assert sc.school_calendar_fleet_enabled() is True
     assert sc.school_calendar_lookup_enabled() is True
