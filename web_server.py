@@ -875,6 +875,19 @@ def _release_expired_review_holds():
             expected_status = ('released_partial' if _is_partial else 'held')
             if not hold or hold.get('status') != expected_status:
                 continue
+            if (_is_freeze and not _is_partial
+                    and not _flf.automatic_snapshot_has_rendered_rows(
+                        reason, hold.get('html'))):
+                if db.transition_held_digest_status(
+                        hold['id'], 'held', 'release_failed_empty'):
+                    print(f"[freeze] hold_id={hold['id']} zero-row advance "
+                          "snapshot blocked at release")
+                    _flf.alert_advance_failure(
+                        '[DailyNest Alert] zero-row advance snapshot blocked',
+                        f"Snapshot {hold['id']} for "
+                        f"{hold.get('user_email')} contained no rendered "
+                        "Digest row and was not sent.")
+                continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
                 # Silent-drop edge (review fix): mark it distinctly and
