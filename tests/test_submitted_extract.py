@@ -156,6 +156,273 @@ def test_prompt_content_uses_shared_rubric_when_rule_on(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Finding A: source stitch (gmail_id / source_sender / source_subject_full /
+# thread_id) stamped onto every row in all four buckets, matching 1.0's
+# stitch loop's len(batch) == 1 branch.
+# ---------------------------------------------------------------------------
+
+def test_stamp_source_fields_on_all_four_buckets():
+    payload = {
+        'events': [{'title': 'Field Day', 'date': '2099-01-01'}],
+        'action_items': [{'task': 'Sign slip', 'deadline': '2099-01-01'}],
+        'schedule_changes': [{'change': 'Half day', 'date': '2099-01-01'}],
+        'items_to_bring': [{'item': 'Sunscreen', 'date_needed': '2099-01-01'}],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    email = {'id': 'sms-abc', 'subject': 'Text from you',
+             'sender': '+15551234567', 'threadId': 'thread-1',
+             'body': 'content'}
+    result = ext.parse_emails([email])
+    for key in ('events', 'action_items', 'schedule_changes',
+               'items_to_bring'):
+        row = result[key][0]
+        assert row['gmail_id'] == 'sms-abc'
+        assert row['source_sender'] == '+15551234567'
+        assert row['source_subject_full'] == 'Text from you'
+        assert row['thread_id'] == 'thread-1'
+
+
+def test_ingest_synthetic_email_stores_source_subject_and_sender(
+        monkeypatch, temp_db):
+    """End to end through the real persist seam: the stored EVENT's
+    source_subject/source_sender columns carry the stitched fields (was
+    empty before Finding A). action_items has no source_sender column at
+    all (see database.py's add_action_item / CREATE TABLE action_items),
+    so only source_subject is checked there."""
+    monkeypatch.setenv('SUBMITTED_ONESHOT_EXTRACT', '1')
+    fake_client = _FakeClient(
+        '{"events": [{"title": "Field trip", "date": "2099-07-24", '
+        '"child": "Family"}], "action_items": [{"task": "Sign the slip", '
+        '"deadline": "2099-07-24", "child": "Family", "urgency": "high"}], '
+        '"schedule_changes": [], "items_to_bring": []}')
+    monkeypatch.setattr(se.oneshot_digest, '_oneshot_client',
+                        lambda model: fake_client)
+
+    uid = temp_db.create_user(
+        email='parent2@example.com', google_id='g-parent2',
+        display_name='Parent')
+    user = {'id': uid, 'timezone': 'America/New_York',
+           'email': 'parent2@example.com', 'display_name': 'Parent'}
+    email_for_parser = {
+        'id': 'sms-source', 'gmail_id': 'sms-source',
+        'subject': 'Text from you',
+        'body': 'Field trip Jul 24, sign the slip',
+        'sender': '+15559876543', 'source_sender': '+15559876543',
+    }
+
+    forward_in.ingest_synthetic_email(
+        temp_db, user, uid, email_for_parser, 'sms-source')
+
+    with temp_db._connection() as conn:
+        event_row = conn.execute(
+            "SELECT source_subject, source_sender FROM pending_events "
+            "WHERE user_id = ?", (uid,)).fetchone()
+        action_row = conn.execute(
+            "SELECT source_subject FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()
+    assert event_row[0] == 'Text from you'
+    assert event_row[1] == '+15559876543'
+    assert action_row[0] == 'Text from you'
+
+
+# ---------------------------------------------------------------------------
+# Finding B: the two content-only deadline guards (availability-date,
+# community-news), ported call sites from claude_parser.py:5860-5895.
+# ---------------------------------------------------------------------------
+
+def test_deadline_guards_run_when_flags_on(monkeypatch):
+    import claude_parser as cp
+    calls = {'availability': 0, 'community': 0}
+    monkeypatch.setattr(cp, '_availability_date_semantics_enabled',
+                        lambda: True)
+    monkeypatch.setattr(cp, '_community_news_deadline_guard_enabled',
+                        lambda: True)
+    monkeypatch.setattr(
+        cp, 'apply_availability_deadline_guard',
+        lambda all_results, emails: calls.__setitem__(
+            'availability', calls['availability'] + 1) or 0)
+    monkeypatch.setattr(
+        cp, 'apply_community_news_deadline_guard',
+        lambda all_results, emails=None: calls.__setitem__(
+            'community', calls['community'] + 1) or 0)
+
+    ext, _ = _extractor(
+        '{"events": [], "action_items": [{"task": "Do it", '
+        '"deadline": "2099-01-01", "child": "Family"}], '
+        '"schedule_changes": [], "items_to_bring": []}')
+    ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert calls == {'availability': 1, 'community': 1}
+
+
+def test_deadline_guards_not_called_when_flags_off(monkeypatch):
+    import claude_parser as cp
+    calls = {'availability': 0, 'community': 0}
+    monkeypatch.setattr(cp, '_availability_date_semantics_enabled',
+                        lambda: False)
+    monkeypatch.setattr(cp, '_community_news_deadline_guard_enabled',
+                        lambda: False)
+    monkeypatch.setattr(
+        cp, 'apply_availability_deadline_guard',
+        lambda all_results, emails: calls.__setitem__(
+            'availability', calls['availability'] + 1) or 0)
+    monkeypatch.setattr(
+        cp, 'apply_community_news_deadline_guard',
+        lambda all_results, emails=None: calls.__setitem__(
+            'community', calls['community'] + 1) or 0)
+
+    ext, _ = _extractor(
+        '{"events": [], "action_items": [{"task": "Do it", '
+        '"deadline": "2099-01-01", "child": "Family"}], '
+        '"schedule_changes": [], "items_to_bring": []}')
+    ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert calls == {'availability': 0, 'community': 0}
+
+
+def test_deadline_guard_raising_is_fail_open(monkeypatch):
+    import claude_parser as cp
+    monkeypatch.setattr(cp, '_availability_date_semantics_enabled',
+                        lambda: True)
+    monkeypatch.setattr(cp, '_community_news_deadline_guard_enabled',
+                        lambda: False)
+
+    def _boom(all_results, emails):
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(cp, 'apply_availability_deadline_guard', _boom)
+
+    ext, _ = _extractor(
+        '{"events": [], "action_items": [{"task": "Do it", '
+        '"deadline": "2099-01-01", "child": "Family"}], '
+        '"schedule_changes": [], "items_to_bring": []}')
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert result['action_items'][0]['task'] == 'Do it'
+
+
+def test_missing_claude_parser_import_does_not_break_parse(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'claude_parser', None)
+
+    ext, _ = _extractor(
+        '{"events": [], "action_items": [{"task": "Do it", '
+        '"deadline": "2099-01-01", "child": "Family"}], '
+        '"schedule_changes": [], "items_to_bring": []}')
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert result['action_items'][0]['task'] == 'Do it'
+
+
+# ---------------------------------------------------------------------------
+# Finding D: in-progress multi-day range survives via end_date
+# (events/schedule_changes only — action_items/items_to_bring keep the
+# deadline-only rule, no end_date clause).
+# ---------------------------------------------------------------------------
+
+def test_event_with_past_date_future_end_date_survives(monkeypatch):
+    monkeypatch.setattr(se, 'today_iso', lambda tz: '2026-08-10')
+    payload = {
+        'events': [
+            {'title': 'Camp session', 'date': '2026-06-25',
+            'end_date': '2026-08-14'},
+            {'title': 'Ended camp', 'date': '2026-06-25',
+            'end_date': '2026-07-01'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert [e['title'] for e in result['events']] == ['Camp session']
+    assert ext._last_past_dropped == 1
+
+
+def test_schedule_change_with_past_date_future_end_date_survives(monkeypatch):
+    monkeypatch.setattr(se, 'today_iso', lambda tz: '2026-08-10')
+    payload = {
+        'events': [], 'action_items': [],
+        'schedule_changes': [
+            {'change': 'Half days all week', 'date': '2026-08-05',
+            'end_date': '2026-08-14'},
+        ],
+        'items_to_bring': [],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert len(result['schedule_changes']) == 1
+    assert ext._last_past_dropped == 0
+
+
+def test_action_item_with_past_deadline_dropped_even_with_end_date(monkeypatch):
+    monkeypatch.setattr(se, 'today_iso', lambda tz: '2026-08-10')
+    payload = {
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [
+            {'task': 'Old task', 'deadline': '2026-08-09',
+            'end_date': '2026-08-14'},
+        ],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    assert result['action_items'] == []
+    assert ext._last_past_dropped == 1
+
+
+# ---------------------------------------------------------------------------
+# Finding E: urgency recompute from deadline distance
+# (claude_parser._recompute_urgency_from_deadline, ported).
+# ---------------------------------------------------------------------------
+
+def test_urgency_recompute_action_items(monkeypatch):
+    monkeypatch.setattr(se, 'today_iso', lambda tz: '2026-08-10')
+    payload = {
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [
+            {'task': 'Tomorrow', 'deadline': '2026-08-11', 'urgency': 'low'},
+            {'task': 'Six days', 'deadline': '2026-08-16', 'urgency': 'low'},
+            {'task': 'Twenty days', 'deadline': '2026-08-30',
+            'urgency': 'high'},
+            {'task': 'No deadline high', 'urgency': 'high'},
+            {'task': 'No deadline low', 'urgency': 'low'},
+            {'task': 'Bad date', 'deadline': 'not-a-date',
+            'urgency': 'medium'},
+        ],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    by_task = {a['task']: a['urgency'] for a in result['action_items']}
+    assert by_task['Tomorrow'] == 'high'
+    assert by_task['Six days'] == 'medium'
+    assert by_task['Twenty days'] == 'low'
+    assert by_task['No deadline high'] == 'medium'
+    assert by_task['No deadline low'] == 'low'
+    assert by_task['Bad date'] == 'medium'
+
+
+def test_urgency_recompute_items_to_bring(monkeypatch):
+    monkeypatch.setattr(se, 'today_iso', lambda tz: '2026-08-10')
+    payload = {
+        'events': [], 'schedule_changes': [], 'action_items': [],
+        'items_to_bring': [
+            {'item': 'Tomorrow', 'date_needed': '2026-08-11',
+            'urgency': 'low'},
+            {'item': 'Six days', 'date_needed': '2026-08-16',
+            'urgency': 'low'},
+            {'item': 'Twenty days', 'date_needed': '2026-08-30',
+            'urgency': 'high'},
+            {'item': 'No date high', 'urgency': 'high'},
+            {'item': 'No date low', 'urgency': 'low'},
+            {'item': 'Bad date', 'date_needed': 'not-a-date',
+            'urgency': 'medium'},
+        ],
+    }
+    ext, _ = _extractor(json.dumps(payload))
+    result = ext.parse_emails([{'id': 'x', 'body': 'content'}])
+    by_item = {b['item']: b['urgency'] for b in result['items_to_bring']}
+    assert by_item['Tomorrow'] == 'high'
+    assert by_item['Six days'] == 'medium'
+    assert by_item['Twenty days'] == 'low'
+    assert by_item['No date high'] == 'medium'
+    assert by_item['No date low'] == 'low'
+    assert by_item['Bad date'] == 'medium'
+
+
+# ---------------------------------------------------------------------------
 # 3. Four buckets, coerced.
 # ---------------------------------------------------------------------------
 
@@ -171,10 +438,18 @@ def test_buckets_coerced_to_exactly_four_keys_dicts_only():
     result = ext.parse_emails([{'id': 'x', 'body': 'some content'}])
     assert set(result.keys()) == {
         'events', 'action_items', 'schedule_changes', 'items_to_bring'}
-    assert result['events'] == [{'title': 'A', 'date': '2099-01-01'}]
+    # Rows also carry the Finding-A source stamp (gmail_id/source_sender/
+    # source_subject_full/thread_id) — checked separately in
+    # test_stamp_source_fields_on_all_four_buckets. Here we only care
+    # that the model's own fields survived coercion untouched.
+    assert result['events'][0]['title'] == 'A'
+    assert result['events'][0]['date'] == '2099-01-01'
+    assert len(result['events']) == 1
     assert result['action_items'] == []
-    assert result['schedule_changes'] == [{'change': 'B'}]
-    assert result['items_to_bring'] == [{'item': 'C'}]
+    assert result['schedule_changes'][0]['change'] == 'B'
+    assert len(result['schedule_changes']) == 1
+    assert result['items_to_bring'][0]['item'] == 'C'
+    assert len(result['items_to_bring']) == 1
 
 
 # ---------------------------------------------------------------------------
