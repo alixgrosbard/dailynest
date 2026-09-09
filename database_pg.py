@@ -3042,7 +3042,7 @@ class PostgresDatabase:
 
     def get_parent_decisions_for_facts(self, user_id: str, facts: list) -> list:
         """Postgres parity for exact occurrence-bound parent authority."""
-        from database import _normalize_event_title
+        from database import _normalize_event_title, _parent_fact_date_variants
         out = []
         with self._connection() as conn:
             cur = self._dict_cursor(conn)
@@ -3054,7 +3054,9 @@ class PostgresDatabase:
                     continue
                 child = fact.get('child_name',fact.get('child'))
                 date = fact.get('date') if kind == 'event' else fact.get('deadline')
-                cur.execute("""SELECT d.* FROM parent_item_decisions d
+                dates = _parent_fact_date_variants(kind, date)
+                date_placeholders = ','.join('%s' for _ in dates)
+                cur.execute(f"""SELECT d.* FROM parent_item_decisions d
                     WHERE d.user_id=%s AND d.item_kind=%s AND d.source_email_id=%s
                       AND d.title_normalized=%s AND d.undone_at IS NULL
                       AND d.sequence_id=(SELECT MAX(x.sequence_id) FROM parent_item_decisions x
@@ -3064,11 +3066,11 @@ class PostgresDatabase:
                         WHERE a.user_id=d.user_id AND a.item_kind=d.item_kind
                           AND a.item_id=d.item_id AND a.undone_at IS NULL
                           AND ((COALESCE(lower(trim(a.old_child)),'')=COALESCE(lower(trim(%s)),'')
-                                AND COALESCE(a.old_date,'')=COALESCE(%s,''))
+                                AND COALESCE(a.old_date,'') IN ({date_placeholders}))
                                OR (COALESCE(lower(trim(a.new_child)),'')=COALESCE(lower(trim(%s)),'')
-                                   AND COALESCE(a.new_date,'')=COALESCE(%s,''))))
+                                   AND COALESCE(a.new_date,'') IN ({date_placeholders}))))
                     ORDER BY d.sequence_id DESC LIMIT 1""",
-                    (user_id,kind,source,_normalize_event_title(title),child,date,child,date))
+                    (user_id,kind,source,_normalize_event_title(title),child,*dates,child,*dates))
                 raw = cur.fetchone()
                 if raw:
                     row = dict(raw)

@@ -43,6 +43,22 @@ def _held_release_requeue_status(delivery_state, source_status='releasing'):
     return 'held'
 
 
+def _parent_fact_date_variants(kind, value):
+    """Equivalent clock spellings without treating an unknown time as midnight."""
+    raw = str(value or '').strip()
+    variants = {raw}
+    if kind == 'event' and re.search(r'(?:T|\s)\d{1,2}:\d{2}', raw):
+        try:
+            stamp = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+            for separator in (' ', 'T'):
+                variants.add(stamp.isoformat(sep=separator))
+                if not stamp.second and not stamp.microsecond:
+                    variants.add(stamp.isoformat(sep=separator, timespec='minutes'))
+        except ValueError:
+            pass
+    return sorted(variants)
+
+
 def _extract_payment_amount(task: str):
     """Return the normalized dollar amount in a payment task as a float
     (e.g. "Pay $35.00 (Extended Day)" -> 35.0, "$1,200 tuition" -> 1200.0), or
@@ -10299,8 +10315,10 @@ class Database:
                     continue
                 fact_child = fact.get('child_name', fact.get('child'))
                 fact_date = fact.get('date') if kind == 'event' else fact.get('deadline')
+                dates = _parent_fact_date_variants(kind, fact_date)
+                date_placeholders = ','.join('?' for _ in dates)
                 cur.execute(
-                    """SELECT d.* FROM parent_item_decisions d
+                    f"""SELECT d.* FROM parent_item_decisions d
                        WHERE d.user_id=? AND d.item_kind=? AND d.source_email_id=?
                          AND d.title_normalized=? AND d.undone_at IS NULL
                          AND d.sequence_id=(SELECT MAX(x.sequence_id) FROM parent_item_decisions x
@@ -10310,12 +10328,12 @@ class Database:
                                      WHERE a.user_id=d.user_id AND a.item_kind=d.item_kind
                                        AND a.item_id=d.item_id AND a.undone_at IS NULL
                                        AND ((COALESCE(lower(trim(a.old_child)), '')=COALESCE(lower(trim(?)), '')
-                                             AND COALESCE(a.old_date,'')=COALESCE(?, ''))
+                                             AND COALESCE(a.old_date,'') IN ({date_placeholders}))
                                             OR (COALESCE(lower(trim(a.new_child)), '')=COALESCE(lower(trim(?)), '')
-                                                AND COALESCE(a.new_date,'')=COALESCE(?, ''))))
+                                                AND COALESCE(a.new_date,'') IN ({date_placeholders}))))
                        ORDER BY d.sequence_id DESC LIMIT 1""",
                     (user_id, kind, source, _normalize_event_title(title),
-                     fact_child, fact_date, fact_child, fact_date))
+                     fact_child, *dates, fact_child, *dates))
                 row = cur.fetchone()
                 if row:
                     out.append({'fact_index': fact_index, 'kind': kind,
