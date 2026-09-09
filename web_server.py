@@ -46013,6 +46013,23 @@ _KNOWN_FLAGS = (
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
     #   -- inbound/texted content (never suppressed, but the parse path moves)
     ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    # Default OFF (forward_in._submitted_email_standalone_extractor_enabled,
+    # 2026-09-09 codebase-cleanup plan item 2.1). Both `forward_in.py`
+    # (save@ forwards) and `sms_inbound.py` (texted photos/notes) built a
+    # full `ClaudeParser` — a 12,000+ line class written to scan a whole
+    # Gmail inbox — just to run its ONE user_submitted=True path over a
+    # single synthetic email. `submitted_email_extractor.py` holds exactly
+    # that path (same dedicated prompt, same post-extraction passes) as a
+    # standalone module. ON: `forward_in._default_parser` (the one choke
+    # point both callers fall back to) returns `SubmittedEmailExtractor`
+    # instead of `ClaudeParser`. OFF = byte-identical — `_default_parser`
+    # still returns a `ClaudeParser` exactly as before. Proof-before-flip
+    # gate: `/admin/sms/extraction-bench?key=...&extractor=standalone`
+    # (same frozen founder screenshots `SMS_DEDICATED_EXTRACTION_PROMPT`
+    # was proven against). SUNSET: retire once ON two clean weeks with no
+    # output difference on the SMS extraction bench, then delete this flag
+    # and the ClaudeParser branch in `_default_parser`.
+    ('SUBMITTED_EMAIL_STANDALONE_EXTRACTOR', 'bool', None),
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -49613,6 +49630,13 @@ def admin_sms_extraction_bench():
     off, the save_the_date_is_an_event case is EXPECTED to fail — that is
     the founder's bug reproducing. &rule=off forces it off for the A/B.
 
+    Add &extractor=standalone to force the same 4 frozen cases through the
+    NEW standalone `submitted_email_extractor.SubmittedEmailExtractor`
+    (SUBMITTED_EMAIL_STANDALONE_EXTRACTOR, default OFF, codebase-cleanup
+    plan item 2.1) instead of the full `ClaudeParser`, for a side-by-side
+    diff before flipping that flag for real traffic. &extractor=claude_parser
+    forces the legacy path explicitly; omit for whatever is live now.
+
     Read-only: parses text and compares. Writes nothing, sends nothing.
     Costs a few Claude calls per run.
     """
@@ -49633,9 +49657,11 @@ def admin_sms_extraction_bench():
     force = {'dedicated': True, 'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
+    extractor_arg = (request.args.get('extractor') or '').strip().lower() or None
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule)
+        force_dedicated_prompt=force, force_event_vs_task=force_rule,
+        force_extractor=extractor_arg)
 
 
 @app.route('/admin/activity-routing/bench')

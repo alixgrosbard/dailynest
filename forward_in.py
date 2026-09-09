@@ -722,18 +722,36 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
     return events_persisted, actions_persisted
 
 
-def _default_parser(db, user, user_tz):
-    """Build a ClaudeParser for this user the same way reparse does. Only reached
-    on the real path — tests inject parser_factory.
+def _submitted_email_standalone_extractor_enabled() -> bool:
+    """SUBMITTED_EMAIL_STANDALONE_EXTRACTOR, default OFF, read at call time
+    (house idiom — same pattern as every other simple bool flag reader, e.g.
+    grade_utils._namelist_full_enabled). ON: `_default_parser` returns
+    `submitted_email_extractor.SubmittedEmailExtractor` instead of the full
+    `ClaudeParser` for the SMS/save@ user_submitted path — same extraction
+    prompt, same post-extraction passes, without constructing the
+    12,000+ line inbox-scanning class just to parse one synthetic email.
+    OFF = byte-identical (`_default_parser` still returns a `ClaudeParser`).
+    SUNSET: retire once ON two clean weeks with no output difference on the
+    SMS extraction bench, then delete this flag and the ClaudeParser
+    branch in `_default_parser`."""
+    return (os.environ.get('SUBMITTED_EMAIL_STANDALONE_EXTRACTOR', '')
+            .strip().lower() in ('1', 'true', 'yes', 'on'))
 
-    user_submitted=True: everything reaching this factory was DELIBERATELY
-    sent in by the parent (forwarded to save@, or texted to the SMS number),
-    never scraped from her inbox. That drops the skip-casual-conversation
-    and school-official vetoes, which are right for inbox scanning and wrong
-    here (founder pilot 2026-07-25: a texted screenshot of friends settling
-    on dinner Tuesday came back "I couldn't find a date or to-do")."""
+
+def _default_parser(db, user, user_tz):
+    """Build the user_submitted extractor for this user the same way
+    reparse does. Only reached on the real path — tests inject
+    parser_factory.
+
+    user_submitted=True (the ClaudeParser branch) / this being the
+    submitted-email path at all (the standalone branch): everything
+    reaching this factory was DELIBERATELY sent in by the parent (forwarded
+    to save@, or texted to the SMS number), never scraped from her inbox.
+    That drops the skip-casual-conversation and school-official vetoes,
+    which are right for inbox scanning and wrong here (founder pilot
+    2026-07-25: a texted screenshot of friends settling on dinner Tuesday
+    came back "I couldn't find a date or to-do")."""
     from main import load_config
-    from claude_parser import ClaudeParser
 
     config = load_config()
     user_id = user['id']
@@ -741,8 +759,21 @@ def _default_parser(db, user, user_tz):
                  if user.get('display_name') else None)
     prefs = db.get_user_priorities(user_id)
     known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+
+    if _submitted_email_standalone_extractor_enabled():
+        from submitted_email_extractor import SubmittedEmailExtractor
+        return SubmittedEmailExtractor(
+            model=model,
+            user_name=user_name, priorities=prefs.get('priorities'),
+            watch_keywords=prefs.get('watch_keywords'),
+            skip_topics=prefs.get('skip_topics'),
+            known_children=known_children, user_id=user_id, db=db,
+            timezone=user_tz, user_submitted=True)
+
+    from claude_parser import ClaudeParser
     return ClaudeParser(
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
+        model=model,
         user_name=user_name, priorities=prefs.get('priorities'),
         watch_keywords=prefs.get('watch_keywords'),
         skip_topics=prefs.get('skip_topics'),

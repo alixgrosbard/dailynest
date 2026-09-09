@@ -561,28 +561,13 @@ KID_BEARING_ITEM_KEYS = ('events', 'action_items', 'schedule_changes',
                          'items_to_bring')
 
 
-def stamp_attribution_provenance(item):
-    """Record, exactly once, what the MODEL itself said about attribution,
-    BEFORE any default/normalisation/containment touches `child`.
-
-    `_child_model_raw` is the verbatim stripped string the model emitted, or
-    '' when the model emitted nothing (key absent / null / whitespace). It is
-    the ONLY place the difference between "the model abstained" and "the model
-    said nothing" survives -- the newsletter second pass and the completeness
-    pass both `setdefault('child', 'Unknown')`, which destroys it, and all
-    three promotion enforcers read '' and 'Unknown' through the same branch.
-
-    Idempotent: a second call never overwrites the first, so a later pass that
-    rewrites `child` cannot launder itself into looking like the model.
-    Underscore-prefixed, so it never reaches persistence (every writer names
-    its columns) or the renderer.
-
-    Fully fail-open: a non-dict is returned untouched and never raises."""
-    if not isinstance(item, dict) or '_child_model_raw' in item:
-        return item
-    raw = item.get('child', item.get('child_name', None))
-    item['_child_model_raw'] = '' if raw is None else str(raw).strip()
-    return item
+# Moved to submitted_email_extractor.py (2026-09-09, codebase-cleanup plan
+# item 2.1) so the standalone SMS/save@ extractor can use it without
+# importing this whole module. Imported back here so there is exactly one
+# copy — see that module's docstring for the full function body + the
+# original docstring (`_child_model_raw` is the ONLY place the difference
+# between "the model abstained" and "the model said nothing" survives).
+from submitted_email_extractor import stamp_attribution_provenance
 
 
 def _activity_routing_age_bound_enabled() -> bool:
@@ -4671,46 +4656,12 @@ def _domain_in_denylist(sender: str, denylist) -> bool:
     return False
 
 
-def _extract_json_from_response(text: str) -> dict:
-    """Robustly pull a JSON object out of a model response that may not be
-    pure JSON, despite every extraction prompt saying "return ONLY JSON,
-    no commentary." Tries, in order:
-      1. The whole response IS JSON (the compliant, fast-path case).
-      2. A ```json ... ``` or ``` ... ``` fenced block ANYWHERE in the
-         text, not just at position 0. Bench incident 2026-08-03 (Maple
-         Room capture): the model reasoned in prose first ("I need to
-         work through each message carefully...", correctly identifying
-         all 4 real dates in that reasoning), THEN fenced the correct
-         JSON starting mid-response. The old check only stripped a fence
-         when the response STARTED with backticks, so it never found
-         this one -- json.loads choked on the leading prose and silently
-         returned {}, and the customer-facing reply claimed "I couldn't
-         find a date or to-do in that one" despite the model having
-         gotten every date right internally.
-      3. The substring from the first '{' to the last '}', as a last
-         resort for an unfenced trailing JSON blob.
-    Returns {} if nothing parses -- every caller already treats {} as
-    "extracted nothing" and fails open, so this never raises."""
-    text = (text or '').strip()
-    if not text:
-        return {}
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    fence = re.search(r'```(?:json)?\s*\n?(.*?)```', text, re.DOTALL)
-    if fence:
-        try:
-            return json.loads(fence.group(1).strip())
-        except json.JSONDecodeError:
-            pass
-    start, end = text.find('{'), text.rfind('}')
-    if start != -1 and end > start:
-        try:
-            return json.loads(text[start:end + 1])
-        except json.JSONDecodeError:
-            pass
-    return {}
+# Moved to submitted_email_extractor.py (2026-09-09, codebase-cleanup plan
+# item 2.1) so the standalone SMS/save@ extractor can use it without
+# importing this whole module. Imported back here so there is exactly one
+# copy — see that module for the full docstring (the ordered JSON-recovery
+# ladder and the 2026-08-03 Maple Room bench incident it fixed).
+from submitted_email_extractor import _extract_json_from_response
 
 
 class _BatchOverflow(Exception):

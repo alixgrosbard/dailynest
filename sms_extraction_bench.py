@@ -339,7 +339,8 @@ def _restore_env(name, prior):
 
 
 def run_bench(db, user, only=None, parser_factory=None,
-             force_dedicated_prompt=None, force_event_vs_task=None) -> dict:
+             force_dedicated_prompt=None, force_event_vs_task=None,
+             force_extractor=None) -> dict:
     """Parse every case with the REAL user-submitted parser and report
     pass/fail per case. parser_factory is an injectable seam so the unit
     test can run offline; production passes None and gets the real one.
@@ -354,12 +355,24 @@ def run_bench(db, user, only=None, parser_factory=None,
     deadline-vs-occurrence bucket rule, default OFF). With it off, the
     save_the_date_is_an_event case is EXPECTED to fail — that failure is
     the reproduction of the founder's bug. Force it on to prove the fix
-    before the flag is flipped for real traffic."""
+    before the flag is flipped for real traffic.
+
+    force_extractor: same seam for SUBMITTED_EMAIL_STANDALONE_EXTRACTOR
+    (2026-09-09, codebase-cleanup plan item 2.1) — 'standalone' forces the
+    new `submitted_email_extractor.SubmittedEmailExtractor` path for this
+    run, 'claude_parser' forces the legacy `ClaudeParser` path, None reads
+    whatever is actually set. Lets a human run the SAME 4 frozen cases
+    through both extractors for a side-by-side A/B diff before flipping the
+    flag for real traffic — the flag's own sunset condition."""
     results = []
     _restore_flag = _override_env('SMS_DEDICATED_EXTRACTION_PROMPT',
                                   force_dedicated_prompt)
     _restore_rule = _override_env('DEADLINE_VS_OCCURRENCE_RULE',
                                   force_event_vs_task)
+    _extractor_forced = {'standalone': True,
+                         'claude_parser': False}.get(force_extractor)
+    _restore_extractor = _override_env(
+        'SUBMITTED_EMAIL_STANDALONE_EXTRACTOR', _extractor_forced)
     for case in CASES:
         if only and case['name'] != only:
             continue
@@ -442,12 +455,14 @@ def run_bench(db, user, only=None, parser_factory=None,
 
     _restore_env('SMS_DEDICATED_EXTRACTION_PROMPT', _restore_flag)
     _restore_env('DEADLINE_VS_OCCURRENCE_RULE', _restore_rule)
+    _restore_env('SUBMITTED_EMAIL_STANDALONE_EXTRACTOR', _restore_extractor)
 
     passed = sum(1 for r in results if r.get('passed'))
     return {
         'ok': True,
         'dedicated_prompt_forced': force_dedicated_prompt,
         'event_vs_task_rule_forced': force_event_vs_task,
+        'extractor_forced': force_extractor,
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',
