@@ -479,11 +479,18 @@ class TestFreezeCount:
 
     def test_the_sweep_does_not_scan_the_fleet(self):
         """Keep it for the first two. Growing _candidates past that
-        window is the fleet expand Alix said no to."""
+        window is the fleet expand Alix said no to.
+
+        2026-09-09: the recency SQL moved into
+        database.py/database_pg.py's first_letters_candidate_user_ids (a
+        Postgres migration fix -- SQLite's datetime('now', '-30 days') has
+        no Postgres equivalent by that name), so the 30-day window now
+        shows up as _candidates' own call argument instead of a literal in
+        its SQL text."""
         import inspect
         src = inspect.getsource(flf._candidates)
         assert 'freeze_count()' in src
-        assert '-30 days' in src
+        assert 'recent_days=30' in src
         elig = inspect.getsource(flf.eligible)
         assert 'within_first_letters' in elig
 

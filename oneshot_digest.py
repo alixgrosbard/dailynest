@@ -3545,29 +3545,12 @@ def stored_window_parsed(db, user_id, days=7):
     stored (pending_events + action_items) for rows created in the window.
     Not a fresh extraction run — label the comparison accordingly."""
     since = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-    events, actions = [], []
-    try:
-        with db._connection() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT title, start_time, child_name FROM pending_events "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for title, start_time, child in cur.fetchall():
-                events.append({'title': title or '',
-                               'date': (start_time or '')[:10] or None,
-                               'child': child or ''})
-            cur.execute(
-                "SELECT task, deadline, child_name FROM action_items "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for task, deadline, child in cur.fetchall():
-                actions.append({'task': task or '',
-                                'deadline': (deadline or '')[:10] or None,
-                                'child': child or ''})
-    except Exception as e:
-        print(f'[oneshot] stored-window read failed (non-fatal): {e}')
-    return {'summary': '', 'events': events, 'action_items': actions,
+    # 2026-09-09: was two raw SELECTs against a raw SQLite handle
+    # (SQLite-only placeholders); now database.py/database_pg.py's
+    # get_pipeline_stored_since, which already fails soft to empty lists.
+    stored = db.get_pipeline_stored_since(user_id, since)
+    return {'summary': '', 'events': stored['events'],
+            'action_items': stored['action_items'],
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
 
 
