@@ -49,7 +49,21 @@ The migration is the actual path off deploy blackouts. Status:
 
 - Phase 1 translation (`database_pg.py`) and Phase 2 backfill script are in the repo.
 - Checkpoint 1: PASS, with conditions carried forward.
-- Checkpoint 2 rehearsal against `dailynest_dev_pg` was run three times on 2026-08-03. Three real script bugs, all fixed. Attempt 3 died on `claude_calls` (~155k rows) with an unconfirmed cause. Diagnostics were added. **The rehearsal is paused.** SQLite is still the live database.
+- Checkpoint 2 rehearsal against `dailynest_dev_pg` was run three times on 2026-08-03. Three
+  real script bugs, all fixed. **The `claude_calls` root cause from attempt 3 is now confirmed**
+  (a savepoint-per-duplicate-row lock storm on a resumed run — see `docs/postgres/CHECKPOINT_2.md`'s
+  2026-09-01 entry for the full explanation) — this doc previously said "unconfirmed cause,"
+  which was true as of Aug 3 but was never updated after the fix landed in the code Aug 10/11.
+  A 2026-09-01 session validated that fix and added six more hardening fixes (a target-database
+  guard, streaming reads, TCP keepalives, a point-in-time SQLite snapshot, a fix for the identity
+  sequence never bumping on a resumed table, and a stricter "clean" verdict that no longer hides
+  an unexpected insert error or a dropped column inside passing row-count math), plus a new
+  independent parity checker (`scripts/postgres_backfill_verify.py`). All of it proven against a
+  real local Postgres running the actual Alembic schema at head — not run against the real
+  `dailynest_dev_pg` instance (this session holds no prod credentials per the migration
+  charter). **The rehearsal is ready to re-run**, not paused on a mystery — see
+  `docs/postgres/REHEARSAL_RUNBOOK.md` for the one-command sequence. SQLite is still the live
+  database.
 - Phase 3 dual-write exists (`dual_write.py`), default OFF, chartered not to enable before October.
 - Charter is still right: dual-write during back-to-school is the wrong risk. Finishing the *rehearsal* is not dual-write. It is a read of SQLite into a empty-ish Postgres. That can happen in a quiet window without touching customers.
 

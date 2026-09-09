@@ -202,3 +202,42 @@ def test_write_methods_does_not_include_known_id_generating_methods():
     overlap = id_generating & WRITE_METHODS
     assert overlap == set(), (
         f"ID-generating methods must not be in WRITE_METHODS: {overlap}")
+
+
+def test_write_methods_excludes_non_pk_id_generating_methods():
+    """Found 2026-09-01: mark_reauth_required doesn't create a new
+    primary-keyed row (it's an UPDATE), so it dodged the id-generation scan
+    the test above pins -- but it mints its own reconnect_episode_id via
+    uuid.uuid4() independently inside the method body. Dual-writing it
+    naively would give SQLite and Postgres two different episode ids for
+    the same reauth episode, silently, forever. Same failure shape as a
+    primary-key mismatch, narrower blast radius. Removed from WRITE_METHODS
+    the same session this was found; this test is what stops it from
+    quietly coming back."""
+    non_pk_id_generating = {'mark_reauth_required'}
+    overlap = non_pk_id_generating & WRITE_METHODS
+    assert overlap == set(), (
+        f"Methods that mint their own non-PK identifying value must not be "
+        f"in WRITE_METHODS (dual-write would give each backend a different "
+        f"value): {overlap}")
+
+
+def test_dual_write_audit_is_clean():
+    """Runs the mechanical re-derivation (scripts/dual_write_audit.py) as a
+    standing test, not a one-time manual read. Fails if a future edit adds
+    a WRITE_METHODS entry that doesn't exist on both backends, or that
+    carries an id-generation pattern (PK or the non-PK case above) --
+    exactly the two ways this file's own safety claims can go stale.
+    Deliberately does NOT fail on new write-capable methods that aren't yet
+    in WRITE_METHODS (candidates_not_yet_covered) -- deciding to cover a
+    new method is a judgment call for a human, not something this test
+    should force."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
+    import dual_write_audit
+
+    result = dual_write_audit.audit()
+    assert result['missing_from_database_py'] == [], result
+    assert result['missing_from_database_pg_py'] == [], result
+    assert result['id_gen_violations'] == [], result
+    assert result['clean'] is True, result
