@@ -3452,6 +3452,47 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_attr_corr_sender ON attribution_corrections(user_id, sender_domain)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_attr_corr_field ON attribution_corrections(user_id, field_changed)")
 
+            for _table in ('pending_events', 'action_items'):
+                for _column in ('source_series_key TEXT', 'series_key_evidence TEXT'):
+                    try:
+                        cursor.execute(f"ALTER TABLE {_table} ADD COLUMN {_column}")
+                    except sqlite3.OperationalError:
+                        pass
+
+            # Parent authority for "Tell us once". Each row is bound to one
+            # stored occurrence. No sender-wide or inferred series rule exists.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS parent_item_decisions (
+                    sequence_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    decision_id TEXT NOT NULL UNIQUE,
+                    user_id TEXT NOT NULL,
+                    item_kind TEXT NOT NULL CHECK(item_kind IN ('event','action')),
+                    item_id TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'occurrence',
+                    source_email_id TEXT,
+                    event_group_id INTEGER,
+                    source_series_key TEXT,
+                    decision_action TEXT NOT NULL DEFAULT 'correct',
+                    title_normalized TEXT NOT NULL,
+                    old_child TEXT,
+                    new_child TEXT,
+                    old_date TEXT,
+                    new_date TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    undone_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parent_decisions_item "
+                "ON parent_item_decisions(user_id, item_kind, item_id, undone_at)")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parent_decisions_source "
+                "ON parent_item_decisions(user_id, item_kind, source_email_id, title_normalized, undone_at)")
+            cursor.execute("""CREATE TABLE IF NOT EXISTS parent_decision_targets (
+                decision_id TEXT NOT NULL, item_kind TEXT NOT NULL,
+                item_id TEXT NOT NULL, old_dismissed_at TEXT,
+                PRIMARY KEY(decision_id,item_kind,item_id))""")
+
             # C1 — classification_outcomes: every email the Smart Scanner
             # sees gets one row. A nightly resolver fills in user_action 7
             # days after observation by joining against pending_events,
@@ -8494,7 +8535,9 @@ class Database:
                           date_stripped: bool = False,
                           door_kid_source: str = None,
                           date_resolved: str = None,
-                          date_span_ok: int = None) -> str:
+                          date_span_ok: int = None,
+                          source_series_key: str = None,
+                          series_key_evidence: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -8522,6 +8565,41 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_pending_event'
             )
+        _series_dismissed_at = None
+        if user_id and source_series_key and series_key_evidence:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("""SELECT 1 FROM parent_item_decisions
+                               WHERE user_id=? AND decision_action='stop'
+                                 AND source_series_key=? AND undone_at IS NULL
+                                 AND COALESCE(lower(trim(new_child)),'')=COALESCE(lower(trim(?)),'')
+                               LIMIT 1""", (user_id,source_series_key,child_name))
+                if cur.fetchone():
+                    _series_dismissed_at = datetime.now()
+
+        # A reparse of the exact source occurrence cannot mint a second row
+        # merely because the parser repeated the old date or kid. The saved
+        # parent decision owns that row until undone.
+        if user_id and source_email_id and title:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT d.item_id FROM parent_item_decisions d
+                       JOIN pending_events e ON e.event_id=d.item_id
+                       WHERE d.user_id=? AND d.item_kind='event'
+                         AND d.source_email_id=? AND d.title_normalized=?
+                         AND ((COALESCE(lower(trim(d.old_child)), '') = COALESCE(lower(trim(?)), '')
+                               AND substr(COALESCE(d.old_date,''),1,10)=substr(COALESCE(?,''),1,10))
+                              OR (COALESCE(lower(trim(d.new_child)), '') = COALESCE(lower(trim(?)), '')
+                                  AND substr(COALESCE(d.new_date,''),1,10)=substr(COALESCE(?,''),1,10)))
+                         AND d.undone_at IS NULL
+                       ORDER BY d.sequence_id DESC LIMIT 1""",
+                    (user_id, source_email_id, _normalize_event_title(title),
+                     child_name, start_time, child_name, start_time))
+                decided = cur.fetchone()
+                if decided:
+                    return decided['item_id']
 
         # Source stitcher: when source_email_id is present but the caller
         # didn't pass subject/sender, fill them from processed_emails.
@@ -8750,8 +8828,10 @@ class Database:
                 cursor.execute(
                     """SELECT event_id, title, description, date_authority
                        FROM pending_events
-                       WHERE user_id = ? AND substr(start_time, 1, 10) = ?""",
-                    (user_id, date_part)
+                       WHERE user_id = ? AND substr(start_time, 1, 10) = ?
+                         AND COALESCE(lower(trim(child_name)), '') =
+                             COALESCE(lower(trim(?)), '')""",
+                    (user_id, date_part, child_name)
                 )
                 for row in cursor.fetchall():
                     if _events_are_similar(
@@ -8850,8 +8930,9 @@ class Database:
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
-                    door_kid_source, date_resolved, date_span_ok)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    door_kid_source, date_resolved, date_span_ok,
+                    source_series_key, series_key_evidence, dismissed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
@@ -8859,7 +8940,8 @@ class Database:
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
-                 _door, _date_res, _span)
+                 _door, _date_res, _span, source_series_key, series_key_evidence,
+                 _series_dismissed_at)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -9465,7 +9547,9 @@ class Database:
                         attribution_evidence: str = None,
                         door_kid_source: str = None,
                         date_resolved: str = None,
-                        date_span_ok: int = None) -> str:
+                        date_span_ok: int = None,
+                        source_series_key: str = None,
+                        series_key_evidence: str = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -9480,6 +9564,17 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_action_item'
             )
+        _series_dismissed_at = None
+        if user_id and source_series_key and series_key_evidence:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("""SELECT 1 FROM parent_item_decisions
+                               WHERE user_id=? AND decision_action='stop'
+                                 AND source_series_key=? AND undone_at IS NULL
+                                 AND COALESCE(lower(trim(new_child)),'')=COALESCE(lower(trim(?)),'')
+                               LIMIT 1""", (user_id,source_series_key,child_name))
+                if cur.fetchone():
+                    _series_dismissed_at = datetime.now()
 
         # B-16 infra hardening: Stage 1 dedup + Stage 2 fuzzy dedup +
         # INSERT are now wrapped in a single connection. The previous
@@ -9526,8 +9621,11 @@ class Database:
                 _stage1_norm = _normalize_event_title(task or '')
                 cursor.execute(
                     """SELECT item_id, task FROM action_items
-                       WHERE user_id = ? AND source_email_id = ? AND item_type = ?""",
-                    (user_id, source_email_id, item_type)
+                       WHERE user_id = ? AND source_email_id = ? AND item_type = ?
+                         AND COALESCE(lower(trim(child_name)), '') =
+                             COALESCE(lower(trim(?)), '')
+                         AND COALESCE(deadline, '') = COALESCE(?, '')""",
+                    (user_id, source_email_id, item_type, child_name, deadline)
                 )
                 for _row in cursor.fetchall():
                     if _normalize_event_title(_row['task'] or '') == _stage1_norm:
@@ -9777,15 +9875,17 @@ class Database:
                     source_email_id, source_subject, item_type, activity_type,
                     priority, thread_id, event_group_id, parent_actionable,
                     attribution_evidence,
-                    door_kid_source, date_resolved, date_span_ok)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    door_kid_source, date_resolved, date_span_ok,
+                    source_series_key, series_key_evidence, dismissed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
                  (1 if str(parent_actionable).strip() == '1'
                   else (0 if str(parent_actionable).strip() == '0' else None)),
                  attribution_evidence,
-                 _door, _date_res, _span)
+                 _door, _date_res, _span, source_series_key, series_key_evidence,
+                 _series_dismissed_at)
             )
             conn.commit()
             return item_id
@@ -9851,6 +9951,197 @@ class Database:
                 )
             conn.commit()
             return cursor.rowcount > 0
+
+    def save_parent_item_correction(self, user_id: str, item_kind: str,
+                                    item_id: str, new_child: str = None,
+                                    new_date: str = None,
+                                    scope: str = 'occurrence') -> Optional[str]:
+        """Atomically save and apply one exact parent correction."""
+        import uuid
+        # event_group_id groups facets emitted from one email; it is not a
+        # durable recurrence identity. Series edits stay unavailable until a
+        # real source-backed series key exists.
+        if item_kind not in ('event', 'action') or scope != 'occurrence':
+            return None
+        table = 'pending_events' if item_kind == 'event' else 'action_items'
+        id_col = 'event_id' if item_kind == 'event' else 'item_id'
+        title_col = 'title' if item_kind == 'event' else 'task'
+        date_col = 'start_time' if item_kind == 'event' else 'deadline'
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM {table} WHERE {id_col} = ? AND user_id = ?",
+                        (item_id, user_id))
+            row = cur.fetchone()
+            if not row:
+                return None
+            child = None if new_child is None else (new_child or '').strip() or None
+            date = None if new_date is None else (new_date or '').strip()
+            if child is None and new_child is None and date is None:
+                return None
+            decision_id = str(uuid.uuid4())
+            title_norm = _normalize_event_title(row[title_col] or '')
+            cur.execute(
+                """INSERT INTO parent_item_decisions
+                   (decision_id,user_id,item_kind,item_id,scope,source_email_id,
+                    event_group_id,source_series_key,title_normalized,old_child,new_child,old_date,new_date)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (decision_id, user_id, item_kind, item_id, scope,
+                 row['source_email_id'], row['event_group_id'], row['source_series_key'], title_norm,
+                 row['child_name'], child if new_child is not None else row['child_name'],
+                 row[date_col], date if date is not None else row[date_col]))
+            sets, values = [], []
+            if new_child is not None:
+                sets.append('child_name = ?'); values.append(child)
+            if date is not None:
+                sets.append(f'{date_col} = ?'); values.append(date)
+            cur.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE {id_col} = ? AND user_id = ?",
+                        values + [item_id, user_id])
+            if cur.rowcount != 1:
+                raise RuntimeError('correction target changed before save')
+            conn.commit()
+            return decision_id
+
+    def undo_parent_decision(self, user_id: str, decision_id: str,
+                             item_kind: str = None, item_id: str = None) -> bool:
+        """Undo one active correction; a repeated POST is a safe no-op."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("""SELECT d.* FROM parent_item_decisions d
+                           WHERE d.decision_id=? AND d.user_id=? AND d.undone_at IS NULL
+                             AND (? IS NULL OR d.item_kind=?)
+                             AND (? IS NULL OR d.item_id=?)
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM parent_item_decisions newer
+                                 WHERE newer.user_id=d.user_id AND newer.item_kind=d.item_kind
+                                   AND newer.item_id=d.item_id AND newer.undone_at IS NULL
+                                   AND newer.sequence_id>d.sequence_id)""",
+                        (decision_id, user_id, item_kind, item_kind, item_id, item_id))
+            row = cur.fetchone()
+            if not row:
+                return False
+            table = 'pending_events' if row['item_kind'] == 'event' else 'action_items'
+            id_col = 'event_id' if row['item_kind'] == 'event' else 'item_id'
+            date_col = 'start_time' if row['item_kind'] == 'event' else 'deadline'
+            cur.execute(f"""UPDATE {table} SET child_name=?, {date_col}=?
+                            WHERE {id_col}=? AND user_id=?
+                              AND COALESCE(child_name,'')=COALESCE(?, '')
+                              AND COALESCE({date_col},'')=COALESCE(?, '')""",
+                        (row['old_child'], row['old_date'], row['item_id'], user_id,
+                         row['new_child'], row['new_date']))
+            if cur.rowcount != 1:
+                return False
+            cur.execute("UPDATE parent_item_decisions SET undone_at=CURRENT_TIMESTAMP WHERE decision_id=? AND undone_at IS NULL",
+                        (decision_id,))
+            conn.commit()
+            return cur.rowcount == 1
+
+    def save_parent_series_stop(self, user_id: str, item_kind: str,
+                                item_id: str) -> Optional[str]:
+        """Stop one source-proven activity for one kid across its facets."""
+        import uuid
+        if item_kind not in ('event', 'action'):
+            return None
+        table = 'pending_events' if item_kind == 'event' else 'action_items'
+        id_col = 'event_id' if item_kind == 'event' else 'item_id'
+        title_col = 'title' if item_kind == 'event' else 'task'
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM {table} WHERE {id_col}=? AND user_id=?",
+                        (item_id, user_id))
+            source = cur.fetchone()
+            if not source or not source['source_series_key'] or not source['series_key_evidence']:
+                return None
+            key, child = source['source_series_key'], source['child_name']
+            decision_id = str(uuid.uuid4())
+            cur.execute("""INSERT INTO parent_item_decisions
+                (decision_id,user_id,item_kind,item_id,scope,source_email_id,
+                 event_group_id,source_series_key,decision_action,title_normalized,
+                 old_child,new_child,old_date,new_date)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (decision_id,user_id,item_kind,item_id,'series',source['source_email_id'],
+                 source['event_group_id'],key,'stop',_normalize_event_title(source[title_col]),
+                 child,child,None,None))
+            for target_table, target_kind, target_id in (
+                    ('pending_events','event','event_id'),
+                    ('action_items','action','item_id')):
+                cur.execute(f"""SELECT {target_id},dismissed_at FROM {target_table}
+                                WHERE user_id=? AND source_series_key=?
+                                  AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(?)),'')""",
+                            (user_id,key,child))
+                for target in cur.fetchall():
+                    cur.execute("INSERT INTO parent_decision_targets VALUES (?,?,?,?)",
+                                (decision_id,target_kind,target[0],target[1]))
+                cur.execute(f"""UPDATE {target_table} SET dismissed_at=CURRENT_TIMESTAMP
+                                WHERE user_id=? AND source_series_key=?
+                                  AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(?)),'')""",
+                            (user_id,key,child))
+            conn.commit()
+            return decision_id
+
+    def undo_parent_series_stop(self, user_id: str, decision_id: str) -> bool:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("""SELECT 1 FROM parent_item_decisions
+                           WHERE decision_id=? AND user_id=? AND decision_action='stop'
+                             AND undone_at IS NULL""", (decision_id,user_id))
+            if not cur.fetchone():
+                return False
+            cur.execute("SELECT * FROM parent_decision_targets WHERE decision_id=?",
+                        (decision_id,))
+            for target in cur.fetchall():
+                table = 'pending_events' if target['item_kind']=='event' else 'action_items'
+                id_col = 'event_id' if target['item_kind']=='event' else 'item_id'
+                cur.execute(f"UPDATE {table} SET dismissed_at=? WHERE {id_col}=? AND user_id=?",
+                            (target['old_dismissed_at'],target['item_id'],user_id))
+            cur.execute("UPDATE parent_item_decisions SET undone_at=CURRENT_TIMESTAMP WHERE decision_id=? AND undone_at IS NULL",
+                        (decision_id,))
+            conn.commit()
+            return cur.rowcount == 1
+
+    def get_parent_decisions_for_facts(self, user_id: str, facts: list) -> list:
+        """Shared writer/SMS seam: active values for exact source + title facts."""
+        out = []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            for fact_index, fact in enumerate(facts or []):
+                kind = fact.get('kind')
+                source = (fact.get('gmail_id') or fact.get('source_email_id') or '').strip()
+                title = fact.get('title') if kind == 'event' else fact.get('task', fact.get('title'))
+                if kind not in ('event', 'action') or not source or not title:
+                    continue
+                fact_child = fact.get('child_name', fact.get('child'))
+                fact_date = fact.get('date') if kind == 'event' else fact.get('deadline')
+                cur.execute(
+                    """SELECT d.* FROM parent_item_decisions d
+                       WHERE d.user_id=? AND d.item_kind=? AND d.source_email_id=?
+                         AND d.title_normalized=? AND d.undone_at IS NULL
+                         AND d.sequence_id=(SELECT MAX(x.sequence_id) FROM parent_item_decisions x
+                                            WHERE x.user_id=d.user_id AND x.item_kind=d.item_kind
+                                              AND x.item_id=d.item_id AND x.undone_at IS NULL)
+                         AND EXISTS (SELECT 1 FROM parent_item_decisions a
+                                     WHERE a.user_id=d.user_id AND a.item_kind=d.item_kind
+                                       AND a.item_id=d.item_id AND a.undone_at IS NULL
+                                       AND ((COALESCE(lower(trim(a.old_child)), '')=COALESCE(lower(trim(?)), '')
+                                             AND COALESCE(a.old_date,'')=COALESCE(?, ''))
+                                            OR (COALESCE(lower(trim(a.new_child)), '')=COALESCE(lower(trim(?)), '')
+                                                AND COALESCE(a.new_date,'')=COALESCE(?, ''))))
+                       ORDER BY d.sequence_id DESC LIMIT 1""",
+                    (user_id, kind, source, _normalize_event_title(title),
+                     fact_child, fact_date, fact_child, fact_date))
+                row = cur.fetchone()
+                if row:
+                    out.append({'fact_index': fact_index, 'kind': kind,
+                                'item_id': row['item_id'], 'source_email_id': source,
+                                'title': title, 'decision_id': row['decision_id'],
+                                'scope': row['scope'],
+                                'values': {'child_name': row['new_child'],
+                                           'date': row['new_date']}})
+        return out
 
     def mark_action_done(self, item_id: str):
         """Mark an action item as done."""

@@ -8969,6 +8969,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
     Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
     import uuid
+    parsed = apply_saved_parent_decisions(db, user_id, parsed)
     hide_flags = hide_flags or []
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
@@ -9111,6 +9112,42 @@ def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
         db, returned_id, proposed_id, writer_row, kind) is not None
 
 
+def apply_saved_parent_decisions(db, user_id, parsed):
+    """Apply exact, durable parent facts before writer rows are persisted.
+
+    This is a factual authority overlay, not another editorial pass. An
+    ambiguous row remains unchanged and receives no control ID.
+    """
+    if not hasattr(db, 'get_parent_decisions_for_facts'):
+        return parsed
+    facts = []
+    rows = []
+    for kind, key, title_key in (('event', 'events', 'title'),
+                                  ('action', 'action_items', 'task')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            fact = {'kind': kind, 'gmail_id': row.get('gmail_id'),
+                    title_key: row.get(title_key), 'child': row.get('child'),
+                    ('date' if kind == 'event' else 'deadline'):
+                        row.get('date' if kind == 'event' else 'deadline')}
+            facts.append(fact)
+            rows.append((kind, row))
+    decisions = db.get_parent_decisions_for_facts(user_id, facts)
+    by_index = {d.get('fact_index'): d for d in decisions}
+    for fact_index, (kind, row) in enumerate(rows):
+        decision = by_index.get(fact_index)
+        if not decision:
+            continue
+        values = decision.get('values') or {}
+        if values.get('child_name') is not None:
+            row['child'] = values['child_name']
+        if values.get('date') is not None:
+            row['date' if kind == 'event' else 'deadline'] = values['date']
+        row['_parent_decision_id'] = decision.get('decision_id')
+    return parsed
+
+
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
@@ -9121,6 +9158,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     """
     import uuid
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
+    parsed = apply_saved_parent_decisions(db, user_id, parsed)
 
     actions = []
     for original in parsed.get('action_items') or []:
@@ -9139,7 +9177,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
                     item_type='action',
-                    parent_actionable=item.get('parent_actionable', 1))
+                    parent_actionable=item.get('parent_actionable', 1),
+                    source_series_key=item.get('source_series_key'),
+                    series_key_evidence=item.get('series_key_evidence'))
                 stored = _persisted_writer_row_if_exact(
                     db, action_id, proposed_id, item, 'action')
                 if stored is not None:
@@ -9178,7 +9218,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     child_name=item.get('child'),
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
-                    user_id=user_id)
+                    user_id=user_id,
+                    source_series_key=item.get('source_series_key'),
+                    series_key_evidence=item.get('series_key_evidence'))
                 stored = _persisted_writer_row_if_exact(
                     db, event_id, proposed_id, item, 'event')
                 if stored is not None:

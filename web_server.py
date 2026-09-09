@@ -12805,6 +12805,14 @@ EDIT_PAGE_TEMPLATE = """
             <div class="helper">Hides this from your digest. You can undo on the next page.</div>
         </div>
         {% endif %}
+        {% if series_stop_url %}
+        <div class="danger-zone">
+            <form method="post" action="{{ series_stop_url }}">
+                <button type="submit">Stop reminders for this activity</button>
+            </form>
+            <div class="helper">Applies to this kid's proven activity series.</div>
+        </div>
+        {% endif %}
     </div>
 </body>
 </html>
@@ -12846,6 +12854,9 @@ EDIT_SUCCESS_TEMPLATE = """
                 font-family:Nunito,sans-serif; font-size:15px;
                 font-weight:700; padding:14px 28px; border-radius:100px;
                 text-decoration:none; letter-spacing:0.2px; }
+        form.undo { margin-top:16px; }
+        form.undo button { border:0; background:transparent; color:#4A7AE5;
+                           font:700 14px Nunito,sans-serif; cursor:pointer; }
     </style>
 </head>
 <body>
@@ -12874,6 +12885,11 @@ EDIT_SUCCESS_TEMPLATE = """
             {% endif %}
         </div>
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+        {% if undo_url %}
+        <form class="undo" method="post" action="{{ undo_url }}">
+            <button type="submit">Undo this change</button>
+        </form>
+        {% endif %}
     </div>
 </body>
 </html>
@@ -12975,6 +12991,10 @@ def fix_item_picker(item_kind, item_id):
         current_time=current_time,
         apply_url=apply_url,
         remove_url=remove_url,
+        series_stop_url=(f"{base_url}/fix-item/{item_kind}/{item_id}/stop-series"
+                         f"?u={user_id}&t={token}"
+                         if _row.get('source_series_key') and _row.get('series_key_evidence')
+                         else None),
     )
 
 
@@ -13051,13 +13071,15 @@ def fix_item_apply(item_kind, item_id):
     if not kid_changed and not date_changed:
         return redirect('https://dailynest.io/dashboard')
 
-    db.update_item_attribution_and_date(
+    decision_id = db.save_parent_item_correction(
         user_id=user_id,
         item_kind=item_kind,
         item_id=item_id,
         new_child=new_child_to_apply,
         new_date=new_date_to_apply,
     )
+    if not decision_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
 
     # ============ Learning foundation hooks (gate-1 approved) ============
     # C2: log one attribution_corrections row per field changed.
@@ -13083,17 +13105,6 @@ def fix_item_apply(item_kind, item_id):
                 from_value=current_child or '',
                 to_value=(new_child_to_apply or ''),
             )
-            # A3 entity write-back. Pass the raw row so the propagation
-            # function has source_email_id + source_sender for entity +
-            # learned_senders writes.
-            try:
-                db.propagate_kid_correction(
-                    user_id=user_id, item=row,
-                    from_kid=(current_child or ''),
-                    to_kid=(new_child_to_apply or ''),
-                )
-            except Exception as e:
-                print(f"[A3] propagate_kid_correction failed: {e}")
 
         if date_changed:
             # Detect whether the date or the time portion (or both) changed.
@@ -13145,9 +13156,9 @@ def fix_item_apply(item_kind, item_id):
             new_date_label = submitted_date
 
     if kid_changed and date_changed:
-        subhead = "Kid and date updated. DailyNest will route this kind of email better next time."
+        subhead = "Kid and date updated for this item."
     elif kid_changed:
-        subhead = "DailyNest will route this kind of email to the right kid next time."
+        subhead = "Kid updated for this item."
     else:
         subhead = "Date updated."
 
@@ -13159,7 +13170,63 @@ def fix_item_apply(item_kind, item_id):
         date_changed=date_changed,
         new_date_label=new_date_label,
         subhead=subhead,
+        undo_url=(f"{request.host_url.rstrip('/')}/fix-item/{item_kind}/"
+                  f"{item_id}/undo/{decision_id}?u={user_id}&t={token}"),
     )
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/undo/<decision_id>', methods=['POST'])
+def fix_item_undo(item_kind, item_id, decision_id):
+    """Undo one exact saved correction. GET cannot mutate state."""
+    if item_kind not in ('event', 'action'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if not user_id or not token or not verify_fix_token(
+            user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    if not db.undo_parent_decision(user_id, decision_id, item_kind, item_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return redirect('https://dailynest.io/dashboard')
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/stop-series', methods=['POST'])
+def fix_item_stop_series(item_kind, item_id):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if item_kind not in ('event','action') or not user_id or not token or not verify_fix_token(
+            user_id,item_kind,item_id,token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    resolved = _resolve_fix_item(db,user_id,item_kind,item_id)
+    if not resolved:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    decision_id = db.save_parent_series_stop(user_id,item_kind,item_id)
+    if not decision_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
+    title = resolved[1]
+    base_url = request.host_url.rstrip('/')
+    return render_template_string(
+        EDIT_SUCCESS_TEMPLATE, item_title=title, kid_changed=False,
+        date_changed=False, subhead="Stopped reminders for this kid's activity.",
+        undo_url=(f"{base_url}/fix-item/{item_kind}/{item_id}/undo-series/"
+                  f"{decision_id}?u={user_id}&t={token}"))
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/undo-series/<decision_id>', methods=['POST'])
+def fix_item_undo_series(item_kind,item_id,decision_id):
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_fix_token
+    if item_kind not in ('event','action') or not user_id or not token or not verify_fix_token(
+            user_id,item_kind,item_id,token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if not Database().undo_parent_series_stop(user_id,decision_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return redirect('https://dailynest.io/dashboard')
 
 
 @app.route('/track', methods=['GET'])

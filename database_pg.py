@@ -1671,7 +1671,9 @@ class PostgresDatabase:
                           date_stripped: bool = False,
                           door_kid_source: str = None,
                           date_resolved: str = None,
-                          date_span_ok: int = None) -> str:
+                          date_span_ok: int = None,
+                          source_series_key: str = None,
+                          series_key_evidence: str = None) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1914,8 +1916,9 @@ class PostgresDatabase:
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
-                    door_kid_source, date_resolved, date_span_ok)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    door_kid_source, date_resolved, date_span_ok,
+                    source_series_key, series_key_evidence)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -1925,7 +1928,7 @@ class PostgresDatabase:
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
-                 _door, _date_res, _span)
+                 _door, _date_res, _span, source_series_key, series_key_evidence)
             )
             if cursor.rowcount == 0:
                 recovery_sql = (
@@ -2474,7 +2477,9 @@ class PostgresDatabase:
                         attribution_evidence: str = None,
                         door_kid_source: str = None,
                         date_resolved: str = None,
-                        date_span_ok: int = None) -> str:
+                        date_span_ok: int = None,
+                        source_series_key: str = None,
+                        series_key_evidence: str = None) -> str:
         """Persist an action item. Four-stage dedup pipeline (exact-email,
         exact-twin, amount-signature, fuzzy word-overlap) then INSERT — all
         pure Python/SQL-read logic over already-translated helpers, no new
@@ -2494,8 +2499,10 @@ class PostgresDatabase:
             if source_email_id:
                 cursor.execute(
                     """SELECT item_id FROM action_items
-                       WHERE user_id = %s AND source_email_id = %s AND item_type = %s""",
-                    (user_id, source_email_id, item_type)
+                       WHERE user_id = %s AND source_email_id = %s AND item_type = %s
+                         AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(%s)),'')
+                         AND COALESCE(deadline,'')=COALESCE(%s,'')""",
+                    (user_id, source_email_id, item_type, child_name, deadline)
                 )
                 existing = cursor.fetchone()
                 if existing:
@@ -2675,15 +2682,16 @@ class PostgresDatabase:
                     source_email_id, source_subject, item_type, activity_type,
                     priority, thread_id, event_group_id, parent_actionable,
                     attribution_evidence,
-                    door_kid_source, date_resolved, date_span_ok)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    door_kid_source, date_resolved, date_span_ok,
+                    source_series_key, series_key_evidence)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
                  (1 if str(parent_actionable).strip() == '1'
                   else (0 if str(parent_actionable).strip() == '0' else None)),
                  attribution_evidence,
-                 _door, _date_res, _span)
+                 _door, _date_res, _span, source_series_key, series_key_evidence)
             )
             return item_id
 
@@ -2733,6 +2741,72 @@ class PostgresDatabase:
                     values + [item_id, user_id],
                 )
             return cursor.rowcount > 0
+
+    def save_parent_item_correction(self, user_id: str, item_kind: str,
+                                    item_id: str, new_child: str = None,
+                                    new_date: str = None,
+                                    scope: str = 'occurrence') -> Optional[str]:
+        """Postgres parity for the atomic occurrence correction."""
+        import uuid
+        if item_kind not in ('event', 'action') or scope != 'occurrence':
+            return None
+        table = 'pending_events' if item_kind == 'event' else 'action_items'
+        id_col = 'event_id' if item_kind == 'event' else 'item_id'
+        title_col = 'title' if item_kind == 'event' else 'task'
+        date_col = 'start_time' if item_kind == 'event' else 'deadline'
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            cur.execute(f"SELECT * FROM {table} WHERE {id_col}=%s AND user_id=%s FOR UPDATE",
+                        (item_id, user_id))
+            row = cur.fetchone()
+            if not row:
+                return None
+            row = dict(row)
+            child = None if new_child is None else (new_child or '').strip() or None
+            date = None if new_date is None else (new_date or '').strip()
+            if child is None and new_child is None and date is None:
+                return None
+            decision_id = str(uuid.uuid4())
+            from database import _normalize_event_title
+            cur.execute(
+                """INSERT INTO parent_item_decisions
+                   (decision_id,user_id,item_kind,item_id,scope,source_email_id,
+                    event_group_id,title_normalized,old_child,new_child,old_date,new_date)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (decision_id,user_id,item_kind,item_id,scope,row.get('source_email_id'),
+                 row.get('event_group_id'),_normalize_event_title(row.get(title_col) or ''),
+                 row.get('child_name'),child if new_child is not None else row.get('child_name'),
+                 row.get(date_col),date if date is not None else row.get(date_col)))
+            sets, values = [], []
+            if new_child is not None:
+                sets.append('child_name=%s'); values.append(child)
+            if date is not None:
+                sets.append(f'{date_col}=%s'); values.append(date)
+            cur.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE {id_col}=%s AND user_id=%s",
+                        values + [item_id, user_id])
+            if cur.rowcount != 1:
+                raise RuntimeError('correction target changed before save')
+            return decision_id
+
+    def undo_parent_decision(self, user_id: str, decision_id: str) -> bool:
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            cur.execute("SELECT * FROM parent_item_decisions WHERE decision_id=%s AND user_id=%s AND undone_at IS NULL FOR UPDATE",
+                        (decision_id, user_id))
+            raw = cur.fetchone()
+            if not raw:
+                return False
+            row = dict(raw)
+            table = 'pending_events' if row['item_kind'] == 'event' else 'action_items'
+            id_col = 'event_id' if row['item_kind'] == 'event' else 'item_id'
+            date_col = 'start_time' if row['item_kind'] == 'event' else 'deadline'
+            cur.execute(f"UPDATE {table} SET child_name=%s,{date_col}=%s WHERE {id_col}=%s AND user_id=%s",
+                        (row['old_child'],row['old_date'],row['item_id'],user_id))
+            if cur.rowcount != 1:
+                return False
+            cur.execute("UPDATE parent_item_decisions SET undone_at=CURRENT_TIMESTAMP WHERE decision_id=%s AND undone_at IS NULL",
+                        (decision_id,))
+            return cur.rowcount == 1
 
     def mark_action_done(self, item_id: str):
         """Mark an action item as done."""
