@@ -232,6 +232,25 @@ def test_completion_is_not_blocked_by_unrelated_kid_correction(conn):
     assert conn.execute("SELECT done FROM action_items").fetchone()[0] == 1
 
 
+def test_wrong_kind_status_or_values_are_skipped_without_mutation(conn):
+    from briefing_state import apply_state_updates
+    _event(conn)
+    _action(conn)
+    updates = [
+        {'kind': 'event', 'item_id': 'trip', 'status': 'completed'},
+        {'kind': 'action', 'item_id': 'slip', 'status': 'canceled'},
+        {'kind': 'action', 'item_id': 'slip',
+         'values': {'start_time': '2026-09-11'}},
+    ]
+    for update in updates:
+        update.update(source_email_ids=['mail'], evidence_quote=QUOTE)
+    result = apply_state_updates(conn, 'u1', updates, [_src('mail')])
+    assert [x['reason'] for x in result['skipped']] == [
+        'invalid_status', 'invalid_status', 'invalid_values']
+    assert conn.execute("SELECT start_time FROM pending_events").fetchone()[0] == '2026-09-10'
+    assert conn.execute("SELECT done FROM action_items").fetchone()[0] == 0
+
+
 def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
         temp_db, monkeypatch):
     import oneshot_digest

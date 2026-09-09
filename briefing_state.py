@@ -200,6 +200,21 @@ def apply_state_updates(conn, user_id, updates, current_sources):
                 _skip(result['skipped'], update, 'unproven_series_key')
                 continue
 
+        values = update.get('values') or {}
+        if not isinstance(values, dict):
+            _skip(result['skipped'], update, 'invalid_values')
+            continue
+        unknown_values = set(values) - {'start_time'}
+        if (unknown_values or (kind != 'event' and values) or
+                ('start_time' in values and
+                 not _source_clock(values['start_time']))):
+            _skip(result['skipped'], update, 'invalid_values')
+            continue
+        status = str(update.get('status') or '').strip().lower()
+        if status and status != ('canceled' if kind == 'event' else 'completed'):
+            _skip(result['skipped'], update, 'invalid_status')
+            continue
+
         previous = conn.execute(
             'SELECT * FROM briefing_item_state WHERE user_id=? '
             'AND item_kind=? AND item_id=?', (user_id, kind, item_id)).fetchone()
@@ -215,16 +230,6 @@ def apply_state_updates(conn, user_id, updates, current_sources):
             _skip(result['skipped'], update, 'stale_source')
             continue
 
-        values = update.get('values') or {}
-        if not isinstance(values, dict):
-            _skip(result['skipped'], update, 'invalid_values')
-            continue
-        unknown_values = set(values) - {'start_time'}
-        if unknown_values or ('start_time' in values and
-                              not _source_clock(values['start_time'])):
-            _skip(result['skipped'], update, 'invalid_values')
-            continue
-        status = str(update.get('status') or '').strip().lower()
         linked_event_id = str(update.get('linked_event_id') or '').strip() or None
         if linked_event_id and (kind != 'action' or
                                 not _valid_link(conn, user_id, target,
