@@ -590,3 +590,29 @@ def test_changed_since_parent_edit_requires_typed_true(tmp_path):
 
     assert "Changed since your edit" not in false_string
     assert "Changed since your edit" in typed_true
+
+
+def test_plain_text_parent_edit_conflict_requires_typed_true(tmp_path,
+                                                              monkeypatch):
+    import uuid
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "typed-text-change.db"))
+    user_id = db.create_user("parent@example.com", str(uuid.uuid4()))
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    parsed = {
+        "events": [
+            {"title": "Practice", "date": "2026-09-10",
+             "_changed_since_parent_edit": "false"},
+            {"title": "Pickup", "date": "2026-09-11",
+             "_changed_since_parent_edit": True},
+        ],
+        "action_items": [],
+    }
+
+    plain = sender._generate_text_one_brain(parsed)
+
+    assert plain.count("Changed since your edit") == 1
+    assert "Pickup\n  2026-09-11\n  Changed since your edit" in plain

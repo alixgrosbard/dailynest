@@ -6607,6 +6607,9 @@ class DigestSender:
                         lines.append('  ' + state_status.capitalize())
                 if description:
                     lines.append('  ' + description)
+                if (self._briefing_upgrades_enabled() and
+                        item.get('_changed_since_parent_edit') is True):
+                    lines.append('  Changed since your edit')
                 source_url = self._v2_source_url(
                     str(item.get('gmail_id') or
                         item.get('source_email_id') or ''),
