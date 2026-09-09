@@ -4722,14 +4722,24 @@ class DigestSender:
         except Exception:
             return False
 
+    def _briefing_schedule_changes_enabled(self):
+        try:
+            from briefing_upgrades import changes_enabled_for_user
+            return changes_enabled_for_user(self.db, self.user_id)
+        except Exception:
+            return False
+
     def _briefing_changes_finalize(self, letter_html: str,
                                     letter_text: str = None):
         """Add a passive comparison and snapshot from rows in this render."""
-        if not self._briefing_upgrades_enabled():
+        parent_upgrades = self._briefing_upgrades_enabled()
+        schedule_changes = self._briefing_schedule_changes_enabled()
+        if not parent_upgrades and not schedule_changes:
             return letter_html, letter_text
         try:
             from briefing_changes import (
-                build_snapshot, compare_snapshots, embed_snapshot,
+                build_snapshot, confirmed_changes_for_render,
+                embed_snapshot,
                 render_changes_html, render_changes_text, strip_changes_html,
                 strip_changes_text, strip_snapshot,
             )
@@ -4769,7 +4779,14 @@ class DigestSender:
             rendered_at = self._v2_now_local().isoformat()
             current = build_snapshot(source_ready, rendered_at)
             previous = getattr(self, '_briefing_changes_baseline', None)
-            changes = compare_snapshots(current, previous)
+            changes = (confirmed_changes_for_render(
+                self.db, self.user_id, current, previous)
+                if schedule_changes else [])
+            for change in changes:
+                source_id = change.get('source_email_id')
+                if source_id and self.user_id:
+                    change['source_url'] = signed_email_url(
+                        self.base_url, self.user_id, source_id)
             block = render_changes_html(
                 changes, current, self.base_url, previous)
             if block:
@@ -5455,6 +5472,35 @@ class DigestSender:
         except Exception as _rc_err:
             print(f"[render-contract] skipped (non-fatal): {_rc_err}")
 
+        # Reserve machine-generated change notices only when this immutable
+        # direct-send payload is about to cross the provider boundary. Preview,
+        # build, and parked-letter paths return above without a reservation.
+        _briefing_notice_owner = None
+        if self._briefing_schedule_changes_enabled():
+            try:
+                import hashlib as _bc_hashlib
+                from briefing_changes import reserve_change_notices
+                _bc_day = self._v2_now_local().strftime('%Y-%m-%d')
+                _bc_trigger = str(getattr(self, '_trigger_source', '') or '')
+                _bc_digest = _bc_hashlib.sha256(
+                    ('\0'.join((str(self.user_id or ''), _bc_day, _bc_trigger,
+                                base_subject or '', base_html or '',
+                                base_text or ''))).encode()).hexdigest()
+                _briefing_notice_owner = 'direct:' + _bc_digest
+                base_html, base_text, _ = reserve_change_notices(
+                    self.db, self.user_id, _briefing_notice_owner,
+                    base_html, base_text)
+            except Exception as _bc_claim_err:
+                try:
+                    from briefing_changes import strip_changes_html, strip_changes_text
+                    base_html = strip_changes_html(base_html)
+                    base_text = strip_changes_text(base_text)
+                except Exception:
+                    pass
+                print('[briefing-changes] direct reservation failed '
+                      f'(notice suppressed): {_bc_claim_err}')
+        _briefing_frozen_html = base_html
+        _briefing_frozen_text = base_text
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -5521,6 +5567,15 @@ class DigestSender:
                     text_to_send = self._generate_text(parsed_data, email_count)
                     html_to_send, text_to_send = self._briefing_changes_finalize(
                         html_to_send, text_to_send)
+                    if _briefing_notice_owner:
+                        from briefing_changes import (
+                            reserve_change_notices, reuse_frozen_change_notice)
+                        html_to_send, text_to_send = reuse_frozen_change_notice(
+                            html_to_send, text_to_send, _briefing_frozen_html,
+                            _briefing_frozen_text)
+                        html_to_send, text_to_send, _ = reserve_change_notices(
+                            self.db, self.user_id, _briefing_notice_owner,
+                            html_to_send, text_to_send)
                     subject_to_send = self._generate_subject(parsed_data)
                 except Exception as render_err:
                     # Per-recipient render failure should not block the
@@ -25785,11 +25840,13 @@ class DigestSender:
                           todo: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
         upgrades_enabled = self._briefing_upgrades_enabled()
+        schedule_changes_enabled = self._briefing_schedule_changes_enabled()
+        schedule_display = upgrades_enabled or schedule_changes_enabled
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value
-        if kind == 'event' and upgrades_enabled:
+        if kind == 'event' and schedule_display:
             try:
                 from briefing_changes import normalize_event_date_time
                 display_date, display_time = normalize_event_date_time(
@@ -25843,7 +25900,7 @@ class DigestSender:
         if date_value and not terminal_status:
             try:
                 calendar_start = date_value
-                if kind == 'event' and upgrades_enabled:
+                if kind == 'event' and schedule_display:
                     from briefing_changes import event_start_for_calendar
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
@@ -25919,9 +25976,20 @@ class DigestSender:
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
             'vertical-align:1px;"></span>' if todo and not terminal_status else '')
+        display_end_time = ''
+        if kind == 'event' and schedule_changes_enabled and item.get('end_date'):
+            try:
+                from briefing_changes import normalize_event_date_time
+                _end_day, display_end_time = normalize_event_date_time(
+                    item.get('end_date'), '')
+                if _end_day != display_date:
+                    display_end_time = f'{_end_day} {display_end_time}'.strip()
+            except Exception:
+                display_end_time = ''
+        time_label = (f'{display_time} to {display_end_time}'
+                      if display_time and display_end_time else display_time)
         time_html = (f'<span class="dn-row-time"> &middot; '
-                     f'{_esc(display_time)}</span>'
-                     if display_time else '')
+                     f'{_esc(time_label)}</span>' if time_label else '')
         detail_parts = ([state_status.capitalize()] if terminal_status else [])
         detail_parts.extend(
             value for value in (location, description) if value)
@@ -25939,7 +26007,7 @@ class DigestSender:
                         item.get('item_id') or item.get('_ledger_id') or
                         item.get('id')))
         briefing_attr = (f' data-dn-briefing-id="{_esc(kind + ":" + str(briefing_id))}"'
-                         if upgrades_enabled and briefing_id else '')
+                         if schedule_display and briefing_id else '')
         row_html = (
             '<table class="dn-row" data-dn-one-brain-row="1"'
             + ledger_attr + briefing_attr + '>'
