@@ -28,7 +28,7 @@ WRITERS = [
     ('_child_proved', 'letter_ledger_engine.py'),
     ('seed_from_parsed', 'letter_ledger_engine.py'),
     ('scrub_unsure_kids', 'letter_ledger_engine.py'),
-    ('stamp_attribution_provenance', 'claude_parser.py'),
+    ('stamp_attribution_provenance', 'submitted_email_extractor.py'),
     ('stamp_attribution_evidence', 'attribution_rules.py'),
     ('add_pending_event', 'database.py'),
     ('add_action_item', 'database.py'),

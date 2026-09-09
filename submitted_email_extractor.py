@@ -32,19 +32,33 @@ unconditionally, or are default-ON, on the user_submitted path today):
   - `run_post_extraction_pipeline`'s validator steps that are unconditional
     (or default-ON) for user_submitted: title-name / school / school-
     promotion / sender-history / activity routing; user-name guard; promo
-    backstop; TEXT_DATE_AUTHORITY title-date correction (default ON);
-    weekday sanity; last-name normalization; the legal/ToS-boilerplate
-    guard; AVAILABILITY_DATE_SEMANTICS + COMMUNITY_NEWS_DEADLINE_GUARD
-    backstops (both explicitly documented as applying to user_submitted
-    too); past-date filtering (+ `_last_past_dropped`); urgency recompute;
-    the always-on parts of the "6c" attribution-rules pass (all-school
-    reroute, camp routing, school routing, same-email bring/action twin
-    dedup, S4b dated-to-do-as-event promotion, audience-fit veto,
-    PILL_EVIDENCE_BAR stamping, and moving marketing-flagged rows to the
-    hidden sidecars); the out-of-season guard; structural-clue routing
-    (ATTRIBUTION_CLUE_ROUTING, default OFF — moved because CLAUDE.md's
-    original citation list named it, so ON must behave the same here);
-    final dedup.
+    backstop; FAMILY_CATCH_ALL_DEMOTION (step 4a2, default ON, not gated on
+    user_submitted in claude_parser.py either — demotes an unsure 'Family'
+    label to 'Unknown' so it renders blank instead of asserting every kid);
+    TEXT_DATE_AUTHORITY title-date correction (default ON); weekday sanity;
+    last-name normalization; AVAILABILITY_DATE_SEMANTICS +
+    COMMUNITY_NEWS_DEADLINE_GUARD backstops (both explicitly documented as
+    applying to user_submitted too); DEADLINE_VS_OCCURRENCE_RULE's
+    `demote_action_events` fail-direction guard (step 4z-bis, default OFF —
+    the deterministic backstop behind `event_vs_task_rubric_sms()`'s prompt
+    rule, moved so the SMS bench's `force_event_vs_task` A/B seam — a plain
+    env-var override read at call time by `event_vs_task_rule_enabled()`,
+    not a per-`ClaudeParser`-instance attribute, so no separate seam was
+    needed on this class — actually reaches the standalone path too); the
+    legal/ToS-boilerplate guard; past-date filtering (+
+    `_last_past_dropped`); urgency recompute; the always-on parts of the
+    "6c" attribution-rules pass (all-school reroute, camp routing, school
+    routing, same-email bring/action twin dedup, S4b dated-to-do-as-event
+    promotion, audience-fit veto, PILL_EVIDENCE_BAR stamping — including its
+    LEDGER_KID_ATTRIBUTION `ledger_entries` fetch, gated on the same
+    `LEDGER_ENABLED` + `LEDGER_KID_ATTRIBUTION` flag pair and fed from the
+    same `db.get_ledger_entries_for_user()` call claude_parser.py uses, so a
+    ledger-bound sender stamps `ledger_binding` evidence here too instead of
+    silently downgrading to `inferred` — and moving marketing-flagged rows
+    to the hidden sidecars); the out-of-season guard; structural-clue
+    routing (ATTRIBUTION_CLUE_ROUTING, default OFF — moved because
+    CLAUDE.md's original citation list named it, so ON must behave the same
+    here); final dedup.
   - The undated-mint-invariant call (`UNDATED_ACTION_MINT_INVARIANT`,
     default OFF) — self-gating, so calling it is a harmless no-op OFF.
 
@@ -120,12 +134,15 @@ from attribution_rules import (
     apply_audience_fit_veto,
     apply_camp_routing,
     apply_school_routing,
+    family_label_is_really_unsure,
     stamp_attribution_evidence,
 )
 from family_filters import apply_legal_boilerplate_guard
 from date_sanity import apply_out_of_season_guard
 from todo_promotion import (
+    demote_action_events,
     event_vs_task_rubric_sms,
+    event_vs_task_rule_enabled,
     mint_undated_actionable,
     promote_dated_todos_to_events,
     strip_action_deadline,
@@ -193,6 +210,16 @@ def _text_date_authority_enabled() -> bool:
     """TEXT_DATE_AUTHORITY. Default ON; 0/false/no/off kills. Moved verbatim
     from claude_parser.py:291 — see that copy for the founder anchor."""
     v = (os.environ.get('TEXT_DATE_AUTHORITY') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
+def _family_catch_all_demotion_enabled() -> bool:
+    """FAMILY_CATCH_ALL_DEMOTION. Default ON; set to 0/false/no/off to kill.
+    Moved verbatim from claude_parser.py:468 — see that copy for the founder
+    anchor (2026-07-26: 'we made a decision to leave the label blank if we
+    weren't sure'). Not user_submitted-gated in claude_parser.py, so it is
+    not gated here either."""
+    v = (os.environ.get('FAMILY_CATCH_ALL_DEMOTION') or '').strip().lower()
     return v not in ('0', 'false', 'no', 'off')
 
 
@@ -2000,6 +2027,35 @@ Return ONLY this JSON shape, no other text:
             except Exception as e:
                 print(f"[submitted-extractor] promo backstop failed for {k}: {e}")
 
+        # 4a2. FAMILY-AS-CATCH-ALL demotion. Demotes a 'Family' label that is
+        # really the model's uncertainty to 'Unknown', where the existing
+        # blank-attribution rule renders it with no pill. Moved verbatim
+        # from claude_parser.py:5730 (step 4a2) — not gated on
+        # user_submitted there, so not gated here either. Only ever moves a
+        # claim toward silence; never invents a kid.
+        if _family_catch_all_demotion_enabled():
+            try:
+                _n_kids = len([c for c in (self.known_children or []) if c])
+                for k in ('events', 'action_items', 'schedule_changes',
+                          'items_to_bring'):
+                    for it in (all_results.get(k) or []):
+                        if not isinstance(it, dict):
+                            continue
+                        fld = ('child' if ('child' in it
+                                           and 'child_name' not in it)
+                               else 'child_name')
+                        if (it.get(fld) or '').strip().lower() != 'family':
+                            continue
+                        title = (it.get('title') or it.get('task')
+                                 or it.get('change') or it.get('item') or '')
+                        if family_label_is_really_unsure(
+                                title, it.get('description') or '', _n_kids):
+                            it[fld] = 'Unknown'
+                            it['_routing_source'] = 'family_catch_all_demoted'
+            except Exception as e:
+                print(f"[submitted-extractor] family catch-all demotion "
+                      f"failed: {e}")
+
         # 4a3. TEXT DATE AUTHORITY. Default ON (not default OFF like most
         # flags here) — see _text_date_authority_enabled.
         if _text_date_authority_enabled():
@@ -2064,6 +2120,28 @@ Return ONLY this JSON shape, no other text:
         except Exception as _cn_e:
             print(f"[submitted-extractor] community-news guard skipped "
                   f"(non-fatal): {_cn_e}")
+
+        # 4z-bis. FAIL-DIRECTION GUARD for the deadline-vs-occurrence rule
+        # (DEADLINE_VS_OCCURRENCE_RULE, default OFF -> no-op). Moves any
+        # EVENT that plainly carries a parent action (leading imperative
+        # verb) back into action_items. ONE-DIRECTIONAL: event -> action
+        # item only. Moved verbatim from claude_parser.py:5848 — runs
+        # BEFORE the past-date filter and the urgency recompute, same as
+        # there, so a demoted row is filtered/graded as the action item it
+        # now is. This is the deterministic backstop the dedicated SMS
+        # prompt's event_vs_task_rubric_sms() rule text alone cannot
+        # guarantee; the bench's force_event_vs_task seam (an env-var
+        # override, not a per-instance attribute) reaches this the same
+        # way it reaches claude_parser.py. Fail-open.
+        try:
+            if event_vs_task_rule_enabled():
+                _dm = demote_action_events(all_results)
+                if _dm:
+                    print(f"[submitted-extractor] event/task guard demoted "
+                          f"{_dm} event(s) carrying a parent action")
+        except Exception as _dm_e:
+            print(f"[submitted-extractor] event/task guard skipped "
+                  f"(non-fatal): {_dm_e}")
 
         # 5. Filter past deadlines/dates (today and future only).
         today = self._pipeline_today()
@@ -2228,10 +2306,34 @@ Return ONLY this JSON shape, no other text:
                 except Exception as _bind_e:
                     print(f"[evidence-bar] binding fetch skipped "
                           f"(non-fatal): {_bind_e}")
+                # RELATIONSHIP LEDGER consumer 2 (LEDGER_KID_ATTRIBUTION,
+                # default OFF): pass the household's ledger entries so a
+                # kid bound to this email's org in family_ledger stamps
+                # 'ledger_binding' (above 'inferred') instead of reading
+                # as a sender-prior guess. No entries passed = byte-
+                # identical classification. Moved verbatim from
+                # claude_parser.py:6637 — same flag pair, same fetch, same
+                # fail-open. LEDGER_KID_ATTRIBUTION is active-development
+                # territory (Letter Ledger feature); keep this in sync with
+                # the claude_parser.py copy rather than letting it drift.
+                _ev_ledger = None
+                try:
+                    def _lk_on(name):
+                        return (os.environ.get(name) or '').strip().lower() \
+                            in ('1', 'true', 'yes', 'on')
+                    if (_lk_on('LEDGER_ENABLED')
+                            and _lk_on('LEDGER_KID_ATTRIBUTION')
+                            and self.db and self.user_id and hasattr(
+                                self.db, 'get_ledger_entries_for_user')):
+                        _ev_ledger = self.db.get_ledger_entries_for_user(
+                            self.user_id) or None
+                except Exception as _fl_e:
+                    print(f"[evidence-bar] ledger fetch skipped "
+                          f"(non-fatal): {_fl_e}")
                 _ev_tally = stamp_attribution_evidence(
                     all_results, self.known_children or [],
                     source_lookup=_ev_lookup, user_bindings=_ev_bindings,
-                    ledger_entries=None)
+                    ledger_entries=_ev_ledger)
                 if _ev_tally:
                     print(f"[evidence-bar] stamped: {_ev_tally}")
             except Exception as _ev_e:

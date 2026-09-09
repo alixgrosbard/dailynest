@@ -355,6 +355,165 @@ def test_no_emails_returns_empty_without_a_model_call(monkeypatch):
     assert not fake.calls
 
 
+# ---------------------------------------------------------------------
+# (d) the three gaps a code review found and a fix pass closed:
+#     FAMILY_CATCH_ALL_DEMOTION, the real ledger_entries fetch, and the
+#     DEADLINE_VS_OCCURRENCE_RULE fail-direction guard.
+# ---------------------------------------------------------------------
+
+TWO_KIDS = [
+    {'name': 'Jack', 'school': 'PS 1', 'current_grade': '2nd'},
+    {'name': 'Lucie', 'school': 'PS 1', 'current_grade': 'K'},
+]
+
+
+def test_family_catch_all_demotion_blanks_unsure_family(monkeypatch):
+    """A 'Family' label on a single-kid-shaped activity (no whole-household
+    words) with 2+ known children must be demoted to 'Unknown' — the same
+    rule claude_parser.py applies unconditionally (not user_submitted-
+    gated there), so it must not be skipped here either."""
+    future = (date.today() + timedelta(days=5)).isoformat()
+    payload = {
+        'events': [{'title': 'Soccer practice', 'date': future,
+                   'child': 'Family', 'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    extractor = see.SubmittedEmailExtractor(
+        model='claude-sonnet-4-6', user_name='Alix',
+        known_children=TWO_KIDS, user_id='u1', db=None,
+        timezone='America/New_York', user_submitted=True)
+
+    result = extractor.parse_emails(
+        [_email('Soccer practice moved to Friday.')])
+
+    assert result['events'][0]['child'] == 'Unknown'
+
+
+def test_family_catch_all_demotion_off_by_default(monkeypatch):
+    """FAMILY_CATCH_ALL_DEMOTION default ON (matches claude_parser.py's
+    unconditional application), but an explicit off value must fully
+    disable the pass and leave 'Family' untouched."""
+    monkeypatch.setenv('FAMILY_CATCH_ALL_DEMOTION', '0')
+    future = (date.today() + timedelta(days=5)).isoformat()
+    payload = {
+        'events': [{'title': 'Soccer practice', 'date': future,
+                   'child': 'Family', 'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    extractor = see.SubmittedEmailExtractor(
+        model='claude-sonnet-4-6', user_name='Alix',
+        known_children=TWO_KIDS, user_id='u1', db=None,
+        timezone='America/New_York', user_submitted=True)
+
+    result = extractor.parse_emails(
+        [_email('Soccer practice moved to Friday.')])
+
+    assert result['events'][0]['child'] == 'Family'
+
+
+class _LedgerDB(_DB):
+    def __init__(self):
+        self.ledger_calls = []
+
+    def get_ledger_entries_for_user(self, uid):
+        self.ledger_calls.append(uid)
+        return [{'org': 'PS 1', 'child': 'Jack'}]
+
+
+def test_ledger_entries_fetched_when_flags_on(monkeypatch):
+    """LEDGER_ENABLED + LEDGER_KID_ATTRIBUTION both on: the evidence-bar
+    pass must call db.get_ledger_entries_for_user and pass the real
+    result through to stamp_attribution_evidence, not the previous
+    hardcoded ledger_entries=None."""
+    monkeypatch.setenv('LEDGER_ENABLED', '1')
+    monkeypatch.setenv('LEDGER_KID_ATTRIBUTION', '1')
+    future = (date.today() + timedelta(days=5)).isoformat()
+    payload = {
+        'events': [{'title': 'Field Day', 'date': future, 'child': 'Jack',
+                   'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    db = _LedgerDB()
+    extractor = see.SubmittedEmailExtractor(
+        model='claude-sonnet-4-6', user_name='Alix',
+        known_children=KNOWN_CHILDREN, user_id='u1', db=db,
+        timezone='America/New_York', user_submitted=True)
+
+    extractor.parse_emails([_email('Field Day is next week.')])
+
+    assert db.ledger_calls == ['u1']
+
+
+def test_ledger_entries_not_fetched_when_flags_off(monkeypatch):
+    """Flags unset (the default): no ledger call at all — byte-identical
+    to before the ledger consumer existed."""
+    monkeypatch.delenv('LEDGER_ENABLED', raising=False)
+    monkeypatch.delenv('LEDGER_KID_ATTRIBUTION', raising=False)
+    future = (date.today() + timedelta(days=5)).isoformat()
+    payload = {
+        'events': [{'title': 'Field Day', 'date': future, 'child': 'Jack',
+                   'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    db = _LedgerDB()
+    extractor = see.SubmittedEmailExtractor(
+        model='claude-sonnet-4-6', user_name='Alix',
+        known_children=KNOWN_CHILDREN, user_id='u1', db=db,
+        timezone='America/New_York', user_submitted=True)
+
+    extractor.parse_emails([_email('Field Day is next week.')])
+
+    assert db.ledger_calls == []
+
+
+def test_deadline_vs_occurrence_guard_demotes_actionable_event(monkeypatch):
+    """DEADLINE_VS_OCCURRENCE_RULE=1: an EVENT the model wrote that plainly
+    carries a parent action (leading imperative verb) must be moved back to
+    action_items by demote_action_events — the deterministic backstop
+    behind event_vs_task_rubric_sms()'s prompt rule, moved verbatim from
+    claude_parser.py so the standalone path gets the same safety net."""
+    monkeypatch.setenv('DEADLINE_VS_OCCURRENCE_RULE', '1')
+    future = (date.today() + timedelta(days=3)).isoformat()
+    payload = {
+        'events': [{'title': 'Submit the permission slip', 'date': future,
+                   'child': 'Jack', 'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    extractor = _make_extractor(monkeypatch)
+
+    result = extractor.parse_emails(
+        [_email('Submit the permission slip by Friday.')])
+
+    assert result['events'] == []
+    titles = [a.get('task') or a.get('title') for a in result['action_items']]
+    assert 'Submit the permission slip' in titles
+
+
+def test_deadline_vs_occurrence_guard_off_by_default(monkeypatch):
+    """Flag unset: the event stays an event — byte-identical to before the
+    guard existed."""
+    monkeypatch.delenv('DEADLINE_VS_OCCURRENCE_RULE', raising=False)
+    future = (date.today() + timedelta(days=3)).isoformat()
+    payload = {
+        'events': [{'title': 'Submit the permission slip', 'date': future,
+                   'child': 'Jack', 'all_day': True}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    _patch_client(monkeypatch, payload)
+    extractor = _make_extractor(monkeypatch)
+
+    result = extractor.parse_emails(
+        [_email('Submit the permission slip by Friday.')])
+
+    assert len(result['events']) == 1
+    assert result['action_items'] == []
+
+
 def test_caller_tag_is_submitted_email_extractor(monkeypatch):
     """The spec's new usage caller tag, so this path's spend is separately
     visible in the claude_calls ledger during the A/B period — must be
