@@ -10,10 +10,20 @@
 
   const wrap = document.querySelector(".current-hero-wrap");
   const animationToggle = document.querySelector(".current-animation-toggle");
+  const animationReplay = document.querySelector(".current-animation-replay");
   animationToggle?.addEventListener("click", () => {
     const paused = wrap.classList.toggle("is-paused");
     animationToggle.setAttribute("aria-pressed", String(paused));
     animationToggle.textContent = paused ? "Play animation" : "Pause animation";
+  });
+  animationReplay?.addEventListener("click", () => {
+    wrap?.classList.remove("is-paused");
+    animationToggle?.setAttribute("aria-pressed", "false");
+    if (animationToggle) animationToggle.textContent = "Pause animation";
+    wrap?.classList.add("is-restarting");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => wrap?.classList.remove("is-restarting"));
+    });
   });
 
   const annual = document.getElementById("lp-toggle-annual");

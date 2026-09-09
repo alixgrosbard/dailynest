@@ -127,3 +127,16 @@ Alix explicitly required the inbox to stay inside the phone and supplied a mobil
 - Exact markup comparison against the preceding commit confirmed the public sample, homepage lead and all nonhero HTML were unchanged. Reference message names are absent. JavaScript syntax and whitespace checks passed; no behavior helpers changed, so their earlier tests were not rerun for this visual correction.
 
 This is a reconstructed sample inbox, not an actual screenshot or connected Gmail account. Await Alix's visual assessment. PR remains draft; Instagram animation remains paused. No merge, deployment, flag changes or provider actions were performed.
+
+
+## Two-line headline and practice-change story verified September 9, 2026 ET
+
+Alix requested the two headline phrases on separate lines and a stronger animation, referencing [Peggy](https://www.peggyapp.com/). Principal inspected Peggy's public demonstration as a composition reference; no competitor assets or copy were copied. The new draft shows a specific changed time traveling conceptually from a fictional source email into the existing briefing.
+
+- Principal visually reviewed the two-line headline at desktop and 390px; measured both child blocks as exactly one line at 390px and 320px, with no text or document horizontal overflow.
+- Reviewed full inbox, filtered inbox, opened practice-change email and final briefing. The same phone remained fully visible throughout. The opened email shows 11:00 AM instead of 9:00 AM with an animated coral marker; the existing soccer item receives a matching temporary highlight. The public sample body is unchanged apart from a presentation class.
+- At the filtered phase all three ordinary rows had zero height. The opened-email phase had email opacity one and inbox/digest opacity zero; the final phase had the inverse stage visibility. The loop is twelve seconds. Principal visually inspected the opened email and highlighted sample on mobile, with all images loaded.
+- Pause froze every animated hero element. Replay from the paused filtered stage cleared pause, reset every ordinary row to its full height and returned to the full inbox with animation running. The accessible pause state also reset. Reduced-motion CSS shows only the static digest and hides both controls; OS preference behavior was not exercised.
+- Exact comparison confirmed all nonhero HTML unchanged. JavaScript syntax and whitespace checks passed. The existing signup logic was not changed or retested; these are local visual/interaction checks, not Gmail, email, Stripe or SMS integration evidence.
+
+Await Alix's visual assessment. PR remains draft, Instagram remains paused, and no merge, deployment, flags or provider actions occurred.

@@ -43,6 +43,13 @@ These checks cover child draft completeness, same-school suggestions, welcome pr
 
 ## Revision log
 
+September 9, 2026 ET, headline and practice-change story (current direction):
+
+- Put “All the kid chaos.” and “One daily summary.” on separate complete lines, with responsive sizing.
+- Keep the same phone and fictional mobile Gmail opening. Extend the loop to show a fictional Coach Mike email about practice moving from 9:00 AM to 11:00 AM, highlight the new time, then highlight the corresponding unchanged public-sample item.
+- Add Replay beside Pause. Preserve the static reduced-motion digest, all nonhero content and the paused Instagram work. The demonstration uses fictional content and performs no account or provider action.
+
+
 September 9, 2026 ET, mobile reference correction (current direction):
 
 - Corrected the hero so the inbox and DailyNest briefing stay inside one stable phone.
