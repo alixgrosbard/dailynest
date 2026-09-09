@@ -25263,11 +25263,20 @@ def admin_oneshot_cutover():
             return err[0], err[1]
         reason = (request.args.get('reason') or '').strip()
         if not execute:
+            if oneshot_cutover.park_means_no_send_enabled():
+                _rb_note = ('dry — add &execute=1 to stop this family\'s '
+                            'letters entirely until you unpark them '
+                            '(PARK_MEANS_NO_SEND is on)')
+            else:
+                _rb_note = ('dry — add &execute=1 to fall back to the old '
+                            '1.0 briefing for them (PARK_MEANS_NO_SEND is '
+                            'off, so they still get a letter — flip it to '
+                            'make park mean no letter at all)')
             action = {
                 'action': 'rollback',
                 'execute': False,
                 'email': user['email'],
-                'note': 'dry — add &execute=1 to put them back on the old briefing',
+                'note': _rb_note,
             }
         else:
             action = {
@@ -25339,7 +25348,8 @@ def admin_oneshot_cutover():
         'hold': 'Hold — you look',
         'fail': 'Failed — a kid item was missing',
         'pending': 'Not checked yet',
-        'parked': 'Parked on the old briefing',
+        'parked': ('Parked — no letter sends' if oneshot_cutover.
+                   park_means_no_send_enabled() else 'Parked on the old briefing'),
     }
     table_rows = []
     for row in rows:
@@ -47670,6 +47680,21 @@ _KNOWN_FLAGS = (
     # sale + experiment.
     ('VIP_SIGNUP_EMAILS', 'enum', None),
     ('VIP_PROMO_CODE', 'enum', None),
+    # 2026-09-09 founder decision: parking a family (users.oneshot_blocked_at)
+    # used to only pick the ENGINE — a blocked row fell through to the legacy
+    # 1.0 pipeline and still sent a letter. This flag makes park mean NO
+    # letter at all until unparked: run_digest_for_user (and
+    # run_digest_for_household, which delegates into it) skips the whole run
+    # before any Gmail scan or parser call, including an admin's manual
+    # "send now" click — no bypass. A digest_jobs row is still written
+    # (status='paused', mirroring the digests_stopped guard's shape) so the
+    # skip is never silent. Default OFF = byte-identical to today (a parked
+    # family still gets a 1.0 letter). See oneshot_cutover.
+    # park_means_no_send_enabled and tests/test_park_means_no_send.py.
+    # SUNSET: retire once ON two clean weeks with no complaint from a
+    # parked family expecting the old fallback, then delete the flag and
+    # the OFF branch.
+    ('PARK_MEANS_NO_SEND', 'bool', None),
 )
 
 

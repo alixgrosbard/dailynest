@@ -5129,7 +5129,10 @@ class Database:
             return cursor.rowcount > 0
 
     def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
-        """Park this account on the old briefing. Beats allowlist and fleet."""
+        """Park this account. Beats allowlist and fleet. Falls back to the
+        old 1.0 briefing by default; with PARK_MEANS_NO_SEND on, no letter
+        sends at all until unparked — see
+        oneshot_cutover.park_means_no_send_enabled."""
         if not user_id:
             return False
         with self._connection() as conn:

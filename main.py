@@ -2502,6 +2502,38 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # failing the whole digest. (Regression introduced with event-consolidation.)
         user_email = user.get('email')
 
+        # PARK MEANS NO SEND (PARK_MEANS_NO_SEND, default OFF, 2026-09-09).
+        # Today, parking a family (users.oneshot_blocked_at) only decides
+        # WHICH engine writes their letter: oneshot_cutover._row_blocked
+        # feeds cutover_live_for -> user_on_live_path, and a blocked row
+        # falls through to the legacy 1.0 pipeline below — still scanning,
+        # still sending. Founder decision: park should mean NO letter at
+        # all until someone unparks them. Checked here, before anything
+        # that touches Gmail or the parser (recipients, the 2.0 live-path
+        # branch, the Gmail scan stage all sit below this). Mirrors the
+        # DIGESTS_PAUSED guard's shape immediately below (same 'paused'
+        # job status, same logging shape) and applies uniformly — no
+        # bypass for an admin's manual send, since "no letter at all"
+        # means literally none. Read at call time. Flag OFF = byte-
+        # identical to today (a parked family still falls through to 1.0).
+        try:
+            import oneshot_cutover as _park_check
+            if (_park_check.park_means_no_send_enabled()
+                    and _park_check._row_blocked(user)):
+                print(f"[park] skipping digest for {user_email or user_id} "
+                      f"(job {job_id}) — family is parked (no send until "
+                      f"unparked)")
+                try:
+                    db.complete_digest_job(
+                        job_id, status='paused',
+                        error='skipped: family is parked')
+                except Exception as _park_job_err:
+                    print(f"[park] job mark failed (non-fatal): "
+                          f"{_park_job_err}")
+                return None
+        except Exception as _park_check_err:
+            print(f"[park] check failed open (continuing): {_park_check_err}")
+
         # FULL-PAUSE SWITCH (DIGESTS_PAUSED, founder directive 2026-06-12:
         # "pause all the emails until we are 100% sure of the quality").
         # Read at call time, so a Render env-var flip takes effect on the
@@ -5541,6 +5573,43 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         except Exception as _stop_err:
             print(f"[digests-stopped] job mark failed (non-fatal): {_stop_err}")
         return None
+
+    # PARK MEANS NO SEND (PARK_MEANS_NO_SEND, default OFF, 2026-09-09).
+    # Mirrors the digests_stopped guard immediately above — same owner,
+    # same early position, same job-row shape. Solo households don't need
+    # this: they hit the shortcut below and inherit the identical guard
+    # inside run_digest_for_user with zero Gmail work done first. A PAIRED
+    # (2+ member) household is different — it scans every member's inbox
+    # via _collect_household_raw_emails BEFORE delegating — so without this
+    # check here a parked primary's household would still have every
+    # member's Gmail scanned before run_digest_for_user's own guard ever
+    # gets a chance to say no. Checked here, ahead of that scan. Flag OFF =
+    # this block is a no-op; a parked household still reaches
+    # run_digest_for_user, which falls through to the legacy 1.0 pipeline
+    # exactly as it does today. Fail-open: any error here builds as today.
+    try:
+        import oneshot_cutover as _park_check_hh
+        if _park_check_hh.park_means_no_send_enabled():
+            _park_owner_row = db.get_user(_stop_owner_uid) or {}
+            if _park_check_hh._row_blocked(_park_owner_row):
+                if not job_id:
+                    job_id = db.create_digest_job(_stop_owner_uid,
+                                                  trigger_source='direct')
+                    _job_trigger_source = 'direct'
+                print(f"[park] skipping household digest for household "
+                      f"{household_id} (job {job_id}) — family is parked "
+                      f"(no send until unparked)")
+                try:
+                    db.complete_digest_job(
+                        job_id, status='paused',
+                        error='skipped: family is parked')
+                except Exception as _park_hh_job_err:
+                    print(f"[park] job mark failed (non-fatal): "
+                          f"{_park_hh_job_err}")
+                return None
+    except Exception as _park_hh_check_err:
+        print(f"[park] household check failed open (building): "
+              f"{_park_hh_check_err}")
 
     # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, default OFF,
     # 2026-08-30). When a frozen first letter is already parked for this

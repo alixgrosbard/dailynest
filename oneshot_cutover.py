@@ -6,7 +6,9 @@ moves without you clicking, unless a quality check says stop.
 How it works, in plain words:
 
 1. The big switch `ONESHOT_DIGEST_ENABLED` still wins. Off = nobody on 2.0.
-2. A family you park (`oneshot_blocked_at`) stays on the old briefing.
+2. A family you park (`oneshot_blocked_at`) stays on the old briefing —
+   or, with `PARK_MEANS_NO_SEND` on, gets no letter at all until you
+   unpark them. See `park_means_no_send_enabled()`.
 3. Every day at 05:00 UTC we grade the next group against their real
    kid items. 2.0 must be at least as good as 1.0 or they stay put.
 4. Pace is set to finish by 2 September 2026 unless a quality halt fires
@@ -584,7 +586,40 @@ def _never_sent_digest(db, user):
 
 
 def _row_blocked(user):
+    """True when this account is parked (users.oneshot_blocked_at set).
+
+    Historically this only decided 2.0-vs-1.0 for the family's next send
+    (see cutover_live_for / user_on_live_path — a blocked row always fell
+    through to the legacy 1.0 pipeline). PARK_MEANS_NO_SEND changes what
+    a True here means for the send itself, not what this predicate reads:
+    see park_means_no_send_enabled().
+    """
     return bool((user or {}).get('oneshot_blocked_at'))
+
+
+def park_means_no_send_enabled() -> bool:
+    """PARK_MEANS_NO_SEND (default OFF, 2026-09-09). Founder decision: a
+    parked family (`_row_blocked`) should get NO letter at all — not a
+    2.0 letter, not a 1.0 fallback — until someone unparks them. Today,
+    without this flag, park only decides which ENGINE writes the letter:
+    `cutover_live_for` returns False for a blocked row and
+    `run_digest_for_user` falls through to the legacy 1.0 pipeline, which
+    still scans, parses and sends. That fallthrough is what this flag
+    closes: `run_digest_for_user` (and `run_digest_for_household`, which
+    delegates into it) checks this flag plus `_row_blocked` BEFORE any
+    Gmail scan or parser call and, if both are true, skips the whole run
+    — a `digest_jobs` row is still written (status='paused', mirroring
+    the `digests_stopped` guard's shape) so the skip is never silent.
+    Applies uniformly, including an admin's manual "send now" click —
+    deliberately no bypass, so "no letter at all" means literally none.
+    Read at call time so a Render flip takes effect on the next run with
+    no redeploy. OFF = byte-identical to today (a parked family still
+    gets a 1.0 letter). SUNSET: retire once ON two clean weeks with no
+    complaint from a parked family expecting the old fallback, then
+    delete the flag and the OFF branch. See tests/test_park_means_no_send.py.
+    """
+    v = (os.environ.get('PARK_MEANS_NO_SEND') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
 def _row_promoted(user):
@@ -613,6 +648,10 @@ def cutover_live_for(email, user=None, db=None):
     Order: parked beats everything; then allowlist, then a promote write,
     then fleet. New signups are NOT automatically live — their first
     digest dual-renders and promotes only when 2.0 is at least as good.
+
+    A False here does NOT by itself mean "will send on 1.0" — a parked
+    row (the reason this returns False for a blocked account) may instead
+    get no letter at all; see park_means_no_send_enabled().
     """
     if not oneshot_digest.oneshot_digest_enabled():
         return False
@@ -1236,7 +1275,9 @@ def promote_user(db, user, reason='wave', spawn_scan=True):
 
 
 def park_user(db, user, reason=''):
-    """Instant per-person undo. Beats allowlist and fleet."""
+    """Instant per-person undo. Beats allowlist and fleet. Falls back to
+    a 1.0 letter by default; with PARK_MEANS_NO_SEND on, no letter sends
+    at all until unpark_user is called — see park_means_no_send_enabled."""
     uid = user['id']
     email = oneshot_digest._norm_email(user.get('email'))
     db.set_oneshot_blocked(uid, reason or 'parked by founder')

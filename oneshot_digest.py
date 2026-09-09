@@ -967,11 +967,15 @@ def deep_review_model(fallback=None):
 def user_on_live_path(email, user=None, db=None, strict=False):
     """True when this account's morning send is the 2.0 engine.
 
-    Master off → False. A parked family (`oneshot_blocked_at`) stays on
-    1.0 even if they are on the allowlist or the fleet switch is on.
-    Otherwise: allowlist, then a promote write, then fleet. New signups
-    dual-render on first digest and promote from there — they are not
-    live just because they have never been sent a letter.
+    Master off → False. A parked family (`oneshot_blocked_at`) is never
+    live even if they are on the allowlist or the fleet switch is on —
+    what they get INSTEAD is decided one level up, in
+    `run_digest_for_user`: a 1.0 fallback letter by default, or (with
+    `oneshot_cutover.park_means_no_send_enabled()`) no letter at all
+    until unparked. Otherwise: allowlist, then a promote write, then
+    fleet. New signups dual-render on first digest and promote from
+    there — they are not live just because they have never been sent a
+    letter.
     """
     if not oneshot_digest_enabled():
         return False
