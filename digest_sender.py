@@ -5079,7 +5079,10 @@ class DigestSender:
         # build from falling through into an hours-early customer send.
         try:
             _fz = getattr(self, '_freeze_park', None)
-            if _fz and not dry_run and self.db and self.user_id:
+            _must_park = bool(getattr(self, '_freeze_must_park', False))
+            if (_fz or _must_park) and not dry_run and self.db and self.user_id:
+                if not _fz:
+                    raise RuntimeError('park stamp missing')
                 import json as _fz_json
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
@@ -5168,9 +5171,20 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            _must_park = bool(getattr(self, '_freeze_must_park', False))
+            _prebuild = False
+            try:
+                import first_letter_freeze as _flf_fail
+                _prebuild = _flf_fail.prebuild_enabled()
+            except Exception:
+                _prebuild = False
             if getattr(self, '_freeze_park', None):
                 raise RuntimeError(
                     f'advance snapshot park failed: {_fz_err}') from _fz_err
+            if _prebuild and _must_park:
+                print(f"[freeze] park failed closed — not sending: {_fz_err}")
+                self._freeze_park_failed = True
+                return False
             print(f"[freeze] park skipped: {_fz_err}")
 
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
