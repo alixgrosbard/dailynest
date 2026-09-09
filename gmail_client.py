@@ -142,7 +142,8 @@ class GmailClient:
 
         return emails
 
-    def _get_email_details(self, message_id: str) -> Optional[Dict]:
+    def _get_email_details(self, message_id: str,
+                           include_source_parts: bool = False) -> Optional[Dict]:
         """Get full details of an email by ID.
 
         For PDF attachments (school weekly newsletters routinely deliver
@@ -180,9 +181,12 @@ class GmailClient:
                 elif name == 'to':
                     recipient = header.get('value', '')
 
-            # Extract body and any PDF / .ics attachments
+            # Keep the unaugmented email body. The live parser still receives
+            # the historical flattened body below, while the shadow journal can
+            # request inspectable child source records for extracted material.
             payload = message.get('payload', {})
             body = self._extract_body(payload)
+            email_body = body
             pdf_status = self._extract_pdf_text_with_status(payload, message_id)
             pdf_text = pdf_status['text']
             ics_text = self._extract_ics_attachments(payload, message_id)
@@ -250,6 +254,8 @@ class GmailClient:
             # (rather than attaching it), fetch + read that linked content so
             # the parser sees the dates. Flag-gated (CAMP_LINK_FETCH_ENABLED)
             # and fail-open — returns the body unchanged on any error.
+            linked_text = ''
+            link_outcomes = []
             try:
                 import link_fetcher
                 if link_fetcher._camp_link_fetch_enabled() and raw_html:
@@ -258,6 +264,8 @@ class GmailClient:
                         http_get=link_fetcher._urllib_http_get)
                     if _appended:
                         body = (body or '') + _appended
+                        linked_text = _appended
+                    link_outcomes = list(_oc or [])
                     # The outcomes were previously DISCARDED, so a camp email
                     # whose whole newsletter sits behind a click-through could
                     # fetch ZERO chars with no trace anywhere (Ramapo Week 6,
@@ -277,7 +285,7 @@ class GmailClient:
             except Exception as _camp_e:
                 print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
 
-            return {
+            result = {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
                 'subject': subject,
@@ -307,6 +315,142 @@ class GmailClient:
                 # deterministic 'open the attached <filename>' pointer.
                 'pdf_no_text_filenames': list(pdf_status.get('empty_filenames') or []),
             }
+            if include_source_parts:
+                parts = []
+                from letter_ledger_sources import (
+                    html_link_inventory, ics_event_inventory, mime_source_inventory,
+                    split_extracted_chunks)
+                inventory = mime_source_inventory(payload)
+                def extraction_metadata(title, extracted, outcome=None,
+                                        mime_type=''):
+                    lower = (title or '').lower()
+                    mime = (mime_type or '').lower()
+                    limits = ({'max_text_chars': 60_000}
+                              if outcome is not None else {})
+                    if lower.endswith('.xlsx') or 'spreadsheetml' in mime:
+                        limits = {'max_rows_per_sheet': 100}
+                    elif lower.endswith('.pdf') or 'pdf' in mime:
+                        if outcome is not None:
+                            limits = {'max_pdf_pages': 50,
+                                      'max_text_chars': 60_000}
+                        else:
+                            limits = {'max_ocr_pages': self._PDF_OCR_MAX_PAGES,
+                                      'max_ocr_images': self._PDF_OCR_MAX_IMAGES}
+                    coverage = 'unknown'
+                    if ('[truncated ' in (extracted or '').lower() or
+                            (outcome or {}).get('coverage') == 'partial' or
+                            (outcome is not None and
+                             len(extracted or '') >= 60_000)):
+                        coverage = 'partial'
+                    return {
+                        'representation': 'extracted_text',
+                        'original_source_archived': False,
+                        'coverage': coverage,
+                        'extraction_limits': limits,
+                    }
+                for kind, text, version, fallback in (
+                    ('attachment', pdf_text, 'pypdf+ocr-v1', 'attachment.pdf'),
+                    ('attachment', docx_text, 'python-docx-v1', 'document.docx'),
+                    ('attachment', xlsx_text, 'openpyxl-v1', 'spreadsheet.xlsx'),
+                    ('attachment', image_text, 'image-ocr-v1', 'image'),
+                ):
+                    for index, (title, extracted) in enumerate(
+                            split_extracted_chunks(text, fallback)):
+                        actual_kind = kind
+                        inventory_item = next((item for item in inventory
+                                               if item['title'] == title and
+                                               (item['kind'] == kind or
+                                                {item['kind'], kind} == {
+                                                    'ics', 'invitation_card'})), None)
+                        if inventory_item:
+                            inventory.remove(inventory_item)
+                            actual_kind = inventory_item['kind']
+                        parts.append({
+                            'kind': actual_kind,
+                            'locator': (inventory_item['locator'] if inventory_item
+                                        else f'{actual_kind}:{title}:{index}'),
+                            'title': title,
+                            'body': extracted,
+                            'extraction_status': 'extracted',
+                            'extractor_version': version,
+                            'source_url': None,
+                            'metadata': extraction_metadata(title, extracted),
+                        })
+                for raw_part in getattr(self, '_last_ics_raw_parts', []):
+                    locator = raw_part['locator']
+                    inventory_item = next((item for item in inventory
+                                           if item['locator'] == locator), None)
+                    if inventory_item:
+                        inventory.remove(inventory_item)
+                    parts.append({
+                        'kind': 'ics', 'locator': locator,
+                        'title': raw_part['title'], 'body': raw_part['body'],
+                        'extraction_status': 'extracted',
+                        'extractor_version': 'ics-raw-v2', 'source_url': None,
+                        'metadata': {'locator': locator, 'format': 'raw-ics'},
+                    })
+                    for event in ics_event_inventory(raw_part['body'], locator):
+                        parts.append({
+                            'kind': 'ics_event', 'locator': event['locator'],
+                            'title': event['summary'], 'body': event['raw'],
+                            'extraction_status': 'extracted',
+                            'extractor_version': 'ics-vevent-v2',
+                            'source_url': None,
+                            'metadata': event,
+                        })
+                # Extraction failure is itself durable information. Ensure
+                # every supported MIME child has a row even if its extractor
+                # produced no text.
+                for item in inventory:
+                    parts.append({
+                        'kind': item['kind'], 'locator': item['locator'],
+                        'title': item['title'], 'body': '',
+                        'extraction_status': 'failed',
+                        'extractor_version': 'gmail-attachment-inventory-v1',
+                        'source_url': None,
+                        'metadata': dict(
+                            extraction_metadata(item['title'], '',
+                                                mime_type=item['mime_type']),
+                            mime_type=item['mime_type']),
+                    })
+                if link_outcomes:
+                    for index, outcome in enumerate(link_outcomes):
+                        if outcome.get('url'):
+                            parts.append({
+                                'kind': 'linked_page',
+                                'locator': outcome.get('url') or f'link:{index}',
+                                'title': outcome.get('url') or 'Linked page',
+                                'body': outcome.get('text') or '',
+                                'extraction_status': (
+                                    'extracted' if outcome.get('text') else
+                                    ('unsupported' if 'unsupported' in str(
+                                        outcome.get('reason') or '') else 'failed')),
+                                'extractor_version': 'camp-link-fetcher-v1',
+                                'source_url': outcome.get('url'),
+                                'metadata': dict(
+                                    extraction_metadata(
+                                        outcome.get('url') or 'Linked page',
+                                        outcome.get('text') or '', outcome),
+                                    outcome={
+                                        key: value for key, value in outcome.items()
+                                        if key != 'text'}),
+                            })
+                recorded_urls = {part.get('source_url') for part in parts
+                                 if part.get('source_url')}
+                for index, url in enumerate(html_link_inventory(raw_html)):
+                    if url in recorded_urls:
+                        continue
+                    parts.append({
+                        'kind': 'linked_page', 'locator': url,
+                        'title': url, 'body': '',
+                        'extraction_status': 'unsupported',
+                        'extractor_version': 'html-link-inventory-v1',
+                        'source_url': url,
+                        'metadata': {'reason': 'not fetched by approved extractor'},
+                    })
+                result['source_body'] = email_body
+                result['source_parts'] = parts
+            return result
 
         except HttpError as error:
             print(f"Error fetching email {message_id}: {error}")
@@ -592,6 +736,7 @@ class GmailClient:
         whatever the human-readable email body says — often just
         'See attached invite.'
         """
+        self._last_ics_raw_parts = []
         try:
             from ics_parser import parse_ics_to_prose
         except ImportError as e:
@@ -608,7 +753,7 @@ class GmailClient:
         # this. Cap before decode (mirrors the image path) so a pathological
         # multi-MB attachment can't blow up memory / the hand-rolled parser.
         MAX_ICS_SIZE = 2 * 1024 * 1024  # 2 MB — anything larger we skip
-        for part in ics_parts:
+        for index, part in enumerate(ics_parts):
             try:
                 body = part.get('body', {}) or {}
                 size = body.get('size') or 0
@@ -637,9 +782,13 @@ class GmailClient:
                     ics_text = raw_bytes.decode('utf-8')
                 except UnicodeDecodeError:
                     ics_text = raw_bytes.decode('utf-8', errors='replace')
+                filename = part.get('filename') or 'invite.ics'
+                locator = (body.get('attachmentId') or
+                           f"ics:{filename}:{index}")
+                self._last_ics_raw_parts.append({
+                    'locator': locator, 'title': filename, 'body': ics_text})
                 prose = parse_ics_to_prose(ics_text)
                 if prose:
-                    filename = part.get('filename') or 'invite.ics'
                     chunks.append(f'[{filename}]\n{prose}')
             except Exception as e:
                 print(f"[Gmail] .ics extraction failed for one part: {e}")
@@ -1141,6 +1290,8 @@ class GmailClient:
 
     def send_email(self, to: str, subject: str, html_body: str, text_body: str = None, extra_headers: dict = None):
         """Send an email (used for the digest)."""
+        from delivery_guard import assert_delivery_allowed
+        assert_delivery_allowed()
         try:
             message = MIMEMultipart('alternative')
             message['to'] = to

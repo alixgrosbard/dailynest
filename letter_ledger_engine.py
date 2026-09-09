@@ -3163,7 +3163,12 @@ def _settled_match(settled, row):
 # same day (a re-run after a crash) must not land on one filename and
 # silently overwrite each other's evidence.
 _ARTIFACT_RE = re.compile(
-    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(html|json)$')
+    r'^(?:'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(?:html|json)'
+    r'|'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{12}_[a-z0-9._-]+'
+    r'_[0-9a-f]{10}_[0-9a-f]{12}\.plain\.(?:html|json|txt)'
+    r')$')
 
 
 def artifact_dir():
@@ -3585,6 +3590,14 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
     report = {'day': day, 'email': _norm_email(user_email), 'ok': False,
               'flavor': 'plain' if plain else 'gated'}
     if plain:
+        import letter_ledger_shadow as _journal_shadow
+        if _journal_shadow.journal_shadow_enabled_for(user_email):
+            # The replacement plain path opens customer state itself through
+            # ShadowCustomerReader(mode=ro, query_only). Do not hand it this
+            # mutable Database instance.
+            return _journal_shadow.run_application_shadow(
+                user_id, user_email, day=day, rebuild=rebuild)
+    if plain:
         report['plain_skipped'] = [
             'store_seed', 'calendar_injection', 'published_injection',
             'render_floors', 'kid_scrub']
@@ -3995,10 +4008,16 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
                         'skipped': 'advance build in flight on this worker',
                     }
                 else:
-                    from database import Database
-                    report = run_shadow_day(
-                        Database(), user_id, user_email, day=day,
-                        rebuild=rebuild, plain=plain)
+                    import letter_ledger_shadow as _journal_shadow
+                    if (plain and
+                            _journal_shadow.journal_shadow_enabled_for(user_email)):
+                        report = _journal_shadow.run_application_shadow(
+                            user_id, user_email, day=day, rebuild=rebuild)
+                    else:
+                        from database import Database
+                        report = run_shadow_day(
+                            Database(), user_id, user_email, day=day,
+                            rebuild=rebuild, plain=plain)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
