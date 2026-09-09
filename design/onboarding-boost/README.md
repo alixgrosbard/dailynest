@@ -43,10 +43,17 @@ These checks cover child draft completeness, same-school suggestions, welcome pr
 
 ## Revision log
 
+September 9, 2026 ET, mobile reference correction (current direction):
+
+- Corrected the hero so the inbox and DailyNest briefing stay inside one stable phone.
+- Recreated the opening scene as a fictional mobile Gmail inbox with seven flat, spacious rows, native search, Inbox controls, Compose button, and bottom navigation. Three ordinary fictional messages visibly collapse while four fictional family messages are selected before the unchanged public Sarah, Ethan, and Lily briefing crossfades into the same screen.
+- This remains a local visual simulation. It does not connect to Gmail, read an inbox, generate a briefing, send email, or prove any live provider behavior. The attached visual reference informed only interface geometry; none of its sender, subject, preview, profile, or image content was copied.
+
+
 September 9, 2026:
 
 - Removed only the hero pricing line. The complete pricing section remains in place.
-- Reworked the hero draft into a ten-second filtering sequence: a full-width fictional desktop Gmail inbox appears first, unrelated rows collapse away, four family messages remain as checked flat rows in Gmail's native pale blue, and the unchanged Sarah sample digest appears in the phone for the final hold.
+- Reworked the hero draft into a ten-second filtering sequence: a full-width fictional desktop Gmail inbox appeared first (this direction was subsequently rejected and is superseded by the mobile correction above), unrelated rows collapse away, four family messages remain as checked flat rows in Gmail's native pale blue, and the unchanged Sarah sample digest appears in the phone for the final hold.
 - Kept the existing pause and play control, reduced-motion static digest, 9:41 status bar, and synchronized “Your inbox,” “The updates that matter,” and “Your DailyNest briefing” captions.
 - Restyled the existing Lauren quote in normal bold Nunito without changing its text or attribution.
 - Renamed the texting section “Beyond email” and “Capture from anywhere,” with direct copy explaining what parents can text into a briefing. The existing SMS examples remain unchanged.

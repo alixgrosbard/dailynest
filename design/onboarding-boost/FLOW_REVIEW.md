@@ -101,9 +101,11 @@ The earlier animation drafts remain visually unapproved. The live hero's larger 
 - Promoted “Capture from anywhere” to the texting headline and clarified texting details into the next briefing. Existing SMS examples are unchanged.
 - Changed the closing banner to the same near-black color as the inclusion section, with cream text and a coral button. Principal verified matching computed backgrounds and reviewed the banner and texting section visually.
 
-The intermediate mobile inbox with rounded selected-email cards was rejected during review because it did not look like Gmail. It is superseded by the desktop Gmail direction. Instagram motion remains paused.
+The intermediate mobile inbox with rounded selected-email cards was rejected during review because it did not look like Gmail. The subsequent desktop Gmail direction was also rejected: Alix supplied a mobile Gmail reference and explicitly required the inbox to remain inside the phone. Instagram motion remains paused.
 
 ## Desktop Gmail revision verified September 9, 2026 ET
+
+Historical technical checks only. This visual direction was rejected by Alix and is superseded by the mobile Gmail correction below.
 
 - Principal reviewed a standalone desktop Gmail recreation with normal rows, sidebar, toolbar, SVG icons, checkboxes and stars. It uses labeled fictional messages. The inbox is no longer inside phone hardware; the phone appears for the DailyNest briefing phase.
 - The ten-second loop has a distinct middle stage. At the inspected middle frame the four unrelated rows had zero height and opacity, all four relevant rows remained flat and pale blue with checked boxes, Gmail opacity was one, and phone opacity was zero. The later frame showed the phone at full opacity and Gmail hidden. The public sample's text is unchanged.
@@ -112,3 +114,16 @@ The intermediate mobile inbox with rounded selected-email cards was rejected dur
 - All images loaded during mobile review. The first quote uses upright 20px type on mobile. The black closing button still reaches the local Family details draft. HTML text comparison preserved Lauren's words and attribution and the public sample body. No forms or provider actions were added.
 
 This is a new visual draft for Alix to assess, not a statement of visual approval or production readiness. No onboarding logic, billing configuration, security claims, Instagram animation, live flags, merge or deployment changed.
+
+
+## Mobile Gmail reference correction verified September 9, 2026 ET
+
+Alix explicitly required the inbox to stay inside the phone and supplied a mobile Gmail screenshot as a layout reference. The screenshot and its personal/message contents were not copied into this draft. The desktop inbox direction is superseded.
+
+- Principal visually inspected the full mobile Gmail inbox, held selection, and final briefing on desktop. The same 280 by 576 phone remained visible throughout. The three ordinary rows collapsed to zero height; four relevant rows remained flat and selected. Sender initials disappeared when checks appeared. Inbox and digest opacity were inverse in the inspected middle and final frames.
+- Mobile Gmail uses the reference's search pill, circular sender initials, three-line rows, small timestamps and outline stars, floating Compose button and bottom navigation. Seven fictional messages fit without Compose covering the last row; the inspected full-inbox gap was 9px.
+- Principal inspected the phone and quote at 390px and verified document and phone bounds at 320px. No horizontal overflow; the phone stayed above the pause control and all images loaded. The dark closing and inclusion sections still have matching backgrounds.
+- Pause set every animated hero element to paused and play resumed the inbox animation. CSS retains a ten-second infinite loop and a static digest for reduced motion. The operating-system reduced-motion preference was not exercised.
+- Exact markup comparison against the preceding commit confirmed the public sample, homepage lead and all nonhero HTML were unchanged. Reference message names are absent. JavaScript syntax and whitespace checks passed; no behavior helpers changed, so their earlier tests were not rerun for this visual correction.
+
+This is a reconstructed sample inbox, not an actual screenshot or connected Gmail account. Await Alix's visual assessment. PR remains draft; Instagram animation remains paused. No merge, deployment, flag changes or provider actions were performed.
