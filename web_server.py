@@ -47624,6 +47624,13 @@ _KNOWN_FLAGS = (
     # new founder yes.
     ('FIRST_LETTER_FREEZE', 'bool', None),
     ('FIRST_LETTER_FREEZE_COUNT', 'int', None),
+    # 2026-08-30 founder: write every family's letter hours before 7am /
+    # 7pm, park those exact bytes, send that copy at their time. The
+    # scheduled job never writes. Chained to FIRST_LETTER_FREEZE — this
+    # switch alone with freeze off is a no-op. DIGEST_PREBUILD_ACCOUNTS
+    # may only narrow. Default OFF so a merge does not change tonight's
+    # 7pm wave. SUNSET: when the letter ledger is the live send path.
+    ('DIGEST_PREBUILD_ENABLED', 'bool', 'FIRST_LETTER_FREEZE'),
     # Hours before a family's own local slot when the automatic builder may
     # start. Default 3, clamped 1-12 in first_letter_freeze.lead_hours. This
     # controls timing only; it cannot widen the founder-only live-ledger scope.
