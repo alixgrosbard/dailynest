@@ -7,6 +7,8 @@ softly so the rest of the briefing can continue.
 """
 
 import json
+import hashlib
+import re
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 
@@ -32,6 +34,19 @@ def ensure_briefing_state_schema(cursor):
         CREATE INDEX IF NOT EXISTS idx_briefing_state_linked_event
         ON briefing_item_state(user_id, linked_event_id)
     ''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS briefing_schedule_changes (
+        change_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+        event_id TEXT NOT NULL, field TEXT NOT NULL,
+        old_value TEXT NOT NULL, new_value TEXT NOT NULL,
+        source_email_id TEXT NOT NULL, source_timestamp TEXT NOT NULL,
+        evidence_quote TEXT NOT NULL, accepted_at TEXT NOT NULL
+    )''')
+    cursor.execute('''CREATE INDEX IF NOT EXISTS idx_briefing_schedule_changes_user_event
+        ON briefing_schedule_changes(user_id,event_id,accepted_at)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS briefing_change_claims (
+        change_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL, claimed_at TEXT NOT NULL
+    )''')
 
 
 def _source_map(current_sources):
@@ -131,6 +146,106 @@ def _skip(bucket, update, reason):
                    'item_id': update.get('item_id'), 'reason': reason})
 
 
+def _quote_in_source(quote, body):
+    return re.sub(r'\s+', ' ', str(quote or '')).strip() in \
+        re.sub(r'\s+', ' ', str(body or '')).strip()
+
+
+def _normalized_schedule_value(field, value):
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    try:
+        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    if parsed.tzinfo is not None:
+        return ''
+    # A date-only source establishes a day, not a midnight clock. Keep that
+    # distinction so later mail which supplies a time is not called a move.
+    if not re.search(r'(?:T|\s)\d{1,2}:\d{2}', raw):
+        return parsed.strftime('%Y-%m-%d')
+    return parsed.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _quote_supports_schedule_value(field, value, quote):
+    """Require the new date and every stated clock in the field quote."""
+    lowered = str(quote or '').casefold()
+    if any(term in lowered for term in (
+            'would it be possible', 'planning', 'tentative', 'proposed',
+            'might be', 'could be', 'if possible', '?')):
+        return False
+    normalized = _normalized_schedule_value(field, value)
+    if not normalized:
+        return False
+    parsed = datetime.fromisoformat(normalized)
+    date_forms = [parsed.strftime('%Y-%m-%d'), parsed.strftime('%B %-d'),
+                  parsed.strftime('%b %-d')]
+    if not any(re.search(r'(?<!\w)' + re.escape(form.casefold()) +
+                         r'(?:st|nd|rd|th)?(?!\d)', lowered)
+               for form in date_forms):
+        return False
+    years = re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', lowered)
+    if len(set(years)) > 1 or (years and str(parsed.year) not in years):
+        return False
+    written_dates = re.findall(
+        r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+        r'jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|'
+        r'dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b', lowered)
+    iso_dates = re.findall(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)', lowered)
+    if len(set(written_dates + iso_dates)) > 1:
+        return False
+    has_clock = len(normalized) > 10
+    if has_clock:
+        range_pattern = (r'(?<!\d)(\d{1,2}(?::\d{2})?)\s*(am|pm)?\s*'
+                         r'(?:-|–|—|to)\s*(\d{1,2}(?::\d{2})?)\s*'
+                         r'(am|pm)(?!\w)')
+        ranges = re.findall(range_pattern, lowered.replace('.', ''))
+        if len(ranges) > 1:
+            return False
+        range_match = re.search(range_pattern, lowered.replace('.', ''))
+        if range_match:
+            first, first_meridiem, last, last_meridiem = range_match.groups()
+            first_meridiem = first_meridiem or last_meridiem
+            endpoint = ((first, first_meridiem) if field == 'start_time'
+                        else (last, last_meridiem))
+            try:
+                endpoint_clock = datetime.strptime(
+                    f'{endpoint[0]} {endpoint[1]}', '%I:%M %p'
+                    if ':' in endpoint[0] else '%I %p')
+            except ValueError:
+                return False
+            return (endpoint_clock.hour, endpoint_clock.minute) == \
+                (parsed.hour, parsed.minute)
+        standalone_clocks = re.findall(
+            r'(?<!\d)\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)',
+            lowered)
+        if len(standalone_clocks) != 1:
+            return False
+        if field == 'end_time':
+            if not re.search(r'\b(?:end(?:s|ing)?|until|through)\b', lowered):
+                return False
+        elif re.search(r'\b(?:end(?:s|ing)?|until|through)\b', lowered):
+            return False
+        clock_forms = {parsed.strftime('%-I:%M %p').casefold(),
+                       parsed.strftime('%H:%M').casefold()}
+        if parsed.minute == 0:
+            clock_forms.add(parsed.strftime('%-I %p').casefold())
+        compact = re.sub(r'\s+', '', lowered).replace('.', '')
+        if not any(re.search(r'(?<!\d)' + re.escape(
+                       re.sub(r'\s+', '', form).replace('.', '')) + r'(?!\d)',
+                       compact) for form in clock_forms):
+            return False
+    return True
+
+
+def _schedule_change_id(user_id, item_id, field, old_value, new_value,
+                        source_id, source_timestamp):
+    material = '\0'.join((user_id, item_id, field, old_value, new_value,
+                          source_id, source_timestamp))
+    return hashlib.sha256(material.encode()).hexdigest()[:32]
+
+
 def register_item_source(conn, user_id, kind, item_id, source):
     """Record the original source clock before later mail may revise a row."""
     target = _target(conn, kind, item_id, user_id)
@@ -138,14 +253,53 @@ def register_item_source(conn, user_id, kind, item_id, source):
     if target is None or len(sources) != 1:
         return False
     source_id, metadata = next(iter(sources.items()))
+    target_source_id = str(target['source_email_id'] or '').strip() \
+        if 'source_email_id' in target.keys() else ''
+    if target_source_id and source_id != target_source_id:
+        return False
     existing = conn.execute(
-        'SELECT 1 FROM briefing_item_state WHERE user_id=? AND item_kind=? '
+        'SELECT * FROM briefing_item_state WHERE user_id=? AND item_kind=? '
         'AND item_id=?', (user_id, kind, item_id)).fetchone()
+    schedule_fields = {}
+    if kind == 'event':
+        evidence = source.get('_schedule_field_evidence') or {}
+        if isinstance(evidence, dict):
+            for field in ('start_time', 'end_time'):
+                value = _normalized_schedule_value(
+                    field, target[field] if field in target.keys() else None)
+                quote = str(evidence.get(field) or '').strip()
+                if (value and len(quote.split()) >= 3 and
+                        _quote_in_source(quote, metadata['body']) and
+                        _quote_supports_schedule_value(field, value, quote)):
+                    schedule_fields[field] = {
+                        'value': value, 'evidence_quote': quote,
+                        'source_email_id': source_id,
+                        'source_timestamp': metadata['timestamp']}
     if existing is not None:
+        # A first pass may have established identity before the writer supplied
+        # exact old-field evidence. Permit proof enrichment only from that same
+        # original source and only for values still stored unchanged.
+        if source_id != existing['source_email_id']:
+            return True
+        try:
+            old_provenance = json.loads(existing['provenance_json'] or '{}')
+        except (TypeError, ValueError):
+            old_provenance = {}
+        merged = dict(old_provenance.get('schedule_fields') or {})
+        merged.update(schedule_fields)
+        if merged != (old_provenance.get('schedule_fields') or {}):
+            old_provenance['schedule_fields'] = merged
+            conn.execute('UPDATE briefing_item_state SET provenance_json=? '
+                         'WHERE user_id=? AND item_kind=? AND item_id=?',
+                         (json.dumps(old_provenance, sort_keys=True), user_id,
+                          kind, item_id))
+            conn.commit()
         return True
-    provenance = json.dumps({'source_email_ids': [source_id],
-                             'source_timestamp': metadata['timestamp']},
-                            sort_keys=True)
+    provenance = json.dumps({
+        'source_email_ids': [source_id],
+        'source_timestamp': metadata['timestamp'],
+        'schedule_fields': schedule_fields,
+    }, sort_keys=True)
     conn.execute('''INSERT INTO briefing_item_state
         (user_id,item_kind,item_id,canceled,linked_event_id,source_series_key,
          source_email_id,source_timestamp,applied_at,revision,provenance_json)
@@ -157,7 +311,8 @@ def register_item_source(conn, user_id, kind, item_id, source):
     return True
 
 
-def apply_state_updates(conn, user_id, updates, current_sources):
+def apply_state_updates(conn, user_id, updates, current_sources,
+                        schedule_only=False):
     """Apply independently validated writer proposals to existing rows."""
     result = {'accepted': [], 'skipped': [], 'conflicts': []}
     sources = _source_map(current_sources)
@@ -187,7 +342,8 @@ def apply_state_updates(conn, user_id, updates, current_sources):
         source_body = sources[source_id].get('body') or ''
         semantic_change = bool(update.get('status') or update.get('values') or
                                update.get('linked_event_id'))
-        if semantic_change and (len(quote.split()) < 3 or quote not in source_body):
+        if semantic_change and (len(quote.split()) < 3 or
+                                not _quote_in_source(quote, source_body)):
             _skip(result['skipped'], update, 'unproven_evidence_quote')
             continue
         source_series_key = update.get('source_series_key')
@@ -204,13 +360,23 @@ def apply_state_updates(conn, user_id, updates, current_sources):
         if not isinstance(values, dict):
             _skip(result['skipped'], update, 'invalid_values')
             continue
-        unknown_values = set(values) - {'start_time'}
+        status = str(update.get('status') or '').strip().lower()
+        schedule_fields = {'start_time', 'end_time'} if schedule_only \
+            else {'start_time'}
+        unknown_values = set(values) - schedule_fields
         if (unknown_values or (kind != 'event' and values) or
-                ('start_time' in values and
-                 not _source_clock(values['start_time']))):
+                any(not _source_clock(values[field]) for field in values)):
             _skip(result['skipped'], update, 'invalid_values')
             continue
-        status = str(update.get('status') or '').strip().lower()
+        if schedule_only:
+            if (kind != 'event' or update.get('confirmed') is not True or
+                    status or update.get('linked_event_id') or not values):
+                _skip(result['skipped'], update, 'unconfirmed_schedule_change')
+                continue
+            field_quotes = update.get('field_quotes') or {}
+            if not isinstance(field_quotes, dict):
+                _skip(result['skipped'], update, 'unproven_field_value')
+                continue
         allowed_statuses = {'canceled', 'active'} if kind == 'event' else {'completed'}
         if status and status not in allowed_statuses:
             _skip(result['skipped'], update, 'invalid_status')
@@ -226,6 +392,7 @@ def apply_state_updates(conn, user_id, updates, current_sources):
             update.get('status') or update.get('values') or
             update.get('linked_event_id'))
         if (previous is not None and not only_series_metadata and
+                not schedule_only and
                 _clock_value(source_timestamp) <=
                 _clock_value(previous['source_timestamp'])):
             _skip(result['skipped'], update, 'stale_source')
@@ -242,13 +409,74 @@ def apply_state_updates(conn, user_id, updates, current_sources):
             _skip(result['conflicts'], update, 'parent_decision_conflict')
             continue
 
+        accepted_schedule = []
+        if schedule_only:
+            for field, new_raw in values.items():
+                old_raw = target[field]
+                old_value = _normalized_schedule_value(field, old_raw)
+                new_value = _normalized_schedule_value(field, new_raw)
+                field_quote = str(field_quotes.get(field) or '').strip()
+                old_clock = len(old_value) > 10
+                new_clock = len(new_value) > 10
+                if (not old_value or not new_value or old_value == new_value or
+                        old_clock != new_clock or
+                        len(field_quote.split()) < 3 or
+                        not _quote_in_source(field_quote, source_body) or
+                        not _quote_supports_schedule_value(
+                            field, new_value, field_quote)):
+                    continue
+                try:
+                    baseline = json.loads(previous['provenance_json'] or '{}')
+                except (TypeError, ValueError):
+                    baseline = {}
+                old_proof = (baseline.get('schedule_fields') or {}).get(field) or {}
+                if (old_proof.get('value') != old_value or
+                        not old_proof.get('evidence_quote') or
+                        not old_proof.get('source_timestamp') or
+                        _clock_value(source_timestamp) <=
+                        _clock_value(old_proof.get('source_timestamp'))):
+                    continue
+                change_id = _schedule_change_id(
+                    user_id, item_id, field, old_value, new_value,
+                    source_id, source_timestamp)
+                accepted_schedule.append((field, old_value, new_value,
+                                          field_quote, change_id))
+            if not accepted_schedule:
+                _skip(result['skipped'], update, 'unproven_field_value')
+                continue
+            accepted_values = {field: new for field, _old, new, _quote, _cid
+                               in accepted_schedule}
+            candidate_start = accepted_values.get(
+                'start_time', _normalized_schedule_value(
+                    'start_time', target['start_time']))
+            candidate_end = accepted_values.get(
+                'end_time', _normalized_schedule_value(
+                    'end_time', target['end_time']
+                    if 'end_time' in target.keys() else None))
+            start_dt = datetime.fromisoformat(candidate_start) \
+                if candidate_start else None
+            end_dt = datetime.fromisoformat(candidate_end) \
+                if candidate_end else None
+            invalid_range = bool(
+                start_dt and end_dt and
+                (end_dt.date() < start_dt.date() or
+                 (end_dt.date() == start_dt.date() and
+                  len(candidate_start) > 10 and len(candidate_end) > 10 and
+                  end_dt <= start_dt)))
+            if invalid_range:
+                _skip(result['skipped'], update, 'invalid_schedule_range')
+                continue
+
         if kind == 'event':
-            allowed = {k: values[k] for k in ('start_time',)
-                       if k in values and str(values[k]).strip()}
+            allowed = ({field: new for field, _old, new, _quote, _cid
+                        in accepted_schedule} if schedule_only else
+                       {k: values[k] for k in ('start_time',)
+                        if k in values and str(values[k]).strip()})
             if allowed:
-                conn.execute('UPDATE pending_events SET start_time=? '
+                assignments = ','.join(f'{field}=?' for field in allowed)
+                conn.execute(f'UPDATE pending_events SET {assignments} '
                              'WHERE event_id=? AND user_id=?',
-                             (str(allowed['start_time']), item_id, user_id))
+                             (*allowed.values(), item_id, user_id))
             # A newer, explicitly cited reinstatement clears cancellation.
             # A date edit alone retains it.
             canceled = (1 if status == 'canceled' else 0 if status == 'active'
@@ -261,9 +489,23 @@ def apply_state_updates(conn, user_id, updates, current_sources):
             canceled = 0
 
         revision = int(previous['revision']) + 1 if previous is not None else 1
-        provenance = json.dumps({'source_email_ids': evidence_ids,
-                                 'source_timestamp': source_timestamp},
-                                sort_keys=True)
+        provenance_row = {'source_email_ids': evidence_ids,
+                          'source_timestamp': source_timestamp}
+        if schedule_only:
+            try:
+                prior_provenance = json.loads(previous['provenance_json'] or '{}')
+            except (TypeError, ValueError):
+                prior_provenance = {}
+            schedule_provenance = dict(
+                prior_provenance.get('schedule_fields') or {})
+            schedule_provenance.update({
+                field: {'value': new_value, 'evidence_quote': field_quote,
+                        'source_email_id': source_id,
+                        'source_timestamp': source_timestamp}
+                for field, _old_value, new_value, field_quote, _change_id
+                in accepted_schedule})
+            provenance_row['schedule_fields'] = schedule_provenance
+        provenance = json.dumps(provenance_row, sort_keys=True)
         conn.execute('''
             INSERT INTO briefing_item_state
                 (user_id,item_kind,item_id,canceled,linked_event_id,source_series_key,
@@ -285,8 +527,21 @@ def apply_state_updates(conn, user_id, updates, current_sources):
               source_series_key, source_id,
               source_timestamp, datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
               revision, provenance))
-        result['accepted'].append({'kind': kind, 'item_id': item_id,
-                                   'revision': revision})
+        accepted_row = {'kind': kind, 'item_id': item_id,
+                        'revision': revision}
+        if schedule_only:
+            accepted_row['changes'] = []
+            for field, old_value, new_value, field_quote, change_id in \
+                    accepted_schedule:
+                conn.execute('''INSERT OR IGNORE INTO briefing_schedule_changes
+                    (change_id,user_id,event_id,field,old_value,new_value,
+                     source_email_id,source_timestamp,evidence_quote,accepted_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                    (change_id, user_id, item_id, field, old_value, new_value,
+                     source_id, source_timestamp, field_quote,
+                     datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')))
+                accepted_row['changes'].append(change_id)
+        result['accepted'].append(accepted_row)
     conn.commit()
     return result
 
@@ -326,12 +581,13 @@ def build_remember_state(conn, user_id):
         state = dict(state)
         if state['item_kind'] == 'event':
             item = conn.execute(
-                'SELECT title,child_name,start_time FROM pending_events '
+                'SELECT * FROM pending_events '
                 'WHERE user_id=? AND event_id=?',
                 (user_id, state['item_id'])).fetchone()
             if item is None:
                 continue
             title = item['title']; child = item['child_name']; date = item['start_time']
+            end_time = item['end_time'] if 'end_time' in item.keys() else None
         else:
             item = conn.execute(
                 'SELECT task,child_name,deadline FROM action_items '
@@ -340,7 +596,12 @@ def build_remember_state(conn, user_id):
             if item is None:
                 continue
             title = item['task']; child = item['child_name']; date = item['deadline']
-        out.append({
+            end_time = None
+        try:
+            provenance = json.loads(state.get('provenance_json') or '{}')
+        except (TypeError, ValueError):
+            provenance = {}
+        remembered = {
             'kind': state['item_kind'],
             'item_id': state['item_id'],
             'title': title,
@@ -350,5 +611,10 @@ def build_remember_state(conn, user_id):
             'linked_event_id': state['linked_event_id'],
             'source_timestamp': state['source_timestamp'],
             'revision': state['revision'],
-        })
+        }
+        if end_time:
+            remembered['end_time'] = end_time
+        if provenance.get('schedule_fields'):
+            remembered['schedule_fields'] = provenance['schedule_fields']
+        out.append(remembered)
     return out

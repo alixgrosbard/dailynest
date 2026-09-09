@@ -1511,16 +1511,24 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     and supplies stay. Never omit a source fact silently.\n'''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
+    from briefing_upgrades import changes_enabled_for_email as _changes_for
+    schedule_changes = _changes_for(email)
+    event_schedule_fields = (', "end_time": "full ISO date/time or null"'
+                             if schedule_changes else '')
     series_fields = ''
     if one_brain and briefing_upgrades:
         series_fields = (', "item_id": "exact SHARED STATE ID or empty", '
                          '"source_series_key": "issuer URL/URN or empty", '
-                         '"series_key_evidence": "exact source words or empty"')
+                         '"series_key_evidence": "exact source words or empty"' +
+                         (', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}'
+                          if schedule_changes else ''))
         schema_extra += ''',
   "state_updates": [
     {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
       "status": "canceled|active for event, completed for action, or empty",
-      "values": {{"start_time": "full ISO date/time"}},
+      "confirmed": true or false,
+      "values": {"start_time": "full ISO date/time", "end_time": "full ISO date/time"},
+      "field_quotes": {"start_time": "exact source words", "end_time": "exact source words"},
       "linked_event_id": "exact event ID or empty",
       "source_email_nums": [1], "evidence_quote": "exact source words", "source_series_key": "issuer-namespaced URL/URN or empty",
       "series_key_evidence": "exact source words or empty"}
@@ -1534,6 +1542,38 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     Link preparation to an event only when the source proves that exact event, child, and occurrence. Never infer a series from title, sender, thread, or
     event group. A source_series_key must be an issuer-namespaced URL or URN
     stated in the source, with an exact series_key_evidence quote.\n'''
+    elif one_brain and schedule_changes:
+        series_fields = (', "item_id": "exact SHARED STATE event ID or empty", '
+                         '"schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}')
+        schema_extra += ''',
+  "state_updates": [
+    {"kind": "event", "item_id": "exact SHARED STATE event ID",
+      "confirmed": true,
+      "values": {"start_time": "full ISO date/time", "end_time": "full ISO date/time"},
+      "field_quotes": {"start_time": "exact source words", "end_time": "exact source words"},
+      "source_email_nums": [1], "evidence_quote": "exact source words"}
+  ]'''
+        extra_rules += '''\n15. CONFIRMED SCHEDULE CHANGES: emit an event state_update only for an exact
+    existing SHARED STATE event when a strictly newer current source clearly
+    confirms a changed date, start time, or end time. Set confirmed to true.
+    Copy a separate exact field_quote with event-identifying words, the calendar
+    date, and the exact clock for each new field value. Never
+    emit for proposals, questions, tentative plans, uncertain occurrences,
+    formatting differences, or unknown-to-known values. Emit no action,
+    completion, cancellation, linkage, child, location, or preparation update.
+    On each ordinary event row, schedule_field_evidence may quote the original
+    source only when the quote includes event-identifying words, calendar date,
+    and the exact start/end clock; omit evidence you cannot quote.\n'''
+
+    if one_brain and schedule_changes and briefing_upgrades:
+        extra_rules += '''\n16. CONFIRMED SCHEDULE CHANGES use confirmed=true,
+    values, and one exact field_quote per changed start_time or end_time. Each
+    quote must include event-identifying context, calendar date, and clock.
+    Apply the same strict rules: newer source, exact existing event, no
+    proposal, uncertainty, unknown-to-known value, or formatting-only change.
+    schedule_field_evidence on ordinary event rows must quote the original
+    source's event-identifying words, calendar date, and exact start/end clock;
+    omit evidence you cannot quote.\n'''
 
     today_line, calendar_block = _calendar_context(today_iso)
     cal_rule = _calendar_writer_rule()
@@ -1552,7 +1592,7 @@ Return STRICT JSON, nothing else, exactly this shape:
 {{
   "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy the quiet when any to-do or coming-up row is in the lists",
   "events": [
-    {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
+    {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
       "source_subject": str, "source_email_num": 1, "source_quote": str{series_fields}}}
@@ -3027,6 +3067,17 @@ def _normalize_parsed(data, children, one_brain=False):
             '_state_item_id': str(e.get('item_id') or '').strip(),
         }
         if one_brain:
+            end_time = str(e.get('end_time') or '').strip()
+            if end_time:
+                row['end_time'] = end_time
+                row['end_date'] = end_time
+            field_evidence = e.get('schedule_field_evidence')
+            if isinstance(field_evidence, dict):
+                row['schedule_field_evidence'] = {
+                    field: str(field_evidence.get(field) or '').strip()
+                    for field in ('start_time', 'end_time')
+                    if str(field_evidence.get(field) or '').strip()}
+        if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
         events.append(row)
 
@@ -3860,9 +3911,10 @@ def build_remember_block(db, user_id, user_email, today_iso,
     lines = []
 
     try:
-        from briefing_upgrades import enabled_for_email
+        from briefing_upgrades import enabled_for_email, changes_enabled_for_email
         shared = (db.get_briefing_remember_state(user_id) or []
-                  if enabled_for_email(user_email) else [])
+                  if (enabled_for_email(user_email) or
+                      changes_enabled_for_email(user_email)) else [])
         if shared:
             lines.append('SHARED STATE (exact stored IDs; cite current source '
                          'evidence for any proposed update):')
@@ -3994,12 +4046,15 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
-def register_fetched_source_baselines(db, user_id, actions, events, emails):
+def register_fetched_source_baselines(db, user_id, actions, events, emails,
+                                      include_actions=True):
     """Cold-start state clocks only from the exact fetched original source."""
     sources = {(e.get('gmail_id') or '').strip(): e for e in (emails or [])
                if isinstance(e, dict) and (e.get('gmail_id') or '').strip()}
     for kind, rows, id_key in (
             ('event', events, 'event_id'), ('action', actions, 'item_id')):
+        if kind == 'action' and not include_actions:
+            continue
         for row in rows or []:
             source = sources.get((row.get('source_email_id') or '').strip())
             item_id = row.get(id_key)
@@ -9358,10 +9413,12 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     import uuid
     parsed = apply_saved_parent_decisions(db, user_id, parsed)
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
     hide_flags = hide_flags or []
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
@@ -9415,7 +9472,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         if not title:
             continue
         start = (_day_and_clock(item.get('date'), item.get('time'))
-                 if briefing_upgrades else item.get('date'))
+                 if (briefing_upgrades or schedule_changes) else item.get('date'))
         try:
             proposed_id = (item.get('_state_item_id')
                            if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
@@ -9423,6 +9480,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 event_id=proposed_id,
                 title=title,
                 start_time=start,
+                end_time=item.get('end_time') or item.get('end_date'),
                 description=item.get('description') or '',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
@@ -9532,10 +9590,12 @@ def apply_saved_parent_decisions(db, user_id, parsed):
     if not hasattr(db, 'get_parent_decisions_for_facts'):
         return parsed
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
     facts = []
     rows = []
     for kind, key, title_key in (('event', 'events', 'title'),
@@ -9581,10 +9641,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     parsed = apply_saved_parent_decisions(db, user_id, parsed)
     try:
-        from briefing_upgrades import enabled_for_user
+        from briefing_upgrades import enabled_for_user, changes_enabled_for_user
         briefing_upgrades = enabled_for_user(db, user_id)
+        schedule_changes = changes_enabled_for_user(db, user_id)
     except Exception:
         briefing_upgrades = False
+        schedule_changes = False
 
     actions = []
     for original in parsed.get('action_items') or []:
@@ -9654,7 +9716,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 event_id = db.add_pending_event(
                     event_id=proposed_id, title=title,
                     start_time=(_day_and_clock(item.get('date'), item.get('time'))
-                                if briefing_upgrades else item.get('date')),
+                                if (briefing_upgrades or schedule_changes)
+                                else item.get('date')),
+                    end_time=item.get('end_time') or item.get('end_date'),
                     description=item.get('description') or '',
                     child_name=item.get('child'),
                     source_email_id=item.get('gmail_id') or '',
@@ -9679,8 +9743,42 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 stored = _persisted_writer_row_if_exact(
                     db, event_id, proposed_id, item, 'event')
                 if stored is not None:
+                    if (schedule_changes and not item.get('_state_id_accepted')
+                            and item.get('end_time')
+                            and (item.get('gmail_id') or '') ==
+                                (stored.get('source_email_id') or '')):
+                        try:
+                            from briefing_state import (
+                                _normalized_schedule_value,
+                                _quote_in_source,
+                                _quote_supports_schedule_value)
+                            desired_end = _normalized_schedule_value(
+                                'end_time', item.get('end_time'))
+                            end_quote = str((item.get(
+                                'schedule_field_evidence') or {}).get(
+                                    'end_time') or '').strip()
+                            source_quote = str(item.get('source_quote') or '')
+                            if (desired_end and end_quote and
+                                    _quote_in_source(end_quote, source_quote) and
+                                    _quote_supports_schedule_value(
+                                        'end_time', desired_end, end_quote)):
+                                with db._connection() as conn:
+                                    conn.execute(
+                                        'UPDATE pending_events SET end_time=? '
+                                        'WHERE event_id=? AND user_id=? AND '
+                                        'source_email_id=?',
+                                        (desired_end, event_id, user_id,
+                                         item.get('gmail_id') or ''))
+                                    conn.commit()
+                                stored = db.get_pending_event(event_id) or stored
+                        except Exception as exc:
+                            print('[briefing-state] ordinary end correction '
+                                  f'skipped: {exc}')
                     item['event_id'] = event_id
                     item['_briefing_new_store_row'] = event_id == proposed_id
+                    if item.get('_state_id_accepted') and stored.get('end_time'):
+                        item['end_time'] = stored['end_time']
+                        item['end_date'] = stored['end_time']
                     if 'dismissed_at' in stored:
                         item['dismissed_at'] = stored.get('dismissed_at')
                 elif event_id:
@@ -9750,8 +9848,10 @@ def _persist_one_brain_hidden(db, user_id, parsed):
 def apply_writer_state_updates(db, user_id, parsed, current_sources,
                                apply_updates=True):
     """Register new-row clocks, then accept source-proven writer updates."""
-    from briefing_upgrades import enabled_for_user
-    if not enabled_for_user(db, user_id):
+    from briefing_upgrades import enabled_for_user, changes_enabled_for_user
+    parent_state_enabled = enabled_for_user(db, user_id)
+    schedule_changes_enabled = changes_enabled_for_user(db, user_id)
+    if not parent_state_enabled and not schedule_changes_enabled:
         return parsed
     sources = {(e.get('gmail_id') or '').strip(): e
                for e in (current_sources or []) if isinstance(e, dict)
@@ -9759,13 +9859,18 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     for kind, key, id_key in (
             ('event', 'events', 'event_id'),
             ('action', 'action_items', '_action_id')):
+        if kind == 'action' and not parent_state_enabled:
+            continue
         for row in parsed.get(key) or []:
-            if not isinstance(row, dict) or not row.get('_briefing_new_store_row'):
+            if not isinstance(row, dict):
                 continue
             source = sources.get((row.get('gmail_id') or '').strip())
             item_id = row.get(id_key)
             if source and item_id:
                 try:
+                    source = dict(source)
+                    source['_schedule_field_evidence'] = (
+                        row.get('schedule_field_evidence') or {})
                     db.register_briefing_item_source(
                         user_id, kind, item_id, source)
                 except Exception as exc:
@@ -9773,8 +9878,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     updates = parsed.get('_state_updates') or []
     if apply_updates and updates:
         try:
-            parsed['_state_update_result'] = db.apply_briefing_state_updates(
-                user_id, updates, list(sources.values()))
+            results = []
+            schedule_updates = [
+                u for u in updates if isinstance(u, dict)
+                and u.get('kind') == 'event' and u.get('confirmed') is True]
+            if schedule_changes_enabled and schedule_updates:
+                results.append(db.apply_briefing_state_updates(
+                    user_id, schedule_updates, list(sources.values()),
+                    schedule_only=True))
+            if parent_state_enabled:
+                parent_updates = [u for u in updates if u not in schedule_updates]
+                if parent_updates:
+                    results.append(db.apply_briefing_state_updates(
+                        user_id, parent_updates, list(sources.values())))
+            parsed['_state_update_result'] = {
+                key: [row for result in results for row in result.get(key, [])]
+                for key in ('accepted', 'skipped', 'conflicts')}
         except Exception as exc:
             print(f'[briefing-state] updates skipped (non-fatal): {exc}')
             parsed['_state_update_result'] = {
@@ -9785,6 +9904,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     conflicts = {(x.get('kind'), x.get('item_id')) for x in
                  (parsed.get('_state_update_result') or {}).get('conflicts', [])}
     reconciled = accepted | conflicts
+    # Once an exact event ID has accepted source-owned state, that canonical
+    # occurrence remains authoritative on later writer rerenders. Reconcile it
+    # before persistence so stale source wording cannot create a duplicate at
+    # the old clock or date.
+    if schedule_changes_enabled:
+        try:
+            with db._connection() as conn:
+                known_events = {row[0] for row in conn.execute(
+                    'SELECT DISTINCT event_id FROM briefing_schedule_changes '
+                    'WHERE user_id=?', (user_id,)).fetchall()}
+            reconciled |= {
+                ('event', row.get('_state_item_id'))
+                for row in (parsed.get('events') or [])
+                if row.get('_state_item_id') in known_events}
+        except Exception as exc:
+            print(f'[briefing-state] canonical reconciliation skipped: {exc}')
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in parsed.get(key) or []:
             if (kind, row.get('_state_item_id')) in reconciled:
@@ -9808,6 +9943,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
         if stored.get('start_time'):
             row['date'] = stored['start_time']
             row['time'] = ''
+        if stored.get('end_time'):
+            row['end_time'] = stored['end_time']
+            row['end_date'] = stored['end_time']
         if stored.get('child_name') is not None:
             row['child'] = stored['child_name']
         try:
@@ -10058,10 +10196,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
         try:
-            from briefing_upgrades import enabled_for_user
-            if persist and enabled_for_user(db, user_id):
+            from briefing_upgrades import enabled_for_user, changes_enabled_for_user
+            parent_state = enabled_for_user(db, user_id)
+            schedule_state = changes_enabled_for_user(db, user_id)
+            if persist and (parent_state or schedule_state):
                 register_fetched_source_baselines(
-                    db, user_id, open_actions, open_events, emails)
+                    db, user_id, open_actions, open_events, emails,
+                    include_actions=parent_state)
         except Exception as exc:
             print(f'[briefing-state] baseline pass skipped: {exc}')
         remember = (build_remember_block(db, user_id, user_email, today_iso)
