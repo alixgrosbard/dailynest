@@ -4865,6 +4865,22 @@ class DigestSender:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
 
+        # FINAL ZERO-ROW INTERLOCK. Upstream one-brain builders search wider,
+        # recover source-backed stored rows, and fail closed when they still
+        # find nothing. This is the last boundary in case any caller bypasses
+        # that recovery, including pre-scored first letters and advance Ledger
+        # snapshots. A missing count is also unproven, so it cannot send.
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            count_available = bool(getattr(
+                self, '_v2_rendered_count_available', False))
+            rendered_rows = int(getattr(
+                self, '_v2_rendered_op_row_count', 0) or 0)
+            if not count_available or rendered_rows == 0:
+                print(f'[empty-letter] zero-row Digest blocked for user '
+                      f'{self.user_id}; count_available={count_available}')
+                raise RuntimeError(
+                    'zero-row Digest blocked before delivery; retry the build')
+
         # EMPTY FIRST BRIEFING (2026-08-01). A first digest with nothing in it
         # reads as a product that doesn't work, not as a school calendar that
         # hasn't started. It happened to the founder in July. When this is the

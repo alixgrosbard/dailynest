@@ -426,6 +426,19 @@ def automatic_snapshot_expired(reason, now=None) -> bool:
         hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
 
 
+def automatic_snapshot_has_rendered_rows(reason, html) -> bool:
+    """A live-ledger snapshot may release only if its saved body has a row.
+
+    The one-brain renderer stamps every operational row with this marker.
+    Reading the final stored HTML also protects snapshots built before the
+    build-time zero-row interlock existed; metadata can overcount rows that
+    the renderer later removed.
+    """
+    if not str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
+        return True
+    return 'data-dn-one-brain-row="1"' in str(html or '')
+
+
 def release_at_for(user, now=None) -> str:
     """The customer's next send slot, plus the small post-slot delay,
     as an aware-UTC ISO string.
