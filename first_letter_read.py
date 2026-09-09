@@ -185,7 +185,8 @@ def _ask(client, model, prompt):
     resp = client.messages.create(
         model=model, max_tokens=MAX_TOKENS,
         messages=[{'role': 'user', 'content': prompt}])
-    text = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or []))
+    from llm_client import response_text
+    text = response_text(resp)
     data = _extract_json(text)
     return data if isinstance(data, dict) else {}
 
