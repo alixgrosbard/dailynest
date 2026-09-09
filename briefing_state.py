@@ -211,7 +211,8 @@ def apply_state_updates(conn, user_id, updates, current_sources):
             _skip(result['skipped'], update, 'invalid_values')
             continue
         status = str(update.get('status') or '').strip().lower()
-        if status and status != ('canceled' if kind == 'event' else 'completed'):
+        allowed_statuses = {'canceled', 'active'} if kind == 'event' else {'completed'}
+        if status and status not in allowed_statuses:
             _skip(result['skipped'], update, 'invalid_status')
             continue
 
@@ -248,8 +249,10 @@ def apply_state_updates(conn, user_id, updates, current_sources):
                 conn.execute('UPDATE pending_events SET start_time=? '
                              'WHERE event_id=? AND user_id=?',
                              (str(allowed['start_time']), item_id, user_id))
-            canceled = 1 if status == 'canceled' else int(
-                previous['canceled'] if previous is not None else 0)
+            # A newer, explicitly cited reinstatement clears cancellation.
+            # A date edit alone retains it.
+            canceled = (1 if status == 'canceled' else 0 if status == 'active'
+                        else int(previous['canceled']))
         else:
             if status == 'completed':
                 conn.execute('UPDATE action_items SET done=1, done_at=? '
