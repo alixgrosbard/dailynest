@@ -25559,6 +25559,10 @@ class DigestSender:
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
+        state_status = str(item.get('_state_status') or '').strip().lower()
+        if state_status == 'cancelled':
+            state_status = 'canceled'
+        terminal_status = state_status in ('canceled', 'completed')
 
         try:
             date_label = datetime.strptime(
@@ -25595,7 +25599,7 @@ class DigestSender:
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
-        if date_value:
+        if date_value and not terminal_status:
             try:
                 calendar_start = date_value
                 if kind == 'event':
@@ -25618,7 +25622,9 @@ class DigestSender:
         item_id = (item.get('event_id') or item.get('_event_id')
                    if kind == 'event' else
                    item.get('_action_id') or item.get('item_id'))
-        if ledger_id and self.user_id:
+        if terminal_status:
+            pass
+        elif ledger_id and self.user_id:
             try:
                 hide_url = signed_ledger_dismiss_url(
                     self.base_url, self.user_id, ledger_id)
@@ -25641,7 +25647,8 @@ class DigestSender:
         elif getattr(self, '_oneshot_read_only', False):
             links.append(('Hide', f'{self.base_url}/dashboard'))
 
-        correction_id = self._one_brain_stored_correction_id(item, kind)
+        correction_id = (None if terminal_status else
+                         self._one_brain_stored_correction_id(item, kind))
         if correction_id:
             try:
                 fix_url = signed_fix_url(
@@ -25652,7 +25659,8 @@ class DigestSender:
                 pass
 
         done_url = str(item.get('_done_url') or '').strip()
-        if kind == 'action' and done_url and done_url != '#':
+        if (kind == 'action' and not terminal_status and done_url
+                and done_url != '#'):
             links.append(('Did it', done_url))
 
         source_url = self._v2_source_url(
@@ -25660,7 +25668,7 @@ class DigestSender:
             str(item.get('source_subject') or ''), item=item)
         if source_url:
             links.append((self._v2_source_link_label(item), source_url))
-        if not links:
+        if not links and not terminal_status:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
         links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
@@ -25669,11 +25677,13 @@ class DigestSender:
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
-            'vertical-align:1px;"></span>' if todo else '')
+            'vertical-align:1px;"></span>' if todo and not terminal_status else '')
         time_html = (f'<span class="dn-row-time"> &middot; '
                      f'{_esc(display_time)}</span>'
                      if display_time else '')
-        detail_parts = [value for value in (location, description) if value]
+        detail_parts = ([state_status.capitalize()] if terminal_status else [])
+        detail_parts.extend(
+            value for value in (location, description) if value)
         # Typed by shared state as bool. Do not let a string like "false"
         # become a customer-visible change claim.
         if item.get('_changed_since_parent_edit') is True:

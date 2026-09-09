@@ -75,8 +75,13 @@ def build_snapshot(rendered_items, rendered_at):
                 event_datetime, values.get("time"))
         raw_status = values.get("status", "").lower()
         cancelled = item.get("cancelled") or item.get("canceled") or \
-            raw_status in ("cancelled", "canceled", "cancelled")
-        values["status"] = "canceled" if cancelled else "active"
+            raw_status in ("cancelled", "canceled")
+        if cancelled:
+            values["status"] = "canceled"
+        elif raw_status == "completed":
+            values["status"] = "completed"
+        else:
+            values["status"] = "active"
         candidates.append({
             "identity": identity,
             "kind": kind,

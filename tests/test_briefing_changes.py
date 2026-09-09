@@ -272,6 +272,48 @@ def test_shared_state_status_is_used_for_cancellation():
         {"field": "status", "current": "canceled", "old": "active"}]
 
 
+def test_terminal_state_rows_render_current_but_nonactionable(tmp_path,
+                                                              monkeypatch):
+    import uuid
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "terminal-rows.db"))
+    user_id = db.create_user("parent@example.com", str(uuid.uuid4()))
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    db.add_pending_event(event_id="e1", user_id=user_id, title="Practice",
+                         start_time="2026-09-10 15:15:00")
+    db.add_action_item(item_id="a1", user_id=user_id,
+                       task="Return form", deadline="2026-09-10")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._v2_local_now_cache = datetime.fromisoformat(
+        "2026-09-09T07:00:00-04:00")
+
+    rendered = sender._generate_html_v2_one_brain({
+        "events": [{"event_id": "e1", "title": "Practice",
+                    "date": "2026-09-10 15:15:00",
+                    "_state_status": "canceled"}],
+        "action_items": [{"item_id": "a1", "task": "Return form",
+                          "deadline": "2026-09-10",
+                          "_state_status": "completed",
+                          "_done_url": "https://dailynest.io/done/a1"}],
+    }, 1)
+
+    assert "Practice" in rendered and "Canceled" in rendered
+    assert "Return form" in rendered and "Completed" in rendered
+    assert "+ Calendar" not in rendered
+    assert "Correct this" not in rendered
+    assert "Did it" not in rendered
+    assert ">Hide<" not in rendered
+    assert [item[1]["_state_status"]
+            for item in sender._v2_rendered_op_items] == [
+                "canceled", "completed"]
+    snapshot = build_snapshot(sender._v2_rendered_op_items,
+                              "2026-09-09T07:00:00-04:00")
+    assert [item["values"]["status"] for item in snapshot["items"]] == [
+        "canceled", "completed"]
+
+
 def test_ledger_id_and_datetime_clock_are_snapshotted_as_typed_values():
     snapshot = build_snapshot([("event", {
         "_ledger_id": "remember-7", "title": "Pickup", "child": "Ada",
