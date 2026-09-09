@@ -319,3 +319,31 @@ def test_old_incomplete_rescue_still_runs_when_flag_off(db, flag_off, monkeypatc
         drip_scheduler.process_incomplete_onboarding_emails(db)
     rec.assert_called_once()
     assert rec.call_args.kwargs['to_email'] == user['email']
+
+
+# ---------------------------------------------------------------------------
+# Emails 3 and 4 wait for 10-11:59 in HER timezone (Alix, 2026-09-06).
+# The gate existed and was never called; Patricia Ryfa got "Share the
+# load" at 9:26pm ET on 2026-09-08. Never again.
+# ---------------------------------------------------------------------------
+
+def test_tips_never_fire_at_9pm_local(db, flag_on):
+    rec = Recorder()
+    # 01:26 UTC = 9:26pm ET, the exact minute it happened.
+    now = datetime(2026, 9, 9, 1, 26, 0)
+    user = _age(db, _user(db, timezone='America/New_York'),
+                onboarded=now - timedelta(days=10))
+    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
+    assert rec.calls == [], rec.subjects
+
+
+def test_tips_fire_in_her_morning_and_only_then(db, flag_on):
+    rec = Recorder()
+    user = _age(db, _user(db, timezone='America/Los_Angeles'),
+                onboarded=datetime(2026, 8, 29, 12, 0, 0))
+    # 15:00 UTC = 8am Pacific: too early for her, even though it is 11am ET.
+    lifecycle.process_onboarding_tips(db, now=datetime(2026, 9, 9, 15, 0, 0), sender=rec)
+    assert rec.calls == []
+    # 17:30 UTC = 10:30am Pacific: now.
+    lifecycle.process_onboarding_tips(db, now=datetime(2026, 9, 9, 17, 30, 0), sender=rec)
+    assert 'Share the load' in rec.subjects

@@ -1410,6 +1410,12 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # Pause-cohort path owns 3–5 after Email 6; don't also fire
             # the new-customer clock.
             continue
+        # 10:00-11:59 in HER timezone, or wait for the next tick (Alix,
+        # 2026-09-06: "what if it's the 7pm send? they get it at 9pm?").
+        # The gate was written that day and never called; Patricia Ryfa
+        # got "Share the load" at 9:26pm ET on 2026-09-08 (Resend).
+        if not _is_morning_send_hour(user.get('timezone'), now):
+            continue
         if (now - clock) >= EMAIL3_DELAY:
             if user.get('sms_opted_in_at'):
                 pass
