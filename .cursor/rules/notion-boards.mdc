@@ -17,12 +17,15 @@ If a card names what a letter said, that text comes from **Resend HTML** (what s
 
 ## 1. Cursor Tasks — what this session is doing
 
-Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English.
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English. Holds work from **every** tool (Cursor, Codex, both Claude accounts), not just Cursor.
 
-- Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. Name it in words Alix would say. Put the PR in `Link`.
+- Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. **`Who's on it` = `Cursor`** — this is how Alix tells her parallel sessions apart. Name it in words Alix would say. Put the PR in `Link`.
+- Stopping with the card unfinished: `Who's on it` = `Nobody right now`, and write the exact next step on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
 - Merged, not on the site yet: Column `Done`. Status `Done`. `Where it is` = `Merged — waiting to ship`. Your job on the card ends here; do not wait for the deploy.
 - Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. A sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass.
 - Lane is the workstream (`Digest 2.0`, `CRM`, `Cleanup`, `Site`, `How to use`).
+
+Her one-page overview of all of this is "What's happening now — start here": https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d — live views, nothing to maintain, but it only tells the truth if `Who's on it` is set.
 
 ## 2. Production Log — what happened to the system
 
@@ -36,4 +39,6 @@ Also in `AGENTS.md`. Keep the copies in sync.
 
 ## 3. Roadmap
 
-Still required. Tick `Done` on finished items; add a row for to-dos we name and do not do now. Schema in `CLAUDE.md`.
+Alix's project list. One row per project, not every bug inside it. `Task` is a sentence that names the outcome ("Stop the website freezing when morning letters are being written"), never a code word. Prefer Status `In progress` when a whole project is being built. Put the full story on a Source page under Important Projects and paste that URL in `Source page`. Finished work is already hidden (`Done`); she only looks at P0 / P1 / P2 / Urgent.
+
+Search first. If the work is a piece of an existing project, append it to that Source page or put it on Cursor Tasks. Do not add another P0/P1/P2. Tick `Done` when the whole project is finished. Schema in `CLAUDE.md`.
