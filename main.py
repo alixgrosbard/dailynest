@@ -5878,6 +5878,103 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
     return counts
 
 
+def _onboarding_backfill_oneshot_enabled() -> bool:
+    """ONBOARDING_BACKFILL_ONESHOT (default OFF, read at call time).
+    Codebase-cleanup plan item 2.5: move the onboarding-time /
+    camp-lookback backfill (run_initial_scan_for_user) onto the 2.0
+    deep-scan engine instead of the 1.0 SmartScanner + ClaudeParser.
+    Sunset: retire once ON two clean weeks with the 2.0 deep-scan
+    onboarding backfill covering as much as 1.0 did, with no signup left
+    with an empty account, then delete the flag and the 1.0 call path.
+    See _initial_scan_via_oneshot and CLAUDE.md."""
+    v = (os.environ.get('ONBOARDING_BACKFILL_ONESHOT') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _initial_scan_via_oneshot(db, user_id, user):
+    """ONBOARDING_BACKFILL_ONESHOT ON path for run_initial_scan_for_user:
+    run the 2.0 May-1/120-day-floor deep scan
+    (oneshot_digest.run_oneshot_deep_scan) instead of building a 1.0
+    SmartScanner + ClaudeParser, and adapt its return shape into the
+    {'emails_scanned', 'events_persisted', 'action_items_persisted',
+    'days_back'} counts contract run_initial_scan_for_user's callers
+    (web_server._fire_first_digest_async, camp_lookback._default_scan_runner,
+    the watchdog orphan-job retry, the /admin/rescan-* endpoints) already
+    expect back.
+
+    Deliberately does NOT call oneshot_digest.user_on_live_path or
+    oneshot_cutover.cutover_live_for — that gate decides 1.0-vs-2.0 for an
+    EXISTING family's daily digest as part of the live, ongoing fleet-wide
+    A/B cutover, and an onboarding-time backfill must never perturb it,
+    per the same rule that kept item 2.2 of this cleanup plan (deleting
+    the 1.0 daily-digest fallback) alone this session.
+
+    Also always passes force=True, which skips
+    oneshot_digest.run_oneshot_deep_scan's own exactly-once claim
+    (oneshot_digest.deep_scan_claim_key(user_id)) entirely — that SAME
+    claim is what oneshot_digest.maybe_spawn_cutover_deep_scan (the daily
+    2.0 digest path's own one-time May-1 catch-up, main.py's
+    run_digest_for_user) reads before deciding whether to spawn its own
+    sweep. Spending it here would make that live-path sweep silently
+    no-op the first time a cut-over family's daily digest builds — a
+    dependency from the live A/B cutover onto this onboarding flag that
+    force=True exists specifically to prevent. The cost: if this ever
+    runs more than once for the same user (a watchdog retry of a failed
+    initial_scan job, or an admin rescan), it redoes the full May-1 sweep
+    each time rather than reusing a claim — acceptable for a rare,
+    already-guarded, opt-in path.
+
+    NOTE: oneshot_digest.run_oneshot_deep_scan takes no hours_back
+    parameter — it always gathers back to the May 1 / 120-day floor via
+    gather_may1_emails, regardless of what run_initial_scan_for_user's
+    caller requested. For the onboarding call site that IS the requested
+    window (hours_back defaults to the same May-1 floor). For
+    camp_lookback (which asks for a narrower 21-45 day window) and the
+    admin rescan endpoints (which may ask for a custom window), the ON
+    path scans strictly MORE than requested — a safe superset for
+    correctness, but a real cost/scope change worth confirming before
+    flipping this flag on for a fleet that uses those paths.
+
+    Returns a counts dict on success, or None to signal "fall back to the
+    1.0 path" — the deep scan errored, or returned something that isn't a
+    usable result. Never raises: the try/except here is defensive only,
+    since run_oneshot_deep_scan's own docstring already promises it never
+    raises.
+    """
+    try:
+        import oneshot_digest
+        result = oneshot_digest.run_oneshot_deep_scan(
+            db, user_id, persist=True, force=True, check=True)
+    except Exception as e:
+        print(f"[InitialScan] [oneshot] deep-scan call raised "
+              f"(falling back to 1.0): {type(e).__name__}: {e}")
+        return None
+    if not isinstance(result, dict) or result.get('error'):
+        return None
+    # force=True means _claim_once is never even called inside
+    # run_oneshot_deep_scan, so 'skipped' should not be reachable here —
+    # but treat it as a fallback trigger rather than a silent 0-count
+    # "success" if it somehow is.
+    if result.get('skipped'):
+        return None
+    events = result.get('events') or []
+    actions = result.get('action_items') or []
+    try:
+        days_back = int(result.get('_lookback_days') or 0)
+    except (TypeError, ValueError):
+        days_back = 0
+    try:
+        emails_scanned = int(result.get('_email_count') or 0)
+    except (TypeError, ValueError):
+        emails_scanned = 0
+    return {
+        'emails_scanned': emails_scanned,
+        'events_persisted': len(events),
+        'action_items_persisted': len(actions),
+        'days_back': days_back,
+    }
+
+
 def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str = None) -> dict:
     """
     One-time deep scan that backfills pending_events from the user's last
@@ -5919,6 +6016,31 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         if not user:
             raise ValueError(f"User {user_id} not found")
         user_tz = (user.get('timezone') or 'America/New_York')  # V11: parent-local "today"
+
+        # ONBOARDING_BACKFILL_ONESHOT (default OFF, codebase-cleanup plan
+        # 2.5, main._onboarding_backfill_oneshot_enabled). ON: this backfill
+        # — every caller of run_initial_scan_for_user, including
+        # camp_lookback._default_scan_runner, which shares this function —
+        # is done by the 2.0 deep-scan engine
+        # (oneshot_digest.run_oneshot_deep_scan) instead of the 1.0
+        # SmartScanner + ClaudeParser below. Fails open to the unmodified
+        # 1.0 path on any error, including no Gmail creds. See
+        # _initial_scan_via_oneshot for why this deliberately never touches
+        # oneshot_digest.user_on_live_path / oneshot_cutover.cutover_live_for
+        # or their exactly-once claim — those gate an EXISTING family's
+        # daily-digest 1.0-vs-2.0 A/B cutover and must not be perturbed by
+        # an onboarding-time backfill. OFF = byte-identical, unreached.
+        if _onboarding_backfill_oneshot_enabled():
+            oneshot_counts = _initial_scan_via_oneshot(db, user_id, user)
+            if oneshot_counts is not None:
+                counts.update(oneshot_counts)
+                print(f"[InitialScan] [oneshot] 2.0 deep-scan backfill used "
+                      f"for {user.get('email')}: {oneshot_counts}")
+                db.complete_digest_job(job_id, status='success')
+                return counts
+            print(f"[InitialScan] [oneshot] 2.0 deep-scan backfill failed "
+                  f"or unavailable for {user.get('email')}; falling back "
+                  f"to the 1.0 scanner+parser path")
 
         creds = get_user_credentials(user_id)
         if not creds:

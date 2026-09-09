@@ -45317,6 +45317,33 @@ def admin_ledger_revoke():
 
 
 _KNOWN_FLAGS = (
+    # ONBOARDING_BACKFILL_ONESHOT (2026-09-09, default OFF,
+    # main._onboarding_backfill_oneshot_enabled). Codebase-cleanup plan
+    # 2.5. run_initial_scan_for_user (the signup-time / camp-season
+    # backfill that populates pending_events/action_items so a new
+    # customer's first digest and dashboard aren't empty) builds a 1.0
+    # SmartScanner + ClaudeParser directly today. ON, it instead calls the
+    # 2.0 engine (oneshot_digest.run_oneshot_deep_scan) for the SAME May
+    # 1 / 120-day-floor sweep, called directly with force=True — never
+    # through oneshot_digest.user_on_live_path / oneshot_cutover.
+    # cutover_live_for, and never spending their shared exactly-once
+    # claim — so this can never perturb the separate, live daily-digest
+    # 1.0-vs-2.0 fleet A/B cutover those gate. Fails open to the
+    # unmodified 1.0 path on any error (including no Gmail creds). This
+    # is the ONE choke point every run_initial_scan_for_user caller
+    # shares, so camp_lookback._default_scan_runner inherits the same
+    # behavior with no flag of its own — but because
+    # run_oneshot_deep_scan has no hours_back parameter and always
+    # gathers back to May 1 regardless of what's requested, ON also
+    # widens camp_lookback's narrower 21-45 day window and the
+    # /admin/rescan-events-and-actions / /admin/rescan-all custom-window
+    # endpoints into a full May-1 sweep (a safe superset, but a real cost
+    # change on those admin paths — confirm before flipping ON in prod).
+    # OFF = byte-identical. SUNSET: retire once ON two clean weeks with
+    # the 2.0 deep-scan onboarding backfill covering as much as 1.0 did,
+    # with no signup left with an empty account, then delete the flag and
+    # the 1.0 call path. See tests/test_onboarding_backfill_oneshot.py.
+    ('ONBOARDING_BACKFILL_ONESHOT', 'bool', None),
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
     ('RELATIVE_DAY_NORMALIZATION', 'bool', None),
