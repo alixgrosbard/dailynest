@@ -646,7 +646,8 @@ def test_crash_after_coparent_send_retries_only_the_primary(
         datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
     reason = 'advance_snapshot|' + json.dumps({'release_at': release_at})
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', reason, '<p>exact</p>',
+        uid, 'one@example.com', reason,
+        '<table data-dn-one-brain-row="1"><tr><td>Practice</td></tr></table>',
         subject='Exact',
         recipients='["one@example.com","two@example.com"]')
     old = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
