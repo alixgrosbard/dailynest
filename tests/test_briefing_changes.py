@@ -10,6 +10,7 @@ from briefing_changes import (
     load_last_delivered_snapshot,
     render_changes_html,
     render_changes_text,
+    changes_heading,
 )
 
 
@@ -207,6 +208,38 @@ def test_normalizes_equivalent_dates_and_times_but_detects_cancellation():
         {"field": "status", "current": "canceled", "old": "active"}]
 
 
+def test_ledger_id_and_datetime_clock_are_snapshotted_as_typed_values():
+    snapshot = build_snapshot([("event", {
+        "_ledger_id": "remember-7", "title": "Pickup", "child": "Ada",
+        "date": "2026-09-10 15:15:00",
+    })], "2026-09-09T07:00:00-04:00")
+
+    assert snapshot["items"][0]["identity"] == "event:remember-7"
+    assert snapshot["items"][0]["values"]["date"] == "2026-09-10"
+    assert snapshot["items"][0]["values"]["time"] == "3:15 PM"
+
+
+def test_datetime_clock_change_is_material_when_date_is_unchanged():
+    previous = build_snapshot([("event", {
+        "_ledger_id": "remember-7", "title": "Pickup",
+        "date": "2026-09-10 15:15:00",
+    })], "2026-09-08T07:00:00-04:00")
+    current = build_snapshot([("event", {
+        "_ledger_id": "remember-7", "title": "Pickup",
+        "date": "2026-09-10 14:00:00",
+    })], "2026-09-09T07:00:00-04:00")
+
+    assert compare_snapshots(current, previous)[0]["changes"] == [
+        {"field": "time", "current": "2:00 PM", "old": "3:15 PM"}]
+
+
+def test_yesterday_heading_uses_et_calendar_dates():
+    previous = {"rendered_at": "2026-09-09T03:00:00+00:00"}
+    current = {"rendered_at": "2026-09-09T07:00:00-04:00"}
+
+    assert changes_heading(current, previous) == "What changed since yesterday"
+
+
 def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path):
     from database import Database
     from digest_sender import DigestSender
@@ -234,6 +267,31 @@ def test_one_brain_final_render_drives_html_text_and_next_snapshot(tmp_path):
     assert plain.index("2:00 PM") < plain.index("It was 3:15 PM")
     assert snapshot["items"][0]["values"]["time"] == "2:00 PM"
     assert len(snapshot["items"]) == 1
+
+
+def test_legacy_v2_formatted_visible_row_remains_in_final_snapshot(tmp_path):
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "legacy-v2.db"))
+    user_id = db.create_user("legacy@example.com", "google-legacy", "Lee")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    sender._use_v2_layout = True
+    sender._v2_local_now_cache = datetime.fromisoformat("2026-09-09T07:00:00-04:00")
+    rendered = sender._generate_html({
+        "summary": "Pickup details.",
+        "events": [{
+            "event_id": "event-dash", "title": "Pickup",
+            "date": "2026-09-10", "time": "3:00 PM", "child": "Ada",
+            "description": "Pickup — North Entrance",
+        }],
+        "action_items": [], "schedule_changes": [], "items_to_bring": [],
+        "coming_up": [],
+    }, 1)
+
+    assert "Pickup" in rendered
+    snapshot = extract_snapshot(rendered)
+    assert [row["identity"] for row in snapshot["items"]] == ["event:event-dash"]
 
 
 def test_updated_snapshot_prevents_repeating_the_same_change():

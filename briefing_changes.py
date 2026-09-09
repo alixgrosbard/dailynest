@@ -44,9 +44,10 @@ def _first(item, names):
 
 
 def _stable_id(kind, item):
-    names = ("event_id", "canonical_event_id", "occurrence_id", "id") \
+    names = ("event_id", "_ledger_id", "item_id", "canonical_event_id",
+             "occurrence_id", "id") \
         if kind == "event" else ("action_id", "_action_id", "item_id",
-                                  "canonical_action_id", "id")
+                                  "_ledger_id", "canonical_action_id", "id")
     return _first(item, names)
 
 
@@ -64,6 +65,16 @@ def build_snapshot(rendered_items, rendered_at):
         identity = ":".join((kind, row_id, household)) if household \
             else ":".join((kind, row_id))
         values = {label: _first(item, names) for label, names in _FIELDS}
+        # Ledger and persisted event rows carry one full datetime.  The row
+        # renderer shows its calendar date and clock separately, so the
+        # snapshot does too.
+        event_datetime = values.get("date", "") if kind == "event" else ""
+        if event_datetime:
+            parsed_event = _parse_event_datetime(event_datetime)
+            if parsed_event:
+                values["date"] = parsed_event.strftime("%Y-%m-%d")
+                if not values.get("time") and _datetime_has_clock(event_datetime):
+                    values["time"] = parsed_event.strftime("%-I:%M %p")
         raw_status = values.get("status", "").lower()
         cancelled = item.get("cancelled") or item.get("canceled") or \
             raw_status in ("cancelled", "canceled", "cancelled")
@@ -77,8 +88,8 @@ def build_snapshot(rendered_items, rendered_at):
             "source_email_id": _first(item, ("source_email_id", "gmail_id")),
             "source_url": _first(item, ("_briefing_source_url",)),
             "source_clock": _first(item, (
-                "source_updated_at", "source_received_at", "email_date",
-                "source_date")),
+                "source_timestamp", "source_updated_at", "source_received_at",
+                "email_date", "source_date")),
             "values": values,
         })
     counts = {}
@@ -207,6 +218,18 @@ def _parse_iso(value):
         return None
 
 
+def _datetime_has_clock(value):
+    return bool(re.search(r'(?:T|\s)\d{1,2}:\d{2}', _text(value)))
+
+
+def _parse_event_datetime(value):
+    raw = _text(value).replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
 def _normal_value(field, value):
     value = _text(value)
     if field == "date":
@@ -224,7 +247,10 @@ def _normal_value(field, value):
 def changes_heading(current, previous=None):
     current_dt = _parse_iso((current or {}).get("rendered_at"))
     previous_dt = _parse_iso((previous or {}).get("rendered_at"))
-    if current_dt and previous_dt and previous_dt.date() == current_dt.date() - timedelta(days=1):
+    et = ZoneInfo("America/New_York")
+    if (current_dt and previous_dt
+            and previous_dt.astimezone(et).date()
+            == current_dt.astimezone(et).date() - timedelta(days=1)):
         return "What changed since yesterday"
     return "Since your last briefing"
 

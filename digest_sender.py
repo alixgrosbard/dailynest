@@ -28106,6 +28106,24 @@ class DigestSender:
                 html_out = _redact_sensitive_ids_in_text_nodes(html_out)
         except Exception as _sid_e:
             print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
+        # Keep the final-row ledger byte-aligned with the same deterministic
+        # text-node transforms applied to the letter. Without this, a visible
+        # row containing a dash or sensitive ID vanished from every downstream
+        # final-render snapshot because its pre-transform bytes no longer
+        # occurred in html_out.
+        try:
+            final_rows = [
+                _soften_dashes_in_text_nodes(row)
+                for row in (getattr(self, '_v2_rendered_op_rows', None) or [])
+            ]
+            if _sensitive_id_redaction_enabled():
+                final_rows = [
+                    _redact_sensitive_ids_in_text_nodes(row)
+                    for row in final_rows
+                ]
+            self._v2_rendered_op_rows = final_rows
+        except Exception as _fr_e:
+            print(f"[v2 final-row-ledger] transform skipped (non-fatal): {_fr_e}")
         if self._is_oneshot_render():
             try:
                 from oneshot_format import log_format_drift
