@@ -6,9 +6,9 @@ moves without you clicking, unless a quality check says stop.
 How it works, in plain words:
 
 1. The big switch `ONESHOT_DIGEST_ENABLED` still wins. Off = nobody on 2.0.
-2. A family you park (`oneshot_blocked_at`) stays on the old briefing —
-   or, with `PARK_MEANS_NO_SEND` on, gets no letter at all until you
-   unpark them. See `park_means_no_send_enabled()`.
+2. A family you block (`oneshot_blocked_at`) stays on the old briefing —
+   or, with `BLOCK_MEANS_NO_SEND` on, gets no letter at all until you
+   unblock them. See `block_means_no_send_enabled()`.
 3. Every day at 05:00 UTC we grade the next group against their real
    kid items. 2.0 must be at least as good as 1.0 or they stay put.
 4. Pace is set to finish by 2 September 2026 unless a quality halt fires
@@ -55,7 +55,7 @@ FLEET_DEADLINE = date(2026, 9, 2)
 # twin a visible 2.0 row already covers is not a miss) + wave hygiene
 # (no double-grading, sticky misses stop re-rolling). Bumping is also
 # the retro fix: every v4 fail/hold re-grades at the next wave under
-# the corrected rules instead of sitting parked.
+# the corrected rules instead of sitting stuck.
 # Sunset: delete the stale-halt clear once v1/v2 rows are gone.
 GRADER_VERSION = 5
 _OFFISH = ('0', 'false', 'no', 'off')
@@ -79,7 +79,7 @@ def _kill_default_on(name):
 
 
 def oneshot_fleet_enabled():
-    """Everyone except parked families uses 2.0. Chained in /admin/flags
+    """Everyone except blocked families uses 2.0. Chained in /admin/flags
     to ONESHOT_DIGEST_ENABLED. Default OFF. Daily waves are the 2-week
     path — do not flip this to skip the grade. Sunset: delete when 2.0
     is the only path."""
@@ -586,23 +586,28 @@ def _never_sent_digest(db, user):
 
 
 def _row_blocked(user):
-    """True when this account is parked (users.oneshot_blocked_at set).
+    """True when this account is blocked (users.oneshot_blocked_at set).
 
     Historically this only decided 2.0-vs-1.0 for the family's next send
     (see cutover_live_for / user_on_live_path — a blocked row always fell
-    through to the legacy 1.0 pipeline). PARK_MEANS_NO_SEND changes what
+    through to the legacy 1.0 pipeline). BLOCK_MEANS_NO_SEND changes what
     a True here means for the send itself, not what this predicate reads:
-    see park_means_no_send_enabled().
+    see block_means_no_send_enabled().
     """
     return bool((user or {}).get('oneshot_blocked_at'))
 
 
-def park_means_no_send_enabled() -> bool:
-    """PARK_MEANS_NO_SEND (default OFF, 2026-09-09). Founder decision: a
-    parked family (`_row_blocked`) should get NO letter at all — not a
-    2.0 letter, not a 1.0 fallback — until someone unparks them. Today,
-    without this flag, park only decides which ENGINE writes the letter:
-    `cutover_live_for` returns False for a blocked row and
+def block_means_no_send_enabled() -> bool:
+    """BLOCK_MEANS_NO_SEND (default OFF, 2026-09-09; renamed from
+    PARK_MEANS_NO_SEND the same day so this admin switch — keeping one
+    family off the 2.0 pipeline — stops sharing the word "park" with the
+    unrelated pre-write-and-hold-until-release-time mechanism
+    (first_letter_freeze.py / overnight_hold.py), which is what "park"
+    means in Alix's own working vocabulary). Founder decision: a blocked
+    family (`_row_blocked`) should get NO letter at all — not a 2.0
+    letter, not a 1.0 fallback — until someone unblocks them. Today,
+    without this flag, blocking only decides which ENGINE writes the
+    letter: `cutover_live_for` returns False for a blocked row and
     `run_digest_for_user` falls through to the legacy 1.0 pipeline, which
     still scans, parses and sends. That fallthrough is what this flag
     closes: `run_digest_for_user` (and `run_digest_for_household`, which
@@ -613,12 +618,12 @@ def park_means_no_send_enabled() -> bool:
     Applies uniformly, including an admin's manual "send now" click —
     deliberately no bypass, so "no letter at all" means literally none.
     Read at call time so a Render flip takes effect on the next run with
-    no redeploy. OFF = byte-identical to today (a parked family still
+    no redeploy. OFF = byte-identical to today (a blocked family still
     gets a 1.0 letter). SUNSET: retire once ON two clean weeks with no
-    complaint from a parked family expecting the old fallback, then
-    delete the flag and the OFF branch. See tests/test_park_means_no_send.py.
+    complaint from a blocked family expecting the old fallback, then
+    delete the flag and the OFF branch. See tests/test_block_means_no_send.py.
     """
-    v = (os.environ.get('PARK_MEANS_NO_SEND') or '').strip().lower()
+    v = (os.environ.get('BLOCK_MEANS_NO_SEND') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
 
@@ -645,13 +650,13 @@ def _lookup_user(email, user=None, db=None):
 def cutover_live_for(email, user=None, db=None):
     """Would this account's next send use 2.0? Master-off short-circuits.
 
-    Order: parked beats everything; then allowlist, then a promote write,
+    Order: blocked beats everything; then allowlist, then a promote write,
     then fleet. New signups are NOT automatically live — their first
     digest dual-renders and promotes only when 2.0 is at least as good.
 
-    A False here does NOT by itself mean "will send on 1.0" — a parked
+    A False here does NOT by itself mean "will send on 1.0" — a blocked
     row (the reason this returns False for a blocked account) may instead
-    get no letter at all; see park_means_no_send_enabled().
+    get no letter at all; see block_means_no_send_enabled().
     """
     if not oneshot_digest.oneshot_digest_enabled():
         return False
@@ -758,7 +763,7 @@ def _recently_failed_grade(user, today=None, db=None):
     """A hold/fail in the last HOLD_RETRY_DAYS must not eat the daily slot.
 
     An older grader's fail does not skip — we re-check with the new rules
-    so last night's leftover-todo freeze cannot park a family for 2 days.
+    so last night's leftover-todo freeze cannot stall a family for 2 days.
     """
     grade = (user.get('oneshot_grade') or '').strip().lower()
     if grade not in ('hold', 'fail'):
@@ -832,7 +837,7 @@ def parse_digest_hour(raw):
 
 
 def plan_wave(db, limit=None, today=None, skip_recent=True, hour=None):
-    """Active families not already on 2.0, not parked, oldest first.
+    """Active families not already on 2.0, not blocked, oldest first.
 
     Recently held/failed families stay on the waiting list but do not
     consume today's slot, so one stuck family cannot freeze the line.
@@ -1262,7 +1267,7 @@ def promote_user(db, user, reason='wave', spawn_scan=True):
     uid = user['id']
     email = oneshot_digest._norm_email(user.get('email'))
     if _row_blocked(user):
-        return {'ok': False, 'email': email, 'error': 'parked'}
+        return {'ok': False, 'email': email, 'error': 'blocked'}
     db.set_oneshot_live(uid)
     print(f'[cutover] promoted {email} reason={reason}')
     if spawn_scan:
@@ -1274,24 +1279,27 @@ def promote_user(db, user, reason='wave', spawn_scan=True):
     return {'ok': True, 'email': email, 'reason': reason}
 
 
-def park_user(db, user, reason=''):
+def block_user(db, user, reason=''):
     """Instant per-person undo. Beats allowlist and fleet. Falls back to
-    a 1.0 letter by default; with PARK_MEANS_NO_SEND on, no letter sends
-    at all until unpark_user is called — see park_means_no_send_enabled."""
+    a 1.0 letter by default; with BLOCK_MEANS_NO_SEND on, no letter sends
+    at all until unblock_user is called — see block_means_no_send_enabled.
+    Named block/unblock, not park/unpark: "park" already means something
+    else in this codebase (a letter built early and held for its release
+    time — first_letter_freeze.py / overnight_hold.py)."""
     uid = user['id']
     email = oneshot_digest._norm_email(user.get('email'))
-    db.set_oneshot_blocked(uid, reason or 'parked by founder')
-    print(f'[cutover] parked {email} reason={reason!r}')
-    return {'ok': True, 'email': email, 'parked': True}
+    db.set_oneshot_blocked(uid, reason or 'blocked by founder')
+    print(f'[cutover] blocked {email} reason={reason!r}')
+    return {'ok': True, 'email': email, 'blocked': True}
 
 
-def unpark_user(db, user):
-    """Clears the park. Does not auto-promote."""
+def unblock_user(db, user):
+    """Clears the block. Does not auto-promote."""
     uid = user['id']
     email = oneshot_digest._norm_email(user.get('email'))
     db.clear_oneshot_blocked(uid)
-    print(f'[cutover] unparked {email}')
-    return {'ok': True, 'email': email, 'parked': False}
+    print(f'[cutover] unblocked {email}')
+    return {'ok': True, 'email': email, 'blocked': False}
 
 
 def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
@@ -1988,9 +1996,9 @@ def board_rows(db):
         if not email:
             continue
         live = cutover_live_for(email, user=user, db=db)
-        parked = _row_blocked(user)
-        if parked:
-            status = 'parked'
+        blocked = _row_blocked(user)
+        if blocked:
+            status = 'blocked'
         elif live and _row_promoted(user):
             status = 'live_promoted'
         elif live:
@@ -2010,7 +2018,7 @@ def board_rows(db):
                     or email.split('@')[0],
             'status': status,
             'live': live,
-            'parked': parked,
+            'blocked': blocked,
             'grade': user.get('oneshot_grade'),
             'graded_at': user.get('oneshot_graded_at'),
             'blocked_reason': user.get('oneshot_blocked_reason'),
@@ -2019,7 +2027,7 @@ def board_rows(db):
         })
     rows.sort(key=lambda r: (
         {'fail': 0, 'hold': 1, 'ready': 2, 'pending': 3,
-         'parked': 4, 'live_promoted': 5, 'live_allowlist': 6,
+         'blocked': 4, 'live_promoted': 5, 'live_allowlist': 6,
          'live_fleet': 7}.get(r['status'], 9),
         r['email'],
     ))
@@ -2034,7 +2042,7 @@ def board_counts(rows):
         'hold': 0,
         'fail': 0,
         'pending': 0,
-        'parked': 0,
+        'blocked': 0,
     }
     for row in rows:
         if row['live']:

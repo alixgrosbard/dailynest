@@ -1,4 +1,4 @@
-"""Digest 2.0 fleet cutover: grade, promote, park, fleet flag.
+"""Digest 2.0 fleet cutover: grade, promote, block, fleet flag.
 
 Offline. See oneshot_cutover.py and docs/DIGEST_THAT_WORKS_2026-08-14.md.
 """
@@ -656,7 +656,7 @@ def test_allowlist_still_works(monkeypatch):
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
 
 
-def test_park_beats_allowlist(monkeypatch):
+def test_block_beats_allowlist(monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     user = {
         'id': 'u1',
@@ -681,17 +681,17 @@ def test_promote_without_allowlist(monkeypatch):
         user={'id': 'u3', 'email': 'other@example.com'}) is False
 
 
-def test_park_beats_fleet(monkeypatch):
+def test_block_beats_fleet(monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_FLEET_ENABLED', '1')
-    parked = {
+    blocked = {
         'id': 'u4',
-        'email': 'parked@example.com',
+        'email': 'blocked@example.com',
         'oneshot_blocked_at': '2026-08-19 12:00:00',
     }
     live = {'id': 'u5', 'email': 'anyone@example.com'}
     assert oneshot_digest.user_on_live_path(
-        'parked@example.com', user=parked) is False
+        'blocked@example.com', user=blocked) is False
     assert oneshot_digest.user_on_live_path(
         'anyone@example.com', user=live) is True
     # No account row — fleet does not invent a customer.
@@ -739,7 +739,7 @@ def test_waves_kill_switch(monkeypatch):
 
 # ---------------------------------------------------------------- wave / db
 
-def test_promote_and_park_round_trip(temp_db, monkeypatch):
+def test_promote_and_block_round_trip(temp_db, monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     uid = temp_db.create_user('pat@example.com', 'g-pat', 'Pat')
     user = temp_db.get_user(uid)
@@ -750,13 +750,13 @@ def test_promote_and_park_round_trip(temp_db, monkeypatch):
     assert user['oneshot_live_at']
     assert oneshot_digest.user_on_live_path(
         'pat@example.com', user=user, db=temp_db) is True
-    oneshot_cutover.park_user(temp_db, user, reason='wrong kid on Charlie')
+    oneshot_cutover.block_user(temp_db, user, reason='wrong kid on Charlie')
     user = temp_db.get_user(uid)
     assert user['oneshot_blocked_at']
     assert not user['oneshot_live_at']
     assert oneshot_digest.user_on_live_path(
         'pat@example.com', user=user, db=temp_db) is False
-    oneshot_cutover.unpark_user(temp_db, user)
+    oneshot_cutover.unblock_user(temp_db, user)
     user = temp_db.get_user(uid)
     assert not user['oneshot_blocked_at']
     assert oneshot_digest.user_on_live_path(

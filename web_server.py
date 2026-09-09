@@ -25148,7 +25148,7 @@ def admin_oneshot_cutover():
       /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
-      /admin/oneshot-cutover?key=...&unpark=EMAIL&execute=1
+      /admin/oneshot-cutover?key=...&unblock=EMAIL&execute=1
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -25263,15 +25263,15 @@ def admin_oneshot_cutover():
             return err[0], err[1]
         reason = (request.args.get('reason') or '').strip()
         if not execute:
-            if oneshot_cutover.park_means_no_send_enabled():
+            if oneshot_cutover.block_means_no_send_enabled():
                 _rb_note = ('dry — add &execute=1 to stop this family\'s '
-                            'letters entirely until you unpark them '
-                            '(PARK_MEANS_NO_SEND is on)')
+                            'letters entirely until you unblock them '
+                            '(BLOCK_MEANS_NO_SEND is on)')
             else:
                 _rb_note = ('dry — add &execute=1 to fall back to the old '
-                            '1.0 briefing for them (PARK_MEANS_NO_SEND is '
+                            '1.0 briefing for them (BLOCK_MEANS_NO_SEND is '
                             'off, so they still get a letter — flip it to '
-                            'make park mean no letter at all)')
+                            'make blocking mean no letter at all)')
             action = {
                 'action': 'rollback',
                 'execute': False,
@@ -25282,23 +25282,23 @@ def admin_oneshot_cutover():
             action = {
                 'action': 'rollback',
                 'execute': True,
-                **oneshot_cutover.park_user(db, user, reason=reason),
+                **oneshot_cutover.block_user(db, user, reason=reason),
             }
-    elif request.args.get('unpark'):
-        user, err = _user_or_400(request.args.get('unpark'))
+    elif request.args.get('unblock'):
+        user, err = _user_or_400(request.args.get('unblock'))
         if err:
             return err[0], err[1]
         if not execute:
             action = {
-                'action': 'unpark',
+                'action': 'unblock',
                 'execute': False,
                 'email': user['email'],
             }
         else:
             action = {
-                'action': 'unpark',
+                'action': 'unblock',
                 'execute': True,
-                **oneshot_cutover.unpark_user(db, user),
+                **oneshot_cutover.unblock_user(db, user),
             }
     elif request.args.get('unhalt') == '1':
         if not execute:
@@ -25348,8 +25348,8 @@ def admin_oneshot_cutover():
         'hold': 'Hold — you look',
         'fail': 'Failed — a kid item was missing',
         'pending': 'Not checked yet',
-        'parked': ('Parked — no letter sends' if oneshot_cutover.
-                   park_means_no_send_enabled() else 'Parked on the old briefing'),
+        'blocked': ('Blocked — no letter sends' if oneshot_cutover.
+                    block_means_no_send_enabled() else 'Blocked, on the old briefing'),
     }
     table_rows = []
     for row in rows:
@@ -25361,12 +25361,12 @@ def admin_oneshot_cutover():
             f'<a href="/admin/oneshot-cutover?key={key_q}&amp;promote={em}'
             f'&amp;execute=1">move</a> · '
             f'<a href="/admin/oneshot-cutover?key={key_q}&amp;rollback={em}'
-            f'&amp;execute=1">park</a>'
+            f'&amp;execute=1">block</a>'
         )
-        if row['parked']:
+        if row['blocked']:
             links = (
-                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unpark={em}'
-                f'&amp;execute=1">unpark</a>'
+                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unblock={em}'
+                f'&amp;execute=1">unblock</a>'
             )
         table_rows.append(
             f'<tr><td>{_esc(row["name"])}</td><td>{em}</td>'
@@ -25376,7 +25376,7 @@ def admin_oneshot_cutover():
         )
     table = ('<p class="note">No active families.</p>' if not table_rows else
              '<table><thead><tr><th>name</th><th>email</th><th>where they are</th>'
-             '<th>last check</th><th>park reason</th><th></th></tr></thead><tbody>'
+             '<th>last check</th><th>block reason</th><th></th></tr></thead><tbody>'
              + ''.join(table_rows) + '</tbody></table>')
     engine = 'on' if payload['engine_on'] else 'off'
     fleet = 'on' if payload['fleet_on'] else 'off'
@@ -25412,7 +25412,7 @@ th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 </style></head><body>
 <h1>Digest 2.0 <em>cutover</em></h1>
 <p class="note">The big switch is <b>{engine}</b>. Daily move is <b>{waves}</b>.
-Fleet (everyone except parked, no check) is <b>{fleet}</b>. Every day I check
+Fleet (everyone except blocked, no check) is <b>{fleet}</b>. Every day I check
 a group against the old briefing. If 2.0 dropped a real kid item, they stay
 put. A pass moves them. New families get both letters on signup and start
 on 2.0 unless the old one is clearly better. Target: everyone by September 2
@@ -25426,7 +25426,7 @@ group is {payload['quota']}). You get a plain email each day.</p>
 <div><b>{counts['hold']}</b> hold</div>
 <div><b>{counts['fail']}</b> failed</div>
 <div><b>{counts['pending']}</b> not checked</div>
-<div><b>{counts['parked']}</b> parked</div>
+<div><b>{counts['blocked']}</b> blocked</div>
 </div>
 <p class="note">{payload['remaining_7am']} families still on the old 7am letter.
 A family only moves if the new letter keeps every still-true kid item.</p>
@@ -47680,21 +47680,24 @@ _KNOWN_FLAGS = (
     # sale + experiment.
     ('VIP_SIGNUP_EMAILS', 'enum', None),
     ('VIP_PROMO_CODE', 'enum', None),
-    # 2026-09-09 founder decision: parking a family (users.oneshot_blocked_at)
+    # 2026-09-09 founder decision: blocking a family (users.oneshot_blocked_at)
     # used to only pick the ENGINE — a blocked row fell through to the legacy
-    # 1.0 pipeline and still sent a letter. This flag makes park mean NO
-    # letter at all until unparked: run_digest_for_user (and
+    # 1.0 pipeline and still sent a letter. This flag makes blocking mean NO
+    # letter at all until unblocked: run_digest_for_user (and
     # run_digest_for_household, which delegates into it) skips the whole run
     # before any Gmail scan or parser call, including an admin's manual
     # "send now" click — no bypass. A digest_jobs row is still written
     # (status='paused', mirroring the digests_stopped guard's shape) so the
-    # skip is never silent. Default OFF = byte-identical to today (a parked
-    # family still gets a 1.0 letter). See oneshot_cutover.
-    # park_means_no_send_enabled and tests/test_park_means_no_send.py.
+    # skip is never silent. Default OFF = byte-identical to today (a blocked
+    # family still gets a 1.0 letter). Named block/unblock, not park/unpark
+    # — "park" already means the pre-write-and-hold-until-release-time
+    # mechanism elsewhere in this codebase (first_letter_freeze.py /
+    # overnight_hold.py). See oneshot_cutover.block_means_no_send_enabled
+    # and tests/test_block_means_no_send.py.
     # SUNSET: retire once ON two clean weeks with no complaint from a
-    # parked family expecting the old fallback, then delete the flag and
+    # blocked family expecting the old fallback, then delete the flag and
     # the OFF branch.
-    ('PARK_MEANS_NO_SEND', 'bool', None),
+    ('BLOCK_MEANS_NO_SEND', 'bool', None),
 )
 
 
