@@ -3163,7 +3163,12 @@ def _settled_match(settled, row):
 # same day (a re-run after a crash) must not land on one filename and
 # silently overwrite each other's evidence.
 _ARTIFACT_RE = re.compile(
-    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(html|json)$')
+    r'^(?:'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(?:html|json)'
+    r'|'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{12}_[a-z0-9._-]+'
+    r'_[0-9a-f]{10}_[0-9a-f]{12}\.plain\.(?:html|json|txt)'
+    r')$')
 
 
 def artifact_dir():
