@@ -24761,17 +24761,32 @@ def admin_letter_ledger_run():
         return {'error': 'LETTER_LEDGER_SHADOW_ENABLED is off',
                 'user': raw}, 400
 
-    db = Database()
-    user = db.get_user_by_email(raw)
-    if not user:
-        return {'error': 'no such user', 'user': raw}, 400
     rebuild = request.args.get('rebuild', '') == '1'
     plain = request.args.get('plain', '') == '1'
+    import letter_ledger_shadow as _journal_shadow
+    if plain and _journal_shadow.journal_shadow_enabled_for(raw):
+        from letter_ledger_shadow_reader import ShadowCustomerReader
+        from pathlib import Path as _Path
+        _db_path = _Path(os.environ.get('DATABASE_PATH') or
+                         _Path(__file__).parent / 'data' / 'dailynest.db')
+        with ShadowCustomerReader(_db_path) as _reader:
+            user = _reader.user_by_email(raw)
+    else:
+        db = Database()
+        user = db.get_user_by_email(raw)
+    if not user:
+        return {'error': 'no such user', 'user': raw}, 400
     if request.args.get('execute', '') != '1':
         if plain:
-            would = ('one writer gets the inbox plus yesterday\'s list; '
-                      'render exactly what it returns; no floors, no '
-                      'store copy, no code-admitted calendar rows')
+            if _journal_shadow.journal_shadow_enabled_for(raw):
+                would = ('journal every accessible household source in an '
+                          'isolated SQLite database; one writer creates an '
+                          'evidence-backed fact graph; render without sending '
+                          'or writing customer tables')
+            else:
+                would = ('one writer gets the inbox plus yesterday\'s list; '
+                          'render exactly what it returns; no floors, no '
+                          'store copy, no code-admitted calendar rows')
         elif rebuild:
             would = ('set the saved ledger aside (renamed, not '
                       'deleted) and open a fresh one from a May-1 '
@@ -46491,6 +46506,12 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    # Household Source Journal replacement shadow. Both values default dark.
+    # The CSV scope is shown as a count only so /admin/flags never exposes
+    # customer addresses.
+    ('LETTER_LEDGER_JOURNAL_SHADOW_ENABLED', 'bool', None),
+    ('LETTER_LEDGER_JOURNAL_SHADOW_EMAILS', 'csv',
+     'LETTER_LEDGER_JOURNAL_SHADOW_ENABLED'),
     #   LETTER_LEDGER_LIVE_ENABLED (2026-09-01) — founder-only live W4.
     #     The first advance build seeds a permanent family fact list from
     #     the one-brain writer. Later builds apply only evidence-backed ops
@@ -47605,6 +47626,12 @@ def admin_flags():
             # lie this kind exists to prevent.
             state[name] = _enum_flag_state(name, raw_set)
             continue
+        if kind == 'csv':
+            values = [value.strip() for value in
+                      (os.environ.get(name) or '').split(',') if value.strip()]
+            state[name] = {'set': raw_set, 'count': len(values),
+                           'effective': bool(values)}
+            continue
         on = _on(name, kind)
         state[name] = {'set': raw_set, 'on': on, 'effective': on,
                        'default': 'on' if kind == 'killsw' else 'off'}
@@ -47619,6 +47646,10 @@ def admin_flags():
             state[name]['chained_to'] = chain
             if not parent_live:
                 state[name]['effective_value'] = f'none (killed by {chain})'
+            continue
+        if kind == 'csv':
+            state[name]['effective'] = bool(state[name].get('count')) and parent_live
+            state[name]['chained_to'] = chain
             continue
         eff = bool(state[name].get('on')) and parent_live
         state[name]['effective'] = eff

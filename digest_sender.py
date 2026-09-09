@@ -6874,6 +6874,8 @@ class DigestSender:
     def send_week_ahead(self, to_emails, events: list, action_items: list,
                         test_mode: bool = False) -> bool:
         """Generate and send the Week Ahead digest email."""
+        from delivery_guard import assert_delivery_allowed
+        assert_delivery_allowed()
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
