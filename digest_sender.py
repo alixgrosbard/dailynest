@@ -6474,11 +6474,78 @@ class DigestSender:
             'Earlier', 'Today', 'Tomorrow', 'Later',
             'Date to confirm', 'To do') if grouped[heading]]
 
+    # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
+    # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
+    # test for me first." Flag SUNDAY_WEEK_VIEW + founder allowlist in
+    # week_view.py. Reads the letter's own visible rows; invents nothing.
+    # Fail-open: any error is no block, and the letter still sends.
+    def _one_brain_account_email(self) -> str:
+        cached = (getattr(self, '_cached_user_email', '') or '').strip()
+        if cached:
+            return cached.lower()
+        try:
+            if self.user_id and self.db:
+                user = self.db.get_user(self.user_id) or {}
+                email = (user.get('email') or '').strip().lower()
+                if email:
+                    self._cached_user_email = email
+                return email
+        except Exception:
+            pass
+        return ''
+
+    def _one_brain_week_days(self, parsed_data: Dict):
+        """The seven day dicts for the block, or None when it should not
+        render on this letter (wrong day, wrong account, flag off)."""
+        try:
+            from week_view import week_view_active, build_week
+            force = bool((parsed_data or {}).get('_force_week_view'))
+            if not week_view_active(self._one_brain_account_email(),
+                                    self._v2_now_local(), force=force):
+                return None
+            rows = []
+            for kind, key in (('event', 'events'),
+                              ('action', 'action_items')):
+                for item in (parsed_data or {}).get(key) or []:
+                    if self._one_brain_row_is_visible(item):
+                        rows.append((kind, item))
+            return build_week(rows, self._v2_now_local().date())
+        except Exception as e:
+            print(f'[week-view] skipped (non-fatal): {e}')
+            return None
+
+    def _one_brain_week_view_html(self, parsed_data: Dict) -> str:
+        days = self._one_brain_week_days(parsed_data)
+        if not days:
+            return ''
+        try:
+            from week_view import render_week_html
+            html_block = render_week_html(days, self._v2_kid_pill_colors)
+            if html_block:
+                print('[week-view] rendered rows=%d' % sum(
+                    len(d.get('items') or []) for d in days))
+            return html_block
+        except Exception as e:
+            print(f'[week-view] render skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_week_view_text(self, parsed_data: Dict) -> list:
+        days = self._one_brain_week_days(parsed_data)
+        if not days:
+            return []
+        try:
+            from week_view import render_week_text
+            return render_week_text(days)
+        except Exception as e:
+            print(f'[week-view] text skipped (non-fatal): {e}')
+            return []
+
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
         sections = self._one_brain_chronological_sections(parsed_data)
+        lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
@@ -25609,6 +25676,10 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
+        # letter opens with Monday-to-Sunday at a glance, built from the
+        # same visible rows. '' on every other day and when OFF.
+        sections = self._one_brain_week_view_html(parsed_data) + sections
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
