@@ -9768,6 +9768,29 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = copy.deepcopy(parsed)
             if one_brain:
+                model = _oneshot_model(model)
+                school_ctx = _school_user_ctx(db, user_id)
+                try:
+                    open_actions = list(
+                        db.get_open_action_items(user_id, as_of=today_iso) or [])
+                except Exception:
+                    open_actions = []
+                try:
+                    open_events = list(
+                        db.get_week_ahead_events(user_id, as_of=today_iso) or [])
+                except Exception:
+                    open_events = []
+                parsed, _ = ensure_one_brain_letter_has_row(
+                    db, user_id, user_email, parsed, [], children, today_iso,
+                    client, model, user=user, emails_injected=False,
+                    rescue_emails=school_retry_may1_emails,
+                    open_actions=open_actions, open_events=open_events,
+                    school_ctx=school_ctx)
+                if parsed.get('error'):
+                    parsed['_email_count'] = int(
+                        parsed.get('_email_count') or 0)
+                    parsed['_model'] = model
+                    return parsed
                 parsed = validate_source_series_metadata(parsed, emails or [])
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
@@ -10018,45 +10041,20 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx)
 
-        # An empty letter re-searches the spring before it may claim the
-        # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
-        # branch above: felicia.me3's blank letter happened precisely
-        # because that path was not taken, so gating the rescue on it
-        # would reproduce the defect it exists to fix.
-        if one_brain and not letter_has_any_row(parsed):
-            if client is None:
-                try:
-                    client = _oneshot_client(model)
-                except Exception as e:
-                    print(f'[oneshot] empty-rescue client skipped: {e}')
-            parsed, emails = rescue_empty_letter(
-                user_id, parsed, children, emails, today_iso,
-                client, model, user=user, injected=emails_injected,
+        if one_brain:
+            parsed, emails = ensure_one_brain_letter_has_row(
+                db, user_id, user_email, parsed, emails, children, today_iso,
+                client, model, user=user, emails_injected=emails_injected,
                 rescue_emails=school_retry_may1_emails,
-                one_brain=one_brain)
-
-        parsed = stamp_stored_school_days(
-            db, user_id, user_email, parsed, today_iso)
-
-        # AN EMPTY LETTER IS A SEARCH FAILURE, NOT A FACT (founder
-        # 2026-09-03). After the spring look-back, a one-brain letter with
-        # zero rows takes the published school days, then every open row
-        # the family already has, and if it is STILL empty it is held
-        # (fail-closed, retried, founder told) instead of mailed blank.
-        if one_brain and not letter_has_any_row(parsed):
-            try:
-                parsed = recover_published_school_days(
-                    parsed, children, today_iso, user_ctx=school_ctx)
-            except Exception as _rp_e:
-                print(f'[oneshot] empty-letter school days skipped: {_rp_e}')
-            parsed = fill_empty_letter_from_store(
-                parsed, open_actions, open_events, children=children,
-                today_iso=today_iso)
-            parsed = hold_if_still_empty(parsed, user_email=user_email)
+                open_actions=open_actions, open_events=open_events,
+                school_ctx=school_ctx)
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
                 return parsed
+        else:
+            parsed = stamp_stored_school_days(
+                db, user_id, user_email, parsed, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -11870,6 +11868,38 @@ def hold_if_still_empty(parsed, user_email=None):
     print(f'[oneshot] empty letter HELD for {user_email or "?"}: nothing '
           f'found in the inbox, the store or the school calendar; not mailed')
     return parsed
+
+
+def ensure_one_brain_letter_has_row(
+        db, user_id, user_email, parsed, emails, children, today_iso,
+        client, model, user=None, emails_injected=False, rescue_emails=None,
+        open_actions=None, open_events=None, school_ctx=None):
+    """Search, recover stored truth, or fail before a zero-row letter ships."""
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if (not letter_has_any_row(parsed)
+            and not parsed.get('_empty_proven')
+            and parsed.get('_empty_rescue') != 'error'):
+        if client is None:
+            try:
+                client = _oneshot_client(model)
+            except Exception as exc:
+                print(f'[oneshot] empty-rescue client skipped: {exc}')
+        parsed, emails = rescue_empty_letter(
+            user_id, parsed, children, emails, today_iso,
+            client, model, user=user, injected=emails_injected,
+            rescue_emails=rescue_emails, one_brain=True)
+
+    parsed = stamp_stored_school_days(
+        db, user_id, user_email, parsed, today_iso)
+    if not letter_has_any_row(parsed):
+        parsed = recover_published_school_days(
+            parsed, children, today_iso, user_ctx=school_ctx)
+        parsed = fill_empty_letter_from_store(
+            parsed, open_actions, open_events, children=children,
+            today_iso=today_iso)
+        parsed = hold_if_still_empty(parsed, user_email=user_email)
+    return parsed, emails
 
 
 def letter_has_any_row(parsed):
