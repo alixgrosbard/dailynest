@@ -223,10 +223,12 @@ def test_renderer_drops_hidden_rows_and_offers_one_tap_undo(monkeypatch):
 
 # --- Sunday 2026-09-06, first morning live, graded off delivered HTML ---
 
-def test_store_carried_row_pilled_to_a_kid_still_hides(monkeypatch):
-    """The Rosenbergs' Paris rows rode out of the store pilled 'Reid'
-    with no kid in their words and stayed visible. The pill on a
-    store-carried row is an earlier morning's guess, not evidence."""
+def test_a_kid_pill_alone_never_saves_a_row(monkeypatch):
+    """The Rosenbergs' Paris rows shipped pilled 'Reid' with no kid in
+    their words twice: 2026-09-06 out of the store, and 2026-09-08
+    re-emitted by the writer from the Remember block with no store
+    marker at all. The pill is whoever last guessed; the words are the
+    evidence."""
     monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
     parsed = {
         'summary': '', 'events': [], 'schedule_changes': [],
@@ -236,12 +238,18 @@ def test_store_carried_row_pilled_to_a_kid_still_hides(monkeypatch):
              'child': 'Reid', '_from_store': True},
             {'task': 'Secure Eiffel Tower tickets for the Paris trip',
              'deadline': None, 'child': 'Reid', '_conserved': True},
+            # Re-emitted by the writer from the Remember block: no
+            # store marker, pilled Reid, no kid in the words.
             {'task': 'Check passport validity for the Paris trip',
-             'deadline': None, 'child': 'Reid', '_from_store': True},
-            # The writer wrote this one this morning and pilled it: the
-            # writer is still the editor for fresh rows.
+             'deadline': None, 'child': 'Reid'},
+            {'task': 'Crate & Barrel delivery', 'deadline': '2026-09-09',
+             'child': 'Reid'},
+            # Party food is kid content whatever the pill says.
             {'task': 'Pick up the cake order', 'deadline': '2026-09-06',
              'child': 'Lucie'},
+            # The kid's own name in the words keeps the row.
+            {'task': "Update Reid's passport on Global Entry",
+             'deadline': None, 'child': 'Reid'},
             {'task': 'Complete the Introducing Your Child form',
              'deadline': '2026-09-08', 'child': 'Reid'},
         ],
@@ -252,6 +260,7 @@ def test_store_carried_row_pilled_to_a_kid_still_hides(monkeypatch):
         'Book the Paris hotel for June 19-24',
         'Secure Eiffel Tower tickets for the Paris trip',
         'Check passport validity for the Paris trip',
+        'Crate & Barrel delivery',
     }
 
 
