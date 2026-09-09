@@ -5218,7 +5218,12 @@ _PARENT_LIFE_ROW_RE = re.compile(
     # flight led the subject; Julie Gessin: a BabyQuip crib rental)
     r"cancell?ed flight|rebook(?:ed|ing)? (?:the |your |my )?(?:cancell?ed )?flight|"
     r"flight [a-z]{1,3} ?\d{2,4}|aviation|charter flight|private jet|"
-    r"babyquip|crib rental|rent(?:al)? (?:a |the )?(?:crib|car)|rental car|car rental"
+    r"babyquip|crib rental|rent(?:al)? (?:a |the )?(?:crib|car)|rental car|car rental|"
+    # deliveries (Rosenbergs 2026-09-08: a Crate & Barrel delivery)
+    r"out for delivery|delivery (?:window|scheduled|confirmation)|"
+    r"(?:furniture|package|grocery|appliance) delivery|"
+    r"crate ?& ?barrel|pottery barn|wayfair|west elm|restoration hardware|"
+    r"tracking number|has shipped|shipment"
     r")\b",
     re.IGNORECASE)
 
@@ -5242,7 +5247,9 @@ _ONE_BRAIN_KID_VOCAB_RE = re.compile(
     # league paperwork (Emily Schiller 2026-09-06: "Submit proof of
     # age" for a youth league was hidden on the word "passport")
     r"proof of age|birth certificate|players?|roster|travel team|"
-    r"away game|waiver|registration|player pack)\b",
+    r"away game|waiver|registration|player pack|"
+    # party food is kid content ("Pick up the cake order" for a party)
+    r"cake|cupcakes?|goodie bags?|pi[\u00f1n]ata)\b",
     re.IGNORECASE)
 
 
@@ -5284,22 +5291,19 @@ def _one_brain_row_is_store_carried(row):
 
 
 def _one_brain_row_is_kid_shaped(row, title, blob, children):
-    """Registered kid anywhere in the row's words, school-shaped text,
-    or kid vocabulary. A registered kid on the PILL counts only for a
-    row the writer wrote this morning: the Rosenbergs' Paris hotel,
-    Eiffel tickets and passport check rode out of the store pilled
-    "Reid" on 2026-09-06 with no kid in their words, and a pill on a
-    store-carried row is whatever an earlier morning guessed.
-    Unreadable roster reads as kid-shaped: this floor must never guess
-    a kid row away."""
+    """Registered kid anywhere in the row's WORDS, school-shaped text,
+    or kid vocabulary. The kid PILL alone never exempts a row: the
+    Rosenbergs' Paris hotel, Eiffel tickets and passport check shipped
+    pilled "Reid" on 2026-09-06 (out of the store) and again on
+    2026-09-08 (re-emitted by the writer from the Remember block, which
+    carries no store marker), and neither time did a kid appear in
+    their words. A pill is whoever last guessed; the words are the
+    evidence. Unreadable roster reads as kid-shaped: this floor must
+    never guess a kid row away."""
     try:
         from attribution_rules import (
             _registered_first_names, _registered_names_in_text)
         first_names = _registered_first_names(children)
-        pill = str(row.get('child') or '').strip()
-        if (pill and _registered_names_in_text(pill, first_names)
-                and not _one_brain_row_is_store_carried(row)):
-            return True
         if _registered_names_in_text(blob or title, first_names):
             return True
     except Exception:

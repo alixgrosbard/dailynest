@@ -195,6 +195,20 @@ def test_plain_artifacts_carry_the_label_and_resolve():
     assert any(a['name'] == name for a in e.list_artifacts())
 
 
+def test_journal_shadow_artifacts_are_listed_and_resolve(tmp_path, monkeypatch):
+    import letter_ledger_shadow as journal_shadow
+
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    runs = tmp_path / 'letter_ledger' / 'runs'
+    monkeypatch.setattr(e, 'artifact_dir', lambda: str(runs))
+
+    saved = journal_shadow._artifact(ALIX, DAY, 'html', '<p>Digest</p>')
+    name = os.path.basename(saved)
+
+    assert e.resolve_artifact(name) == saved
+    assert any(a['name'] == name for a in e.list_artifacts())
+
+
 def test_plain_and_gated_spawns_do_not_collide_the_same_day(monkeypatch):
     import database
     monkeypatch.setattr(database, 'Database', lambda: object())
@@ -216,6 +230,28 @@ def test_plain_and_gated_spawns_do_not_collide_the_same_day(monkeypatch):
     # A third spawn of either kind the same day is refused -- the claim held.
     assert e.spawn_shadow_day('u1', ALIX, day=DAY) is None
     assert e.spawn_shadow_day('u1', ALIX, day=DAY, plain=True) is None
+
+
+def test_journal_replacement_is_dark_by_default_and_uses_no_database_object(
+        monkeypatch):
+    import database
+    import letter_ledger_shadow as journal_shadow
+
+    assert journal_shadow.journal_shadow_enabled_for(ALIX) is False
+    monkeypatch.setenv('LETTER_LEDGER_JOURNAL_SHADOW_ENABLED', '1')
+    monkeypatch.setenv('LETTER_LEDGER_JOURNAL_SHADOW_EMAILS', ALIX)
+    called = []
+    monkeypatch.setattr(
+        journal_shadow, 'run_application_shadow',
+        lambda user_id, user_email, day=None, rebuild=False: called.append(
+            (user_id, user_email, day)) or {'ok': True, 'mode': 'journal'})
+    monkeypatch.setattr(
+        database, 'Database',
+        lambda: (_ for _ in ()).throw(AssertionError('mutable Database forbidden')))
+    thread = e.spawn_shadow_day(
+        'u1', ALIX, day='2026-09-04', plain=True, force=True)
+    thread.join(1)
+    assert called == [('u1', ALIX, '2026-09-04')]
 
 
 # ---------------------------------------------------------------------------
