@@ -12,14 +12,19 @@ from urllib.parse import urlparse
 
 
 _MARKER = "dn-briefing-snapshot:"
+_CHANGE_MARKER = "dn-briefing-change:"
 _SNAPSHOT_RE = re.compile(r"<!--dn-briefing-snapshot:([A-Za-z0-9_-]+)-->")
 _CHANGES_RE = re.compile(
     r'<div data-dn-briefing-changes="1".*?<!--dn-briefing-changes-end-->',
     re.DOTALL)
+_CHANGE_ID_RE = re.compile(r'<!--dn-briefing-change:([A-Za-z0-9_-]+)-->')
+_CHANGE_ROW_RE = re.compile(
+    r'<!--dn-briefing-change:([A-Za-z0-9_-]+)--><div style="margin:10px.*?</div>',
+    re.DOTALL)
 _FIELDS = (
     ("date", ("date", "event_date")),
     ("time", ("time", "start_time", "event_time")),
-    ("end time", ("end_time",)),
+    ("end time", ("end_time", "end_date")),
     ("location", ("location", "venue")),
     ("status", ("_state_status", "status", "event_status",
                 "cancellation_status")),
@@ -73,6 +78,11 @@ def build_snapshot(rendered_items, rendered_at):
         if event_datetime:
             values["date"], values["time"] = normalize_event_date_time(
                 event_datetime, values.get("time"))
+            if values.get("end time"):
+                end_day, end_clock = normalize_event_date_time(
+                    values["end time"], "")
+                values["end time"] = (end_clock if end_day == values["date"]
+                                      else f'{end_day} {end_clock}'.strip())
         raw_status = values.get("status", "").lower()
         cancelled = item.get("cancelled") or item.get("canceled") or \
             raw_status in ("cancelled", "canceled")
@@ -125,6 +135,74 @@ def strip_changes_text(content):
     return re.sub(
         r'^(?:What changed since yesterday|Since your last briefing)\n'
         r'(?:  .*\n)+\n', '', content or '', count=1)
+
+
+def reuse_frozen_change_notice(content, text_content, frozen_content,
+                               frozen_text):
+    """Put one send instance's already-decided notice into a rerender."""
+    clean = strip_changes_html(content)
+    frozen = _CHANGES_RE.search(frozen_content or '')
+    if frozen:
+        anchor = '<!--dn-eyebrow-->'
+        clean = clean.replace(anchor, frozen.group(0) + anchor, 1) \
+            if anchor in clean else frozen.group(0) + clean
+    clean_text = strip_changes_text(text_content)
+    text_match = re.match(
+        r'^((?:What changed since yesterday|Since your last briefing)\n'
+        r'(?:  .*\n)+\n)', frozen_text or '')
+    if text_match:
+        clean_text = text_match.group(1) + clean_text
+    return clean, clean_text
+
+
+def reserve_change_notices(db, user_id, owner_id, html_content, text_content=None):
+    """Atomically reserve every notice in one immutable transport payload.
+
+    Contention removes only the already-owned rows. Fresh rows remain eligible
+    in this payload, with the matching plain-text lines kept in the same order.
+    """
+    ids = sorted(set(_CHANGE_ID_RE.findall(html_content or '')))
+    if not ids:
+        return html_content, text_content, []
+    try:
+        with db._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            placeholders = ','.join('?' for _ in ids)
+            existing = conn.execute(
+                f'SELECT change_id,owner_id FROM briefing_change_claims '
+                f'WHERE change_id IN ({placeholders})', ids).fetchall()
+            owners = {row[0]: row[1] for row in existing}
+            allowed = [change_id for change_id in ids
+                       if owners.get(change_id) in (None, owner_id)]
+            now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+            conn.executemany('''INSERT OR IGNORE INTO briefing_change_claims
+                (change_id,user_id,owner_id,claimed_at) VALUES (?,?,?,?)''',
+                [(change_id, user_id, owner_id, now) for change_id in allowed])
+            conn.commit()
+        if allowed == ids:
+            return html_content, text_content, allowed
+        allowed_set = set(allowed)
+        original_order = _CHANGE_ID_RE.findall(html_content or '')
+        filtered_html = _CHANGE_ROW_RE.sub(
+            lambda match: match.group(0)
+            if match.group(1) in allowed_set else '', html_content or '')
+        if not allowed:
+            filtered_html = strip_changes_html(filtered_html)
+        filtered_text = text_content
+        text_match = re.match(
+            r'^((?:What changed since yesterday|Since your last briefing)\n)'
+            r'((?:  .*\n)+)\n', text_content or '')
+        if text_match:
+            lines = text_match.group(2).splitlines(True)
+            kept = [line for change_id, line in zip(original_order, lines)
+                    if change_id in allowed_set]
+            filtered_text = (text_match.group(1) + ''.join(kept) + '\n' +
+                             (text_content or '')[text_match.end():]) \
+                if kept else strip_changes_text(text_content)
+        return filtered_html, filtered_text, allowed
+    except Exception as exc:
+        print(f'[briefing-changes] notice reservation skipped: {exc}')
+        return strip_changes_html(html_content), strip_changes_text(text_content), []
 
 
 def extract_snapshot(content):
@@ -209,6 +287,88 @@ def compare_snapshots(current, previous):
                 "identity", "kind", "title", "child", "source_email_id"
             )} | {"changes": field_changes})
     return changes
+
+
+def confirmed_changes_for_render(db, user_id, current, previous):
+    """Return only accepted schedule records bound to both rendered snapshots."""
+    if not db or not user_id or not current or not previous:
+        return []
+    current_by_id = {row.get('identity'): row for row in current.get('items', [])}
+    old_by_id = {row.get('identity'): row for row in previous.get('items', [])}
+    try:
+        with db._connection() as conn:
+            cursor = conn.execute(
+                '''SELECT c.* FROM briefing_schedule_changes c
+                   WHERE c.user_id=? AND NOT EXISTS (
+                     SELECT 1 FROM digest_history h
+                     WHERE h.user_id=c.user_id
+                       AND h.resend_message_id IS NOT NULL
+                       AND h.digest_content LIKE '%dn-briefing-change:' ||
+                           c.change_id || '%'
+                       AND EXISTS (SELECT 1 FROM email_events e
+                         WHERE e.event_type='email.delivered'
+                           AND e.resend_message_id=h.resend_message_id
+                           AND (e.user_id IS NULL OR e.user_id=h.user_id)
+                           AND (e.digest_history_id IS NULL OR
+                             CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))))
+                   ORDER BY c.accepted_at,c.change_id''', (user_id,))
+            columns = [part[0] for part in cursor.description]
+            records = [dict(zip(columns, raw)) for raw in cursor.fetchall()]
+    except Exception:
+        return []
+    out = []
+    for record in records:
+        identity = 'event:' + str(record.get('event_id') or '')
+        matches = [key for key in current_by_id
+                   if key == identity or key.startswith(identity + ':')]
+        old_matches = [key for key in old_by_id
+                       if key == identity or key.startswith(identity + ':')]
+        if len(matches) != 1 or len(old_matches) != 1 or matches != old_matches:
+            continue
+        identity = matches[0]
+        row, old = current_by_id.get(identity), old_by_id.get(identity)
+        if not row or not old:
+            continue
+        current_values, old_values = row.get('values') or {}, old.get('values') or {}
+        field_changes = []
+        if record.get('field') == 'start_time':
+            new_day, new_clock = normalize_event_date_time(record['new_value'])
+            old_day, old_clock = normalize_event_date_time(record['old_value'])
+            if (current_values.get('date') != new_day or
+                    old_values.get('date') != old_day or
+                    (new_clock and current_values.get('time') != new_clock) or
+                    (old_clock and old_values.get('time') != old_clock)):
+                continue
+            if new_day != old_day:
+                field_changes.append({'field': 'date', 'current': new_day,
+                                      'old': old_day})
+            if new_clock != old_clock:
+                field_changes.append({'field': 'time', 'current': new_clock,
+                                      'old': old_clock})
+        elif record.get('field') == 'end_time':
+            new_day, new_clock = normalize_event_date_time(record['new_value'])
+            old_day, old_clock = normalize_event_date_time(record['old_value'])
+            current_day = current_values.get('date')
+            old_start_day = old_values.get('date')
+            new_visible = (new_clock if new_day == current_day
+                           else f'{new_day} {new_clock}'.strip())
+            old_visible = (old_clock if old_day == old_start_day
+                           else f'{old_day} {old_clock}'.strip())
+            if (current_values.get('end time') != new_visible or
+                    old_values.get('end time') != old_visible):
+                continue
+            if new_visible != old_visible:
+                field_changes.append({'field': 'end time', 'current': new_visible,
+                                      'old': old_visible})
+        if field_changes:
+            out.append({
+                'change_id': record['change_id'], 'identity': identity,
+                'kind': 'event', 'title': row.get('title'),
+                'child': row.get('child'),
+                'source_email_id': record.get('source_email_id'),
+                'changes': field_changes,
+            })
+    return out
 
 
 def _parse_iso(value):
@@ -334,11 +494,14 @@ def render_changes_html(changes, current, base_url, previous=None):
     current_by_id = {r.get("identity"): r for r in current.get("items", [])}
     for change in changes:
         row = current_by_id.get(change.get("identity"), {})
-        url = _safe_source_url(row.get("source_url"), base_url)
+        url = _safe_source_url(
+            change.get('source_url') or row.get("source_url"), base_url)
         source = (f' <a href="{html.escape(url, quote=True)}" style="color:#4A7AE5;'
                   'text-decoration:none;font-weight:700;">See email</a>') if url else ""
         kid = html.escape(change.get("child") or "")
-        rows.append(
+        marker = (f'<!--{_CHANGE_MARKER}{html.escape(change["change_id"])}-->'
+                  if change.get('change_id') else '')
+        rows.append(marker +
             '<div style="margin:10px 0 0;font-family:Nunito,Arial,sans-serif;'
             'font-size:14px;line-height:1.5;color:#2A2A33;">'
             f'<strong>{html.escape(change.get("title") or "Update")}</strong>'
