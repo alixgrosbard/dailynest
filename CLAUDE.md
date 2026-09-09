@@ -586,14 +586,15 @@ Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysA
 
 ### Cursor Tasks
 
-Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row.
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row. Despite the name, this board holds work from **every** tool (Cursor, Codex, both Claude accounts).
 
 **When to write / flip:**
-- Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
+- Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, **`Who's on it` = the tool this session runs in** (founder 2026-09-09: she runs Cursor, Codex, and two Claude accounts in parallel and cannot tell her sessions apart without it), PR in `Link` once it exists. Name it in words Alix would say.
+- Stopping with the card unfinished → `Who's on it` = `Nobody right now`, and the exact next step written on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
 - Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`. **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy).
 - Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`. **This is a sweep by whoever ships**: after any deploy, flip every `Merged — waiting to ship` card to `On the site` and the matching Production Log rows to `Verified`, in one pass.
 
-**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Link` (PR URL). `Column` options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked` (the old `… please` names and the `Please do` field are gone; fetch the data source before writing). Plain-English `Name`. A short body with the why is fine.
+**Other fields:** `Who's on it` (`Cursor` / `Codex` / `Claude — main account` / `Claude — second account` / `Alix herself` / `Nobody right now` — added 2026-09-09; the "What's happening now — start here" page at https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d groups the in-flight cards by it, so a stale value makes that page lie), `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Link` (PR URL). `Column` options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked` (the old `… please` names and the `Please do` field are gone; fetch the data source before writing). Plain-English `Name`. A short body with the why is fine.
 
 **When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`). Same session: create or update the Cursor Tasks row so the board is not lying.
 

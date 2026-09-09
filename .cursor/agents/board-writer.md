@@ -36,17 +36,19 @@ Use Notion `search` on that data source, then `create-pages` or `update-page`. F
 
 Create before code if none exists.
 
-| When | Column | Status | Where it is |
-|---|---|---|---|
-| Start of work | `In progress` | `In progress` | `Not merged — not tested` |
-| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass |
+| When | Column | Status | Where it is | Who's on it |
+|---|---|---|---|---|
+| Start of work | `In progress` | `In progress` | `Not merged — not tested` | the tool this session runs in (the parent tells you; Cursor sessions say `Cursor`) |
+| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` | unchanged |
+| Session stopping, card unfinished | unchanged | unchanged | unchanged | `Nobody right now`, plus the exact next step on the card |
+| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) | unchanged |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass | unchanged |
 
 Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 
 Other fields:
 
+- `Who's on it` (added 2026-09-09): `Cursor` / `Codex` / `Claude — main account` / `Claude — second account` / `Alix herself` / `Nobody right now`. This is how Alix tells her parallel AI sessions apart, and what the "What's happening now — start here" page groups by. Never leave it stale: claim on start, release to `Nobody right now` on an unfinished stop. Do not reassign a card another tool holds without her say-so.
 - `Lane`: `Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`
 - `Link`: the PR URL once it exists
 - `Name`: words Alix would say
