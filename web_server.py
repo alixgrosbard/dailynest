@@ -12778,6 +12778,12 @@ EDIT_PAGE_TEMPLATE = """
                     })();
                 </script>
             </fieldset>
+            {% if series_stop_url %}
+            <label style="display:block;margin:12px 0 0;font-size:14px;">
+                <input type="checkbox" name="apply_scope" value="series">
+                Change the kid for every occurrence in this activity
+            </label>
+            {% endif %}
 
             <fieldset>
                 <legend>When</legend>
@@ -12947,6 +12953,8 @@ def fix_item_picker(item_kind, item_id):
     if not resolved:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
     _row, title, current_child, current_date_iso, current_time, _date_raw = resolved
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    briefing_upgrades_on = _briefing_upgrades_for_user(db, user_id)
 
     # Build kid options: registered kids + Family. The "Not for any kid"
     # option was removed 2026-05-06 (redundant with Family). The
@@ -12993,7 +13001,7 @@ def fix_item_picker(item_kind, item_id):
         remove_url=remove_url,
         series_stop_url=(f"{base_url}/fix-item/{item_kind}/{item_id}/stop-series"
                          f"?u={user_id}&t={token}"
-                         if _row.get('source_series_key') and _row.get('series_key_evidence')
+                         if briefing_upgrades_on and _row.get('source_series_key') and _row.get('series_key_evidence')
                          else None),
     )
 
@@ -13022,6 +13030,13 @@ def fix_item_apply(item_kind, item_id):
     submitted_other = (request.form.get('other_kid_name') or '').strip()
     submitted_date = (request.form.get('new_date') or '').strip()
     submitted_time = (request.form.get('new_time') or '').strip()
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    briefing_upgrades_on = _briefing_upgrades_for_user(db, user_id)
+    correction_scope = ((request.form.get('apply_scope') or 'occurrence').strip()
+                        if request.form.get('apply_scope') == 'series'
+                        else 'occurrence')
+    if not briefing_upgrades_on:
+        correction_scope = 'occurrence'
 
     # Resolve the kid value. "__other__" with a typed name means the
     # user is teaching DailyNest about a kid we haven't seen yet —
@@ -13070,15 +13085,20 @@ def fix_item_apply(item_kind, item_id):
 
     if not kid_changed and not date_changed:
         return redirect('https://dailynest.io/dashboard')
+    if correction_scope == 'series' and date_changed:
+        return render_template_string(NOT_FOUND_TEMPLATE), 409
 
-    decision_id = db.save_parent_item_correction(
-        user_id=user_id,
-        item_kind=item_kind,
-        item_id=item_id,
-        new_child=new_child_to_apply,
-        new_date=new_date_to_apply,
-    )
-    if not decision_id:
+    decision_id = None
+    if briefing_upgrades_on:
+        decision_id = db.save_parent_item_correction(
+            user_id=user_id, item_kind=item_kind, item_id=item_id,
+            new_child=new_child_to_apply, new_date=new_date_to_apply,
+            scope=correction_scope)
+        if not decision_id:
+            return render_template_string(NOT_FOUND_TEMPLATE), 409
+    elif not db.update_item_attribution_and_date(
+            user_id=user_id, item_kind=item_kind, item_id=item_id,
+            new_child=new_child_to_apply, new_date=new_date_to_apply):
         return render_template_string(NOT_FOUND_TEMPLATE), 409
 
     # ============ Learning foundation hooks (gate-1 approved) ============
@@ -13105,6 +13125,14 @@ def fix_item_apply(item_kind, item_id):
                 from_value=current_child or '',
                 to_value=(new_child_to_apply or ''),
             )
+            if not briefing_upgrades_on:
+                try:
+                    db.propagate_kid_correction(
+                        user_id=user_id, item=row,
+                        from_kid=(current_child or ''),
+                        to_kid=(new_child_to_apply or ''))
+                except Exception as e:
+                    print(f"[A3] propagate_kid_correction failed: {e}")
 
         if date_changed:
             # Detect whether the date or the time portion (or both) changed.
@@ -13170,8 +13198,9 @@ def fix_item_apply(item_kind, item_id):
         date_changed=date_changed,
         new_date_label=new_date_label,
         subhead=subhead,
-        undo_url=(f"{request.host_url.rstrip('/')}/fix-item/{item_kind}/"
-                  f"{item_id}/undo/{decision_id}?u={user_id}&t={token}"),
+        undo_url=((f"{request.host_url.rstrip('/')}/fix-item/{item_kind}/{item_id}/"
+                  f"{'undo-series' if correction_scope == 'series' else 'undo'}/"
+                  f"{decision_id}?u={user_id}&t={token}") if decision_id else None),
     )
 
 
@@ -13201,6 +13230,9 @@ def fix_item_stop_series(item_kind, item_id):
             user_id,item_kind,item_id,token):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
     db = Database()
+    from briefing_upgrades import enabled_for_user as _briefing_upgrades_for_user
+    if not _briefing_upgrades_for_user(db,user_id):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
     resolved = _resolve_fix_item(db,user_id,item_kind,item_id)
     if not resolved:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
@@ -13224,7 +13256,8 @@ def fix_item_undo_series(item_kind,item_id,decision_id):
     if item_kind not in ('event','action') or not user_id or not token or not verify_fix_token(
             user_id,item_kind,item_id,token):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
-    if not Database().undo_parent_series_stop(user_id,decision_id):
+    if not Database().undo_parent_series_stop(
+            user_id,decision_id,item_kind,item_id):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
     return redirect('https://dailynest.io/dashboard')
 

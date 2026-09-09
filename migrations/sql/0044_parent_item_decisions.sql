@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS parent_item_decisions (
     source_email_id TEXT,
     event_group_id INTEGER,
     source_series_key TEXT,
+    series_subject_child TEXT,
     decision_action TEXT NOT NULL DEFAULT 'correct',
     title_normalized TEXT NOT NULL,
     old_child TEXT,
@@ -32,5 +33,9 @@ CREATE TABLE IF NOT EXISTS parent_decision_targets (
     item_kind TEXT NOT NULL,
     item_id TEXT NOT NULL,
     old_dismissed_at TEXT,
+    applied_dismissed_at TEXT,
+    old_child TEXT,
+    applied_child TEXT,
+    baseline_dismiss_signal_id BIGINT,
     PRIMARY KEY(decision_id,item_kind,item_id)
 );
