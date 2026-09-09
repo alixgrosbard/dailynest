@@ -22,7 +22,7 @@ They answer different questions. Do all that apply.
 |---|---|---|
 | Cursor Tasks | What is this session doing, and is it live? | Always, before code if no card exists |
 | Production Log | What happened to the system? | When a product change merges to `main` or goes live. Same day. |
-| Roadmap | What did we intend, and is it finished? | Tick Done on a named to-do we finished. Add a row for a to-do we name and skip. |
+| Roadmap | What projects exist, and is a whole one finished? | Tick Done when a whole project is finished. Add a row only for a new project. |
 
 # IDs (paste-ready)
 
@@ -36,17 +36,19 @@ Use Notion `search` on that data source, then `create-pages` or `update-page`. F
 
 Create before code if none exists.
 
-| When | Column | Status | Where it is |
-|---|---|---|---|
-| Start of work | `In progress` | `In progress` | `Not merged — not tested` |
-| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass |
+| When | Column | Status | Where it is | Who's on it |
+|---|---|---|---|---|
+| Start of work | `In progress` | `In progress` | `Not merged — not tested` | the tool this session runs in (the parent tells you; Cursor sessions say `Cursor`) |
+| PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` | unchanged |
+| Session stopping, card unfinished | unchanged | unchanged | unchanged | `Nobody right now`, plus the exact next step on the card |
+| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here) | unchanged |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` — a sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass | unchanged |
 
 Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 
 Other fields:
 
+- `Who's on it` (added 2026-09-09): `Cursor` / `Codex` / `Claude — main account` / `Claude — second account` / `Alix herself` / `Nobody right now`. This is how Alix tells her parallel AI sessions apart, and what the "What's happening now — start here" page groups by. Never leave it stale: claim on start, release to `Nobody right now` on an unfinished stop. Do not reassign a card another tool holds without her say-so.
 - `Lane`: `Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`
 - `Link`: the PR URL once it exists
 - `Name`: words Alix would say
@@ -75,21 +77,27 @@ Optional `Recurrence check`: a `SELECT` / `WITH` that returns `0` when healthy. 
 
 # Roadmap
 
-Hers, not yours. Do not restructure the board, rewrite her `Task` titles, re-prioritize, or move `Phase` groupings. Add rows, tick Done, set the ship date, append to `Notes`. Ask if you need more than that.
+Alix's project list. One row per project, not every bug inside it. Search for an existing project + Source page first. Small work goes on that page or Cursor Tasks.
 
-Finished a named to-do:
+Finished a whole project:
 
 - `Done` = `__YES__` (the Active view filters on this; Status alone is not enough)
 - `Status` = `Shipped`
 - `date:Date Shipped:start` = today
 
-Named a to-do and are not doing it now:
+Named a new project (not a piece of one we already have):
 
 - New row, `Status` = `Backlog` (or `This Week` if soon)
-- A `Priority` (`P0` / `P1` / `P2`)
+- A `Priority` (`P0` / `P1` / `P2` / `Urgent`)
+- `Source page` = the Important Projects page URL
 - `Notes` = what is blocking it or the next concrete step
+- `Task` is a sentence that names the outcome (Alix would say it to a friend), never a code word
 
-Decided against it: `Status` = `Killed` plus a `Notes` reason. Do not delete the row.
+When a whole existing project is being built: Status `In progress` (`Building` is a leftover option).
+
+A piece of an existing project: append to that Source page. Do not add another P0/P1/P2.
+
+Decided against a whole project: `Status` = `Killed` plus a `Notes` reason. Do not delete the row. Folding a small leftover into a project is `Done` = `__YES__`, `Status` = `Killed`, `Priority` cleared, Notes naming the project it folded into.
 
 Other fields if you create a row: `Phase` (`Reframe` / `Kid Timeline` / `Year-in-Review` / `Onboarding` / `Launch` / `Infrastructure`), `Effort` (`XS`–`XL`), `Type` (`Feature` / `Copy` / `Design` / `Strategy` / `Bug` / `Test`), `date:Date Started:start`.
 
