@@ -46013,6 +46013,7 @@ _KNOWN_FLAGS = (
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
     #   -- inbound/texted content (never suppressed, but the parse path moves)
     ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    ('SUBMITTED_ONESHOT_EXTRACT', 'bool', None),
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -49608,6 +49609,13 @@ def admin_sms_extraction_bench():
     restores whatever was actually set. &prompt=shared forces the old
     shared-prompt path for an A/B read; omit for whatever is live now.
 
+    Add &prompt=oneshot to prove the 2.0-writer-client replacement
+    (SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) BEFORE flipping
+    it on for real traffic. &prompt=dedicated / &prompt=shared both force
+    SUBMITTED_ONESHOT_EXTRACT OFF too, so an A/B against the 1.0 paths
+    stays honest even after the new flag is on in prod; omit &prompt for
+    whatever is actually set.
+
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
     off, the save_the_date_is_an_event case is EXPECTED to fail — that is
@@ -49631,11 +49639,14 @@ def admin_sms_extraction_bench():
         return {'ok': False, 'error': 'no_such_user'}
     prompt_arg = (request.args.get('prompt') or '').strip().lower()
     force = {'dedicated': True, 'shared': False}.get(prompt_arg)
+    force_oneshot = {'oneshot': True, 'dedicated': False,
+                     'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule)
+        force_dedicated_prompt=force, force_event_vs_task=force_rule,
+        force_oneshot=force_oneshot)
 
 
 @app.route('/admin/activity-routing/bench')
