@@ -1,5 +1,7 @@
 import base64
+import html
 import json
+import re
 from datetime import datetime
 
 from briefing_changes import (
@@ -338,3 +340,86 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path):
 
     assert "What changed since yesterday" in rendered
     assert "Date is now 2026-09-12. It was 2026-09-10." in rendered
+
+
+def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
+                                                                      monkeypatch):
+    import uuid
+    from urllib.parse import parse_qs, urlparse
+    from database import Database
+    from digest_sender import DigestSender, verify_fix_token
+
+    monkeypatch.setenv("SECRET_KEY", "correction-link-secret")
+    db = Database(db_path=str(tmp_path / "controls.db"))
+    user_id = str(uuid.uuid4())
+    db.create_user(user_id, "parent@example.com")
+    db.add_pending_event(event_id="e1", user_id=user_id, title="Practice",
+                         start_time="2026-09-10", child_name="Ada",
+                         source_email_id="mail-1")
+    db.add_action_item(item_id="a1", task="Return form", user_id=user_id,
+                       child_name="Ada", source_email_id="mail-2")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+
+    event_html = sender._v2_one_brain_row({
+        "event_id": "e1", "title": "Practice", "date": "2026-09-10",
+        "child": "Ada", "source_email_id": "mail-1",
+    }, "event")
+    action_html = sender._v2_one_brain_row({
+        "_action_id": "a1", "task": "Return form", "child": "Ada",
+        "source_email_id": "mail-2",
+    }, "action", todo=True)
+
+    for kind, item_id, rendered in (
+        ("event", "e1", event_html), ("action", "a1", action_html)):
+        assert ">Correct this</a>" in rendered
+        match = re.search(r'href="([^"]+/fix-item/[^\"]+)"[^>]*>Correct this</a>', rendered)
+        assert match
+        url = html.unescape(match.group(1))
+        query = parse_qs(urlparse(url).query)
+        assert verify_fix_token(user_id, kind, item_id, query["t"][0])
+
+
+def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path):
+    import uuid
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "preview-controls.db"))
+    user_id = str(uuid.uuid4())
+    db.create_user(user_id, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+    unbound = sender._v2_one_brain_row({
+        "event_id": "missing", "title": "Practice", "date": "2026-09-10",
+    }, "event")
+    ledger_only = sender._v2_one_brain_row({
+        "_ledger_id": "ledger-1", "title": "Practice", "date": "2026-09-10",
+    }, "event")
+    sender._oneshot_read_only = True
+    db.add_pending_event(event_id="e1", user_id=user_id, title="Practice",
+                         start_time="2026-09-10")
+    preview = sender._v2_one_brain_row({
+        "event_id": "e1", "title": "Practice", "date": "2026-09-10",
+    }, "event")
+
+    assert "Correct this" not in unbound
+    assert "Correct this" not in ledger_only
+    assert "/fix-item/" not in preview
+
+
+def test_changed_since_parent_edit_requires_typed_true(tmp_path):
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "typed-change.db"))
+    sender = DigestSender(None, "https://dailynest.io", db)
+    false_string = sender._v2_one_brain_row({
+        "title": "Practice", "date": "2026-09-10",
+        "_changed_since_parent_edit": "false",
+    }, "event")
+    typed_true = sender._v2_one_brain_row({
+        "title": "Practice", "date": "2026-09-10",
+        "_changed_since_parent_edit": True,
+    }, "event")
+
+    assert "Changed since your edit" not in false_string
+    assert "Changed since your edit" in typed_true

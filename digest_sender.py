@@ -25477,6 +25477,41 @@ class DigestSender:
         except Exception as _le:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
+    def _one_brain_stored_correction_id(self, item: Dict, kind: str):
+        """Return a DB-bound row id only when this rendered fact is exact."""
+        if (getattr(self, '_oneshot_read_only', False) or not self.user_id
+                or not self.db or item.get('_ledger_id')):
+            return None
+        item_id = ((item.get('event_id') or item.get('_event_id'))
+                   if kind == 'event' else
+                   (item.get('_action_id') or item.get('item_id')))
+        if not item_id:
+            return None
+        try:
+            stored = (self.db.get_pending_event(item_id) if kind == 'event'
+                      else self.db.get_action_item(item_id))
+        except Exception:
+            return None
+        if not isinstance(stored, dict) or stored.get('user_id') != self.user_id:
+            return None
+
+        def _words(value):
+            return ' '.join(str(value or '').split()).casefold()
+
+        title_key = 'title' if kind == 'event' else 'task'
+        date_key = 'date' if kind == 'event' else 'deadline'
+        stored_date_key = 'start_time' if kind == 'event' else 'deadline'
+        source = item.get('source_email_id') or item.get('gmail_id') or ''
+        exact = (
+            _words(item.get(title_key)) == _words(stored.get(title_key))
+            and str(item.get(date_key) or '')[:10]
+                == str(stored.get(stored_date_key) or '')[:10]
+            and _words(item.get('child'))
+                == _words(stored.get('child_name') or stored.get('child'))
+            and (not source or source == (stored.get('source_email_id') or ''))
+        )
+        return item_id if exact else None
+
     def _v2_one_brain_row(self, item: Dict, kind: str,
                           todo: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
@@ -25562,6 +25597,16 @@ class DigestSender:
         elif getattr(self, '_oneshot_read_only', False):
             links.append(('Hide', f'{self.base_url}/dashboard'))
 
+        correction_id = self._one_brain_stored_correction_id(item, kind)
+        if correction_id:
+            try:
+                fix_url = signed_fix_url(
+                    self.base_url, self.user_id, kind, correction_id)
+                if fix_url:
+                    links.append(('Correct this', fix_url))
+            except Exception:
+                pass
+
         done_url = str(item.get('_done_url') or '').strip()
         if kind == 'action' and done_url and done_url != '#':
             links.append(('Did it', done_url))
@@ -25585,7 +25630,9 @@ class DigestSender:
                      f'{_esc(time_value)}</span>'
                      if time_value else '')
         detail_parts = [value for value in (location, description) if value]
-        if item.get('_changed_since_parent_edit'):
+        # Typed by shared state as bool. Do not let a string like "false"
+        # become a customer-visible change claim.
+        if item.get('_changed_since_parent_edit') is True:
             detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
