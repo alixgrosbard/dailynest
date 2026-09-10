@@ -392,3 +392,41 @@ def test_paraphrase_matching_abstains_with_multiple_equivalent_stored_candidates
                 'Jack', '1a23456789abcdef'))
     result = persist(db, uid, title='GYFL Flag Football, season start')
     assert result['event_id'] not in (first['event_id'], 'duplicate-old')
+
+
+@pytest.mark.parametrize('case', [
+    'verified', 'different-source', 'accepted-state', 'gate-off',
+    'missing-evidence', 'quote-not-in-source', 'tentative',
+])
+def test_same_source_end_correction_requires_proof_and_preserves_parent_state(
+        account, monkeypatch, case):
+    db, uid = account
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '0' if case == 'gate-off' else '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'controls@example.com')
+    db.add_pending_event('end-correction', 'Soccer practice', '2026-09-17 16:00',
+                         end_time='2026-09-17 18:00:00', user_id=uid,
+                         child_name='Jack', source_email_id='1a23456789abcdef')
+    assert db.dismiss_event(uid, 'end-correction')
+    before = db.get_pending_event('end-correction')
+    quote = 'Soccer practice is September 17 from 4 PM to 6:30 PM'
+    if case == 'tentative':
+        quote = 'Tentative: ' + quote
+    update = {'end_time': '2026-09-17 18:30:00', 'source_quote': quote,
+              'schedule_field_evidence': {'end_time': quote}}
+    if case == 'different-source':
+        update['gmail_id'] = '2a23456789abcdef'
+    elif case == 'accepted-state':
+        update['_state_id_accepted'] = True
+    elif case == 'missing-evidence':
+        update['schedule_field_evidence'] = {}
+    elif case == 'quote-not-in-source':
+        update['source_quote'] = 'Soccer practice details will follow later.'
+    result = persist(db, uid, **update)
+    assert result['event_id'] == 'end-correction'
+    assert result['dismissed_at'] == before['dismissed_at']
+    expected = dict(before)
+    if case == 'verified':
+        expected['end_time'] = '2026-09-17 18:30:00'
+    assert db.get_pending_event('end-correction') == expected
+    with db._connection() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM briefing_schedule_changes').fetchone()[0] == 0
