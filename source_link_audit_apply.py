@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import time
 
 import source_link_release_audit as audit
@@ -94,9 +95,68 @@ def _validated_plan(raw, database):
         raise ValueError('Corrupt audit manifest') from exc
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON key in review decisions')
+        result[key] = value
+    return result
+
+
+def _reviewed_plan(review_path, original_hash, plan, *, execute):
+    """A heuristic flag never authorizes a write without an explicit review."""
+    counts = {'flagged_rows': len(plan), 'approved_repairs': 0, 'preserved_rows': 0,
+              'unresolved_rows': 0, 'unreviewed_rows': len(plan)}
+    if review_path is None:
+        if execute:
+            raise ValueError('Execute requires a private review-decisions file')
+        return plan, counts, None
+    path = Path(review_path).resolve(strict=True)
+    repo = Path(__file__).resolve().parent
+    if repo in path.parents or not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise ValueError('Review decisions must be a private file outside the repository (mode 0600)')
+    raw = path.read_bytes()
+    try:
+        review = json.loads(raw, object_pairs_hook=_unique_object)
+        if not isinstance(review, dict) or set(review) != {'schema', 'original_bytes_sha256', 'decisions'}:
+            raise ValueError('Unknown or missing review manifest keys')
+        if type(review['schema']) is not int or review['schema'] != 1:
+            raise ValueError('Unsupported review schema')
+        if review['original_bytes_sha256'] != original_hash:
+            raise ValueError('Review audit hash mismatch: original audit changed')
+        if not isinstance(review['decisions'], list):
+            raise ValueError('Review decisions must be a list')
+        known = {(uid, row['kind'], row['id']) for uid, row, _action in plan}
+        decisions = {}
+        counter = {'confirmed_mismatch': 'approved_repairs',
+                   'keep': 'preserved_rows', 'unresolved': 'unresolved_rows'}
+        for decision in review['decisions']:
+            if (not isinstance(decision, dict) or set(decision) !=
+                    {'user_id', 'kind', 'row_id', 'disposition', 'reason'}):
+                raise ValueError('Unknown or missing review decision keys')
+            if any(not isinstance(decision[field], str) or not decision[field].strip()
+                   for field in decision):
+                raise ValueError('Review identity, disposition and reason must be nonblank strings')
+            key = (decision['user_id'], decision['kind'], decision['row_id'])
+            if key not in known or key in decisions:
+                raise ValueError('Unknown or duplicate audited row in review decisions')
+            disposition = decision['disposition']
+            if disposition not in counter:
+                raise ValueError('Unknown review disposition')
+            decisions[key] = disposition
+            counts[counter[disposition]] += 1
+        counts['unreviewed_rows'] = len(plan) - len(decisions)
+        approved = [entry for entry in plan if decisions.get(
+            (entry[0], entry[1]['kind'], entry[1]['id'])) == 'confirmed_mismatch']
+        return approved if execute else plan, counts, hashlib.sha256(raw).hexdigest()
+    except (TypeError, KeyError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt review decisions manifest') from exc
+
+
 def apply_page(database_path, audit_dir, report_dir, *, execute=False,
-               max_rows=100, max_seconds=60, quiet=None):
-    """Preview by default. Execute CAS-clears only validated unsupported plans.
+               max_rows=100, max_seconds=60, quiet=None, review_decisions=None):
+    """Preview flags by default; execute only individually reviewed mismatches.
 
     The max-rows cap covers consumed actions, not message reads (there are
     none). A clock/quiet boundary leaves the current action unconsumed. A CAS
@@ -118,6 +178,8 @@ def apply_page(database_path, audit_dir, report_dir, *, execute=False,
         raw = (source_dir / 'cursor.json').read_bytes()
         original, plan, evidence = _validated_plan(raw, database)
         original_hash = hashlib.sha256(raw).hexdigest()
+        plan, review_counts, review_hash = _reviewed_plan(
+            review_decisions, original_hash, plan, execute=execute)
         output.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(output, 0o700)
         fd = os.open(output / '.lock', os.O_CREAT | os.O_RDWR, 0o600)
@@ -127,11 +189,12 @@ def apply_page(database_path, audit_dir, report_dir, *, execute=False,
             path = output / 'cursor.json'
             binding = {'schema': 1, 'execute': bool(execute), 'database': str(database),
                        'audit_dir': str(source_dir), 'original_bytes_sha256': original_hash,
+                       'review_bytes_sha256': review_hash,
                        'apply_version': _hash(__file__)}
             if path.exists():
                 cursor = json.loads(path.read_text())
                 if any(cursor.get(key) != value for key, value in binding.items()):
-                    raise ValueError('Original plan, mode, database or apply code changed; use a new report directory')
+                    raise ValueError('Original plan, review decisions, mode, database or apply code changed; use a new report directory')
                 if (type(cursor.get('action_cursor')) is not int
                         or not 0 <= cursor['action_cursor'] <= len(plan)
                         or any(type(cursor.get(key)) is not int or cursor[key] < 0 for key in (*MUTATIONS, 'previewed'))):
@@ -191,10 +254,12 @@ def apply_page(database_path, audit_dir, report_dir, *, execute=False,
             report.update(execute=bool(execute), planned_repairs=len(plan), actions_remaining=remaining,
                           rows_processed_this_page=processed, plan_traversed=(remaining == 0),
                           fully_verified=False, gmail_reads=0,
-                          mutation='clear_unsupported_email_id_and_subject',
-                          original_bytes_sha256=original_hash, coverage_cutoff=original['coverage_cutoff'],
+                          mutation='clear_reviewed_mismatch_email_id_and_subject',
+                          original_bytes_sha256=original_hash, review_bytes_sha256=review_hash,
+                          coverage_cutoff=original['coverage_cutoff'],
                           stopped_by=stopped or ('row_budget' if remaining else ''),
-                          preview_limitation='Preview counts the frozen plan; live applicability is enforced by CAS during execute.')
+                          preview_limitation='Preview counts flagged rows, not approvals; execute requires confirmed_mismatch decisions and enforces live applicability by CAS.')
             report.update({'evidence_' + key: value for key, value in evidence.items()})
+            report.update(review_counts)
             audit._save(output / 'report.json', report)
             return report
