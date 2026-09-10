@@ -69,8 +69,8 @@ def test_landing_hero_closes_before_the_next_section():
     """The specific 2026-07-29 regression: the hero must close before any
     later section opens, or the rest of the page renders inside its grid."""
     html = _strip_noise(_read('templates/landing.html'))
-    hero = html.index('<section class="lp-hero">')
-    after = html[hero + len('<section class="lp-hero">'):]
+    hero = html.index('<section class="lp-hero')
+    after = html[hero + len('<section class="lp-hero'):]
     close = after.find('</section>')
     nxt = after.find('<section')
     assert close != -1, 'landing hero section is never closed'
