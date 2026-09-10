@@ -110,6 +110,60 @@ def test_on_keeps_a_link_the_row_can_prove():
     assert parsed['events'][0]['gmail_id'] == 'aaa111'
 
 
+def test_unmatched_quote_does_not_block_matching_index_and_exact_subject():
+    emails = [{
+        'gmail_id': 'picture-day-source',
+        'sender': 'Example School <school@example.org>',
+        'subject': 'Picture Day uniform reminder',
+        'body': 'Picture Day is Friday. Please wear their uniform shirt.',
+    }]
+    parsed = {'events': [_row(
+        title='Picture Day', date='2026-09-18',
+        source_subject='Picture Day uniform reminder',
+        source_email_num=1,
+        source_quote='wear the uniform shirt')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, emails)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'picture-day-source'
+    assert row['source_email_id'] == 'picture-day-source'
+    assert row['source_subject'] == 'Picture Day uniform reminder'
+
+
+def test_unmatched_quote_cannot_rescue_an_index_with_a_mismatched_subject():
+    emails = [{
+        'gmail_id': 'book-fair-source',
+        'subject': 'Book fair reminder',
+        'body': 'The book fair is Friday.',
+    }]
+    parsed = {'events': [_row(
+        title='Picture Day', source_subject='Picture Day uniform reminder',
+        source_email_num=1, source_quote='wear the uniform shirt')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, emails)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_ambiguous_quote_blocks_index_and_subject_fallback():
+    emails = [
+        {'gmail_id': 'picture-day-one',
+         'subject': 'Picture Day uniform reminder',
+         'body': 'Picture Day is Friday.'},
+        {'gmail_id': 'picture-day-two',
+         'subject': 'Picture Day uniform reminder',
+         'body': 'Picture Day is Friday.'},
+    ]
+    parsed = {'events': [_row(
+        title='Picture Day', source_subject='Picture Day uniform reminder',
+        source_email_num=1, source_quote='Picture Day is Friday')],
+        'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, emails)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
 def test_on_resolves_by_subject_when_the_number_is_wrong():
     """The chunk case: the number belongs to another slice, the subject
     is the row's own. Proof follows the subject, not the number."""
@@ -236,6 +290,34 @@ def test_wrong_quote_cannot_move_an_exact_existing_source_id():
     assert row['gmail_id'] == 'bbb222'
     assert row['source_email_id'] == 'bbb222'
     assert row['source_subject'] == EMAILS[1]['subject']
+
+
+def test_unmatched_quote_fallback_cannot_move_a_stored_source():
+    current = [{
+        'gmail_id': 'new-picture-day-source',
+        'sender': 'Example School <school@example.org>',
+        'subject': 'Picture Day uniform reminder',
+        'body': ('Picture Day uniform reminder for every student. '
+                 'Please wear their uniform shirt.'),
+    }]
+    parsed = {'events': [_row(
+        title='Picture Day uniform reminder',
+        gmail_id='stored-picture-day-source',
+        source_email_id='stored-picture-day-source',
+        source_subject='Picture Day details from last week',
+        _stored_source_provenance=True,
+        source_email_num=1,
+        source_quote='wear the uniform shirt')],
+        'action_items': []}
+    # Even a writer-returned subject matching today's indexed email cannot
+    # replace durable provenance through the grammatical-quote fallback.
+    parsed['events'][0]['source_subject'] = current[0]['subject']
+    with _on():
+        od.attach_source_from_emails(parsed, current)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'stored-picture-day-source'
+    assert row['source_email_id'] == 'stored-picture-day-source'
+    assert od.verified_source_update(row) is None
 
 
 def test_unproved_quote_blocks_subject_fallback():
