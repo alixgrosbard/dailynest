@@ -937,7 +937,13 @@ def _disconnected(user: dict) -> bool:
 
 
 def _grandfathered(user: dict) -> bool:
-    return bool(user.get('grandfathered'))
+    try:
+        import complimentary
+        if complimentary.is_complimentary((user or {}).get('email')):
+            return True
+    except Exception:                                  # noqa: BLE001
+        pass
+    return bool((user or {}).get('grandfathered'))
 
 
 def _trial_ends_soon(user: dict, now: datetime) -> bool:
