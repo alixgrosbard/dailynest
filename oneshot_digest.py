@@ -8804,18 +8804,32 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         the model made up is in no email and proves nothing, which is
         the failure mode we want (2026-09-01)."""
         quote = (item.get('source_quote') or '').strip()
+        quote_match_count = None
         try:
             from source_link_repair import find_by_quote
             hits = find_by_quote(quote, emails)
+            quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
                 return hits[0]
         except Exception as e:                            # noqa: BLE001
             print(f'[source-link] quote arm skipped: {e}')
         # A supplied quote is the row's strongest claim about its source.
-        # If it is absent or ambiguous in this exact window, weaker subject
-        # and slice-local index hints must not contradict it.
+        # An ambiguous quote blocks weaker proof. A quote absent from this
+        # exact window may use the narrow current-row fallback below.
         if quote:
+            # A small grammatical mismatch can keep an otherwise honest
+            # current-window quote from matching verbatim. In that narrow
+            # case, retain the source when the slice-local index names the
+            # same email independently proved by its subject. Do not use a
+            # subject-only fallback, and do not break a quote tied across
+            # multiple messages.
+            num = _email_num(item)
+            if (quote_match_count == 0 and num
+                    and not item.get('_stored_source_provenance')):
+                em = _source_email_for(item, emails)
+                if em is emails[num - 1]:
+                    return em
             return None
         em = _source_email_for(item, emails)
         if em:
