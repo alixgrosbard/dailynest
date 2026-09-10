@@ -5839,6 +5839,9 @@ class DigestSender:
 
     def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
+            if self._one_brain_sunday_planning_active():
+                _first = self._v2_first_name() or 'there'
+                return f"The week ahead, {_first}."
             must = []
             for kind, key in (('event', 'events'),
                               ('action', 'action_items')):
@@ -6609,6 +6612,13 @@ class DigestSender:
     def _one_brain_chronological_sections(self, parsed_data: Dict):
         """Group every visible writer row by time, without interpreting it."""
         today = self._v2_now_local().date()
+        if self._one_brain_sunday_planning_active():
+            try:
+                from sunday_planning import group_sections
+                return group_sections(
+                    parsed_data, today, self._one_brain_row_is_visible)
+            except Exception as e:
+                print(f'[sunday-planning] grouping skipped (non-fatal): {e}')
         tomorrow = today + timedelta(days=1)
         grouped = {
             'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
@@ -6701,7 +6711,56 @@ class DigestSender:
             print(f'[week-view] skipped (non-fatal): {e}')
             return None
 
+    def _one_brain_sunday_planning_active(self) -> bool:
+        try:
+            from sunday_planning import enabled_for
+            return enabled_for(
+                self._one_brain_account_email(), self._v2_now_local())
+        except Exception as e:
+            print(f'[sunday-planning] gate skipped (non-fatal): {e}')
+            return False
+
+    def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
+        if not self._one_brain_sunday_planning_active():
+            return []
+        try:
+            from sunday_planning import collect_notes
+            return collect_notes(
+                parsed_data, self._one_brain_row_is_visible,
+                self._v2_now_local().date())
+        except Exception as e:
+            print(f'[sunday-planning] notes skipped (non-fatal): {e}')
+            return []
+
+    def _one_brain_sunday_note_url(self, note: Dict) -> str:
+        """Link through server-verified note provenance, never row drift."""
+        return self._v2_source_url(
+            str((note or {}).get('_source_gmail_id') or ''),
+            str((note or {}).get('_source_subject') or ''))
+
+    def _one_brain_sunday_planning_html(self, parsed_data: Dict) -> str:
+        try:
+            from sunday_planning import render_notes_html
+            return render_notes_html(
+                self._one_brain_sunday_planning_groups(parsed_data),
+                self._one_brain_sunday_note_url)
+        except Exception as e:
+            print(f'[sunday-planning] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_sunday_planning_text(self, parsed_data: Dict) -> list:
+        try:
+            from sunday_planning import render_notes_text
+            return render_notes_text(
+                self._one_brain_sunday_planning_groups(parsed_data),
+                self._one_brain_sunday_note_url)
+        except Exception as e:
+            print(f'[sunday-planning] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_week_view_html(self, parsed_data: Dict) -> str:
+        if self._one_brain_sunday_planning_active():
+            return ''
         days = self._one_brain_week_days(parsed_data)
         if not days:
             return ''
@@ -6717,6 +6776,8 @@ class DigestSender:
             return ''
 
     def _one_brain_week_view_text(self, parsed_data: Dict) -> list:
+        if self._one_brain_sunday_planning_active():
+            return []
         days = self._one_brain_week_days(parsed_data)
         if not days:
             return []
@@ -6730,8 +6791,12 @@ class DigestSender:
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
-        lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        heading = ('YOUR WEEK AHEAD.'
+                   if self._one_brain_sunday_planning_active()
+                   else 'YOUR DAILY BRIEFING.')
+        lines = ['DAILYNEST', today, '', heading, '']
         sections = self._one_brain_chronological_sections(parsed_data)
+        lines.extend(self._one_brain_sunday_planning_text(parsed_data))
         lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
@@ -6745,6 +6810,9 @@ class DigestSender:
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
+            if not rows:
+                lines.extend(['No items found for this day', ''])
+                continue
             for kind, item in rows:
                 _item_n += 1
                 title = str(item.get(
@@ -26089,6 +26157,11 @@ class DigestSender:
                 self._v2_one_brain_row(
                     item, kind, todo=(title == 'To do'))
                 for kind, item in rows)
+            if not rows:
+                rendered = (
+                    '<div style="font-family:Nunito,Arial,sans-serif;'
+                    'font-size:14px;color:#8A8A94;margin:0 0 8px 0;">'
+                    'No items found for this day</div>')
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
@@ -26104,7 +26177,8 @@ class DigestSender:
         # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
         # letter opens with Monday-to-Sunday at a glance, built from the
         # same visible rows. '' on every other day and when OFF.
-        sections = self._one_brain_week_view_html(parsed_data) + sections
+        sections = (self._one_brain_sunday_planning_html(parsed_data)
+                    + self._one_brain_week_view_html(parsed_data) + sections)
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])
@@ -26228,7 +26302,7 @@ class DigestSender:
             '<h1 class="dn-headline" style="font-family:Fraunces,Georgia,serif;'
             'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
             'margin:0 0 14px 0;letter-spacing:-0.5px;">'
-            'Your daily briefing.</h1>'
+            f'{"Your week ahead." if self._one_brain_sunday_planning_active() else "Your daily briefing."}</h1>'
             '<div style="margin:18px 0 0 0;line-height:0;font-size:0;">'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'

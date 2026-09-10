@@ -47582,6 +47582,14 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   SUNDAY_PLANNING (2026-09-09, default OFF, founder-only,
+    #     chained to SUNDAY_WEEK_VIEW) — replaces the duplicate week summary
+    #     with one chronological Sunday shape and optional source-backed
+    #     planning notes from the same one-brain writer. The account env may
+    #     only narrow the founder allowlist. OFF = byte-identical. SUNSET:
+    #     widen after two clean founder Sundays; delete both gates only when
+    #     this is the standard Sunday 2.0 letter.
+    ('SUNDAY_PLANNING', 'bool', 'SUNDAY_WEEK_VIEW'),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

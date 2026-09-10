@@ -1516,6 +1516,20 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     event_schedule_fields = (', "end_time": "full ISO date/time or null"'
                              if schedule_changes else '')
     series_fields = ''
+    sunday_planning_fields = ''
+    sunday_planning_on = False
+    if one_brain:
+        try:
+            from sunday_planning import writer_enabled_for
+            sunday_planning_on = writer_enabled_for(email, today_iso)
+        except Exception:
+            sunday_planning_on = False
+    if sunday_planning_on:
+        sunday_planning_fields = (
+            ', "sunday_planning": {"category": '
+            '"different|ready|coordinate|easier", "text": "one concise '
+            'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
+            '"YYYY-MM-DD", "evidence_quote": "exact source words"} or null')
     if one_brain and briefing_upgrades:
         series_fields = (', "item_id": "exact SHARED STATE ID or empty", '
                          '"source_series_key": "issuer URL/URN or empty", '
@@ -1595,12 +1609,12 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1, "source_quote": str{series_fields}{sunday_planning_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}}}
+      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
   ]{schema_extra}
 }}
 
@@ -1766,6 +1780,23 @@ from. "source_subject" is that email's subject line. "source_quote" is \
             'timing makes them Must know. A May-enrolled September class '
             'stays.',
             'cross-day continuity')
+
+        if sunday_planning_on:
+            out += '''
+
+SUNDAY PLANNING: Optionally attach sunday_planning to an event or action when
+the same source states a useful plan for the coming Monday through Sunday.
+Use only these categories: different for a stated disruption; ready for
+explicit supplies, forms, or preparation; coordinate when the source states
+that an adult must attend or names a real childcare or pickup gap; easier for
+a real deadline this week that comes before a later event. The text is a
+concise instruction grounded in the row's source. needed_by must be between
+today and next Sunday. as_of must be today's date. evidence_quote must copy
+the exact contiguous source words that support the note. Never infer travel,
+an overlap, a conflict, attendance, supplies, or a task. This first version
+does not report overlaps between emails. Skip a note when support is missing.
+Do not fill categories for completeness. Never emit an Ask your kid about
+category or prompt.'''
 
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
@@ -3079,6 +3110,13 @@ def _normalize_parsed(data, children, one_brain=False):
                     if str(field_evidence.get(field) or '').strip()}
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
+            try:
+                from sunday_planning import normalize_note
+                note = normalize_note(e.get('sunday_planning'))
+                if note:
+                    row['sunday_planning'] = note
+            except Exception:
+                pass
         events.append(row)
 
     action_items = []
@@ -3117,6 +3155,13 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            try:
+                from sunday_planning import normalize_note
+                note = normalize_note(a.get('sunday_planning'))
+                if note:
+                    row['sunday_planning'] = note
+            except Exception:
+                pass
         action_items.append(row)
 
     parsed = {
@@ -3278,8 +3323,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
     source = _stamp_calendar_facts(source, today_iso, children)
+    writer_source = source
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember,
+        user, children, writer_source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
     used_lean = False
     try:
@@ -3297,8 +3343,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'retrying once with a lean window '
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
+        writer_source = _lean_emails(source)
         prompt = build_oneshot_prompt(
-            user, children, _lean_emails(source), today_iso,
+            user, children, writer_source, today_iso,
             remember_block=remember, one_brain_override=one_brain)
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
@@ -3308,6 +3355,17 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if one_brain:
+        try:
+            from sunday_planning import validate_parsed_notes
+            parsed = validate_parsed_notes(
+                parsed, writer_source, today_iso, body_filter=trim_body)
+        except Exception as e:
+            print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+            for key in ('events', 'action_items'):
+                for row in parsed.get(key) or []:
+                    if isinstance(row, dict):
+                        row.pop('sunday_planning', None)
     for update in parsed.get('_state_updates') or []:
         source_ids = []
         for value in update.pop('source_email_nums', []) or []:
@@ -3508,6 +3566,17 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        if one_brain:
+            try:
+                from sunday_planning import validate_parsed_notes
+                parsed = validate_parsed_notes(
+                    parsed, emails, today_iso, body_filter=trim_body)
+            except Exception as e:
+                print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+                for key in ('events', 'action_items'):
+                    for row in parsed.get(key) or []:
+                        if isinstance(row, dict):
+                            row.pop('sunday_planning', None)
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -11920,6 +11989,17 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if one_brain:
+        try:
+            from sunday_planning import validate_parsed_notes
+            parsed = validate_parsed_notes(
+                parsed, emails, today_iso, body_filter=trim_body)
+        except Exception as e:
+            print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+            for key in ('events', 'action_items'):
+                for row in parsed.get(key) or []:
+                    if isinstance(row, dict):
+                        row.pop('sunday_planning', None)
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
         for value in parsed.get('_ignored_email_nums') or []:
