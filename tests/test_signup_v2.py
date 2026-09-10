@@ -357,14 +357,16 @@ class TestWelcome:
 # ---------------------------------------------------------------- homepage
 
 class TestHomepage:
-    def test_off_static_phone(self, client):
+    def test_off_uses_approved_homepage_phone(self, client):
         html = _body(client.get('/'))
         assert 'sv2g-screen' not in html
+        assert 'current-mobile-gmail' in html
         assert 'This week ahead, Sarah.' in html
 
-    def test_on_animated_phone_ends_on_the_real_digest(self, client, on):
+    def test_on_uses_same_approved_phone_and_real_digest(self, client, on):
         html = _body(client.get('/'))
-        assert 'sv2g-screen' in html
+        assert 'sv2g-screen' not in html
+        assert 'current-mobile-gmail' in html
         assert 'This week ahead, Sarah.' in html
         assert 'School health forms due' in html
-        assert 'sv2g-digest' in html
+        assert 'current-digest-stage' in html
