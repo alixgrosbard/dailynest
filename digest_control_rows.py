@@ -97,6 +97,33 @@ def legacy_decision_is_unique(db, user_id, fact):
         return len(cur.fetchall()) == 1
 
 
+def _verified_same_source_end(db, user_id, row, stored):
+    """Retain the ordinary parse-correction contract for an exact event.
+
+    A corrected reading of the same source is not a schedule-change record.
+    Accepted state updates already own their stored end and must not be
+    overwritten by a stale writer value.
+    """
+    source = row.get('gmail_id') or ''
+    if (not source or source != (stored.get('source_email_id') or '')
+            or row.get('_state_id_accepted') or not row.get('end_time')):
+        return None
+    from briefing_upgrades import changes_enabled_for_user
+    if not changes_enabled_for_user(db, user_id):
+        return None
+    from briefing_state import (_normalized_schedule_value, _quote_in_source,
+                                _quote_supports_schedule_value)
+    evidence = row.get('schedule_field_evidence') or {}
+    if not isinstance(evidence, dict):
+        return None
+    desired = _normalized_schedule_value('end_time', row['end_time'])
+    quote = str(evidence.get('end_time') or '').strip()
+    if (desired and quote and _quote_in_source(quote, str(row.get('source_quote') or ''))
+            and _quote_supports_schedule_value('end_time', desired, quote)):
+        return desired
+    return None
+
+
 def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
     """Return a verified row, atomically reusing an exact identity or inserting.
 
@@ -199,6 +226,13 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
                                        r.get('source_email_id') == source,
                                        str(r.get('created_at') or ''), str(r[id_col])), reverse=True)
             result = matches[0]
+            if kind == 'event':
+                corrected_end = _verified_same_source_end(db, user_id, row, result)
+                if corrected_end:
+                    execute('UPDATE pending_events SET end_time=? '
+                            'WHERE event_id=? AND user_id=? AND source_email_id=?',
+                            (corrected_end, result[id_col], user_id, source))
+                    result['end_time'] = corrected_end
             # A quote matched to exactly one fetched message can repair an
             # older bad pair on this same durable item. Ordinary writer IDs
             # and subject matches cannot overwrite stored provenance.
