@@ -30,7 +30,7 @@ import os
 import threading
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import attachment_text
@@ -41,6 +41,10 @@ import stored_clock
 # input — comfortably inside the model's context, generous enough that a
 # normal week is never truncated.
 MAX_EMAILS = 120
+SUNDAY_HANDLED_SOURCE_CAP = 30
+SUNDAY_HANDLED_SOURCE_QUERY = (
+    '{RSVP registration "form submitted" "submission received" confirmed '
+    'confirmation pending waitlist waitlisted declined canceled cancelled revoked}')
 MAX_BODY_CHARS = 2500
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
@@ -966,18 +970,47 @@ def cap_brief_emails(emails, children, chunk_size, caller='',
     kid_names = {(c.get('name') or '').strip().lower()
                  for c in (children or []) if (c.get('name') or '').strip()}
     kid_names = {k for k in kid_names if len(k) >= 3}
+    primary_idx = [idx for idx, em in enumerate(emails)
+                   if not (isinstance(em, dict)
+                           and em.get('_sunday_handled_supplement'))]
+    supplement_idx = [idx for idx, em in enumerate(emails)
+                      if isinstance(em, dict)
+                      and em.get('_sunday_handled_supplement')]
+    token_sources = ([emails[idx] for idx in primary_idx]
+                     if supplement_idx else emails)
     try:
-        tokens = {t for t in (inferred_school_tokens(children, emails) or ())
+        tokens = {t for t in (
+            inferred_school_tokens(children, token_sources) or ())
                   if t and len(t) >= 4}
     except Exception:
         tokens = set()
-    scored = []
-    for idx, em in enumerate(emails):
-        if not isinstance(em, dict):
-            continue
-        scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
-    scored.sort()
-    keep_idx = sorted(i for _s, i in scored[:limit])
+
+    def _rank(indices):
+        ranked = []
+        for idx in indices:
+            em = emails[idx]
+            if not isinstance(em, dict):
+                continue
+            ranked.append((-_kid_relevance_score(em, kid_names, tokens), idx))
+        ranked.sort()
+        return ranked
+
+    # A Sunday receipt supplement may add evidence, but never displaces the
+    # regular writer selection. Fill any remaining capacity with supplements.
+    if supplement_idx:
+        keep_primary = [idx for _score, idx in _rank(primary_idx)[:limit]]
+        remaining = max(0, limit - len(keep_primary))
+        keep_supplement = [
+            idx for _score, idx in _rank(supplement_idx)[:remaining]]
+        keep_idx = sorted(keep_primary + keep_supplement)
+    else:
+        scored = []
+        for idx, em in enumerate(emails):
+            if not isinstance(em, dict):
+                continue
+            scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
+        scored.sort()
+        keep_idx = sorted(i for _s, i in scored[:limit])
     kept = [emails[i] for i in keep_idx]
     print(f'[oneshot] brief capped caller={caller} emails={len(emails)} '
           f'kept={len(kept)} chunks={-(-len(kept) // max(1, chunk_size))} '
@@ -1530,6 +1563,13 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             '"different|ready|coordinate|easier", "text": "one concise '
             'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
             '"YYYY-MM-DD", "evidence_quote": "exact source words"} or null')
+        schema_extra += ''',
+  "already_handled": [
+    {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
+      "identity_quote": "exact source words naming the precise event, program, or form",
+      "evidence_quote": "one complete exact source sentence or line containing identity_quote and its status",
+      "source_subject": str, "source_email_num": 1}
+  ]'''
     if one_brain and briefing_upgrades:
         series_fields = (', "item_id": "exact SHARED STATE ID or empty", '
                          '"source_series_key": "issuer URL/URN or empty", '
@@ -1782,6 +1822,12 @@ from. "source_subject" is that email's subject line. "source_quote" is \
             'cross-day continuity')
 
         if sunday_planning_on:
+            out = _required_one_brain_prompt_replace(
+                out,
+                'receipts/order confirmations, social-media notifications,',
+                'ordinary purchase and payment-only receipts, social-media '
+                'notifications,',
+                'Sunday handled receipts')
             out += '''
 
 SUNDAY PLANNING: Optionally attach sunday_planning to an event or action when
@@ -1796,7 +1842,24 @@ the exact contiguous source words that support the note. Never infer travel,
 an overlap, a conflict, attendance, supplies, or a task. This first version
 does not report overlaps between emails. Skip a note when support is missing.
 Do not fill categories for completeness. Never emit an Ask your kid about
-category or prompt.'''
+category or prompt.
+
+ALREADY HANDLED: Independently of event and action rows, include a top-level
+already_handled record for an explicit successful RSVP, registration, or form
+submission received in the source window. A completed ask need not be
+resurrected as an action merely to show its receipt. status=confirmed only for
+an explicit success. Also report a source-explicit pending, waitlist, declined,
+canceled, or revoked status so a newer reversal can suppress an older success;
+these statuses never render. An invitation, reminder, payment-only receipt,
+waitlist, RSVP no, or request to finish is not a successful confirmation.
+evidence_quote must be one complete exact source sentence or line that contains
+the exact identity_quote and the explicit status. identity_quote must precisely
+name the event, program, or form and the right child and occurrence when
+material. Never pair one child's
+or item's success words with another identity. Never use a model URL or a
+model-supplied date. Do not imply attendance happened or that payment, packing,
+transportation, or any other preparation is complete. Preserve the regular
+event itself and its recurrence even when its RSVP or registration is handled.'''
 
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
@@ -3175,6 +3238,15 @@ def _normalize_parsed(data, children, one_brain=False):
                            if isinstance(u, dict)],
     }
     if one_brain:
+        try:
+            from sunday_planning import normalize_receipt
+            parsed['already_handled'] = [
+                receipt for receipt in (
+                    normalize_receipt(raw)
+                    for raw in (data.get('already_handled') or []))
+                if receipt]
+        except Exception:
+            parsed['already_handled'] = []
         parsed['_one_brain_two_layer'] = True
         ignored_mail = []
         for raw in data.get('ignored_email_nums') or []:
@@ -3357,15 +3429,21 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if one_brain:
         try:
-            from sunday_planning import validate_parsed_notes
+            from sunday_planning import (
+                validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
                 parsed, writer_source, today_iso, body_filter=trim_body)
+            parsed = validate_parsed_receipts(
+                parsed, writer_source, today_iso, body_filter=trim_body,
+                children=children,
+                timezone_name=(user or {}).get('timezone'))
         except Exception as e:
             print(f'[sunday-planning] validation skipped (non-fatal): {e}')
             for key in ('events', 'action_items'):
                 for row in parsed.get(key) or []:
                     if isinstance(row, dict):
                         row.pop('sunday_planning', None)
+            parsed['already_handled'] = []
     for update in parsed.get('_state_updates') or []:
         source_ids = []
         for value in update.pop('source_email_nums', []) or []:
@@ -3384,6 +3462,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'lean_writer_input',
+            'cap': len(writer_source)}
     return parsed, resp, data, used_lean
 
 
@@ -3400,6 +3481,7 @@ def _window_email_from_details(mid, details):
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
         'date': details.get('date', ''),
@@ -3412,7 +3494,8 @@ def _window_email_from_details(mid, details):
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
-                         before_days=None, exclude_email=None):
+                         before_days=None, exclude_email=None,
+                         allow_social=False):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -3439,9 +3522,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
         from smart_scanner import SmartScanner
-        query = SmartScanner._build_scan_query(after_ts)
+        query = (f'after:{after_ts}' if allow_social
+                 else SmartScanner._build_scan_query(after_ts))
     except Exception:
-        query = f'after:{after_ts} -category:social'
+        query = (f'after:{after_ts}' if allow_social
+                 else f'after:{after_ts} -category:social')
     if before_days is not None:
         before_ts = int((datetime.now() - timedelta(days=int(before_days))).timestamp())
         query += f' before:{before_ts}'
@@ -3449,7 +3534,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         query += ' ' + extra_query.strip()
 
     def _email_from_id(mid):
-        return _window_email_from_details(mid, gmail._get_email_details(mid))
+        details = gmail._get_email_details(mid)
+        if allow_social and details is None:
+            raise RuntimeError(
+                'supplement source details unavailable for ' + str(mid))
+        return _window_email_from_details(mid, details)
 
     # The one-brain path must fill its cap with primary evidence, not let a
     # run of machine summaries consume all 120 slots before they are removed.
@@ -3495,6 +3584,61 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     ids = ids[:cap]  # newest-first; keep the most recent slice
 
     return [email for email in (_email_from_id(mid) for mid in ids) if email]
+
+
+def _supplement_sunday_handled_sources(user_id, user_email, today_iso, regular):
+    """Add a bounded seven-day confirmation candidate slice to one writer.
+
+    The normal source list remains first and is never evicted. The same writer
+    still decides relevance; this adds no classifier or review call.
+    """
+    regular = list(regular or [])
+    coverage = {'status': 'bounded', 'reason': 'candidate_query',
+                'cap': SUNDAY_HANDLED_SOURCE_CAP}
+    try:
+        fetched = _fetch_window_emails(
+            user_id, 7, cap=SUNDAY_HANDLED_SOURCE_CAP + 1,
+            extra_query=SUNDAY_HANDLED_SOURCE_QUERY, allow_social=True,
+            exclude_email=lambda email: _is_roundup_email(
+                email, user_email or ''))
+    except Exception as exc:
+        print(f'[sunday-planning] handled-source gather failed (non-fatal): '
+              f'{type(exc).__name__}')
+        return regular, {'status': 'unverified', 'reason': 'gather_failed',
+                         'cap': SUNDAY_HANDLED_SOURCE_CAP}
+    if len(fetched) > SUNDAY_HANDLED_SOURCE_CAP:
+        fetched = fetched[:SUNDAY_HANDLED_SOURCE_CAP]
+        coverage = {'status': 'unverified', 'reason': 'supplement_cap',
+                    'cap': SUNDAY_HANDLED_SOURCE_CAP}
+        received = []
+        for item in fetched:
+            raw = str((item or {}).get('received_at') or '').strip()
+            try:
+                if raw.isdigit():
+                    clock = datetime.fromtimestamp(
+                        int(raw) / 1000, tz=timezone.utc)
+                else:
+                    clock = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+                    if clock.tzinfo is None:
+                        continue
+                    clock = clock.astimezone(timezone.utc)
+                received.append(clock)
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+        if received:
+            coverage['safe_since'] = min(received).isoformat()
+    seen = {str(item.get('gmail_id') or item.get('id') or '').strip()
+            for item in regular if isinstance(item, dict)}
+    for item in fetched:
+        gid = str(item.get('gmail_id') or item.get('id') or '').strip()
+        if gid and gid in seen:
+            continue
+        item = dict(item)
+        item['_sunday_handled_supplement'] = True
+        regular.append(item)
+        if gid:
+            seen.add(gid)
+    return regular, coverage
 
 
 # --------------------------------------------------------------------------
@@ -3568,15 +3712,21 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
         if one_brain:
             try:
-                from sunday_planning import validate_parsed_notes
+                from sunday_planning import (
+                    validate_parsed_notes, validate_parsed_receipts)
                 parsed = validate_parsed_notes(
                     parsed, emails, today_iso, body_filter=trim_body)
+                parsed = validate_parsed_receipts(
+                    parsed, emails, today_iso, body_filter=trim_body,
+                    children=children,
+                    timezone_name=(user or {}).get('timezone'))
             except Exception as e:
                 print(f'[sunday-planning] validation skipped (non-fatal): {e}')
                 for key in ('events', 'action_items'):
                     for row in parsed.get(key) or []:
                         if isinstance(row, dict):
                             row.pop('sunday_planning', None)
+                parsed['already_handled'] = []
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -9470,6 +9620,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     except Exception as _cp_e:
         print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
 
+    try:
+        from sunday_planning import finalize_receipts
+        parsed = finalize_receipts(parsed)
+    except Exception as _receipt_e:
+        print(f'[sunday-planning] receipt finalization skipped (non-fatal): '
+              f'{_receipt_e}')
+        parsed['already_handled'] = []
+
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
@@ -10214,6 +10372,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         emails_injected = emails is not None
         gathered_via_may1 = False
+        handled_source_coverage = None
         if emails is None:
             if may1_first and not _lookback_already_claimed(
                     db, user_id, one_brain=one_brain):
@@ -10254,6 +10413,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        if one_brain and not emails_injected:
+            try:
+                from sunday_planning import writer_enabled_for
+                if writer_enabled_for(user_email, today_iso):
+                    emails, handled_source_coverage = (
+                        _supplement_sunday_handled_sources(
+                            user_id, user_email, today_iso, emails))
+                    emails = _writer_source_emails(
+                        emails, user_email, one_brain=True)
+                    emails = _stamp_calendar_facts(
+                        emails, today_iso, children)
+            except Exception as _handled_e:
+                print(f'[sunday-planning] handled-source supplement skipped '
+                      f'(non-fatal): {_handled_e}')
+                handled_source_coverage = {
+                    'status': 'unverified', 'reason': 'gather_failed',
+                    'cap': SUNDAY_HANDLED_SOURCE_CAP}
 
         open_actions, open_events = [], []
         try:
@@ -10360,6 +10536,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 pass
 
         school_ctx = _school_user_ctx(db, user_id)
+        if handled_source_coverage is not None:
+            parsed.setdefault(
+                '_already_handled_coverage', handled_source_coverage)
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx)
 
@@ -11507,6 +11686,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         ignored_email_ids = []
         ignored_source_ids = []
         state_updates = []
+        already_handled = []
+        handled_coverage = None
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -11515,6 +11696,17 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
             state_updates.extend(parsed.get('_state_updates') or [])
+            already_handled.extend(parsed.get('already_handled') or [])
+            candidate_coverage = parsed.get('_already_handled_coverage')
+            if isinstance(candidate_coverage, dict):
+                def _coverage_rank(value):
+                    if value.get('status') != 'unverified':
+                        return 0
+                    return 1 if value.get('safe_since') else 2
+                if (handled_coverage is None
+                        or _coverage_rank(candidate_coverage)
+                        > _coverage_rank(handled_coverage)):
+                    handled_coverage = dict(candidate_coverage)
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
@@ -11537,11 +11729,14 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'output_tokens': output_tokens,
             },
             '_state_updates': state_updates,
+            'already_handled': already_handled,
         }
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
             combined['_ignored_source_ids'] = ignored_source_ids
+        if handled_coverage is not None:
+            combined['_already_handled_coverage'] = handled_coverage
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
@@ -11991,15 +12186,21 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if one_brain:
         try:
-            from sunday_planning import validate_parsed_notes
+            from sunday_planning import (
+                validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
                 parsed, emails, today_iso, body_filter=trim_body)
+            parsed = validate_parsed_receipts(
+                parsed, emails, today_iso, body_filter=trim_body,
+                children=children,
+                timezone_name=(user or {}).get('timezone'))
         except Exception as e:
             print(f'[sunday-planning] validation skipped (non-fatal): {e}')
             for key in ('events', 'action_items'):
                 for row in parsed.get(key) or []:
                     if isinstance(row, dict):
                         row.pop('sunday_planning', None)
+            parsed['already_handled'] = []
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
         for value in parsed.get('_ignored_email_nums') or []:
@@ -12068,7 +12269,13 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if not emails:
         return None
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
+    supplement_before = sum(
+        1 for email in emails if isinstance(email, dict)
+        and email.get('_sunday_handled_supplement'))
     emails = cap_brief_emails(emails, children, n, caller=caller)
+    supplement_after = sum(
+        1 for email in emails if isinstance(email, dict)
+        and email.get('_sunday_handled_supplement'))
     chunked = len(emails) > n
 
     def _one(i):
@@ -12087,8 +12294,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             user_id, caller=caller, remember_block=rb,
             one_brain=one_brain)
 
+    chunk_starts = list(range(0, len(emails), n))
     chunks = run_brief_chunks(
-        list(range(0, len(emails), n)), _one, caller=caller,
+        chunk_starts, _one, caller=caller,
         require_all=require_all)
     if not chunks:
         return None
@@ -12097,6 +12305,14 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
+    if supplement_after < supplement_before:
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'writer_input_cap',
+            'cap': supplement_after}
+    if len(chunks) < len(chunk_starts):
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'writer_chunk_partial',
+            'cap': len(chunks)}
     return parsed
 
 

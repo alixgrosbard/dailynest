@@ -13,6 +13,7 @@ import html as _html
 import os
 import re
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from stored_clock import clock_hhmm
 from week_view import WEEK_VIEW_ALLOWLIST, is_week_view_day, week_view_enabled_for
@@ -28,6 +29,39 @@ CATEGORIES = (
 _CATEGORY_KEYS = frozenset(key for key, _label in CATEGORIES)
 _MAX_NOTE_CHARS = 180
 _MAX_QUOTE_CHARS = 500
+_RECEIPT_STATUSES = frozenset({
+    'confirmed', 'pending', 'waitlist', 'declined', 'canceled', 'revoked',
+})
+_URL_RE = re.compile(
+    r'(?:https?://|www\.|\b(?:[a-z0-9-]+\.)+[a-z]{2,24}(?:[/?:#]\S*)?\b)',
+    re.IGNORECASE)
+_CONFIRMED_RE = re.compile(
+    r'\b(?:rsvp.{0,24}(?:confirmed|received|complet(?:e|ed))|'
+    r'registration.{0,24}(?:confirmed|complet(?:e|ed)|successful(?:ly)?)|'
+    r'(?:successfully|is now)\s+registered|'
+    r'form.{0,24}(?:submitted|received|complet(?:e|ed))|'
+    r'submission.{0,24}(?:confirmed|received|complet(?:e|ed))|'
+    r'successfully\s+submitted|(?:have|has)\s+reserved\s+(?:your|the)\s+spot)\b',
+    re.IGNORECASE)
+_CONFIRMED_NEGATIVE_RE = re.compile(
+    r'\b(?:not|never|no|pending|waitlist(?:ed)?|declined|cancell?ed|revoked)\b',
+    re.IGNORECASE)
+_STATUS_EVIDENCE_RE = {
+    'pending': re.compile(r'\bpending\b', re.IGNORECASE),
+    'waitlist': re.compile(r'\bwaitlist(?:ed)?\b', re.IGNORECASE),
+    'declined': re.compile(r'\bdeclined\b|\brsvp.{0,12}\bno\b', re.IGNORECASE),
+    'canceled': re.compile(r'\bcancell?ed\b', re.IGNORECASE),
+    'revoked': re.compile(r'\brevoked\b', re.IGNORECASE),
+}
+_REQUEST_CONTEXT_RE = re.compile(
+    r'\b(?:to|get|once|after|before|must|please|need to|have to)\b.{0,50}'
+    r'\b(?:confirm(?:ed|ation)?|complet(?:e|ed)|submitted|received)\b|'
+    r'\b(?:confirm(?:ed|ation)?|complet(?:e|ed)|submitted|received)\b.{0,50}'
+    r'\b(?:submit|complete|finish|required|needed)\b', re.IGNORECASE)
+_GENERIC_IDENTITY_WORDS = frozenset({
+    'a', 'an', 'and', 'confirmation', 'event', 'form', 'for', 'is', 'of',
+    'our', 'registration', 'rsvp', 'submission', 'the', 'this', 'to', 'your',
+})
 
 
 def _truthy(value):
@@ -93,6 +127,37 @@ def normalize_note(raw):
     }
 
 
+def normalize_receipt(raw):
+    """Whitelist one model receipt; source identity is resolved later."""
+    if not isinstance(raw, dict):
+        return None
+    status = str(raw.get('status') or '').strip().lower()
+    identity = re.sub(r'\s+', ' ', str(raw.get('identity_quote') or '')).strip()
+    evidence = re.sub(r'\s+', ' ', str(raw.get('evidence_quote') or '')).strip()
+    subject = re.sub(r'\s+', ' ', str(raw.get('source_subject') or '')).strip()
+    if (status not in _RECEIPT_STATUSES or not identity or not evidence
+            or not subject or len(identity) > _MAX_QUOTE_CHARS
+            or len(evidence) > _MAX_QUOTE_CHARS
+            or _URL_RE.search(identity) or _URL_RE.search(evidence)):
+        return None
+    words = [word.casefold() for word in re.findall(r"[A-Za-z0-9']+", identity)]
+    if len([word for word in words if word not in _GENERIC_IDENTITY_WORDS]) < 2:
+        return None
+    if status == 'confirmed':
+        if (not _CONFIRMED_RE.search(evidence)
+                or _CONFIRMED_NEGATIVE_RE.search(evidence)):
+            return None
+    elif not _STATUS_EVIDENCE_RE[status].search(evidence):
+        return None
+    return {
+        'status': status,
+        'identity_quote': identity,
+        'evidence_quote': evidence,
+        'source_subject': subject,
+        'source_email_num': raw.get('source_email_num'),
+    }
+
+
 def _norm_subject(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
 
@@ -141,6 +206,185 @@ def _source_for(row, note, emails, body_filter=None):
     if len(supported) != 1:
         return None
     return supported[0]
+
+
+def _source_clock(source, timezone_name=None):
+    raw = str((source or {}).get('received_at') or '').strip()
+    if not raw:
+        return None
+    zone = None
+    try:
+        zone = ZoneInfo(str(timezone_name or '')) if timezone_name else None
+    except Exception:
+        zone = None
+    try:
+        if raw.isdigit():
+            parsed = datetime.fromtimestamp(int(raw) / 1000, tz=ZoneInfo('UTC'))
+        else:
+            parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+            if parsed.tzinfo is None:
+                return None
+        if zone is not None:
+            parsed = parsed.astimezone(zone)
+        return parsed
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _receipt_source(record, emails, body_filter=None):
+    supported = []
+    want = _norm_subject(record.get('source_subject'))
+    try:
+        index = int(record.get('source_email_num')) - 1
+    except (TypeError, ValueError):
+        index = -1
+    candidates = []
+    if 0 <= index < len(emails):
+        candidate = emails[index]
+        if _norm_subject(candidate.get('subject')) == want:
+            candidates.append(candidate)
+    for source in emails:
+        if (_norm_subject(source.get('subject')) == want
+                and source not in candidates):
+            candidates.append(source)
+    for source in candidates:
+        body = source.get('body') or ''
+        if body_filter:
+            try:
+                body = body_filter(body)
+            except Exception:
+                continue
+        identity = _norm_quote(record['identity_quote'])
+        evidence = _norm_quote(record['evidence_quote'])
+        # The proof is one complete source sentence or line containing both
+        # identity and status. Two independently cropped snippets can pair the
+        # wrong child or occurrence, so they never certify a receipt.
+        units = []
+        for line in str(body or '').splitlines():
+            units.extend(re.split(r'(?<=[.!?])\s+', line.strip()))
+        matched_unit = next((
+            _norm_quote(unit) for unit in units
+            if str(unit).strip() and _norm_quote(unit) == evidence), None)
+        if (matched_unit is not None and identity in evidence
+                and not (record.get('status') == 'confirmed'
+                         and ('?' in matched_unit
+                              or _REQUEST_CONTEXT_RE.search(evidence)))):
+            supported.append(source)
+    return supported[0] if len(supported) == 1 else None
+
+
+def _receipt_identity_key(record):
+    words = [word.casefold() for word in re.findall(
+        r"[A-Za-z0-9']+", str((record or {}).get('identity_quote') or ''))]
+    significant = sorted({
+        word for word in words if word not in _GENERIC_IDENTITY_WORDS})
+    return tuple(significant)
+
+
+def finalize_receipts(parsed):
+    """For a source-proven identity, keep only its newest explicit status."""
+    parsed = parsed or {}
+    winners = {}
+    order = []
+    for record in parsed.get('already_handled') or []:
+        if not isinstance(record, dict):
+            continue
+        key = _receipt_identity_key(record)
+        if not key or not record.get('_source_received_at'):
+            continue
+        key_words = set(key)
+        group_key = next((existing for existing in order
+                          if len(key_words & set(existing)) >= 2
+                          and (key_words <= set(existing)
+                               or set(existing) <= key_words)), key)
+        if group_key not in winners:
+            order.append(group_key)
+        previous = winners.get(group_key)
+        record_clock = str(record['_source_received_at'])
+        previous_clock = str((previous or {}).get('_source_received_at') or '')
+        if (previous is None or record_clock > previous_clock
+                or (record_clock == previous_clock
+                    and previous.get('status') == 'confirmed'
+                    and record.get('status') != 'confirmed')):
+            winners[group_key] = record
+    parsed['already_handled'] = [winners[key] for key in order if key in winners]
+    return parsed
+
+
+def validate_parsed_receipts(parsed, emails, today_iso, body_filter=None,
+                             children=None, timezone_name=None):
+    """Bind receipts to one fresh writer source and discard unproven claims."""
+    parsed = parsed or {}
+    sources = [item for item in (emails or []) if isinstance(item, dict)]
+    try:
+        today = datetime.strptime(str(today_iso)[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        today = None
+    first_day = today - timedelta(days=6) if today else None
+    known_children = {
+        str(child.get('name') or '').strip().casefold()
+        for child in (children or []) if isinstance(child, dict)
+        and str(child.get('name') or '').strip()
+    }
+    kept = []
+    for raw in parsed.get('already_handled') or []:
+        record = normalize_receipt(raw)
+        if not record or today is None:
+            continue
+        child_prefix = re.match(r"^([A-Za-z][-A-Za-z'’]*)(?:'s|’s|\s*:)",
+                                record['identity_quote'])
+        if (child_prefix and known_children
+                and child_prefix.group(1).casefold() not in known_children):
+            continue
+        named_for = re.search(
+            r"\bregistration\s+for\s+([A-Z][-A-Za-z'’]+)\s+(?:at|in|to)\b",
+            record['identity_quote'])
+        if (named_for and known_children
+                and named_for.group(1).casefold() not in known_children):
+            continue
+        source = _receipt_source(record, sources, body_filter=body_filter)
+        source_clock = _source_clock(source, timezone_name=timezone_name)
+        day = source_clock.date() if source_clock is not None else None
+        if source is None or day is None or not first_day <= day <= today:
+            continue
+        gid = str(source.get('gmail_id') or source.get('id') or '').strip()
+        subject = str(source.get('subject') or '').strip()
+        if not (gid or subject):
+            continue
+        kept.append({
+            'status': record['status'],
+            'identity_quote': record['identity_quote'],
+            'evidence_quote': record['evidence_quote'],
+            '_source_gmail_id': gid,
+            '_source_subject': subject,
+            '_source_day': day.isoformat(),
+            '_source_received_at': source_clock.astimezone(
+                ZoneInfo('UTC')).isoformat(),
+        })
+    parsed['already_handled'] = kept
+    return finalize_receipts(parsed)
+
+
+def collect_already_handled(parsed, today=None):
+    """Return only successful, source-bound receipts for display."""
+    parsed = parsed or {}
+    coverage = parsed.get('_already_handled_coverage') or {}
+    if (coverage.get('status') == 'unverified'
+            and not coverage.get('safe_since')):
+        return []
+    safe_since = str(coverage.get('safe_since') or '')
+    if isinstance(today, datetime):
+        today = today.date()
+    first_day = today - timedelta(days=6) if isinstance(today, date) else None
+    return [record for record in parsed.get('already_handled') or []
+            if isinstance(record, dict) and record.get('status') == 'confirmed'
+            and (record.get('_source_gmail_id')
+                 or record.get('_source_subject'))
+            and (not safe_since
+                 or str(record.get('_source_received_at') or '') >= safe_since)
+            and (first_day is None
+                 or first_day.isoformat()
+                 <= str(record.get('_source_day') or '') <= today.isoformat())]
 
 
 def validate_parsed_notes(parsed, emails, today_iso, body_filter=None):
@@ -286,8 +530,9 @@ def collect_notes(parsed, visible, today):
             if by_category[key]]
 
 
-def render_notes_html(groups, source_url):
-    if not groups:
+def render_notes_html(groups, source_url, already_handled=None):
+    already_handled = already_handled or []
+    if not groups and not already_handled:
         return ''
     parts = [
         MARKER,
@@ -310,11 +555,13 @@ def render_notes_html(groups, source_url):
                 '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
                 'line-height:1.45;color:#2A2A33;margin:0 0 6px 0;">'
                 + _html.escape(note['text']) + link_html + '</div>')
+    parts.append(render_already_handled_html(already_handled, source_url))
     return ''.join(parts)
 
 
-def render_notes_text(groups, source_url):
-    if not groups:
+def render_notes_text(groups, source_url, already_handled=None):
+    already_handled = already_handled or []
+    if not groups and not already_handled:
         return []
     lines = ['PLAN THE WEEK', '']
     for label, entries in groups:
@@ -326,4 +573,42 @@ def render_notes_text(groups, source_url):
             if link:
                 lines.append('  See email: ' + link)
         lines.append('')
+    lines.extend(render_already_handled_text(already_handled, source_url))
+    return lines
+
+
+def render_already_handled_html(records, source_url):
+    if not records:
+        return ''
+    parts = [
+        '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
+        'font-weight:800;color:#1A1A1F;margin:12px 0 4px 0;">'
+        'Already handled</div>',
+    ]
+    for record in records:
+        passage = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
+                         record['evidence_quote'])
+        link = source_url(record)
+        link_html = (f' <a href="{_html.escape(link, quote=True)}" '
+                     'style="color:#8A8A94;font-size:11px;'
+                     'text-decoration:underline;">See email</a>' if link else '')
+        parts.append(
+            '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
+            'line-height:1.45;color:#2A2A33;margin:0 0 6px 0;">'
+            + _html.escape(passage) + link_html + '</div>')
+    return ''.join(parts)
+
+
+def render_already_handled_text(records, source_url):
+    if not records:
+        return []
+    lines = ['ALREADY HANDLED']
+    for record in records:
+        passage = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
+                         record['evidence_quote'])
+        lines.append(passage)
+        link = source_url(record)
+        if link:
+            lines.append('  See email: ' + link)
+    lines.append('')
     return lines

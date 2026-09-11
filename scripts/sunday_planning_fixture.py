@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from digest_sender import DigestSender
-from sunday_planning import validate_parsed_notes
+from sunday_planning import validate_parsed_notes, validate_parsed_receipts
 
 
 def _fixture():
@@ -41,10 +41,23 @@ def _fixture():
             'gmail_id': f'fixture-{index}', 'subject': subject,
             'body': f'Illustrative email. {quote}.',
         })
+    receipt_subject = 'Illustrative soccer RSVP confirmation'
+    emails.append({
+        'gmail_id': 'fixture-receipt', 'subject': receipt_subject,
+        'received_at': '2026-09-12T16:00:00+00:00',
+        'body': "Alex: Riverside soccer RSVP was confirmed.",
+    })
     return ({
         '_one_brain_two_layer': True, 'summary': '', 'events': events,
         'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
         'coming_up': [],
+        'already_handled': [{
+            'status': 'confirmed',
+            'identity_quote': 'Alex: Riverside soccer RSVP',
+            'evidence_quote': 'Alex: Riverside soccer RSVP was confirmed.',
+            'source_subject': receipt_subject,
+            'source_email_num': len(emails),
+        }],
     }, emails)
 
 
@@ -56,6 +69,9 @@ def render_fixture(output_path):
         os.environ['SUNDAY_PLANNING'] = '1'
         parsed, emails = _fixture()
         validate_parsed_notes(parsed, emails, '2026-09-13')
+        validate_parsed_receipts(
+            parsed, emails, '2026-09-13', children=[{'name': 'Alex'}],
+            timezone_name='America/New_York')
         sender = DigestSender(
             gmail_client=None, base_url='https://dailynest.io',
             database=None, user_id=None)

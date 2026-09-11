@@ -6732,6 +6732,17 @@ class DigestSender:
             print(f'[sunday-planning] notes skipped (non-fatal): {e}')
             return []
 
+    def _one_brain_already_handled(self, parsed_data: Dict):
+        if not self._one_brain_sunday_planning_active():
+            return []
+        try:
+            from sunday_planning import collect_already_handled
+            return collect_already_handled(
+                parsed_data, self._v2_now_local().date())
+        except Exception as e:
+            print(f'[sunday-planning] receipts skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_sunday_note_url(self, note: Dict) -> str:
         """Link through server-verified note provenance, never row drift."""
         return self._v2_source_url(
@@ -6743,7 +6754,8 @@ class DigestSender:
             from sunday_planning import render_notes_html
             return render_notes_html(
                 self._one_brain_sunday_planning_groups(parsed_data),
-                self._one_brain_sunday_note_url)
+                self._one_brain_sunday_note_url,
+                self._one_brain_already_handled(parsed_data))
         except Exception as e:
             print(f'[sunday-planning] HTML skipped (non-fatal): {e}')
             return ''
@@ -6753,7 +6765,8 @@ class DigestSender:
             from sunday_planning import render_notes_text
             return render_notes_text(
                 self._one_brain_sunday_planning_groups(parsed_data),
-                self._one_brain_sunday_note_url)
+                self._one_brain_sunday_note_url,
+                self._one_brain_already_handled(parsed_data))
         except Exception as e:
             print(f'[sunday-planning] text skipped (non-fatal): {e}')
             return []
