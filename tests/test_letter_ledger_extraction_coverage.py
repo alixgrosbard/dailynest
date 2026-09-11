@@ -140,3 +140,28 @@ def test_link_parts_keep_only_their_own_text_and_report_known_caps(monkeypatch):
     assert missing_text["metadata"]["extraction_limits"] == {
         "max_text_chars": 60_000,
     }
+
+
+def test_unfetched_html_links_are_one_inventory_not_thousands_of_sources(monkeypatch):
+    payload = {"mimeType": "text/html", "headers": []}
+    client = _client(monkeypatch, payload)
+    monkeypatch.setattr(client, "_extract_pdf_text_with_status", lambda *_args: {
+        "text": "", "parts": 0, "errored": 0, "empty": 0,
+        "ocred": 0, "empty_filenames": [],
+    })
+    monkeypatch.setattr(client, "_extract_xlsx_attachments", lambda *_args: "")
+    monkeypatch.setattr(
+        client, "_extract_raw_html",
+        lambda _payload: "".join(
+            f"<a href='https://tracking.example/{index}'>pixel</a>"
+            for index in range(500)))
+    monkeypatch.setattr(link_fetcher, "_camp_link_fetch_enabled", lambda: False)
+
+    detailed = client._get_email_details("m4", include_source_parts=True)
+
+    assert not [part for part in detailed["source_parts"]
+                if part["kind"] == "linked_page"]
+    inventory = detailed["source_link_inventory"]
+    assert inventory["unfetched_count"] == 500
+    assert inventory["unfetched_urls"][0] == "https://tracking.example/0"
+    assert inventory["unfetched_urls"][499] == "https://tracking.example/499"

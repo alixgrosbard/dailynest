@@ -451,6 +451,28 @@ def test_household_day_claim_allows_only_one_run(tmp_path):
     assert journal.start_run("second", "hh", "2026-09-07", now) is False
 
 
+def test_incomplete_household_day_claim_can_resume(tmp_path):
+    from letter_ledger_journal import Journal
+
+    journal = Journal(tmp_path / "claims.sqlite", household_id="hh")
+    now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
+    assert journal.start_run("first", "hh", "2026-09-07", now) is True
+    journal.finish_run("first", "incomplete", now, 0, "intake_budget", {})
+
+    assert journal.start_run("resumed", "hh", "2026-09-07", now) is True
+
+
+def test_interrupted_household_day_claim_can_resume_after_writer_lock_recovers(tmp_path):
+    from letter_ledger_journal import Journal
+
+    journal = Journal(tmp_path / "claims.sqlite", household_id="hh")
+    now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
+    assert journal.start_run("interrupted", "hh", "2026-09-07", now) is True
+
+    assert journal.start_run(
+        "resumed", "hh", "2026-09-07", now, allow_interrupted=True) is True
+
+
 def test_journals_are_keyed_by_household_not_email_local_part(tmp_path, monkeypatch):
     customer = tmp_path / "dailynest.db"
     connection = sqlite3.connect(customer)
