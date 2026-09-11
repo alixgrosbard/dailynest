@@ -1104,6 +1104,7 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
+    sender._briefing_checkpoint_context = checkpoint_context
     # A freeze_build parks final bytes for the exact-snapshot releaser. Every
     # advance build fails closed if it cannot arm that contract. The live
     # ledger uses the separate automatic advance marker.

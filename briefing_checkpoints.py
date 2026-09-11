@@ -91,6 +91,8 @@ class CheckpointContext:
 class Checkpoints:
     """Transactional SQLite store; each method opens a short connection."""
 
+    TERMINAL_RETENTION_SECONDS = 30 * 24 * 60 * 60
+
     def __init__(self, db_path: str, *, enabled: Optional[bool] = None,
                  lease_seconds: int = 300,
                  clock: Optional[Callable[[], datetime]] = None):
@@ -327,6 +329,46 @@ class Checkpoints:
                 (terminal_state, stamp, stamp, build_id),
             )
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def cleanup_terminal(self, *, older_than_seconds=None, now=None) -> int:
+        """Delete old terminal builds and their private checkpoints.
+
+        Active builds and delivery-unknown builds are retained. Foreign-key
+        cascade removes checkpoint payloads with each build.
+        """
+        age = (self.TERMINAL_RETENTION_SECONDS if older_than_seconds is None
+               else max(0, int(older_than_seconds)))
+        current = now or self._clock()
+        cutoff = self._stamp(current - timedelta(seconds=age))
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "DELETE FROM briefing_builds WHERE status IN "
+                "('completed','failed','abandoned') AND updated_at < ?",
+                (cutoff,))
+            conn.commit()
+            return int(cur.rowcount or 0)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def delete_owner(self, owner_id: str) -> int:
+        """Erase all saved private build payloads for an account."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "DELETE FROM briefing_builds WHERE owner_id = ?", (owner_id,))
+            conn.commit()
+            return int(cur.rowcount or 0)
         except Exception:
             conn.rollback()
             raise

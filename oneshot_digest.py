@@ -3263,8 +3263,24 @@ def _provider_unwell(exc):
     return type(exc).__name__ in _PROVIDER_UNWELL
 
 
+def _writer_checkpoint_inputs(user, children, emails, today_iso, model,
+                              remember, one_brain, *, stage_version='v1',
+                              extra=None):
+    return {
+        'stage_version': stage_version,
+        'user': {k: (user or {}).get(k) for k in ('id', 'email', 'timezone')},
+        'children': children or [],
+        'sources': emails or [],
+        'day': today_iso,
+        'model': model,
+        'remember': remember or '',
+        'one_brain': bool(one_brain),
+        'extra': extra or {},
+    }
+
+
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
-                 remember, caller, one_brain=None):
+                 remember, caller, one_brain=None, checkpoint_context=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
     a lean window. Returns (parsed, resp, data, used_lean).
 
@@ -3278,6 +3294,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
     source = _stamp_calendar_facts(source, today_iso, children)
+    checkpoint_inputs = _writer_checkpoint_inputs(
+        user, children, source, today_iso, model, remember, one_brain,
+        extra={'caller': caller, 'kind': 'daily'})
+    if checkpoint_context is not None:
+        saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
+        if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
+            return (saved['parsed'], None, saved.get('data') or {},
+                    bool(saved.get('used_lean')))
     prompt = build_oneshot_prompt(
         user, children, source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
@@ -3326,6 +3350,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
+    if checkpoint_context is not None:
+        checkpoint_context.save(
+            'writer-daily', checkpoint_inputs,
+            {'parsed': parsed, 'data': data, 'used_lean': used_lean})
     return parsed, resp, data, used_lean
 
 
@@ -10380,7 +10408,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 chunked = _brief_gathered(
                     user, children, emails, today_iso, client, model,
                     user_id, remember_block=lookback_remember,
-                    caller=f'{caller_prefix}.may1', one_brain=one_brain)
+                    caller=f'{caller_prefix}.may1', one_brain=one_brain,
+                    checkpoint_context=checkpoint_context)
                 if chunked is None:
                     return {'error': 'may1 first-letter brief returned nothing'}
                 parsed = chunked
@@ -10403,7 +10432,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         caller=f'{caller_prefix}.brief_chunks',
                         one_brain=True,
                         chunk_size=ONE_BRAIN_DAILY_CHUNK,
-                        require_all=True)
+                        require_all=True,
+                        checkpoint_context=checkpoint_context)
                     if parsed is None:
                         raise ValueError(
                             'complete daily writer returned no chunks')
@@ -10412,7 +10442,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, resp, data, _used_lean = _brief_daily(
                         user, children, emails or [], today_iso, client, model,
                         user_id, remember, f'{caller_prefix}.brief',
-                        one_brain=one_brain)
+                        one_brain=one_brain,
+                        checkpoint_context=checkpoint_context)
             except ValueError as e:
                 return {'error': str(e)}
             try:
@@ -10518,10 +10549,24 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # the emails' own words. Live builds only; fail-open.
             if first_double_check and persist:
                 try:
-                    from first_letter_read import second_read
-                    parsed = second_read(
-                        db, parsed, emails, children, today_iso,
-                        user_id=user_id, user_email=user_email)
+                    _sr_inputs = _writer_checkpoint_inputs(
+                        user, children, emails, today_iso, model, '', True,
+                        extra={'kind': 'second-read', 'parsed': parsed})
+                    _sr_saved = (checkpoint_context.load(
+                        'review-second-read', _sr_inputs)
+                        if checkpoint_context is not None else None)
+                    if isinstance(_sr_saved, dict) and isinstance(
+                            _sr_saved.get('parsed'), dict):
+                        parsed = _sr_saved['parsed']
+                    else:
+                        from first_letter_read import second_read
+                        parsed = second_read(
+                            db, parsed, emails, children, today_iso,
+                            user_id=user_id, user_email=user_email)
+                        if checkpoint_context is not None:
+                            checkpoint_context.save(
+                                'review-second-read', _sr_inputs,
+                                {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
@@ -10685,9 +10730,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif client is not None and model_check_enabled():
             dc_client, dc_model = client, model
         if first_double_check and dc_client is not None:
-            extra = run_pre_send_deep_review(
-                db, parsed, children, today_iso, dc_client, dc_model,
-                user_id=user_id, user_email=user_email)
+            _review_inputs = _writer_checkpoint_inputs(
+                user, children, emails, today_iso, dc_model, '', one_brain,
+                extra={'kind': 'deep-review', 'parsed': parsed,
+                       'check': bool(check), 'first': bool(first_double_check)})
+            _review_saved = (checkpoint_context.load(
+                'review-deep', _review_inputs)
+                if checkpoint_context is not None else None)
+            if isinstance(_review_saved, dict) and isinstance(
+                    _review_saved.get('flags'), list):
+                extra = _review_saved['flags']
+            else:
+                extra = run_pre_send_deep_review(
+                    db, parsed, children, today_iso, dc_client, dc_model,
+                    user_id=user_id, user_email=user_email)
+                if checkpoint_context is not None:
+                    checkpoint_context.save(
+                        'review-deep', _review_inputs, {'flags': extra or []})
             if extra:
                 hide_flags = list(hide_flags or []) + extra
             parsed['_first_double_check'] = extra
@@ -12067,7 +12126,14 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                  caller='oneshot_digest.deep', remember_block=None,
-                 one_brain=None):
+                 one_brain=None, checkpoint_context=None):
+    checkpoint_inputs = _writer_checkpoint_inputs(
+        user, children, emails, today_iso, model, remember_block, one_brain,
+        extra={'caller': caller, 'kind': 'chunk'})
+    if checkpoint_context is not None:
+        saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
+        if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
+            return saved['parsed']
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -12131,13 +12197,17 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
     # Fill after `_union_parsed` (live path and the May-1 sweep).
+    if checkpoint_context is not None:
+        checkpoint_context.save(
+            'writer-chunk', checkpoint_inputs, {'parsed': parsed})
     return parsed
 
 
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
-                    chunk_size=None, require_all=False):
+                    chunk_size=None, require_all=False,
+                    checkpoint_context=None):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
@@ -12153,6 +12223,14 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
     emails = cap_brief_emails(emails, children, n, caller=caller)
     chunked = len(emails) > n
+    checkpoint_inputs = _writer_checkpoint_inputs(
+        user, children, emails, today_iso, model, remember_block, one_brain,
+        extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
+               'require_all': bool(require_all)})
+    if checkpoint_context is not None:
+        saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
+        if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
+            return saved['parsed']
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
@@ -12168,7 +12246,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         return _brief_chunk(
             user, children, emails[i:i + n], today_iso, client, model,
             user_id, caller=caller, remember_block=rb,
-            one_brain=one_brain)
+            one_brain=one_brain, checkpoint_context=checkpoint_context)
 
     chunks = run_brief_chunks(
         list(range(0, len(emails), n)), _one, caller=caller,
@@ -12180,6 +12258,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
+    if checkpoint_context is not None:
+        checkpoint_context.save(
+            'writer-gathered', checkpoint_inputs, {'parsed': parsed})
     return parsed
 
 
@@ -12440,7 +12521,7 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
                 user, children, extra, today_iso, client, model, user_id,
                 remember_block=_LOOKBACK_REMEMBER,
                 caller='oneshot_digest.empty_rescue', one_brain=one_brain,
-                require_all=True)
+                require_all=True, checkpoint_context=checkpoint_context)
             if rescued:
                 parsed = _merge_school_lookback(
                     parsed, rescued, one_brain=bool(one_brain),
@@ -12538,7 +12619,7 @@ def maybe_school_item_lookback(
             user, children, writer_extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
             caller='oneshot_digest.school_%s' % until,
-            one_brain=one_brain)
+            one_brain=one_brain, checkpoint_context=checkpoint_context)
         current = _merge_school_lookback(
             current, extra_parsed, one_brain=bool(one_brain),
             children=children, today_iso=today_iso)
