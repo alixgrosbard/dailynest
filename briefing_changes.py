@@ -165,20 +165,9 @@ def reserve_change_notices(db, user_id, owner_id, html_content, text_content=Non
     if not ids:
         return html_content, text_content, []
     try:
-        with db._connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            placeholders = ','.join('?' for _ in ids)
-            existing = conn.execute(
-                f'SELECT change_id,owner_id FROM briefing_change_claims '
-                f'WHERE change_id IN ({placeholders})', ids).fetchall()
-            owners = {row[0]: row[1] for row in existing}
-            allowed = [change_id for change_id in ids
-                       if owners.get(change_id) in (None, owner_id)]
-            now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-            conn.executemany('''INSERT OR IGNORE INTO briefing_change_claims
-                (change_id,user_id,owner_id,claimed_at) VALUES (?,?,?,?)''',
-                [(change_id, user_id, owner_id, now) for change_id in allowed])
-            conn.commit()
+        # 2026-09-11: was a BEGIN IMMEDIATE transaction against a raw
+        # SQLite handle; now a real method on both backends.
+        allowed = db.claim_briefing_change_ids(user_id, owner_id, ids)
         if allowed == ids:
             return html_content, text_content, allowed
         allowed_set = set(allowed)
@@ -225,19 +214,9 @@ def load_last_delivered_snapshot(db, user_id):
     if not db or not user_id:
         return None
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                """SELECT h.digest_content, h.sent_at FROM digest_history h
-                   WHERE h.user_id = ? AND h.resend_message_id IS NOT NULL
-                     AND EXISTS (SELECT 1 FROM email_events e
-                       WHERE e.event_type = 'email.delivered'
-                         AND (e.user_id IS NULL OR e.user_id = h.user_id)
-                         AND (e.digest_history_id IS NULL OR
-                              CAST(e.digest_history_id AS TEXT) = CAST(h.id AS TEXT))
-                         AND e.resend_message_id = h.resend_message_id)
-                   ORDER BY h.sent_at DESC, h.id DESC LIMIT 1""",
-                (user_id,),
-            ).fetchone()
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        row = db.get_last_delivered_digest_snapshot(user_id)
         if not row:
             return None
         try:
@@ -296,24 +275,9 @@ def confirmed_changes_for_render(db, user_id, current, previous):
     current_by_id = {row.get('identity'): row for row in current.get('items', [])}
     old_by_id = {row.get('identity'): row for row in previous.get('items', [])}
     try:
-        with db._connection() as conn:
-            cursor = conn.execute(
-                '''SELECT c.* FROM briefing_schedule_changes c
-                   WHERE c.user_id=? AND NOT EXISTS (
-                     SELECT 1 FROM digest_history h
-                     WHERE h.user_id=c.user_id
-                       AND h.resend_message_id IS NOT NULL
-                       AND h.digest_content LIKE '%dn-briefing-change:' ||
-                           c.change_id || '%'
-                       AND EXISTS (SELECT 1 FROM email_events e
-                         WHERE e.event_type='email.delivered'
-                           AND e.resend_message_id=h.resend_message_id
-                           AND (e.user_id IS NULL OR e.user_id=h.user_id)
-                           AND (e.digest_history_id IS NULL OR
-                             CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))))
-                   ORDER BY c.accepted_at,c.change_id''', (user_id,))
-            columns = [part[0] for part in cursor.description]
-            records = [dict(zip(columns, raw)) for raw in cursor.fetchall()]
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        records = db.get_unconfirmed_schedule_changes(user_id)
     except Exception:
         return []
     out = []

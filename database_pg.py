@@ -687,6 +687,15 @@ class PostgresDatabase:
             """)
             return [dict(row) for row in cursor.fetchall()]
 
+    def legacy_active_user_ids_without_household(self) -> List[str]:
+        """Mirror of database.py's legacy_active_user_ids_without_household."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id FROM users WHERE is_active = 1 "
+                "AND (household_id IS NULL OR household_id = '')")
+            return [row[0] for row in cursor.fetchall()]
+
     def find_orphaned_households(self, cap: int = None) -> List[Dict]:
         """Mirrors database.py's find_orphaned_households exactly (%s
         placeholders instead of ?, and Postgres enforces this FK for real so
@@ -782,6 +791,28 @@ class PostgresDatabase:
             cursor.execute("SELECT * FROM households WHERE id = %s", (household_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def set_household_billing_tier(self, household_id: str, tier: str) -> None:
+        """Mirror of database.py's set_household_billing_tier."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE households SET billing_tier = %s WHERE id = %s",
+                (tier, household_id),
+            )
+
+    def deactivate_household_and_members(self, household_id: str) -> None:
+        """Mirror of database.py's deactivate_household_and_members."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET is_active = 0 WHERE household_id = %s",
+                (household_id,),
+            )
+            cursor.execute(
+                "UPDATE households SET is_active = 0 WHERE id = %s",
+                (household_id,),
+            )
 
     def sync_household_schedule_from_primary(self, user_id: str) -> bool:
         """Copy a user's schedule fields into their household row, but only
@@ -3560,6 +3591,157 @@ class PostgresDatabase:
                 (task, item_id, user_id))
             return cur.rowcount > 0
 
+    def set_item_child_name(self, user_id: str, kind: str, item_id: str,
+                            child_name: str) -> bool:
+        """Mirror of database.py's set_item_child_name."""
+        table, idcol = (('pending_events', 'event_id') if kind == 'event'
+                        else ('action_items', 'item_id'))
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f'UPDATE {table} SET child_name = %s '
+                f'WHERE {idcol} = %s AND user_id = %s',
+                (child_name, item_id, user_id))
+            return cur.rowcount > 0
+
+    def update_pending_event_end_time_if_source(
+            self, user_id: str, event_id: str, source_email_id: str,
+            end_time: str) -> bool:
+        """Mirror of database.py's update_pending_event_end_time_if_source."""
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE pending_events SET end_time = %s "
+                "WHERE event_id = %s AND user_id = %s AND source_email_id = %s",
+                (end_time, event_id, user_id, source_email_id))
+            return cur.rowcount > 0
+
+    def apply_briefing_state_updates(self, user_id: str, updates: list,
+                                     current_sources: list,
+                                     schedule_only: bool = False) -> dict:
+        """Mirror of database.py's apply_briefing_state_updates. Delegates
+        to `briefing_state_pg.py`, the Postgres-flavored twin of
+        `briefing_state.py` -- same validation rules and rejection
+        reasons, dialect-translated SQL. Built 2026-09-11; this method had
+        no Postgres twin at all before (the writer proposal path for
+        schedule-change / parent-decision corrections), even though it is
+        called directly from `oneshot_digest.py`'s live one-brain send
+        path."""
+        from briefing_state_pg import apply_state_updates
+        with self._connection() as conn:
+            return apply_state_updates(
+                conn, user_id, updates, current_sources,
+                schedule_only=schedule_only)
+
+    def register_briefing_item_source(self, user_id: str, item_kind: str,
+                                      item_id: str, source: dict) -> bool:
+        """Mirror of database.py's register_briefing_item_source."""
+        from briefing_state_pg import register_item_source
+        with self._connection() as conn:
+            return register_item_source(
+                conn, user_id, item_kind, item_id, source)
+
+    def get_briefing_remember_state(self, user_id: str) -> list:
+        """Mirror of database.py's get_briefing_remember_state."""
+        from briefing_state_pg import build_remember_state
+        with self._connection() as conn:
+            return build_remember_state(conn, user_id)
+
+    def annotate_sms_candidates(self, user_id: str, events: list,
+                                actions: list):
+        """Mirror of database.py's annotate_sms_candidates."""
+        from briefing_state_pg import annotate_sms_candidates
+        with self._connection() as conn:
+            return annotate_sms_candidates(conn, user_id, events, actions)
+
+    def get_schedule_change_event_ids(self, user_id: str) -> set:
+        """Mirror of database.py's get_schedule_change_event_ids."""
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                'SELECT DISTINCT event_id FROM briefing_schedule_changes '
+                'WHERE user_id=%s', (user_id,))
+            return {row[0] for row in cur.fetchall()}
+
+    def claim_briefing_change_ids(self, user_id: str, owner_id: str,
+                                  change_ids: list) -> list:
+        """Mirror of database.py's claim_briefing_change_ids. SQLite uses
+        BEGIN IMMEDIATE plus a select-then-insert to reserve rows; Postgres
+        has no BEGIN IMMEDIATE, so the race guard here is the INSERT's own
+        conflict resolution instead of an app-level lock: `ON CONFLICT
+        DO NOTHING RETURNING change_id` tells this call exactly which ids
+        IT won, which is race-safe under concurrent claims in a way a
+        plain select-then-insert is not. Same net result as the SQLite
+        twin: unclaimed ids are claimed by this owner; ids already claimed
+        by this SAME owner are still allowed; ids held by someone else are
+        excluded. Order of the returned list matches `change_ids`."""
+        if not change_ids:
+            return []
+        with self._connection() as conn:
+            cur = conn.cursor()
+            now = datetime.now()
+            cur.execute(
+                '''INSERT INTO briefing_change_claims
+                       (change_id,user_id,owner_id,claimed_at)
+                   SELECT unnest(%s::text[]), %s, %s, %s
+                   ON CONFLICT (change_id) DO NOTHING
+                   RETURNING change_id''',
+                (change_ids, user_id, owner_id, now))
+            newly_claimed = {row[0] for row in cur.fetchall()}
+            remaining = [cid for cid in change_ids if cid not in newly_claimed]
+            owners = {}
+            if remaining:
+                placeholders = ','.join('%s' for _ in remaining)
+                cur.execute(
+                    f'SELECT change_id, owner_id FROM briefing_change_claims '
+                    f'WHERE change_id IN ({placeholders})', remaining)
+                owners = {row[0]: row[1] for row in cur.fetchall()}
+            allowed = newly_claimed | {
+                cid for cid in remaining if owners.get(cid) == owner_id}
+            return [cid for cid in change_ids if cid in allowed]
+
+    def get_last_delivered_digest_snapshot(self, user_id: str):
+        """Mirror of database.py's get_last_delivered_digest_snapshot."""
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            cur.execute(
+                """SELECT h.digest_content, h.sent_at FROM digest_history h
+                   WHERE h.user_id = %s AND h.resend_message_id IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM email_events e
+                       WHERE e.event_type = 'email.delivered'
+                         AND (e.user_id IS NULL OR e.user_id = h.user_id)
+                         AND (e.digest_history_id IS NULL OR
+                              CAST(e.digest_history_id AS TEXT) = CAST(h.id AS TEXT))
+                         AND e.resend_message_id = h.resend_message_id)
+                   ORDER BY h.sent_at DESC, h.id DESC LIMIT 1""",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def get_unconfirmed_schedule_changes(self, user_id: str) -> list:
+        """Mirror of database.py's get_unconfirmed_schedule_changes. The
+        `||` string concatenation and LIKE pattern are already portable
+        Postgres syntax; only the placeholders and row shape differ."""
+        with self._connection() as conn:
+            cur = self._dict_cursor(conn)
+            cur.execute(
+                '''SELECT c.* FROM briefing_schedule_changes c
+                   WHERE c.user_id=%s AND NOT EXISTS (
+                     SELECT 1 FROM digest_history h
+                     WHERE h.user_id=c.user_id
+                       AND h.resend_message_id IS NOT NULL
+                       AND h.digest_content LIKE '%%dn-briefing-change:' ||
+                           c.change_id || '%%'
+                       AND EXISTS (SELECT 1 FROM email_events e
+                         WHERE e.event_type='email.delivered'
+                           AND e.resend_message_id=h.resend_message_id
+                           AND (e.user_id IS NULL OR e.user_id=h.user_id)
+                           AND (e.digest_history_id IS NULL OR
+                             CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))))
+                   ORDER BY c.accepted_at,c.change_id''', (user_id,))
+            return [dict(row) for row in cur.fetchall()]
+
     def unhide_action(self, user_id: str, item_id: str,
                       source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an action item. Same `source` provenance
@@ -5183,6 +5365,21 @@ class PostgresDatabase:
                 cursor.execute(
                     "UPDATE held_digests SET delivery_state = %s WHERE id = %s",
                     (payload, hold_id))
+            return cursor.rowcount > 0
+
+    def freeze_held_digest_change_notices(self, hold_id, html, text_body,
+                                          state, expected_status) -> bool:
+        """Mirror of database.py's freeze_held_digest_change_notices --
+        atomically freeze reserved notice bytes before a provider attempt.
+        Built 2026-09-11; previously an inline UPDATE against a raw SQLite
+        handle in `web_server.py`."""
+        payload = json.dumps(state or {}, sort_keys=True, separators=(',', ':'))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET html=%s,text_body=%s,delivery_state=%s "
+                "WHERE id=%s AND status=%s",
+                (html, text_body, payload, hold_id, expected_status))
             return cursor.rowcount > 0
 
     def log_held_digest_once(self, hold_id, user_id: str,
@@ -12510,6 +12707,18 @@ class PostgresDatabase:
             row = cursor.fetchone()
         return row is not None
 
+    def has_running_freeze_build_job(self, user_id: str) -> bool:
+        """Mirror of database.py's has_running_freeze_build_job."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                "AND trigger_source = 'freeze_build' "
+                "AND status = 'running' LIMIT 1",
+                (user_id,))
+            row = cursor.fetchone()
+        return row is not None
+
     def has_successful_initial_scan(self, user_id: str) -> bool:
         """Mirror of database.py's has_successful_initial_scan."""
         with self._connection() as conn:
@@ -12584,6 +12793,29 @@ class PostgresDatabase:
         except Exception as e:                       # noqa: BLE001 — fail-safe
             print(f"[DB] get_quality_events_for_days failed: {e}")
         return out
+
+    def get_latest_quality_event_by_kind(self, kind: str):
+        """Mirror of database.py's get_latest_quality_event_by_kind."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT created_at, severity, detail "
+                "FROM digest_quality_events "
+                "WHERE kind = %s "
+                "ORDER BY created_at DESC LIMIT 1", (kind,))
+            row = cursor.fetchone()
+            return tuple(row) if row else None
+
+    def get_recent_quality_events_by_kind(self, kind: str, limit: int = 10):
+        """Mirror of database.py's get_recent_quality_events_by_kind."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT created_at, severity, detail "
+                "FROM digest_quality_events "
+                "WHERE kind = %s "
+                "ORDER BY created_at DESC LIMIT %s", (kind, limit))
+            return [tuple(r) for r in cursor.fetchall()]
 
     # ---- one-shot email claims on the users row ----
 
