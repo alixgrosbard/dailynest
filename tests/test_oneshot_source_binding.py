@@ -517,6 +517,31 @@ def test_enabled_native_archive_uses_only_bound_server_snapshot(monkeypatch):
                         'School', 'Original full body', '<p>Original</p>', False)
 
 
+def test_gmail_details_keep_unaugmented_body_through_registry_and_archive(monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    details = {
+        'sender': 'School', 'subject': 'Picture Day', 'date': '2026-09-10',
+        'body': 'Original body\n\n[Attachment text]\nAugmented PDF contents',
+        'raw_html': '<p>Original HTML</p>',
+        '_source_archive_body': 'Original body',
+        'source_mailbox_user_id': 'mailbox-1', 'body_truncated': True,
+    }
+    email = od._window_email_from_details('gmail-1', details)
+    registry = sb.build_registry([email], 'owner-1')
+    ref = registry.entries[0].source_ref
+    parsed = {'events': [{
+        'title': 'Picture Day', 'source_kind': 'email', 'source_ref': ref,
+        'source_evidence': {'identity': 'Original body'},
+    }], 'action_items': []}
+    sb.bind_parsed_rows(parsed, registry)
+    calls = []
+    db = SimpleNamespace(save_native_source=lambda *args: calls.append(args) or args[1])
+    od._archive_bound_native_source(db, 'owner-1', parsed['events'][0])
+    assert calls == [('owner-1', 'gmail-1', 'mailbox-1', 'Picture Day',
+                      'School', 'Original body', '<p>Original HTML</p>', True)]
+
+
 def test_lean_writer_input_keeps_full_body_for_selected_archive():
     body = 'Picture Day is September 18. ' + ('details ' * 1000)
     lean = od._lean_emails([{'gmail_id': 'g1', 'subject': 'Picture Day',
