@@ -15,7 +15,7 @@
 .current-phone::before { content: ""; position: absolute; inset: 3px; border: 1px solid rgba(255,255,255,.2); border-radius: 33px; pointer-events: none; }
 .current-visual-scene { position: relative; width: 280px; height: 576px; }
 .current-digest-phone { position: absolute; z-index: 1; inset: 0; margin: 0; opacity: 1; transform: none; animation: none; }
-.current-screen { position: relative; overflow: hidden; }
+.current-digest-phone .current-screen { position: relative; overflow: hidden; background: #fff; }
 .current-mobile-gmail { position: absolute; z-index: 2; inset: 0; overflow: hidden; background: #fff; color: #202124; font-family: Arial, Roboto, sans-serif; animation: cmg-inbox-stage 10s infinite; }
 .cmg-status { height: 24px; display: flex; align-items: center; justify-content: space-between; padding: 2px 15px 0; font-size: 9px; font-weight: 700; }
 .cmg-status-icons { width: 48px; height: 11px; color: #202124; }
@@ -54,7 +54,7 @@
 .cmg-bottom span { height: 27px; display: grid; place-items: center; }
 .cmg-bottom span.selected { width: 52px; justify-self: center; border-radius: 17px; background: #c2e7ff; }
 .cmg-bottom svg { width: 18px; height: 18px; }
-.current-digest-phone .current-digest-stage { z-index: 1; display: flex; opacity: 0; transform: translateY(8px); animation: cmg-digest-stage 10s infinite; }
+.current-digest-phone .current-digest-stage { z-index: 1; display: flex; opacity: 0; transform: translateY(8px); animation: cmg-digest-stage 10s infinite; background: #fff; }
 .current-digest-stage .dnd-more { display: flex; gap: 10px; color: var(--text-mute); font-size: 8px; font-weight: 500; }
 .current-digest-stage .dnd-acts { display: flex; align-items: center; justify-content: space-between; }
 .current-digest-stage .dnd-status-r { width: 48px; height: 11px; display: block; }
