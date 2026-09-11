@@ -127,5 +127,3 @@ Do not use this wrapper around customer persistence or delivery; those side effe
 Implement this card's briefing autosave plan one reviewed task at a time, starting with Task A. Use the real repository and an isolated worktree after refreshing main and PR #350. Preserve customer content and all required checks. Do not send emails, merge, deploy, or change production flags. Use local fake providers and persistent restart tests. Return the changed files, exact commit, commands/results, and unresolved issues after each task for independent parent review. Keep the existing card as the handoff and update the draft PR rather than creating competing implementations.
 
 **Current next action:** Assign Task A to the cheaper coding subagent. Coding has not started under this corrected scope.
-
-
