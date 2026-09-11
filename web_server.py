@@ -25944,7 +25944,9 @@ def admin_school_calendar_discover():
            optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
     Email ICS/webcal first (source=email_link). An ICS with no closure
     kinds is reported but not stored as active. Calendar PDFs and
-    published-dates HTML pages are previewed, never auto-applied.
+    published-dates HTML pages are previewed, never auto-applied, unless
+    &apply_pages=1 rides with &execute=1 (the live lookup's rule: stored
+    only when school_calendar.page_dates_trustworthy passes).
     """
     denied = _admin_key_or_404()
     if denied:
@@ -25953,6 +25955,7 @@ def admin_school_calendar_discover():
     school = (request.args.get('school') or '').strip()
     domain = (request.args.get('domain') or '').strip()
     execute = request.args.get('execute', '') == '1'
+    apply_pages = request.args.get('apply_pages', '') == '1'
     if not school and not domain:
         return {'error': 'missing school or domain'}, 400
     user_id = None
@@ -25968,7 +25971,8 @@ def admin_school_calendar_discover():
         days = 90
     result = _sc.discover_school(
         Database(), school or domain, domain=domain or None,
-        user_id=user_id, days=days, execute=execute)
+        user_id=user_id, days=days, execute=execute,
+        apply_pages=apply_pages)
     if not execute:
         result['dry'] = True
         result['note'] = (
@@ -47695,6 +47699,16 @@ _KNOWN_FLAGS = (
     #     overlap (telemetry only). SUNSET: ON 2 clean weeks with no false
     #     positive the founder objects to, then fold the prompt rule in
     #     and delete the flag.
+    #   2026-09-09: SPINE and FLEET became KILL SWITCHES (unset = ON) and
+    #     SCHOOL_CALENDAR_LOOKUP joined them — founder, after Emily
+    #     Arsenault's first letter had almost no school dates: "make sure
+    #     it always looks for the school calendar." A live build now looks
+    #     for a published year for every registered school with none on
+    #     file (email links, site probe, published pages; a page whose
+    #     model-read dates pass school_calendar.page_dates_trustworthy is
+    #     stored active and the founder gets one note), and the stored
+    #     year rides the letter as rows, not only as a Remember line. Set
+    #     any of the three to 0 to fall back. See tests/test_school_calendar_always_looks.py.
     #   SCHOOL_CALENDAR_SPINE — published closures in Remember (60d) /
     #     Coming Up (30d notice). School-scoped shared rows. Admin:
     #     /admin/school-calendar/coverage, /set, /set-dates, /discover,
@@ -47728,8 +47742,9 @@ _KNOWN_FLAGS = (
     #     unconditional, delete the flag and FOUNDER_ALLOWLIST) after 2
     #     clean weeks with no wrongly-published closure.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
-    ('SCHOOL_CALENDAR_SPINE', 'bool', None),
-    ('SCHOOL_CALENDAR_FLEET', 'bool', 'SCHOOL_CALENDAR_SPINE'),
+    ('SCHOOL_CALENDAR_SPINE', 'killsw', None),
+    ('SCHOOL_CALENDAR_FLEET', 'killsw', 'SCHOOL_CALENDAR_SPINE'),
+    ('SCHOOL_CALENDAR_LOOKUP', 'killsw', 'SCHOOL_CALENDAR_SPINE'),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).

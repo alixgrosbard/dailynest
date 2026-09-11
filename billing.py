@@ -325,11 +325,9 @@ def _stripe_subscription_modify(stripe_subscription_id, target_price_id,
 
 def _set_household_tier(db, household_id, tier):
     """Write households.billing_tier."""
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE households SET billing_tier = ? WHERE id = ?",
-            (tier, household_id),
-        )
+    # 2026-09-11: was an inline UPDATE against a raw SQLite handle; now a
+    # real method on both backends.
+    db.set_household_billing_tier(household_id, tier)
 
 
 def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
@@ -1070,15 +1068,9 @@ def _deactivate_household(db, household_id: str):
     Idempotent. Used by the cancel-subscription webhook. After this runs, all
     household members are blocked from using DailyNest until the primary reactivates.
     """
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE users SET is_active = 0 WHERE household_id = ?",
-            (household_id,),
-        )
-        conn.execute(
-            "UPDATE households SET is_active = 0 WHERE id = ?",
-            (household_id,),
-        )
+    # 2026-09-11: was two inline UPDATEs against a raw SQLite handle; now
+    # a real method on both backends.
+    db.deactivate_household_and_members(household_id)
 
 
 def revert_to_individual(household_id, db=None):
