@@ -181,6 +181,13 @@ def should_skip_send(db, user_id: str, household_id=None) -> bool:
     try:
         if not enforcement_enabled():
             return False
+        try:
+            import complimentary
+            u = db.get_user(user_id)
+            if complimentary.is_complimentary((u or {}).get('email')):
+                return False
+        except Exception:                              # noqa: BLE001
+            pass
         if household_id:
             unentitled = not db.is_household_entitled(household_id)
         else:

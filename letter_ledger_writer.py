@@ -330,7 +330,7 @@ def build_writer_prompt(sources: Iterable[SourceEnvelope], graph: Dict[str, Any]
                                  "evidence_quotes": {}},
             },
         },
-        "sources": [source.to_record() for source in sources],
+        "sources": [source.to_writer_record() for source in sources],
         "household_context": graph.get("household_context") or {},
         "open_graph": open_graph,
         "inactive_graph": inactive_graph,

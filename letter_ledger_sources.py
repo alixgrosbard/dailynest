@@ -196,6 +196,14 @@ class SourceEnvelope:
         result["metadata"] = json.dumps(self.metadata, sort_keys=True)
         return result
 
+    def to_writer_record(self) -> Dict[str, Any]:
+        """Keep source-admission audit data out of the editorial prompt."""
+        result = self.to_record()
+        metadata = dict(self.metadata)
+        metadata.pop("source_link_inventory", None)
+        result["metadata"] = json.dumps(metadata, sort_keys=True)
+        return result
+
     @classmethod
     def from_record(cls, row: Dict[str, Any]):
         values = dict(row)
@@ -304,6 +312,8 @@ class IntakeResult:
     unsupported: List[Dict[str, str]] = field(default_factory=list)
     excluded: List[Dict[str, str]] = field(default_factory=list)
     completed_gmail_accounts: List[str] = field(default_factory=list)
+    intake_complete: bool = True
+    stop_reason: Optional[str] = None
 
 
 def is_google_summary_email(email):
@@ -430,7 +440,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                               gmail_factory, now: Optional[datetime] = None,
                               calendar_factory=None,
                               since_for_account=None,
-                              on_sources=None) -> IntakeResult:
+                              on_sources=None,
+                              should_stop=None) -> IntakeResult:
     """Collect every accessible account without imposing a model-batch cap.
 
     Adapters are injected so this module owns no OAuth persistence and tests can
@@ -442,7 +453,13 @@ def collect_household_sources(reader, household_id: str, since: datetime,
     unsupported = []
     excluded = []
     completed_gmail_accounts = []
+    intake_complete = True
+    stop_reason = None
     for member in reader.household_members(household_id):
+        if should_stop and should_stop():
+            intake_complete = False
+            stop_reason = "intake_budget"
+            break
         user_id = str(member["id"])
         accounts.append(user_id)
         try:
@@ -458,6 +475,11 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     if mailbox is not None else iter(()))
         gmail_incomplete = mailbox is None
         while True:
+            if should_stop and should_stop():
+                gmail_incomplete = True
+                intake_complete = False
+                stop_reason = "intake_budget"
+                break
             try:
                 email = next(iterator)
             except StopIteration:
@@ -517,6 +539,9 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     ("excluded" if excluded_reason else "extracted")),
                 extractor_version="gmail-body-v1",
                 metadata={"sender": email.get("sender") or "",
+                          **({"source_link_inventory": email.get(
+                              "source_link_inventory")}
+                             if email.get("source_link_inventory") else {}),
                           **({"excluded_reason": excluded_reason}
                              if excluded_reason else {}),
                           **({"retry_reason": email.get("_detail_error")}
@@ -550,7 +575,14 @@ def collect_household_sources(reader, household_id: str, since: datetime,
         if not gmail_incomplete:
             completed_gmail_accounts.append(user_id)
 
+        if stop_reason:
+            break
+
         if calendar_factory is not None:
+            if should_stop and should_stop():
+                intake_complete = False
+                stop_reason = "intake_budget"
+                break
             calendar_error = False
             try:
                 calendar = calendar_factory(member)
@@ -569,8 +601,16 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                                     "kind": "google_calendar"})
             else:
                 try:
+                    if should_stop and should_stop():
+                        intake_complete = False
+                        stop_reason = "intake_budget"
+                        break
                     for event in calendar.iter_events(
                             since=since, until=now + timedelta(days=365)):
+                        if should_stop and should_stop():
+                            intake_complete = False
+                            stop_reason = "intake_budget"
+                            break
                         event_id = str(event["id"])
                         updated = str(event.get("updated") or event_id)
                         body = json.dumps(event, sort_keys=True, default=str)
@@ -598,41 +638,53 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     unsupported.append({"user_id": user_id,
                                         "kind": "google_calendar",
                                         "reason": type(error).__name__})
+        if stop_reason:
+            break
     calendar_reader = getattr(reader, "published_calendars", None)
-    if calendar_reader is not None:
-        try:
-            published = calendar_reader(household_id) or []
-        except Exception as error:
-            published = []
-            unsupported.append({"user_id": "household",
-                                "kind": "published_calendar",
-                                "reason": type(error).__name__})
-        for calendar in published:
-            events = calendar.get("events") or []
-            body = json.dumps(events, sort_keys=True, default=str)
-            family = f"published-calendar:{calendar['id']}"
-            revision = str(calendar.get("last_fetched_at") or
-                           content_digest(body))
-            source_url = calendar.get("feed_url") or calendar.get("source")
-            sources.append(SourceEnvelope(
-                source_id=stable_source_id(
-                    family, "published_calendar", revision, body),
-                source_family_id=family, parent_source_id=None,
-                household_id=household_id, account_user_id="household",
-                kind="published_calendar", observed_at=now,
-                source_date=None, title=calendar.get("school_name") or
-                "Published calendar", body=body, gmail_id=None,
-                thread_id=None, source_url=(source_url if str(
-                    source_url or "").startswith(("http://", "https://")) else None),
-                content_digest=content_digest(body),
-                extraction_status=("extracted" if events else "failed"),
-                extractor_version="stored-school-calendar-v1",
-                metadata={"calendar_id": calendar["id"],
-                          "status": calendar.get("status"),
-                          "authority": "derived_cache",
-                          "original_source_archived": False,
-                          "coverage": "unknown"},
-            ))
+    if calendar_reader is not None and not stop_reason:
+        if should_stop and should_stop():
+            intake_complete = False
+            stop_reason = "intake_budget"
+        else:
+            try:
+                published = calendar_reader(household_id) or []
+            except Exception as error:
+                published = []
+                unsupported.append({"user_id": "household",
+                                    "kind": "published_calendar",
+                                    "reason": type(error).__name__})
+            for calendar in published:
+                if should_stop and should_stop():
+                    intake_complete = False
+                    stop_reason = "intake_budget"
+                    break
+                events = calendar.get("events") or []
+                body = json.dumps(events, sort_keys=True, default=str)
+                family = f"published-calendar:{calendar['id']}"
+                revision = str(calendar.get("last_fetched_at") or
+                               content_digest(body))
+                source_url = calendar.get("feed_url") or calendar.get("source")
+                sources.append(SourceEnvelope(
+                    source_id=stable_source_id(
+                        family, "published_calendar", revision, body),
+                    source_family_id=family, parent_source_id=None,
+                    household_id=household_id, account_user_id="household",
+                    kind="published_calendar", observed_at=now,
+                    source_date=None, title=calendar.get("school_name") or
+                    "Published calendar", body=body, gmail_id=None,
+                    thread_id=None, source_url=(source_url if str(
+                        source_url or "").startswith(("http://", "https://")) else None),
+                    content_digest=content_digest(body),
+                    extraction_status=("extracted" if events else "failed"),
+                    extractor_version="stored-school-calendar-v1",
+                    metadata={"calendar_id": calendar["id"],
+                              "status": calendar.get("status"),
+                              "authority": "derived_cache",
+                              "original_source_archived": False,
+                              "coverage": "unknown"},
+                ))
     return IntakeResult(sources=sources, accounts_attempted=accounts,
                         unsupported=unsupported, excluded=excluded,
-                        completed_gmail_accounts=completed_gmail_accounts)
+                        completed_gmail_accounts=completed_gmail_accounts,
+                        intake_complete=intake_complete,
+                        stop_reason=stop_reason)

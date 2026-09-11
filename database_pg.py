@@ -31,6 +31,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
+import complimentary
+
 # Pure-Python helpers with no DB dependency — reused directly from
 # database.py rather than duplicated. Translating a helper function that
 # never touches sqlite3 would just be copy-pasting Python for no reason.
@@ -238,7 +240,7 @@ class PostgresDatabase:
             cursor = self._dict_cursor(conn)
             cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_email(self, email: str) -> Optional[Dict]:
         """Get a user by email."""
@@ -246,7 +248,7 @@ class PostgresDatabase:
             cursor = self._dict_cursor(conn)
             cursor.execute("SELECT * FROM users WHERE email = %s", (email,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
         """Get a user by email, ignoring case. SQLite parity."""
@@ -259,7 +261,7 @@ class PostgresDatabase:
                 "SELECT * FROM users WHERE lower(email) = %s", (email,)
             )
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         phone = (phone or '').strip()
@@ -12251,7 +12253,7 @@ class PostgresDatabase:
                   AND (stripe_customer_id IS NULL OR stripe_customer_id = '')
                   AND abandoned_billing_email_sent_at IS NULL
             """, (cutoff,))
-            return [dict(row) for row in cursor.fetchall()]
+            return complimentary.drop_from([dict(row) for row in cursor.fetchall()])
 
     def mark_abandoned_billing_email_sent(self, user_id: str):
         with self._connection() as conn:
@@ -12275,7 +12277,10 @@ class PostgresDatabase:
                 row = cursor.fetchone()
             if row is None:
                 return True          # no such user — not ours to gate
-            return bool(row[0])
+            if bool(row[0]):
+                return True
+            user = self.get_user(user_id)
+            return complimentary.is_complimentary((user or {}).get('email'))
         except Exception as e:                       # noqa: BLE001 — fail-open
             print(f"[DB] is_user_entitled failed for {user_id} "
                   f"(treating as entitled): {e}")
@@ -12298,9 +12303,16 @@ class PostgresDatabase:
                         FROM households h WHERE h.id = %s""",
                     (household_id,))
                 row = cursor.fetchone()
-            if row is None:
-                return True          # no such household — not ours to gate
-            return bool(row[0])
+                if row is None:
+                    return True          # no such household — not ours to gate
+                if bool(row[0]):
+                    return True
+                cursor.execute(
+                    "SELECT email FROM users WHERE household_id = %s "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id,))
+                return any(complimentary.is_complimentary(m[0])
+                           for m in cursor.fetchall())
         except Exception as e:                       # noqa: BLE001 — fail-open
             print(f"[DB] is_household_entitled failed for {household_id} "
                   f"(treating as entitled): {e}")

@@ -599,6 +599,82 @@ def test_intake_persists_each_account_before_a_later_account_fails():
     assert result.unsupported[-1]["reason"] == "RuntimeError"
 
 
+def test_intake_budget_stops_after_persisting_admitted_sources():
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        def iter_email_details(self, since, include_source_parts):
+            yield {"id": "first", "threadId": "first", "subject": "Field Day",
+                   "body": "Field Day Sep 10", "source_parts": [],
+                   "source_link_inventory": {
+                       "unfetched_count": 500,
+                       "unfetched_sample": ["https://tracking.example/0"]}}
+            yield {"id": "second", "threadId": "second", "subject": "Picture Day",
+                   "body": "Picture Day Sep 11", "source_parts": []}
+
+    checks = iter([False, False, True])
+    persisted = []
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        should_stop=lambda: next(checks), on_sources=persisted.extend)
+
+    assert [source.gmail_id for source in persisted] == ["first"]
+    assert persisted[0].metadata["source_link_inventory"] == {
+        "unfetched_count": 500,
+        "unfetched_sample": ["https://tracking.example/0"]}
+    assert result.intake_complete is False
+    assert result.stop_reason == "intake_budget"
+
+
+def test_intake_budget_stops_before_calendar_enumeration():
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        def iter_email_details(self, since, include_source_parts): return iter(())
+    class Calendar:
+        def can_read_events(self): return True
+        def iter_events(self, since, until):
+            yield {"id": "event", "updated": "2026-09-08T00:00:00Z",
+                   "summary": "Field Day"}
+
+    checks = iter([False, False, False, False, True])
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        calendar_factory=lambda member: Calendar(), should_stop=lambda: next(checks))
+
+    assert result.sources == []
+    assert result.intake_complete is False
+    assert result.stop_reason == "intake_budget"
+
+
+def test_intake_budget_stops_before_starting_any_provider_work():
+    calls = []
+
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+
+        def published_calendars(self, household_id):
+            calls.append("published_calendars")
+            return []
+
+    def unexpected_gmail_factory(member):
+        calls.append("gmail")
+        return None
+
+    def unexpected_calendar_factory(member):
+        calls.append("calendar")
+        return None
+
+    result = collect_household_sources(
+        Reader(), "hh", NOW, unexpected_gmail_factory, now=NOW,
+        calendar_factory=unexpected_calendar_factory, should_stop=lambda: True)
+
+    assert result.sources == []
+    assert calls == []
+    assert result.intake_complete is False
+    assert result.stop_reason == "intake_budget"
+
+
 def test_calendar_json_scopes_are_read_as_existing_permission():
     mailbox = GoogleCalendarMailbox(
         object(), '["https://www.googleapis.com/auth/calendar.events"]')
