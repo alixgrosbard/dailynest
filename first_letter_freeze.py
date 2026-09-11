@@ -743,14 +743,12 @@ def _prebuild_candidates(db):
         ids.append(uid)
         seen.add(uid)
     try:
-        with db._connection() as conn:
-            rows = conn.execute(
-                "SELECT id FROM users WHERE is_active = 1 "
-                "AND (household_id IS NULL OR household_id = '')"
-            ).fetchall()
-        for r in rows:
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends (plain equality filter, no dialect
+        # gotchas).
+        legacy_ids = db.legacy_active_user_ids_without_household()
+        for uid in legacy_ids:
             try:
-                uid = r[0]
                 if uid in seen:
                     continue
                 user = db.get_user(uid)
@@ -1135,13 +1133,9 @@ def _freeze_build_running(db, user_id) -> bool:
     if user_id in _in_flight:
         return True
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = 'freeze_build' AND status = 'running' "
-                "LIMIT 1",
-                (user_id,)).fetchone()
-        return row is not None
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        return db.has_running_freeze_build_job(user_id)
     except Exception:
         return True
 

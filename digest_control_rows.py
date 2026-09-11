@@ -186,6 +186,8 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
         matches, same_day, trusted_matches, wording_matches = [], [], [], []
         for candidate in cur.fetchall():
             candidate = dict(candidate)
+            if kind == 'event' and candidate.get('school_calendar_key'):
+                continue
             identity = (_title_key(candidate[title_col], candidate.get('child_name'), children, kind),
                         _child_key(candidate.get('child_name'), children),
                         _occurrence(candidate[date_col]))

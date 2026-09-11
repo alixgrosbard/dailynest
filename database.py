@@ -2468,6 +2468,16 @@ class Database:
                 )
             """)
 
+            # A published date at one school is not the same durable
+            # event as another school's closure with identical wording.
+            try:
+                cursor.execute("SELECT school_calendar_key FROM pending_events LIMIT 1")
+            except Exception:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN school_calendar_key TEXT")
+            try:
+                cursor.execute("SELECT school_calendar_audience FROM pending_events LIMIT 1")
+            except Exception:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN school_calendar_audience TEXT")
             # Controls must distinguish siblings and separate times of day.
             # Refine the old date/title index without deleting any rows.
             # The recovery SELECT uses these same identity expressions.
@@ -2475,14 +2485,24 @@ class Database:
                 current_index = cursor.execute(
                     "SELECT sql FROM sqlite_master WHERE type='index' "
                     "AND name='idx_pending_events_dedup'").fetchone()
-                if current_index and 'child_name' not in current_index[0]:
+                if current_index and (
+                        'child_name' not in (current_index[0] or '')
+                        or 'school_calendar_key' not in (current_index[0] or '')):
                     cursor.execute('DROP INDEX idx_pending_events_dedup')
                 cursor.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
                     "ON pending_events(user_id, "
                     f"  {_pending_events_occurrence_sql('start_time')}, "
                     f"  {_pending_events_child_sql('child_name')}, "
-                    f"  {_pending_events_title_sql('title')})"
+                    f"  {_pending_events_title_sql('title')}) "
+                    "WHERE school_calendar_key IS NULL"
+                )
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_school_calendar "
+                    "ON pending_events(user_id, school_calendar_key, "
+                    f"  {_pending_events_date_sql('start_time')}, "
+                    f"  {_pending_events_title_sql('title')}, coalesce(school_calendar_audience, '')) "
+                    "WHERE school_calendar_key IS NOT NULL"
                 )
             except Exception as e:
                 print(f"[DB Migration] pending_events dedup index warning: {e}")
@@ -6100,6 +6120,19 @@ class Database:
             """).fetchall()
         return [dict(r) for r in rows]
 
+    def legacy_active_user_ids_without_household(self) -> List[str]:
+        """Active users with no household row at all -- a leftover NULL/blank
+        `household_id` that predates the household backfill. Built 2026-09-11
+        for `first_letter_freeze._prebuild_candidates`, which previously ran
+        this SELECT inline against a raw SQLite handle (a plain equality
+        filter, so `?` -> `%s` is the only translation needed)."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM users WHERE is_active = 1 "
+                "AND (household_id IS NULL OR household_id = '')"
+            ).fetchall()
+        return [r[0] for r in rows]
+
     def find_orphaned_households(self, cap: int = None) -> List[Dict]:
         """READ-ONLY scan (2026-07-31 repair tool): active households whose
         primary_user_id no longer resolves to a row in users. This is the
@@ -8700,7 +8733,9 @@ class Database:
                           date_span_ok: int = None,
                           source_series_key: str = None,
                           series_key_evidence: str = None,
-                          source_mailbox_user_id: str = None) -> str:
+                          source_mailbox_user_id: str = None,
+                          school_calendar_key: str = None,
+                          school_calendar_audience: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -8728,6 +8763,10 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_pending_event'
             )
+        school_calendar_key = str(school_calendar_key or '').strip() or None
+        if school_calendar_key and (not user_id or source_email_id
+                or (source_subject or '').strip().lower() != 'published school calendar'):
+            raise ValueError('school calendar scope requires a synthetic calendar source')
         if source_series_key and not _valid_source_series_key(
                 source_series_key, series_key_evidence):
             source_series_key = series_key_evidence = None
@@ -8921,6 +8960,12 @@ class Database:
                 )
 
         date_part = (start_time or '')[:10]
+        if school_calendar_key:
+            school_calendar_audience = school_calendar_audience or json.dumps([child_name or ''])
+            identity = json.dumps([str(user_id), school_calendar_key, date_part,
+                                   title or '', school_calendar_audience])
+            event_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                     'dailynest:school-calendar:' + identity))
 
         # Re-scan drift dedup (2026-06-05): the SAME email re-parsed in a LATER
         # scan can drift the parsed date, which escapes the same-DATE check below
@@ -9001,19 +9046,21 @@ class Database:
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
         # "Brownstone Annual Benefit and Auction" collapse to one row.
-        if user_id and date_part:
+        if user_id and date_part and not school_calendar_key:
             normalized_new = _normalize_event_title(title)
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 if _briefing_pilot:
-                    cursor.execute("""SELECT event_id,title,description,date_authority
+                    cursor.execute("""SELECT event_id,title,description,date_authority,source_subject,source_sender
                         FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?
+                          AND school_calendar_key IS NULL
                           AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(?)),'')""",
                         (user_id,date_part,child_name))
                 else:
-                    cursor.execute("""SELECT event_id,title,description,date_authority
-                        FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?""",
+                    cursor.execute("""SELECT event_id,title,description,date_authority,source_subject,source_sender
+                        FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?
+                          AND school_calendar_key IS NULL""",
                         (user_id,date_part))
                 for row in cursor.fetchall():
                     if _events_are_similar(
@@ -9113,8 +9160,9 @@ class Database:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id,
+                    school_calendar_key, school_calendar_audience)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
@@ -9123,7 +9171,8 @@ class Database:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at, source_mailbox_user_id)
+                 _series_dismissed_at, source_mailbox_user_id, school_calendar_key,
+                 school_calendar_audience)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -9145,9 +9194,20 @@ class Database:
                 # return the fresh uuid, which doesn't resolve to any
                 # row, and any affordance the renderer emits pointing at
                 # it 404s (the orphan event_id bug).
+                if school_calendar_key:
+                    cursor.execute(
+                        "SELECT event_id FROM pending_events WHERE user_id=? "
+                        "AND school_calendar_key=? AND "
+                        f"{_pending_events_date_sql('start_time')}=? AND "
+                        f"{_pending_events_title_sql('title')}={_pending_events_title_sql('?')} "
+                        "AND coalesce(school_calendar_audience,'')=coalesce(?,'') LIMIT 1",
+                        (user_id, school_calendar_key, date_part, title, school_calendar_audience))
+                    existing = cursor.fetchone()
+                    conn.commit()
+                    return existing[0] if existing else None
                 recovery_sql = (
                     "SELECT event_id FROM pending_events "
-                    "WHERE user_id = ? "
+                    "WHERE user_id = ? AND school_calendar_key IS NULL "
                     f"  AND {_pending_events_occurrence_sql('start_time')} "
                     f"      = {_pending_events_occurrence_sql('?')} "
                     f"  AND {_pending_events_child_sql('child_name')} "
@@ -9808,7 +9868,9 @@ class Database:
         grouped = {}
         for row in rows:
             date_part = (row.get('start_time') or '')[:10]
-            key = (date_part, _normalize_event_title(row.get('title', '')))
+            key = (date_part, _normalize_event_title(row.get('title', '')),
+                   row.get('school_calendar_key') or '',
+                   row.get('school_calendar_audience') or '')
             existing = grouped.get(key)
             if existing is None:
                 grouped[key] = row
@@ -10650,6 +10712,94 @@ class Database:
             conn.row_factory = sqlite3.Row
             return annotate_sms_candidates(
                 conn, user_id, events, actions)
+
+    def get_schedule_change_event_ids(self, user_id: str) -> set:
+        """Every event_id with an accepted `briefing_schedule_changes` row
+        for this user -- once an exact event ID has accepted source-owned
+        schedule state, `oneshot_digest.py` treats that occurrence as
+        canonical on later writer rerenders so stale source wording cannot
+        create a duplicate at the old clock or date. Built 2026-09-11;
+        previously an inline SELECT DISTINCT against a raw SQLite handle."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                'SELECT DISTINCT event_id FROM briefing_schedule_changes '
+                'WHERE user_id=?', (user_id,)).fetchall()
+        return {row[0] for row in rows}
+
+    def claim_briefing_change_ids(self, user_id: str, owner_id: str,
+                                  change_ids: list) -> list:
+        """Atomically reserve as many of the given passive-change-notice ids
+        as this owner may claim (unclaimed, or already claimed by the SAME
+        owner) -- one immutable transport payload's markers, so contention
+        removes only the already-owned rows. Built 2026-09-11 for
+        `briefing_changes.reserve_change_notices`, which previously ran
+        this BEGIN IMMEDIATE transaction inline against a raw SQLite
+        handle. Returns the subset of `change_ids` (same order) this owner
+        may render."""
+        if not change_ids:
+            return []
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            placeholders = ','.join('?' for _ in change_ids)
+            existing = conn.execute(
+                f'SELECT change_id,owner_id FROM briefing_change_claims '
+                f'WHERE change_id IN ({placeholders})', change_ids).fetchall()
+            owners = {row[0]: row[1] for row in existing}
+            allowed = [cid for cid in change_ids
+                       if owners.get(cid) in (None, owner_id)]
+            now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+            conn.executemany(
+                'INSERT OR IGNORE INTO briefing_change_claims '
+                '(change_id,user_id,owner_id,claimed_at) VALUES (?,?,?,?)',
+                [(cid, user_id, owner_id, now) for cid in allowed])
+        return allowed
+
+    def get_last_delivered_digest_snapshot(self, user_id: str):
+        """Latest EXACTLY delivered digest_history row's content + sent_at,
+        proven by a matching email.delivered event -- the baseline
+        `briefing_changes.load_last_delivered_snapshot` diffs against.
+        Built 2026-09-11; previously an inline SELECT against a raw
+        SQLite handle."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """SELECT h.digest_content, h.sent_at FROM digest_history h
+                   WHERE h.user_id = ? AND h.resend_message_id IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM email_events e
+                       WHERE e.event_type = 'email.delivered'
+                         AND (e.user_id IS NULL OR e.user_id = h.user_id)
+                         AND (e.digest_history_id IS NULL OR
+                              CAST(e.digest_history_id AS TEXT) = CAST(h.id AS TEXT))
+                         AND e.resend_message_id = h.resend_message_id)
+                   ORDER BY h.sent_at DESC, h.id DESC LIMIT 1""",
+                (user_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_unconfirmed_schedule_changes(self, user_id: str) -> list:
+        """Accepted `briefing_schedule_changes` rows for this user that have
+        not yet appeared in an EXACTLY delivered letter -- what
+        `briefing_changes.confirmed_changes_for_render` renders as a
+        passive notice. Built 2026-09-11; previously an inline SELECT
+        against a raw SQLite handle."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                '''SELECT c.* FROM briefing_schedule_changes c
+                   WHERE c.user_id=? AND NOT EXISTS (
+                     SELECT 1 FROM digest_history h
+                     WHERE h.user_id=c.user_id
+                       AND h.resend_message_id IS NOT NULL
+                       AND h.digest_content LIKE '%dn-briefing-change:' ||
+                           c.change_id || '%'
+                       AND EXISTS (SELECT 1 FROM email_events e
+                         WHERE e.event_type='email.delivered'
+                           AND e.resend_message_id=h.resend_message_id
+                           AND (e.user_id IS NULL OR e.user_id=h.user_id)
+                           AND (e.digest_history_id IS NULL OR
+                             CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))))
+                   ORDER BY c.accepted_at,c.change_id''', (user_id,))
+            return [dict(row) for row in cursor.fetchall()]
 
     def mark_action_done(self, item_id: str):
         """Mark an action item as done."""
@@ -12919,6 +13069,39 @@ class Database:
                 "UPDATE action_items SET task = ? "
                 "WHERE item_id = ? AND user_id = ? AND dismissed_at IS NULL",
                 (task, item_id, user_id))
+            return cur.rowcount > 0
+
+    def set_item_child_name(self, user_id: str, kind: str, item_id: str,
+                            child_name: str) -> bool:
+        """Reattribute one stored row to a different kid (or blank/'Family')
+        -- `kind` is 'event' (pending_events/event_id) or 'action'
+        (action_items/item_id). Built 2026-09-11 for
+        `digest_safety_gate.py`'s first-digest AI review, which previously
+        ran this UPDATE inline against a raw SQLite handle at two call
+        sites (the matched row and its same-title twin-copy relabel)."""
+        table, idcol = (('pending_events', 'event_id') if kind == 'event'
+                        else ('action_items', 'item_id'))
+        with self._connection() as conn:
+            cur = conn.execute(
+                f'UPDATE {table} SET child_name = ? '
+                f'WHERE {idcol} = ? AND user_id = ?',
+                (child_name, item_id, user_id))
+            return cur.rowcount > 0
+
+    def update_pending_event_end_time_if_source(
+            self, user_id: str, event_id: str, source_email_id: str,
+            end_time: str) -> bool:
+        """Correct one stored event's end_time -- the one-brain "ordinary
+        end correction" (`oneshot_digest.py`), which only ever writes when
+        the writer's quote-verified end_time comes from the SAME source
+        email the row was already stored against, so `source_email_id` is
+        part of the WHERE, not just `event_id`/`user_id`. Built 2026-09-11;
+        previously an inline UPDATE against a raw SQLite handle."""
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE pending_events SET end_time = ? "
+                "WHERE event_id = ? AND user_id = ? AND source_email_id = ?",
+                (end_time, event_id, user_id, source_email_id))
             return cur.rowcount > 0
 
     def unhide_event(self, user_id: str, event_id: str,
@@ -16163,6 +16346,23 @@ class Database:
                 (user_id,)).fetchone()
         return row is not None
 
+    def has_running_freeze_build_job(self, user_id: str) -> bool:
+        """True iff this user has a digest_jobs row with
+        trigger_source='freeze_build' AND status='running' -- a first-letter
+        freeze write still in the air. Built 2026-09-11 for
+        `first_letter_freeze._freeze_build_running`, which previously ran
+        this SELECT inline against a raw SQLite handle. Raises on error;
+        the one caller already fails open around it (an unreadable answer
+        is treated as still running, so 7:00 does not race it into a
+        second letter)."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                "AND trigger_source = 'freeze_build' "
+                "AND status = 'running' LIMIT 1",
+                (user_id,)).fetchone()
+        return row is not None
+
     def has_successful_initial_scan(self, user_id: str) -> bool:
         """True iff this user has a digest_jobs row with
         trigger_source='initial_scan' AND status='success' -- the signup
@@ -18212,6 +18412,33 @@ class Database:
             print(f"[DB] get_quality_events_for_days failed: {e}")
         return out
 
+    def get_latest_quality_event_by_kind(self, kind: str):
+        """Most recent digest_quality_events row of one kind, or None.
+        Built 2026-09-11 for `backup_service.latest_backup_event`, which
+        previously ran this SELECT inline against a raw SQLite handle.
+        Fail-open -> None (caller already treats a missing row as
+        'nothing to report')."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT created_at, severity, detail "
+                "FROM digest_quality_events "
+                "WHERE kind = ? "
+                "ORDER BY created_at DESC LIMIT 1", (kind,)).fetchone()
+        return tuple(row) if row else None
+
+    def get_recent_quality_events_by_kind(self, kind: str, limit: int = 10):
+        """Last `limit` digest_quality_events rows of one kind, newest
+        first. Built 2026-09-11 for `backup_service.recent_backup_events`,
+        which previously ran this SELECT inline against a raw SQLite
+        handle."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT created_at, severity, detail "
+                "FROM digest_quality_events "
+                "WHERE kind = ? "
+                "ORDER BY created_at DESC LIMIT ?", (kind, limit)).fetchall()
+        return [tuple(r) for r in rows]
+
     # A trial-ending notice stamped more than this long before the trial end
     # it is supposed to be about is not evidence about THIS lapse. The notice
     # goes out 4 days and 1 day ahead (TRIAL_ENDING_LEAD_DAYS), so 30 days is
@@ -19314,6 +19541,31 @@ class Database:
                 "SELECT * FROM households WHERE id = ?", (household_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def set_household_billing_tier(self, household_id: str, tier: str) -> None:
+        """Write households.billing_tier. Built 2026-09-11 for
+        `billing._set_household_tier`, which previously ran this UPDATE
+        inline against a raw SQLite handle."""
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE households SET billing_tier = ? WHERE id = ?",
+                (tier, household_id),
+            )
+
+    def deactivate_household_and_members(self, household_id: str) -> None:
+        """Set is_active=0 on the household row + every active member.
+        Idempotent. Built 2026-09-11 for `billing._deactivate_household`
+        (the cancel-subscription webhook), which previously ran these two
+        UPDATEs inline against a raw SQLite handle."""
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE users SET is_active = 0 WHERE household_id = ?",
+                (household_id,),
+            )
+            conn.execute(
+                "UPDATE households SET is_active = 0 WHERE id = ?",
+                (household_id,),
+            )
 
     def sync_household_schedule_from_primary(self, user_id: str) -> bool:
         """Copy a user's schedule fields (timezone, digest_time,
