@@ -145,6 +145,73 @@ def _fit_writer_batch(batch, graph):
     return fitted
 
 
+def _is_writer_timeout(error):
+    text = f"{type(error).__name__}: {error}".casefold()
+    return "timeout" in text or "timed out" in text
+
+
+def _record_writer_failure(journal, batches, run_id, batch, writer_graph, error):
+    batches.append({"source_count": len(batch), "applied": 0,
+                    "rejected": len(batch),
+                    "error": f"{type(error).__name__}: {error}"})
+    audit = getattr(error, "audit", None)
+    if not audit:
+        return
+    attempt_id = "attempt_" + hashlib.sha256(
+        (run_id + "\x1f" + "\x1f".join(
+            source.source_id for source in batch)).encode("utf-8")
+    ).hexdigest()[:24]
+    journal.record_writer_attempt(
+        attempt_id=attempt_id, run_id=run_id,
+        source_ids=[source.source_id for source in batch],
+        writer_model=audit.get("model") or "unknown",
+        prompt_version=audit.get("prompt_version") or PROMPT_VERSION,
+        schema_version=audit.get("schema_version") or OP_SCHEMA_VERSION,
+        prompt=audit.get("prompt") or "",
+        raw_response=audit.get("raw_response") or "",
+        validated_ops=[], rejected_ops=[{
+            "reason": f"{type(error).__name__}: {error}"}],
+        graph_revision=_graph_revision(writer_graph),
+        created_at=datetime.now(timezone.utc))
+
+
+def _retry_writer_batch(journal, writer, batch, writer_graph, seen, batches,
+                        run_id, started_monotonic, max_elapsed, now):
+    """Call the writer, shrinking a timed-out batch by half while time remains.
+
+    Returns (operations, meta, used_batch) on success. Returns None when the
+    batch could not be written this run; every source has already been
+    released and audited, and a one-source timeout stays in ``seen`` so this
+    run does not spin on it again.
+    """
+    current = batch
+    while True:
+        try:
+            operations, meta = writer(current, writer_graph)
+            return operations, meta, current
+        except Exception as error:
+            _record_writer_failure(journal, batches, run_id, current,
+                                   writer_graph, error)
+            for source in current:
+                journal.release_source(
+                    source.source_id, f"writer failed: {type(error).__name__}")
+            time_remains = ((time.monotonic() - started_monotonic) <
+                            max_elapsed.total_seconds())
+            if _is_writer_timeout(error) and len(current) > 1 and time_remains:
+                half = len(current) // 2
+                retry_half = current[:half]
+                unused_half = current[half:]
+                seen.difference_update(
+                    source.source_id for source in unused_half)
+                retry_ids = [source.source_id for source in retry_half]
+                reclaimed = journal.claim_specific(retry_ids, now)
+                if len(reclaimed) != len(retry_ids):
+                    return None
+                current = reclaimed
+                continue
+            return None
+
+
 def _source_body_budget(source, graph):
     """Return a serialized-prompt-safe prefix length, including JSON escaping."""
     target = MAX_WRITER_PROMPT_CHARS - 2048
@@ -268,6 +335,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
             journal = Journal(journal_path, household_id=household_id)
         old_json = _root_dir() / f"{_local(user_email)}.plain.json"
         preserved = journal.preserve_plain_artifact(old_json, now)
+        legacy_link_inventory = journal.migrate_legacy_link_inventory()
     except Exception as error:
         if journal is not None:
             journal.close()
@@ -289,6 +357,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
               "flavor": "plain-journal", "preserved_plain_artifact": preserved,
               "source_completeness_verified": False}
     report["rebuilt_from"] = rebuilt_from
+    report["legacy_link_inventory"] = legacy_link_inventory
     delivery_guard = forbid_delivery()
     delivery_guard.__enter__()
     try:
@@ -399,34 +468,12 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                                     "capacity_error": "semantic_context_capacity_exceeded",
                                     "source_id": source.source_id})
                 continue
-            try:
-                operations, meta = writer(batch, writer_graph)
-            except Exception as error:
-                for source in batch:
-                    journal.release_source(
-                        source.source_id, f"writer failed: {type(error).__name__}")
-                batches.append({"source_count": len(batch), "applied": 0,
-                                "rejected": len(batch),
-                                "error": f"{type(error).__name__}: {error}"})
-                audit = getattr(error, "audit", None)
-                if audit:
-                    attempt_id = "attempt_" + hashlib.sha256(
-                        (run_id + "\x1f" + "\x1f".join(
-                            source.source_id for source in batch)).encode("utf-8")
-                    ).hexdigest()[:24]
-                    journal.record_writer_attempt(
-                        attempt_id=attempt_id, run_id=run_id,
-                        source_ids=[source.source_id for source in batch],
-                        writer_model=audit.get("model") or "unknown",
-                        prompt_version=audit.get("prompt_version") or PROMPT_VERSION,
-                        schema_version=audit.get("schema_version") or OP_SCHEMA_VERSION,
-                        prompt=audit.get("prompt") or "",
-                        raw_response=audit.get("raw_response") or "",
-                        validated_ops=[], rejected_ops=[{
-                            "reason": f"{type(error).__name__}: {error}"}],
-                        graph_revision=_graph_revision(writer_graph),
-                        created_at=datetime.now(timezone.utc))
-                break
+            retry_result = _retry_writer_batch(
+                journal, writer, batch, writer_graph, seen, batches, run_id,
+                started_monotonic, budget.max_elapsed, now)
+            if retry_result is None:
+                continue
+            operations, meta, batch = retry_result
             attempt_id = "attempt_" + hashlib.sha256(
                 (run_id + "\x1f" + "\x1f".join(
                     source.source_id for source in batch)).encode("utf-8")
