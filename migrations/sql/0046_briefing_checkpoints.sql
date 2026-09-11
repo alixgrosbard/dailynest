@@ -31,5 +31,5 @@ CREATE TABLE IF NOT EXISTS briefing_checkpoints (
     PRIMARY KEY (build_id, stage_key, input_digest, schema_version)
 );
 
-ALTER TABLE digest_jobs ADD COLUMN IF NOT EXISTS checkpoint_build_id TEXT;
-ALTER TABLE digest_jobs ADD COLUMN IF NOT EXISTS checkpoint_lease_token TEXT;
+ALTER TABLE digest_jobs ADD COLUMN checkpoint_build_id TEXT;
+ALTER TABLE digest_jobs ADD COLUMN checkpoint_lease_token TEXT;
