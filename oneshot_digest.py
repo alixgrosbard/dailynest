@@ -3567,6 +3567,20 @@ def _window_email_from_details(mid, details):
         'source_mailbox_user_id': str(
             details.get('source_mailbox_user_id') or '').strip(),
     }
+    # These are server-created intake fields. Keep the original message
+    # separate from the augmented writer body so selected-source retention
+    # never archives link-follow or attachment text as Gmail content.
+    if '_source_archive_body' in details:
+        row['_source_archive_body'] = str(
+            details.get('_source_archive_body') or '')
+    if '_source_archive_raw_html' in details:
+        row['_source_archive_raw_html'] = str(
+            details.get('_source_archive_raw_html') or '')
+    elif 'raw_html' in details:
+        row['_source_archive_raw_html'] = str(details.get('raw_html') or '')
+    for key in ('truncated', 'body_truncated'):
+        if key in details:
+            row[key] = bool(details.get(key))
     if 'ics_prose' in details or 'has_ics' in details:
         row['ics_prose'] = details.get('ics_prose') or ''
     if details.get('source_parts'):
