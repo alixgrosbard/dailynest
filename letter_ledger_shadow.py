@@ -206,6 +206,10 @@ def _retry_writer_batch(journal, writer, batch, writer_graph, seen, batches,
                 retry_ids = [source.source_id for source in retry_half]
                 reclaimed = journal.claim_specific(retry_ids, now)
                 if len(reclaimed) != len(retry_ids):
+                    for source in reclaimed:
+                        journal.release_source(
+                            source.source_id,
+                            "writer retry reclaim incomplete")
                     return None
                 current = reclaimed
                 continue
