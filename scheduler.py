@@ -372,12 +372,10 @@ class MultiUserScheduler:
                 # Fail-open — an unreadable created_at behaves exactly as
                 # before rather than silently withholding a real digest.
                 try:
-                    with self.db._connection() as _hh_conn:
-                        _born = _hh_conn.execute(
-                            "SELECT MIN(created_at) FROM users "
-                            "WHERE household_id = ? AND is_active = 1",
-                            (hh_id,)).fetchone()
-                    _born = _born[0] if _born else None
+                    # 2026-09-09: was a raw SELECT against a raw SQLite handle
+                    # (SQLite-only placeholders); now a real method on both
+                    # backends.
+                    _born = self.db.household_earliest_active_member_created_at(hh_id)
                     if _born:
                         if isinstance(_born, str):
                             _born = datetime.fromisoformat(_born)
@@ -478,21 +476,16 @@ class MultiUserScheduler:
         sends a digest) and status='skipped' (the first-send readiness gate's
         marker, main.run_digest_for_household). Used only by the catch-up
         delivered-check when FIRST_DIGEST_ON_SCHEDULE_ENABLED is on and the
-        unfiltered latest job is one of those non-sending shapes. Kept here
-        (inline SQL) rather than in database.py because it has exactly one
-        caller and deliberately skips get_latest_digest_job's
-        expire_stale_digest_jobs side effect — that sweep already ran when
-        the caller fetched the unfiltered latest job. Returns a dict or None;
-        raises to the caller, which fails open."""
-        import sqlite3 as _sqlite3
-        with self.db._connection() as conn:
-            conn.row_factory = _sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (user_id,)).fetchone()
-            return dict(row) if row else None
+        unfiltered latest job is one of those non-sending shapes.
+
+        2026-09-09: was inline SQL against a raw SQLite handle (a
+        SQLite-only row_factory); now database.py/database_pg.py's
+        get_latest_sending_digest_job, which deliberately skips
+        get_latest_digest_job's expire_stale_digest_jobs side effect --
+        that sweep already ran when the caller fetched the unfiltered
+        latest job. Returns a dict or None; raises to the caller, which
+        fails open."""
+        return self.db.get_latest_sending_digest_job(user_id)
 
     # ----------------------------------------------------------------- #
     # ENTITLEMENT GATE                                                   #

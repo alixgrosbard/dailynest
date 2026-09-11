@@ -545,14 +545,29 @@ class Journal:
         os.replace(self.path, artifact)
         return str(artifact)
 
-    def start_run(self, run_id, household_id, day, now):
+    def start_run(self, run_id, household_id, day, now, *,
+                  allow_interrupted=False):
         with self.connection:
-            claim = self.connection.execute("""
-                INSERT OR IGNORE INTO household_day_claims(
-                  household_id, day, run_id, claimed_at) VALUES (?, ?, ?, ?)
-            """, (household_id, day, run_id, utc_iso(now)))
-            if not claim.rowcount:
-                return False
+            existing = self.connection.execute("""
+                SELECT c.run_id, r.status FROM household_day_claims c
+                LEFT JOIN runs r ON r.run_id=c.run_id
+                WHERE c.household_id=? AND c.day=?
+            """, (household_id, day)).fetchone()
+            if existing:
+                resumable = {"incomplete", "failed"}
+                if allow_interrupted:
+                    resumable.add("running")
+                if existing["status"] not in resumable:
+                    return False
+                self.connection.execute("""
+                    UPDATE household_day_claims SET run_id=?, claimed_at=?
+                    WHERE household_id=? AND day=?
+                """, (run_id, utc_iso(now), household_id, day))
+            else:
+                self.connection.execute("""
+                    INSERT INTO household_day_claims(
+                      household_id, day, run_id, claimed_at) VALUES (?, ?, ?, ?)
+                """, (household_id, day, run_id, utc_iso(now)))
             self.connection.execute("""
                 INSERT INTO runs(run_id, household_id, day, status, started_at)
                 VALUES (?, ?, ?, 'running', ?)

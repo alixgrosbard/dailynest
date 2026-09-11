@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import sms_moments
+import oneshot_source_binding
 
 QUOTE = 'This field trip is canceled today'
 
@@ -263,22 +264,9 @@ def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
     monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'pilot@example.com')
     monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
                         lambda *a, **k: True)
-    reply = json.dumps({
-        'summary': 'The field trip was canceled.',
-        'events': [{'title': 'Field trip, pack lunch', 'date': '2026-09-10',
-                    'time': '', 'child': 'Mia', 'location': '',
-                    'description': 'Canceled.', 'source_subject': 'Trip update',
-                    'source_email_num': 1, 'source_quote': QUOTE,
-                    'layer': 'must_know'}],
-        'action_items': [],
-        'state_updates': [{'kind': 'event', 'item_id': 'trip',
-                           'status': 'canceled', 'values': {},
-                           'linked_event_id': '', 'source_email_nums': [1],
-                           'evidence_quote': QUOTE}],
-    })
     client = MagicMock()
     response = MagicMock()
-    block = MagicMock(); block.text = reply
+    block = MagicMock()
     response.content = [block]
     response.usage.input_tokens = 1; response.usage.output_tokens = 1
     client.messages.create.return_value = response
@@ -288,10 +276,32 @@ def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
     original = {'gmail_id': 'invite', 'sender': 'School',
                 'subject': 'Field trip', 'date': '2026-09-08 12:00:00',
                 'body': 'Field trip is September 10 at 3 PM.'}
+    registry = oneshot_source_binding.build_registry(
+        [source, original], 'pilot@example.com')
+    cancel_ref, original_ref = registry.entries
+    reply = json.dumps({
+        'summary': 'The field trip was canceled.',
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': cancel_ref.source_ref, 'events': [{
+            'title': 'Field trip, pack lunch', 'date': '2026-09-10',
+            'time': '', 'child': 'Mia', 'location': '',
+            'description': 'Canceled.', 'layer': 'must_know',
+            'source_evidence': {'identity': QUOTE, 'date': {
+                'source_ref': original_ref.source_ref,
+                'quote': 'September 10'}},
+        }], 'action_items': []}],
+        'state_updates': [{'kind': 'event', 'item_id': 'trip',
+                           'status': 'canceled', 'values': {},
+                           'linked_event_id': '',
+                           'source_refs': [cancel_ref.source_ref],
+                           'evidence_quote': QUOTE}],
+    })
+    block.text = reply
 
     out = oneshot_digest.run_oneshot_digest(
         temp_db, uid, emails=[source, original], persist=True, client=client,
         model='claude-sonnet-4-6', as_of='2026-09-09', check=False)
+    assert out['_state_update_result']['accepted'], out['_state_update_result']
     assert out['_state_update_result']['accepted'][0]['item_id'] == 'trip'
     assert out['events'][0]['event_id'] == 'trip'
     assert out['events'][0]['_state_status'] == 'canceled'
@@ -319,22 +329,8 @@ def test_normal_writer_reschedule_reuses_old_id_across_days(temp_db, monkeypatch
     monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
                         lambda *a, **k: True)
     moved_quote = 'The field trip moved to September 11'
-    reply = json.dumps({
-        'summary': 'The field trip moved.',
-        'events': [{'item_id': 'old-id', 'title': 'Field trip',
-                    'date': '2026-09-11', 'time': '3:00 PM', 'child': 'Mia',
-                    'location': '', 'description': '', 'layer': 'must_know',
-                    'source_subject': 'Trip moved', 'source_email_num': 1,
-                    'source_quote': moved_quote}],
-        'action_items': [],
-        'state_updates': [{'kind': 'event', 'item_id': 'old-id',
-                           'status': '',
-                           'values': {'start_time': '2026-09-11 15:00:00'},
-                           'linked_event_id': '', 'source_email_nums': [1],
-                           'evidence_quote': moved_quote}],
-    })
     client = MagicMock(); response = MagicMock(); block = MagicMock()
-    block.text = reply; response.content = [block]
+    response.content = [block]
     response.usage.input_tokens = 1; response.usage.output_tokens = 1
     client.messages.create.return_value = response
     update = {'gmail_id': 'update', 'sender': 'School', 'subject': 'Trip moved',
@@ -342,6 +338,28 @@ def test_normal_writer_reschedule_reuses_old_id_across_days(temp_db, monkeypatch
     original = {'gmail_id': 'invite', 'sender': 'School', 'subject': 'Field trip',
                 'date': '2026-09-08 12:00:00',
                 'body': 'The field trip is September 10 at 3 PM.'}
+    registry = oneshot_source_binding.build_registry(
+        [update, original], 'pilot2@example.com')
+    update_ref, original_ref = registry.entries
+    reply = json.dumps({
+        'summary': 'The field trip moved.',
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': update_ref.source_ref, 'events': [{
+            'item_id': 'old-id', 'title': 'Field trip',
+            'date': '2026-09-11', 'time': '3:00 PM', 'child': 'Mia',
+            'location': '', 'description': '', 'layer': 'must_know',
+            'source_evidence': {'identity': moved_quote,
+                'date': 'September 11', 'time': {
+                    'source_ref': original_ref.source_ref, 'quote': '3 PM'}},
+        }], 'action_items': []}],
+        'state_updates': [{'kind': 'event', 'item_id': 'old-id',
+                           'status': '',
+                           'values': {'start_time': '2026-09-11 15:00:00'},
+                           'linked_event_id': '',
+                           'source_refs': [update_ref.source_ref],
+                           'evidence_quote': moved_quote}],
+    })
+    block.text = reply
 
     out = oneshot_digest.run_oneshot_digest(
         temp_db, uid, emails=[update, original], persist=True, client=client,
@@ -351,6 +369,103 @@ def test_normal_writer_reschedule_reuses_old_id_across_days(temp_db, monkeypatch
     with temp_db._connection() as conn:
         rows = conn.execute('SELECT event_id,start_time FROM pending_events').fetchall()
     assert [tuple(row) for row in rows] == [('old-id', '2026-09-11 15:00:00')]
+
+
+def test_state_update_uses_mailbox_pair_when_gmail_ids_collide(
+        temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('paired@example.com', 'google-paired', 'Pat')
+    temp_db.add_pending_event('trip', 'Field trip', '2026-09-10',
+                              user_id=uid, source_email_id='invite')
+    temp_db.register_briefing_item_source(
+        uid, 'event', 'trip', {'gmail_id': 'invite',
+                               'date': '2026-09-08 12:00:00',
+                               'body': 'Field trip is September 10 at 3 PM',
+                               '_schedule_field_evidence': {
+                                   'start_time':
+                                   'Field trip is September 10 at 3 PM'}})
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'paired@example.com')
+    parsed = {'events': [], 'action_items': [], '_state_updates': [{
+        'kind': 'event', 'item_id': 'trip', 'status': 'canceled', 'values': {},
+        'source_email_ids': ['same-id'],
+        'source_mailbox_user_ids': ['mailbox-a'],
+        'evidence_quote': QUOTE,
+    }]}
+    sources = [
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-a',
+         'date': '2026-09-09 15:00:00', 'body': QUOTE},
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-b',
+         'date': '2026-09-09 16:00:00', 'body': 'Unrelated message'},
+    ]
+    out = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, parsed, sources)
+    assert out['_state_update_result']['accepted'], out['_state_update_result']
+    assert out['_state_update_result']['accepted'][0]['item_id'] == 'trip'
+
+
+def test_controls_off_state_update_refuses_ambiguous_cross_mailbox_id(
+        temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('paired2@example.com', 'google-paired2', 'Pat')
+    temp_db.add_pending_event('trip', 'Field trip', '2026-09-10',
+                              user_id=uid, source_email_id='invite')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'paired2@example.com')
+    parsed = {'events': [], 'action_items': [], '_state_updates': [{
+        'kind': 'event', 'item_id': 'trip', 'status': 'canceled', 'values': {},
+        'source_email_ids': ['same-id'], 'evidence_quote': QUOTE,
+    }]}
+    sources = [
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-a',
+         'date': '2026-09-09 15:00:00', 'body': QUOTE},
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-b',
+         'date': '2026-09-09 16:00:00', 'body': QUOTE},
+    ]
+    out = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, parsed, sources)
+    assert out['_state_update_result']['accepted'] == []
+    assert out['_state_update_result']['skipped'][0]['reason'] == \
+        'ambiguous_source_mailbox'
+
+
+def test_reschedule_uses_mailbox_pair_when_gmail_ids_collide(
+        temp_db, monkeypatch):
+    import oneshot_digest
+    uid = temp_db.create_user('paired3@example.com', 'google-paired3', 'Pat')
+    temp_db.add_pending_event('trip', 'Field trip', '2026-09-10 15:00:00',
+                              user_id=uid, source_email_id='invite')
+    temp_db.register_briefing_item_source(
+        uid, 'event', 'trip', {'gmail_id': 'invite',
+                               'date': '2026-09-08 12:00:00',
+                               'body': 'Field trip is September 10 at 3 PM',
+                               '_schedule_field_evidence': {
+                                   'start_time':
+                                   'Field trip is September 10 at 3 PM'}})
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'paired3@example.com')
+    quote = 'Field trip moved to September 11 at 3 PM'
+    parsed = {'events': [], 'action_items': [], '_state_updates': [{
+        'kind': 'event', 'item_id': 'trip', 'confirmed': True,
+        'values': {'start_time': '2026-09-11 15:00:00'},
+        'field_quotes': {'start_time': quote},
+        'source_email_ids': ['same-id'],
+        'source_mailbox_user_ids': ['mailbox-a'],
+        'evidence_quote': quote,
+    }]}
+    sources = [
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-a',
+         'date': '2026-09-09 15:00:00', 'body': quote},
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-b',
+         'date': '2026-09-09 16:00:00',
+         'body': 'Field trip remains September 10 at 3 PM'},
+    ]
+    out = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, parsed, sources)
+    assert out['_state_update_result']['accepted'], out['_state_update_result']
+    assert out['_state_update_result']['accepted'][0]['item_id'] == 'trip'
+    assert temp_db.get_pending_event('trip')['start_time'] == \
+        '2026-09-11 15:00:00'
 
 
 def test_nonpilot_prompt_has_no_upgrade_schema(monkeypatch):

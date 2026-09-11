@@ -9,6 +9,7 @@ from letter_ledger_shadow import (
 import letter_ledger_shadow as shadow
 from letter_ledger_journal import Journal
 from letter_ledger_sources import SourceEnvelope, stable_source_id
+from letter_ledger_writer import OP_SCHEMA_VERSION, PROMPT_VERSION, build_writer_prompt
 
 
 NOW = datetime(2026, 9, 8, tzinfo=timezone.utc)
@@ -41,6 +42,17 @@ def test_source_budget_accounts_for_json_escaped_unicode():
     budget = _source_body_budget(item, {"facts": []})
     assert 0 < budget < 50_000
     assert _fit_writer_batch([source(item.body[:budget])], {"facts": []})
+
+
+def test_unfetched_link_inventory_is_not_writer_context():
+    item = SourceEnvelope(**{**source("Field Day September 10").__dict__, "metadata": {
+        "source_link_inventory": {"unfetched_count": 2, "unfetched_urls": [
+            "https://tracking.example/one", "https://tracking.example/two"]}}})
+
+    prompt = build_writer_prompt([item], {"facts": []},
+                                 PROMPT_VERSION, OP_SCHEMA_VERSION)
+
+    assert "https://tracking.example/one" not in prompt
 
 
 def test_household_roster_deduplicates_coparent_child_and_keeps_zero_grade():
@@ -154,3 +166,36 @@ def test_writer_response_is_audited_before_application_failure(tmp_path, monkeyp
     assert attempt["prompt"] == "exact prompt"
     assert attempt["raw_response"] == raw
     assert json.loads(attempt["rejected_ops"]) == [{"reason": "application_pending"}]
+
+
+def test_same_second_incomplete_application_run_resumes_without_id_collision(
+        tmp_path, monkeypatch):
+    customer = tmp_path / "customer.sqlite"
+    connection = sqlite3.connect(customer)
+    connection.execute("CREATE TABLE users (id TEXT, email TEXT, household_id TEXT)")
+    connection.execute("INSERT INTO users VALUES ('u', 'p@example.com', 'hh')")
+    connection.commit(); connection.close()
+    monkeypatch.setenv("DATABASE_PATH", str(customer))
+
+    class Reader:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def user(self, user_id): return {"id": user_id, "household_id": "hh"}
+        def household_members(self, household_id): return [{"id": "u"}]
+        def children(self, user_id): return []
+    class Mailbox:
+        def iter_email_details(self, **kwargs):
+            yield {"id": "m", "threadId": "t", "subject": "Field Day",
+                   "body": "Field Day September 10", "source_parts": []}
+
+    now = datetime(2026, 9, 8, 12, tzinfo=timezone.utc)
+    kwargs = {"day": "2026-09-08", "now": now, "reader_factory": Reader,
+              "gmail_factory": lambda member: Mailbox(),
+              "calendar_factory": lambda member: None,
+              "budget": shadow.ShadowRunBudget(max_batches=0)}
+    first = shadow.run_application_shadow("u", "p@example.com", **kwargs)
+    second = shadow.run_application_shadow("u", "p@example.com", **kwargs)
+
+    assert first.get("status") == "incomplete", first
+    assert second.get("status") == "incomplete", second

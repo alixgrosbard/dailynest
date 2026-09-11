@@ -31,6 +31,7 @@ class ShadowRunBudget:
     max_batches: int = 12
     batch_size: int = 40
     max_elapsed: timedelta = timedelta(minutes=20)
+    intake_max_elapsed: timedelta = timedelta(minutes=5)
 
 
 def run_household_journal(*, journal: Journal, household_id: str,
@@ -182,10 +183,11 @@ def _source_coverage_issues(journal):
     return issues
 
 
-def _processing_complete(progress, intake_unsupported, capacity_errors):
+def _processing_complete(progress, intake_unsupported, capacity_errors,
+                         intake_complete=True):
     return not (progress.get("pending") or progress.get("claimed") or
                 progress.get("failed") or progress.get("unsupported") or
-                intake_unsupported or capacity_errors)
+                intake_unsupported or capacity_errors or not intake_complete)
 
 
 def _artifact(email, day, suffix, body):
@@ -204,7 +206,8 @@ def _artifact(email, day, suffix, body):
 
 def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                            *, reader_factory=None, gmail_factory=None,
-                           calendar_factory=None, writer=None, now=None):
+                           calendar_factory=None, writer=None, now=None,
+                           budget=ShadowRunBudget()):
     """Run the upgraded plain shadow against read-only customer state."""
     from letter_ledger_shadow_reader import ShadowCustomerReader
     from gmail_client import GmailClient
@@ -295,8 +298,10 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                 raise ValueError("target user unavailable through read-only reader")
             run_id = (f"run_{day}_{_household_key(household_id)}_"
                       f"{_local(user_email)}_" +
-                      now.astimezone(timezone.utc).strftime("%H%M%S"))
-            if not journal.start_run(run_id, household_id, day, now):
+                      now.astimezone(timezone.utc).strftime("%H%M%S%f_") +
+                      uuid.uuid4().hex[:12])
+            if not journal.start_run(run_id, household_id, day, now,
+                                     allow_interrupted=True):
                 report.update({
                     "ok": True, "household_id": household_id,
                     "status": "skipped", "stop_reason": "household_day_already_claimed",
@@ -331,6 +336,9 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                 gmail_factory=gmail_factory or default_gmail, now=now,
                 calendar_factory=(calendar_factory or default_calendar),
                 on_sources=journal.journal_sources,
+                should_stop=lambda: (
+                    time.monotonic() - started_monotonic >= min(
+                        budget.max_elapsed, budget.intake_max_elapsed).total_seconds()),
                 since_for_account=lambda account_id: (
                     (journal.source_cursor(account_id, "gmail") - timedelta(days=1))
                     if journal.source_cursor(account_id, "gmail")
@@ -352,11 +360,11 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
         journal.reconcile_segment_parents()
         seen = set()
         batches = []
-        for _ in range(ShadowRunBudget().max_batches):
+        for _ in range(budget.max_batches):
             if (time.monotonic() - started_monotonic >=
-                    ShadowRunBudget().max_elapsed.total_seconds()):
+                    budget.max_elapsed.total_seconds()):
                 break
-            batch = journal.claim_batch(ShadowRunBudget().batch_size, now,
+            batch = journal.claim_batch(budget.batch_size, now,
                                         exclude_source_ids=seen)
             if not batch:
                 break
@@ -467,13 +475,15 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                            if batch.get("capacity_error")]
         coverage_issues = _source_coverage_issues(journal)
         processing_complete = _processing_complete(
-            progress, intake.unsupported, capacity_errors)
+            progress, intake.unsupported, capacity_errors, intake.intake_complete)
         report.update({
             "ok": not capacity_errors, "household_id": household_id,
             "status": "complete" if processing_complete else "incomplete",
             "accounts_attempted": intake.accounts_attempted,
             "sources_discovered": len(intake.sources),
             "sources_new": discovered, "unsupported": intake.unsupported,
+            "intake": {"complete": intake.intake_complete,
+                       "stop_reason": intake.stop_reason},
             "no_fact_sources_replayed": replayed,
             "excluded": intake.excluded, "batches": batches,
             "source_kind_counts": journal.source_kind_counts(),
@@ -484,8 +494,9 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
             "source_coverage_issues": coverage_issues,
             "source_coverage_issue_count": len(coverage_issues),
             "source_completeness_verified": False,
-            "stop_reason": ("queue_empty" if progress["pending"] == 0
-                            else "run_budget_or_unaddressed_sources"),
+            "stop_reason": (intake.stop_reason or
+                            ("queue_empty" if progress["pending"] == 0
+                             else "run_budget_or_unaddressed_sources")),
             "proof": {"email_sent": False,
                       "customer_tables_written": False},
         })

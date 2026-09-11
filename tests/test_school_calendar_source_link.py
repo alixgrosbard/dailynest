@@ -83,10 +83,10 @@ def test_source_url_prefers_the_calendars_own_link(sender):
     assert sender._v2_source_url('', row['source_subject'], item=row) == ''
 
 
-def test_an_ordinary_row_still_falls_back_to_a_subject_search(sender):
+def test_an_ordinary_row_does_not_mislabel_subject_search_as_exact_email(sender):
     url = sender._v2_source_url('', 'Field trip permission slip',
                                 item={'title': 'Field trip'})
-    assert url.startswith('https://mail.google.com/mail/u/0/#search/')
+    assert url == ''
     assert sender._v2_source_link_label({'title': 'Field trip'}) == 'See email'
 
 

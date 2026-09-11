@@ -117,6 +117,57 @@ def _make_user(db_, **overrides):
     return db_.create_user(**kwargs)
 
 
+def test_submitted_source_roundtrip_scope_and_immutable_identity(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, other = _make_user(db), _make_user(db)
+    args = (owner, 'fwd-original', owner, 'Actual subject', 'Actual sender', 'Actual body')
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.get_submitted_source(other, 'fwd-original') is None
+    retained = db.get_submitted_source(owner, 'fwd-original')
+    assert retained['source_kind'] == 'forwarded_email'
+    assert retained['body'] == 'Actual body'
+    with pytest.raises(ValueError, match='different content'):
+        db.save_submitted_source(*args[:-1], 'Different body')
+    assert db.get_submitted_source(owner, 'fwd-original') == retained
+    assert db.delete_user(owner)
+    assert db.get_submitted_source(owner, 'fwd-original') is None
+
+
+def test_submitted_source_partner_deletion_removes_retained_content(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, partner = _make_user(db), _make_user(db)
+    db.update_user(partner, household_id=db.get_user(owner)['household_id'], role='partner')
+    db.save_submitted_source(owner,'fwd-partner',partner,'Subject','Sender','Body')
+    assert db.get_submitted_source(owner,'fwd-partner')['submitting_user_id'] == partner
+    assert db.delete_user(partner)
+    assert db.get_submitted_source(owner,'fwd-partner') is None
+
+
+def test_item_source_mailbox_is_explicit_without_legacy_backfill(db):
+    owner = _make_user(db)
+    db.add_pending_event('mail-event','Mail event','2099-10-10',user_id=owner,
+                         source_email_id='native-mail',source_mailbox_user_id=owner)
+    db.add_action_item('mail-action','Mail task',owner,source_email_id='native-mail',
+                       source_mailbox_user_id=owner)
+    assert db.get_pending_event('mail-event')['source_mailbox_user_id'] == owner
+    assert db.get_action_item('mail-action')['source_mailbox_user_id'] == owner
+    db.add_pending_event('legacy-event','Another old event','2099-10-11',user_id=owner,
+                         source_email_id='old-mail')
+    assert db.get_pending_event('legacy-event')['source_mailbox_user_id'] is None
+
+
+def test_event_metadata_comes_from_explicit_source_mailbox(db):
+    owner, mailbox = _make_user(db), _make_user(db)
+    db.mark_email_processed('shared-id','Wrong owner subject','wrong@example.com',user_id=owner)
+    db.mark_email_processed('shared-id','Actual mailbox subject','school@example.com',user_id=mailbox)
+    db.add_pending_event('mail-event','Event','2099-10-10',user_id=owner,
+                         source_email_id='shared-id',source_mailbox_user_id=mailbox)
+    row = db.get_pending_event('mail-event')
+    assert row['source_subject'] == 'Actual mailbox subject'
+    assert row['source_sender'] == 'school@example.com'
+
+
 def _fetch_one_dict(db_, table, where_col, where_val):
     """Backend-agnostic single-row fetch, for the one test that needs to
     inspect a row database.py/database_pg.py don't already return as a dict

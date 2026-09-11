@@ -4,9 +4,9 @@
 Example (use a private directory outside the checkout):
   python scripts/audit_source_links_release.py --report-dir /var/data/link-audit-sep09
 
-The same directory resumes bounded pages. Dry-run is the default. A separate
-empty directory plus --execute starts a mutation pass; writes require the
-existing quiet window, with no bypass. A new directory starts fresh coverage,
+The same directory resumes bounded read-only pages. --execute is rejected.
+Mutations require the separate apply_source_links_audit.py adapter and its
+private, individually reviewed decisions file. A new directory starts fresh coverage,
 including sources that were unreadable or rows added since a previous snapshot.
 Each Gmail request has a timeout; an in-flight request may exceed max-seconds.
 The reports distinguish traversal completion from source support. No emails,
@@ -93,8 +93,11 @@ def main(argv=None):
     parser.add_argument('--report-dir', required=True, help='Private directory outside the checkout; reuse to resume')
     parser.add_argument('--max-sources', type=int, default=100)
     parser.add_argument('--max-seconds', type=float, default=60)
-    parser.add_argument('--execute', action='store_true', help='Clear proven unsupported source ID and subject during quiet window')
+    parser.add_argument('--execute', action='store_true', help='Disabled; use the reviewed apply adapter')
     args = parser.parse_args(argv)
+    if args.execute:
+        print('Execute mode is disabled; use the reviewed source-link apply adapter.', file=sys.stderr)
+        return 2
     try:
         report = run_page(args.database, args.report_dir, gmail_reader_factory(args.database),
                           max_sources=args.max_sources, max_seconds=args.max_seconds, execute=args.execute)

@@ -240,13 +240,25 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
             source_update = verified_source_update(row)
             if source_update:
                 fields = ('source_email_id', 'source_subject')
+                fields += ('source_mailbox_user_id',)
                 if kind == 'event':
                     fields += ('source_sender',)
                 changes = {field: source_update.get(field) or '' for field in fields}
+                changes['source_mailbox_user_id'] = source_update.get('source_mailbox_user_id') or None
                 execute(f"UPDATE {table} SET " + ','.join(f'{field}=?' for field in changes)
                         + f' WHERE {id_col}=? AND user_id=?',
                         (*changes.values(), result[id_col], user_id))
                 result.update(changes)
+            elif (source and result.get('source_email_id') == source
+                  and row.get('source_mailbox_user_id')
+                  and not result.get('source_mailbox_user_id')):
+                # Caller supplies server-bound mailbox context; never infer it
+                # from the household state owner for a legacy row.
+                execute(f'UPDATE {table} SET source_mailbox_user_id=? '
+                        f'WHERE {id_col}=? AND user_id=? AND source_email_id=? '
+                        "AND COALESCE(source_mailbox_user_id,'')=''",
+                        (row['source_mailbox_user_id'], result[id_col], user_id, source))
+                result['source_mailbox_user_id'] = row['source_mailbox_user_id']
             if series_decision and series_decision['decision_action'] == 'correct':
                 result['_digest_parent_child'] = child
             return result
@@ -261,6 +273,7 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
         values = {id_col: proposed_id, 'user_id': user_id, title_col: title,
                   date_col: occurrence, 'child_name': child, 'source_email_id': source,
                   'source_subject': row.get('source_subject') or '',
+                  'source_mailbox_user_id': row.get('source_mailbox_user_id') or None,
                   'source_series_key': series, 'series_key_evidence': evidence,
                   'dismissed_at': dismissed}
         if kind == 'event':

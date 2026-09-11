@@ -481,6 +481,17 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
         # error, same rule as the global card-free guard above — when we
         # cannot tell, don't send a card-demanding email.
         try:
+            import complimentary
+            if complimentary.is_complimentary(user.get('email')):
+                print(f"[AbandonedBilling] Skipped {user['email']}: "
+                      "complimentary — no billing mail")
+                continue
+        except Exception as e:
+            print(f"[AbandonedBilling] complimentary check failed for "
+                  f"{user['email']}, skipping this run: {e}")
+            continue
+
+        try:
             import trial_experiment
             if trial_experiment.user_skips_card(db.get_user(user['id'])):
                 print(f"[AbandonedBilling] Skipped {user['email']}: no_card "
@@ -1063,6 +1074,14 @@ def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
 
     import os as _os
     admin_email = _os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
+
+    try:
+        import complimentary
+        if complimentary.is_complimentary((user or {}).get('email')):
+            print(f"[FounderAlert] skipped complimentary {user.get('email')}")
+            return
+    except Exception:                                  # noqa: BLE001
+        pass
 
     if kind == 'abandoned_billing':
         subject = f"DailyNest: {user.get('email')} stalled at billing"
