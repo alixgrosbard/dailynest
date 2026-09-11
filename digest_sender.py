@@ -6725,11 +6725,52 @@ class DigestSender:
             print(f'[week-view] text skipped (non-fatal): {e}')
             return []
 
+    # ---- CLASSROOM OPENING (2026-09-11) ---------------------------------
+    # Flag CLASSROOM_OPENING_ENABLED + founder allowlist, both live in
+    # classroom_opening.py. The writer is the sole editorial authority for
+    # what the opening says; this only renders the already-verified entry
+    # `attach_from_writer` stamped onto `parsed_data['classroom_openings']`
+    # -- HTML-escape only, no second editorial pass. Fail-open: any error
+    # is no opening, and the letter still sends.
+    def _one_brain_classroom_openings(self, parsed_data: Dict):
+        try:
+            import classroom_opening
+            if not classroom_opening.enabled_for(self._one_brain_account_email()):
+                return None
+            openings = (parsed_data or {}).get('classroom_openings')
+            return openings if openings else None
+        except Exception:
+            return None
+
+    def _one_brain_classroom_opening_html(self, parsed_data: Dict) -> str:
+        openings = self._one_brain_classroom_openings(parsed_data)
+        if not openings:
+            return ''
+        try:
+            import classroom_opening
+            return classroom_opening.render_html(
+                openings, self._v2_source_url, self._v2_kid_pill_colors)
+        except Exception as e:
+            print(f'[classroom-opening] render skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_classroom_opening_text(self, parsed_data: Dict) -> list:
+        openings = self._one_brain_classroom_openings(parsed_data)
+        if not openings:
+            return []
+        try:
+            import classroom_opening
+            return classroom_opening.render_text(openings, self._v2_source_url)
+        except Exception as e:
+            print(f'[classroom-opening] text skipped (non-fatal): {e}')
+            return []
+
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
         sections = self._one_brain_chronological_sections(parsed_data)
+        lines.extend(self._one_brain_classroom_opening_text(parsed_data))
         lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
         if not sections and (parsed_data or {}).get('_empty_proven'):
@@ -26017,7 +26058,11 @@ class DigestSender:
         # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
         # letter opens with Monday-to-Sunday at a glance, built from the
         # same visible rows. '' on every other day and when OFF.
-        sections = self._one_brain_week_view_html(parsed_data) + sections
+        # CLASSROOM_OPENING (2026-09-11, founder-only): a classroom
+        # newsletter recap opens the letter, before the week view. '' when
+        # off or nothing verified.
+        sections = (self._one_brain_classroom_opening_html(parsed_data)
+                    + self._one_brain_week_view_html(parsed_data) + sections)
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])

@@ -47597,6 +47597,18 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   CLASSROOM_OPENING_ENABLED (2026-09-11, default OFF, founder-only,
+    #     classroom_opening.enabled_for) — the one-brain 2.0 letter opens
+    #     with a warm classroom-newsletter recap, weekdays only, once per
+    #     newsletter (tracked by a marker in past sent HTML, no new table).
+    #     The 2.0 writer stays the sole editorial author; deterministic
+    #     code only verifies its cited quote/child/photo and renders.
+    #     Every deadline/form/packing/payment in that same email still
+    #     rides as its own action_items row below. CLASSROOM_OPENING_ACCOUNTS
+    #     may only narrow the frozenset. OFF = byte-identical. SUNSET: two
+    #     clean founder weeks with no wrong-child/quote/duplicate report,
+    #     then widen; delete when it is the default 2.0 opening.
+    ('CLASSROOM_OPENING_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

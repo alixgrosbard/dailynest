@@ -1478,6 +1478,17 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
   ]'''
     except Exception:
         pass
+    try:
+        import classroom_opening as _co_schema
+        if user_profile.get('_classroom_opening_unused'):
+            _co_shown = user_profile.get('_classroom_opening_shown') or set()
+            _co_nums = _co_schema.unused_newsletter_nums(emails, _co_shown)
+            _co_schema_extra, _co_rule = _co_schema.prompt_schema_and_rules(
+                _co_nums)
+            schema_extra += _co_schema_extra
+            extra_rules += _co_rule
+    except Exception as e:
+        print(f'[oneshot] classroom-opening prompt skipped (non-fatal): {e}')
     direct_source_nums = [
         index for index, item in enumerate(emails or [], 1)
         if isinstance(item, dict) and item.get('_ledger_direct_source')
@@ -3349,6 +3360,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    try:
+        import classroom_opening as _co
+        _co.attach_from_writer(
+            parsed, data, _lean_emails(source) if used_lean else source,
+            (user or {}).get('_classroom_opening_shown'),
+            children=children)
+    except Exception as e:
+        print(f'[classroom-opening] attach skipped (non-fatal): {e}')
     for update in parsed.get('_state_updates') or []:
         source_ids = []
         for value in update.pop('source_email_nums', []) or []:
@@ -3519,6 +3538,15 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             emails = emails[:MAX_EMAILS]
         today_iso = datetime.now().strftime('%Y-%m-%d')
         emails = _stamp_calendar_facts(emails, today_iso, children)
+        try:
+            import classroom_opening as _co
+            import time_utils as _tu
+            _co_history = db.get_user_digest_history(user_id, limit=30) or []
+            _co_local_dt = _tu.local_now(user.get('timezone'))
+            user = _co.stamp_classroom_opening_context(
+                user, emails, _co_history, _co_local_dt)
+        except Exception as e:
+            print(f'[classroom-opening] stamp skipped (non-fatal): {e}')
 
         if not emails:
             parsed = {
@@ -3550,6 +3578,13 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        try:
+            import classroom_opening as _co
+            _co.attach_from_writer(
+                parsed, data, emails, user.get('_classroom_opening_shown'),
+                children=children)
+        except Exception as e:
+            print(f'[classroom-opening] attach skipped (non-fatal): {e}')
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -10333,6 +10368,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        try:
+            import classroom_opening as _co
+            import time_utils as _tu
+            _co_history = db.get_user_digest_history(user_id, limit=30) or []
+            _co_local_dt = _tu.local_now(user.get('timezone'))
+            user = _co.stamp_classroom_opening_context(
+                user, emails, _co_history, _co_local_dt)
+        except Exception as e:
+            print(f'[classroom-opening] stamp skipped (non-fatal): {e}')
 
         open_actions, open_events = [], []
         try:
@@ -11588,6 +11632,13 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         ignored_email_ids = []
         ignored_source_ids = []
         state_updates = []
+        # A chunked brief runs one model call per slice, and each slice's
+        # writer independently decides whether to write a classroom
+        # opening -- so more than one chunk could claim one. Dedupe by the
+        # opening's own key (the source email's identity) and keep at
+        # most one; the render side only ever shows openings[0] anyway.
+        classroom_openings = []
+        seen_opening_keys = set()
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -11602,6 +11653,15 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             for gid in parsed.get('_ignored_source_ids') or []:
                 if gid and gid not in ignored_source_ids:
                     ignored_source_ids.append(gid)
+            for opening in parsed.get('classroom_openings') or []:
+                if not isinstance(opening, dict):
+                    continue
+                key = opening.get('key') or ''
+                if key and key in seen_opening_keys:
+                    continue
+                if key:
+                    seen_opening_keys.add(key)
+                classroom_openings.append(opening)
             usage = parsed.get('_usage') or {}
             input_tokens += int(usage.get('input_tokens') or 0)
             output_tokens += int(usage.get('output_tokens') or 0)
@@ -11623,6 +11683,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
             combined['_ignored_source_ids'] = ignored_source_ids
+        if classroom_openings:
+            combined['classroom_openings'] = classroom_openings[:1]
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
@@ -12070,6 +12132,13 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    try:
+        import classroom_opening as _co
+        _co.attach_from_writer(
+            parsed, data, emails, (user or {}).get('_classroom_opening_shown'),
+            children=children)
+    except Exception as e:
+        print(f'[classroom-opening] attach skipped (non-fatal): {e}')
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
         for value in parsed.get('_ignored_email_nums') or []:
