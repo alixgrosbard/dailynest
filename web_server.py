@@ -45550,6 +45550,9 @@ _KNOWN_FLAGS = (
     # replay and delivered pilot acceptance plus Alix's wider-release approval.
     ('BRIEFING_CHANGES_ENABLED', 'bool', None),
     ('BRIEFING_CHANGES_ALLOWLIST', 'csv', 'BRIEFING_CHANGES_ENABLED'),
+    # Default OFF while restart and delivery evidence is gathered.
+    # SUNSET: remove after broad rollout has clean restart and delivery proof.
+    ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.

@@ -5529,6 +5529,8 @@ class DigestSender:
         primary_resend_id_to_log = None
         _digest_history_id = None
         _manifest_persisted = False
+        _briefing_checkpoint = getattr(
+            self, '_briefing_checkpoint_context', None)
 
         def _record_sent_letter():
             nonlocal _digest_history_id, _manifest_persisted
@@ -5737,6 +5739,40 @@ class DigestSender:
                       f"{' over_clip=1' if _sent_bytes > GMAIL_CLIP_HTML_BYTES else ''}")
             except Exception:
                 pass
+
+            # Persist the exact envelope immediately before crossing the
+            # provider boundary. A retry of this build reuses the same bytes
+            # and idempotency key, even if the worker died after provider
+            # acceptance but before local acknowledgement.
+            if _briefing_checkpoint is not None:
+                _delivery_inputs = {
+                    'version': 'delivery-envelope-v1',
+                    'user_id': str(self.user_id or ''),
+                    'recipient': (recipient_email or '').strip().lower(),
+                    'trigger': str(getattr(self, '_trigger_source', None)
+                                   or 'scheduled'),
+                    'day': self._v2_now_local().strftime('%Y-%m-%d'),
+                }
+                _saved_envelope = _briefing_checkpoint.load(
+                    'delivery-envelope:' + _delivery_inputs['recipient'],
+                    _delivery_inputs)
+                if isinstance(_saved_envelope, dict) and \
+                        _saved_envelope.get('html') is not None:
+                    html_to_send = _saved_envelope.get('html') or ''
+                    text_to_send = _saved_envelope.get('text') or ''
+                    subject_to_send = _saved_envelope.get('subject') or ''
+                    _unsub_target = _saved_envelope.get('unsubscribe') or ''
+                    idem_key = _saved_envelope.get('idempotency_key')
+                else:
+                    _briefing_checkpoint.save(
+                        'delivery-envelope:' + _delivery_inputs['recipient'],
+                        _delivery_inputs,
+                        {'recipient': recipient_email,
+                         'subject': subject_to_send,
+                         'html': html_to_send,
+                         'text': text_to_send,
+                         'unsubscribe': _unsub_target,
+                         'idempotency_key': idem_key})
 
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.

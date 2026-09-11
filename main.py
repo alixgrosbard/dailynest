@@ -967,7 +967,8 @@ def _one_brain_dual_trial_must_fail_closed(user_email):
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None,
-                             allow_repeat=False, job_trigger_source=None):
+                             allow_repeat=False, job_trigger_source=None,
+                             checkpoint_context=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -1075,7 +1076,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             caller_prefix='oneshot_digest',
             first_double_check=True,
             parsed=graded,
-            may1_first=may1_first)
+            may1_first=may1_first,
+            checkpoint_context=checkpoint_context)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -1102,6 +1104,7 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
+    sender._briefing_checkpoint_context = checkpoint_context
     # A freeze_build parks final bytes for the exact-snapshot releaser. Every
     # advance build fails closed if it cannot arm that contract. The live
     # ledger uses the separate automatic advance marker.
@@ -2492,6 +2495,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # scheduler's own default (scheduler.py) — rather than server UTC.
         user_tz = (user.get('timezone') or 'America/New_York')
 
+        # Durable ownership for scheduled and advance builds. The checkpoint
+        # service is default-off; when enabled, retries for the same family and
+        # timezone-derived slot share one build and one renewable lease.
+        _checkpoint_context = None
+        if (render_variant or 'prod') == 'prod':
+            from briefing_checkpoint_lifecycle import (
+                begin_digest_checkpoint, context_for_claim)
+            _checkpoint_claim = begin_digest_checkpoint(
+                db, user, job_id, _job_trigger_source or 'direct')
+            if _checkpoint_claim.busy or _checkpoint_claim.reason == 'terminal':
+                db.complete_digest_job(
+                    job_id, status='skipped',
+                    error='skipped: briefing build already owned')
+                return None
+            _checkpoint_context = context_for_claim(db, _checkpoint_claim)
+
         # Account-holder email. Bound UNCONDITIONALLY here: it's read later by the
         # consolidation gate, the pre-send instrumentation, and logging — all of
         # which run regardless of how recipients were resolved. Previously it was
@@ -2622,7 +2641,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     db, user, user_id, user_email, job_id,
                     recipient_emails, config,
                     allow_repeat=allow_repeat,
-                    job_trigger_source=_job_trigger_source)
+                    job_trigger_source=_job_trigger_source,
+                    checkpoint_context=_checkpoint_context)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2736,7 +2756,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         recipient_emails, config,
                         graded=_dual.get('oneshot_result'),
                         allow_repeat=allow_repeat,
-                        job_trigger_source=_job_trigger_source)
+                        job_trigger_source=_job_trigger_source,
+                        checkpoint_context=_checkpoint_context)
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "
