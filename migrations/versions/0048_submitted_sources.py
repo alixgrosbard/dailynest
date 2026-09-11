@@ -3,13 +3,13 @@ import os
 
 from alembic import op
 
-revision = '0047'
-down_revision = '0046'
+revision = '0048'
+down_revision = '0047'
 branch_labels = None
 depends_on = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0047_submitted_sources.sql')
+                         '0048_submitted_sources.sql')
 
 
 def _statements():

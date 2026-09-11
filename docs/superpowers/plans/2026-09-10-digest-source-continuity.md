@@ -121,3 +121,9 @@ The local combined SQLite/PostgreSQL database suites passed 1,145 checks with ni
 - Current main advanced to abd010efba4f1ab52fbe8151d80e35bba60430c7. Import verified exact Git objects and complete ancestry; integration and renewed validation remain before release readiness.
 - Historical inventory includes all active linked and missing-source rows. Full original MIME review is complete for the previously flagged groups; missing-source candidate recovery remains underway. Access failures are diagnosed separately from wrong links. All customer evidence remains private outside Git.
 - No merge to main, deployment, live flag changes or customer sends occurred.
+
+## Classroom-opening integration checkpoint (September 11, 2026)
+
+Integrated main d357b2d78ca385c362fb405a72568963d3da77e0 without committing. Its classroom-opening migration 0047 and SQL remain unchanged. The unpublished source migrations now follow it in order: 0048 submitted originals and mailbox columns, 0049 native originals, and 0050 durable control identity. Earlier migration numbers above describe historical test checkpoints, not the current release chain.
+
+The combined brief preserves exact item source binding and resolves classroom openings from the text actually shown to the writer, including a lean retry. The source, classroom, viewer, control and household suites passed 209 tests with actual SQLite and PostgreSQL. Five schema-drift checks and two cross-feature storage/receipt checks passed separately. Fresh PostgreSQL 0001-to-0050 and existing-main 0047-to-0050 upgrades both passed in isolated local databases. These are local integration results, not a deployment or a green full-suite claim.
