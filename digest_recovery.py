@@ -438,19 +438,22 @@ def has_letter_today(db, user, now, upcoming=False):
 def attempts_today(db, user, now):
     """How many recovery jobs we already spent on this family today.
 
-    Raw SQL because there is one caller and no reason for a database.py
-    method. SQLite placeholders, which is the live backend; on the dark
-    Postgres twin this raises and the except below fails CLOSED (the cap,
-    so no recovery), which is the right way round.
+    2026-09-09: was raw SQL inline here (SQLite-only placeholders, which
+    raised on the dark Postgres twin and fell through to the except below).
+    Now calls `db.count_digest_jobs_since`, a real method on both backends,
+    so a real count comes back on either one; the except below still fails
+    CLOSED (the cap, so no recovery) on a genuine read failure, and also
+    when the method itself returns None (fail-soft, same convention as
+    `has_digest_job_since`) rather than treating None as zero attempts.
     """
     since = local_day_start_utc(user, now)
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = ? AND created_at >= ?",
-                (user['id'], TRIGGER, since)).fetchone()
-        return int(row[0]) if row else 0
+        count = db.count_digest_jobs_since(user['id'], TRIGGER, since)
+        if count is None:
+            print(f"[digest-recovery] attempt count unreadable for "
+                  f"{user.get('email')}")
+            return MAX_ATTEMPTS_PER_DAY
+        return count
     except Exception as e:                        # noqa: BLE001 — fail-closed
         print(f"[digest-recovery] attempt count failed for "
               f"{user.get('email')}: {e}")

@@ -12,6 +12,7 @@ import sqlite3
 
 import pytest
 
+import signup_link
 import signup_v2
 
 
@@ -19,6 +20,20 @@ CHROME = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
+
+
+@pytest.fixture(autouse=True)
+def _clean_signup_rate_limits():
+    # TestInApp posts to /start, which shares signup_link's in-memory,
+    # process-lifetime rate limiter with every other test file that hits
+    # that route. Without a reset here those hits accumulate across the
+    # whole test run and this file's own /start posts start coming back
+    # 429 depending on what ran earlier in the same process (harmless
+    # alone; flaky in the full suite). Same pattern as
+    # test_email_first_signup.py / test_connect_choice_fork.py.
+    signup_link.reset_signup_rate_limits()
+    yield
+    signup_link.reset_signup_rate_limits()
 
 
 @pytest.fixture(autouse=True)
