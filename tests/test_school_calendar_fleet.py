@@ -782,10 +782,9 @@ def test_a_shared_feed_is_fetched_once_for_the_school_not_once_per_family():
 
 
 def test_fleet_on_lets_a_non_founder_at_a_preset_school_get_a_stored_year():
-    """The other half of the same consumer: `seed_presets_for_user`. Fleet
-    OFF it never runs for a non-founder, so the school has no stored row
-    and nothing downstream (Coming Up notice, never-trim, assurance) can
-    read one."""
+    """Preview stays read-only; the final live save seeds the known year.
+    Fleet OFF still leaves a non-founder school without a stored row.
+    """
     d = tempfile.mkdtemp()
     try:
         key = sc.school_key('ecfs.org')
@@ -798,7 +797,12 @@ def test_fleet_on_lets_a_non_founder_at_a_preset_school_get_a_stored_year():
         db2, uid2 = _account(d, FAMILY, school='ECFS', store=False,
                              dbname='preset_on.db')
         _fleet_on()
-        _letter(db2, uid2)
+        graded, _html, _text, _subject = _letter(db2, uid2)
+        assert db2.get_school_calendar_by_key(key) is None
+        live = oneshot_digest.run_oneshot_digest(
+            db2, uid2, parsed=graded, persist=True,
+            model='test-model', check=False, as_of=TODAY)
+        assert 'error' not in live
         cal = db2.get_school_calendar_by_key(key)
         assert cal is not None
         rows = db2.get_school_calendar_events(cal['id'])

@@ -1,0 +1,301 @@
+"""School identity, source semantics, and lookup deadline regressions. Offline."""
+import json
+import os
+import sys
+import time
+
+import pytest
+
+import school_calendar as sc
+from database import Database
+
+
+@pytest.fixture(autouse=True)
+def enable_lookup(monkeypatch):
+    for key in ('SCHOOL_CALENDAR_SPINE', 'SCHOOL_CALENDAR_FLEET',
+                'SCHOOL_CALENDAR_LOOKUP', 'SCHOOL_CALENDAR_ACCOUNTS'):
+        monkeypatch.delenv(key, raising=False)
+
+
+ICS = '''BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20260921
+SUMMARY:School closed
+UID:closure
+END:VEVENT
+END:VCALENDAR
+'''
+
+
+def test_unrelated_school_domain_is_not_assigned_to_roster_school():
+    assert sc.inbox_school_domain({'unrelatedschool.org'}, 'Maple Hollow Elementary') == ''
+    assert sc.inbox_school_domain({'maple.org'}, 'Maple Hollow Elementary') == ''
+    assert sc.inbox_school_domain({'mail.maplehollowschool.org'}, 'Maple Hollow Elementary') == 'maplehollowschool.org'
+    assert sc.inbox_school_domain({'maplehollowschool.org', 'maplehollowacademy.edu'}, 'Maple Hollow Elementary') == ''
+
+
+@pytest.mark.parametrize('email', ['parent@example.com', 'emily.arsenault@gmail.com'])
+def test_family_district_mail_does_not_override_private_or_unknown_school(email, monkeypatch):
+    monkeypatch.setitem(sc.PRESETS, "breck-test", {
+        "school_name": "Breck School", "school_key": "breck-school",
+        "domains": ("breckschool.org",)})
+    ctx = {'email': email, 'timezone': 'America/Chicago',
+           'sender_domains': {'mpls.k12.mn.us', 'breckschool.org'}}
+    assert sc.preset_for_school('Breck School', ctx)['school_name'] == 'Breck School'
+    assert sc.preset_for_school('Maple Hollow Elementary', ctx) is None
+    assert sc.preset_for_school('Keewaydin Elementary', ctx)['school_name'] == 'Minneapolis Public Schools'
+
+
+@pytest.mark.parametrize('title,kind', [
+    ('12:00 dismissal', 'half_day'),
+    ('Parent-teacher conferences', 'conference'),
+    ('Professional development', 'pd_day'),
+])
+def test_page_rows_do_not_invent_full_day_closures(title, kind):
+    assert sc.clean_page_dates([{'title': title, 'kind': kind}])[0]['title'] == title
+
+
+@pytest.mark.parametrize('text,allowed', [
+    ('Another school: https://unrelatedschool.org/calendar.ics', False),
+    ('Maple Hollow Elementary newsletter: Other school https://unrelatedschool.org/calendar.ics', False),
+    ('<a href="https://calendar.google.com/calendar/ical/other/basic.ics">Other School</a> Maple Hollow Elementary', False),
+    ('<a href="https://calendar.google.com/calendar/ical/maple/basic.ics">Maple Hollow Elementary calendar</a>', True),
+    ('https://maplehollowschool.org/calendar.ics', True),
+])
+def test_email_calendar_requires_link_specific_school_association(tmp_path, monkeypatch, text, allowed):
+    db = Database(db_path=str(tmp_path / 'calendar.db'))
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *a, **k: [('email', text)])
+    requested = []
+    def fetch(url):
+        requested.append(url)
+        return (ICS, 'text/calendar', '') if url.endswith('.ics') else ('', '', 'http_404')
+    result = sc.discover_school(db, 'Maple Hollow Elementary', user_id=1,
+                                execute=True, http_get=fetch, scan_pdfs=False)
+    assert result['stored'] is allowed
+    assert bool(requested) is allowed
+    assert bool(db.get_school_calendar_by_key('maple-hollow')) is allowed
+
+
+@pytest.mark.parametrize('call', ['http_get', 'claude_call'])
+def test_deadline_rejects_a_result_that_arrives_after_budget(call):
+    ticks = [0.0]
+    def late(_):
+        ticks[0] = 2.0
+        return (ICS, 'text/calendar', '') if call == 'http_get' else json.dumps({'dates': []})
+    deadline = sc._Deadline(1, http_get=late, claude_call=late, clock=lambda: ticks[0])
+    result = getattr(deadline, call)('input')
+    assert deadline.hit is True
+    expected = ('', '', 'lookup_deadline') if call == 'http_get' else ''
+    assert result == expected
+
+
+def test_isolated_discovery_kills_and_reaps_a_stalled_worker(tmp_path):
+    """A hanging transport/model cannot survive and later alter state."""
+    pidfile = tmp_path / 'worker.pid'
+    marker = tmp_path / 'late-write'
+    command = [sys.executable, '-c',
+               'import os,time,pathlib; '
+               'pathlib.Path(%r).write_text(str(os.getpid())); '
+               'time.sleep(1.5); pathlib.Path(%r).write_text("late")' %
+               (str(pidfile), str(marker))]
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        sc._run_discovery_process({}, 0.3, command=command)
+    assert time.monotonic() - started < 1.2
+    pid = int(pidfile.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert not marker.exists()
+
+
+
+def test_live_lookup_worker_preserves_all_dates_and_parent_stores_them(tmp_path, monkeypatch):
+    db = Database(db_path=str(tmp_path / 'worker.db'))
+    uid = db.create_user('worker@example.com', 'worker', 'Parent')
+    db.add_child(uid, 'Sam', school='Maple Hollow Elementary')
+    monkeypatch.setattr(sc, 'sender_domains_for_user', lambda *a: {'maplehollowschool.org'})
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *a: [])
+    feed = 'BEGIN:VCALENDAR\nVERSION:2.0\n' + ''.join(
+        'BEGIN:VEVENT\nDTSTART;VALUE=DATE:202609%02d\nSUMMARY:School closed %s\nUID:day%s\nEND:VEVENT\n' %
+        (day, day, day) for day in range(12, 24)) + 'END:VCALENDAR\n'
+    command = [sys.executable, '-c',
+               'import school_calendar as sc; '
+               'sc._default_http_get=lambda url, **kw: (%r,"text/calendar",""); '
+               'sc._discovery_worker()' % feed]
+    run = sc._run_discovery_process
+    monkeypatch.setattr(sc, '_run_discovery_process',
+                        lambda payload, seconds: run(payload, seconds, command=command))
+    notes = []
+    result = sc.ensure_calendars_for_user(
+        db, uid, 'worker@example.com', db.get_user_children(uid),
+        as_of='2026-09-11', budget_seconds=5, notify=lambda *args: notes.append(args))
+    assert result['stored'] == 1
+    assert result['budget_hit'] is False
+    cal = db.get_school_calendar_by_key('maple-hollow')
+    events = db.get_school_calendar_events(cal['id'])
+    assert len(events) == 12
+    assert {row['date'] for row in events} == {'2026-09-%02d' % d for d in range(12, 24)}
+    assert len(notes) == 1
+    assert '2026-09-23' in notes[0][1]
+
+
+def test_late_feed_is_never_stored_or_notified(tmp_path, monkeypatch):
+    db = Database(db_path=str(tmp_path / 'late.db'))
+    uid = db.create_user('late@example.com', 'late', 'Parent')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *a, **k: [])
+    ticks = [0.0]
+    def fetch(url):
+        ticks[0] = 2.0
+        return ICS, 'text/calendar', ''
+    notes = []
+    result = sc.ensure_calendars_for_user(
+        db, uid, 'late@example.com', db.get_user_children(uid),
+        as_of='2026-09-11', budget_seconds=1, clock=lambda: ticks[0],
+        http_get=fetch, claude_call=lambda _: '', notify=lambda *args: notes.append(args))
+    assert result['stored'] == 0 and result['budget_hit'] is True
+    cal = db.get_school_calendar_by_key('dalton')
+    assert cal['status'] == 'error'
+    assert db.get_school_calendar_events(cal['id']) == []
+    assert notes == []
+
+
+def test_same_day_closures_keep_both_schools_and_sources(tmp_path):
+    db = Database(db_path=str(tmp_path / 'schools.db'))
+    uid = db.create_user('schools@example.com', 'schools', 'Parent')
+    for child, school, url in [('Alice', 'North Academy', 'https://north.example/calendar'),
+                               ('Bob', 'South Academy', 'https://south.example/calendar')]:
+        db.add_child(uid, child, school=school)
+        sc.apply_dates(db, school, school,
+                       [{'date': '2026-09-21', 'title': 'Professional development - no school',
+                         'kind': 'pd_day'}], source='web', feed_url=url)
+    result = sc.merge_stored_school_days(db, uid, {'events': []}, db.get_user_children(uid), '2026-09-11')
+    assert {(e['child'], e['source_url']) for e in result['events']} == {
+        ('Alice', 'https://north.example/calendar'), ('Bob', 'https://south.example/calendar')}
+
+
+def test_grade_specific_school_day_excludes_kindergarten_sibling(tmp_path):
+    db = Database(db_path=str(tmp_path / 'grades.db'))
+    uid = db.create_user('grades@example.com', 'grades', 'Parent')
+    db.add_child(uid, 'Alice', school='South Academy')
+    db.add_child(uid, 'Bob', school='South Academy')
+    children = [{'name': 'Alice', 'school': 'South Academy', 'current_grade': '2'},
+                {'name': 'Bob', 'school': 'South Academy', 'current_grade': 'K'}]
+    sc.apply_dates(db, 'South Academy', 'South Academy',
+                   [{'date': '2026-09-15', 'title': 'First day of school (grades 1-12)',
+                     'kind': 'first_last_day'},
+                    {'date': '2026-09-16', 'title': 'First day of school (kindergarten)',
+                     'kind': 'first_last_day'}], source='web')
+    result = sc.merge_stored_school_days(db, uid, {'events': []}, children, '2026-09-11')
+    assert [(e['date'], e['child']) for e in result['events']] == [
+        ('2026-09-15', 'Alice'), ('2026-09-16', 'Bob')]
+
+
+def test_pdf_transport_caps_body_and_closes_response(monkeypatch):
+    import requests
+    import link_fetcher
+    monkeypatch.setattr(link_fetcher, 'MAX_BYTES', 4)
+    class Response:
+        status_code = 200
+        headers = {'Content-Type': 'application/pdf'}
+        closed = False
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.closed = True
+        def iter_content(self, chunk_size):
+            yield b'123'
+            yield b'456'
+            raise AssertionError('must stop after the cap')
+    response = Response()
+    def get(url, **kwargs):
+        assert kwargs['stream'] is True
+        assert 0 < kwargs['timeout'] <= 1
+        return response
+    monkeypatch.setattr(requests, 'get', get)
+    with pytest.raises(ValueError, match='too_large'):
+        sc._Deadline(1).pdf_http_get('https://school.example/calendar.pdf')
+    assert response.closed is True
+
+
+def test_calendar_model_uses_remaining_timeout_without_provider_retries(monkeypatch):
+    from types import SimpleNamespace
+    received = []
+    def client(**kwargs):
+        received.append(kwargs)
+        return SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: 'response'))
+    monkeypatch.setattr(sc.llm_client, 'make_client', client)
+    monkeypatch.setattr(sc.llm_client, 'response_text', lambda value: '{}')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_TIMEOUT_SECONDS', '300')
+    assert sc._Deadline(0.5).claude_call('extract') == '{}'
+    assert len(received) == 1
+    assert 0 < received[0]['timeout'] <= 0.5
+    assert received[0]['max_retries'] == 0
+
+
+def test_shared_school_closure_is_not_reinserted_for_subset_of_family(tmp_path):
+    db = Database(db_path=str(tmp_path / 'shared.db'))
+    uid = db.create_user('shared@example.com', 'shared', 'Parent')
+    for name, school in [('Alice', 'North Academy'), ('Ann', 'North Academy'), ('Bob', 'South Academy')]:
+        db.add_child(uid, name, school=school)
+    sc.apply_dates(db, 'North Academy', 'North Academy',
+                   [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school'}], source='web')
+    children = db.get_user_children(uid)
+    first = sc.merge_stored_school_days(db, uid, {'events': []}, children, '2026-09-11')
+    twice = sc.merge_stored_school_days(db, uid, first, children, '2026-09-11')
+    assert len(twice['events']) == 1
+
+
+def test_mps_first_days_use_each_childs_grade():
+    children = [{'name': 'Alice', 'school': 'Keewaydin Elementary', 'current_grade': '2'},
+                {'name': 'Bob', 'school': 'Keewaydin Elementary', 'current_grade': 'K'}]
+    result = sc.merge_published_school_days(
+        {'events': []}, children, '2026-09-01',
+        {'timezone': 'America/Chicago', 'sender_domains': {'mpls.k12.mn.us'}})
+    first_days = [e for e in result['events'] if e['_school_calendar_kind'] == 'first_last_day']
+    assert {(e['date'], e['child']) for e in first_days} == {
+        ('2026-09-08', 'Alice'), ('2026-09-10', 'Bob')}
+
+
+@pytest.mark.parametrize('title', ['Parent-teacher conferences 4-7 pm', 'Half day - dismissal 11-12'])
+def test_calendar_time_ranges_are_not_grade_restrictions(title):
+    assert sc._eligible_school_kids([{'name': 'Alice', 'current_grade': '2'}], title) == ['Alice']
+
+
+def test_city_name_is_not_public_district_enrollment():
+    ctx = {'timezone': 'America/Chicago', 'sender_domains': {'mpls.k12.mn.us'}}
+    assert sc.preset_for_school('Minnehaha Academy Minneapolis', ctx) is None
+    assert sc.preset_for_school('Unknown School Minneapolis', ctx) is None
+    assert sc.preset_for_school('Lake Harriet Elementary Minneapolis Public Schools', ctx) is sc.PRESETS['mps-2026-27']
+
+
+def test_persisted_calendar_row_never_becomes_a_gmail_subject_search(tmp_path):
+    import oneshot_digest as od
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'source-roundtrip.db'))
+    uid = db.create_user('source-roundtrip@example.com', 'source-roundtrip', 'Parent')
+    db.add_child(uid, 'Sam', school='North Academy')
+    sc.apply_dates(db, 'North Academy', 'North Academy',
+                   [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school'}],
+                   source='web', feed_url='https://north.example/calendar')
+    letter = sc.merge_stored_school_days(
+        db, uid, {'events': []}, db.get_user_children(uid), '2026-09-11')
+    persisted = od.persist_one_brain_letter(db, uid, letter, 'https://dailynest.example')
+    row = db.get_pending_event(persisted['events'][0]['event_id'])
+    assert row['child_name'] == 'Sam'
+    sender = DigestSender(gmail_client=None, database=db, user_id=uid,
+                          base_url='https://dailynest.example')
+    assert sender._v2_source_url(row.get('source_email_id') or '',
+                                 row['source_subject'], item=row) == ''
+
+    # The pending-event table does not retain source_url; normal recovery
+    # restores it from the matching school's current calendar.
+    row = dict(row, date=row['start_time'], child=row['child_name'])
+    recovered = sc.merge_stored_school_days(
+        db, uid, {'events': [row]}, db.get_user_children(uid), '2026-09-11')
+    assert len(recovered['events']) == 1
+    restored = recovered['events'][0]
+    assert sender._v2_source_url(restored.get('source_email_id') or '',
+                                 restored['source_subject'], item=restored) == 'https://north.example/calendar'

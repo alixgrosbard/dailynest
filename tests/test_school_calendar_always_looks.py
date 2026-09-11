@@ -22,8 +22,8 @@ calendar." Three things were wrong and each has a pin here:
 
 Plus the year Emily needed today: a DISTRICT preset (Minneapolis Public
 Schools 2026-27) that stands in for any school in the district when the
-family proves the district (typed place word, a listed school, or the
-district's own mail in the inbox in the district's timezone), never on
+typed school proves district membership (explicit district name or a listed
+school) and the family's inbox or timezone supports that identity, never on
 the school name alone.
 
 Offline: sqlite on tmp, fake HTTP, fake model. No network.
@@ -132,21 +132,20 @@ def test_keewaydin_typed_by_a_new_york_family_gets_nothing():
     assert sc.preset_for_school('Keewaydin Elementary', user_ctx=None) is None
 
 
-def test_district_mail_for_an_unlisted_school_needs_the_district_timezone():
+def test_district_mail_never_proves_membership_of_an_unlisted_school():
     # The family gets district mail, but typed a school the preset does
     # not list and lives in another timezone: not proof.
     ctx = dict(MN_CTX, timezone='America/New_York')
     assert sc.preset_for_school('Lincoln Elementary', user_ctx=ctx) is None
-    # Same mail, in the district's own timezone: the family is in the
-    # district, and its year stands in for the typed school.
-    assert sc.preset_for_school('Lincoln Elementary', user_ctx=MN_CTX) is MPS
+    # Timezone still describes the family, not this school's district.
+    assert sc.preset_for_school('Lincoln Elementary', user_ctx=MN_CTX) is None
 
 
-def test_minneapolis_in_the_typed_name_is_proof_in_the_district_timezone():
+def test_explicit_district_name_is_proof_in_the_district_timezone():
     ctx = {'timezone': 'America/Chicago', 'sender_domains': set(), 'email': ''}
-    assert sc.preset_for_school('Lake Harriet Elementary Minneapolis', user_ctx=ctx) is MPS
+    assert sc.preset_for_school('Lake Harriet Elementary Minneapolis Public Schools', user_ctx=ctx) is MPS
     ny = {'timezone': 'America/New_York', 'sender_domains': set(), 'email': ''}
-    assert sc.preset_for_school('Lake Harriet Elementary Minneapolis', user_ctx=ny) is None
+    assert sc.preset_for_school('Lake Harriet Elementary Minneapolis Public Schools', user_ctx=ny) is None
 
 
 def test_the_school_name_alone_never_matches_a_district():
@@ -173,7 +172,7 @@ def test_mps_days_land_in_the_letter_under_august():
 
 def test_two_kids_in_the_district_make_the_day_a_family_day():
     children = [{'name': 'August', 'school': 'Keewaydin Elementary'},
-                {'name': 'June', 'school': 'Lake Harriet Elementary Minneapolis'}]
+                {'name': 'June', 'school': 'Lake Harriet Elementary Minneapolis Public Schools'}]
     parsed = sc.merge_published_school_days(
         {'events': []}, children, TODAY, user_ctx=MN_CTX)
     row = next(e for e in parsed['events'] if e['date'] == '2026-09-21')
@@ -646,7 +645,7 @@ def test_inbox_school_domain_prefers_the_schools_own_name():
     assert sc.inbox_school_domain(inbox, 'Eisenhower Elementary') == 'hopkinsschools.org'
 
 
-def test_lookup_probes_the_district_site_read_off_the_inbox(monkeypatch):
+def test_lookup_does_not_probe_an_unproven_district_from_family_mail(monkeypatch):
     d = tempfile.mkdtemp()
     try:
         db = _db(d)
@@ -667,7 +666,7 @@ def test_lookup_probes_the_district_site_read_off_the_inbox(monkeypatch):
             db, uid, 'mn2@example.com', children, as_of=TODAY,
             http_get=_get, claude_call=_fake_claude([]))
         assert summary['looked'] == 1
-        assert any('mpls.k12.mn.us' in u for u in probed)
+        assert probed == []
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

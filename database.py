@@ -2447,6 +2447,22 @@ class Database:
                 )
             """)
 
+            # A published date at one school is not the same durable
+            # event as another school's closure with identical wording.
+            try:
+                cursor.execute("SELECT school_calendar_key FROM pending_events LIMIT 1")
+            except Exception:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN school_calendar_key TEXT")
+            try:
+                cursor.execute("SELECT school_calendar_audience FROM pending_events LIMIT 1")
+            except Exception:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN school_calendar_audience TEXT")
+            old_index = cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' "
+                "AND name='idx_pending_events_dedup'").fetchone()
+            if old_index and 'school_calendar_key' not in (old_index[0] or ''):
+                cursor.execute("DROP INDEX idx_pending_events_dedup")
+
             # Pending events fuzzy-dedup index. The (user_id, date,
             # normalized_title) tuple is what add_pending_event already
             # checks before inserting; making it a UNIQUE INDEX turns the
@@ -2459,7 +2475,15 @@ class Database:
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
                     "ON pending_events(user_id, "
                     f"  {_pending_events_date_sql('start_time')}, "
-                    f"  {_pending_events_title_sql('title')})"
+                    f"  {_pending_events_title_sql('title')}) "
+                    "WHERE school_calendar_key IS NULL"
+                )
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_school_calendar "
+                    "ON pending_events(user_id, school_calendar_key, "
+                    f"  {_pending_events_date_sql('start_time')}, "
+                    f"  {_pending_events_title_sql('title')}, coalesce(school_calendar_audience, '')) "
+                    "WHERE school_calendar_key IS NOT NULL"
                 )
             except Exception as e:
                 print(f"[DB Migration] pending_events dedup index warning: {e}")
@@ -8610,7 +8634,9 @@ class Database:
                           date_resolved: str = None,
                           date_span_ok: int = None,
                           source_series_key: str = None,
-                          series_key_evidence: str = None) -> str:
+                          series_key_evidence: str = None,
+                          school_calendar_key: str = None,
+                          school_calendar_audience: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -8638,6 +8664,10 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_pending_event'
             )
+        school_calendar_key = str(school_calendar_key or '').strip() or None
+        if school_calendar_key and (not user_id or source_email_id
+                or (source_subject or '').strip().lower() != 'published school calendar'):
+            raise ValueError('school calendar scope requires a synthetic calendar source')
         if source_series_key and not _valid_source_series_key(
                 source_series_key, series_key_evidence):
             source_series_key = series_key_evidence = None
@@ -8831,6 +8861,12 @@ class Database:
                 )
 
         date_part = (start_time or '')[:10]
+        if school_calendar_key:
+            school_calendar_audience = school_calendar_audience or json.dumps([child_name or ''])
+            identity = json.dumps([str(user_id), school_calendar_key, date_part,
+                                   title or '', school_calendar_audience])
+            event_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                     'dailynest:school-calendar:' + identity))
 
         # Re-scan drift dedup (2026-06-05): the SAME email re-parsed in a LATER
         # scan can drift the parsed date, which escapes the same-DATE check below
@@ -8911,19 +8947,21 @@ class Database:
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
         # "Brownstone Annual Benefit and Auction" collapse to one row.
-        if user_id and date_part:
+        if user_id and date_part and not school_calendar_key:
             normalized_new = _normalize_event_title(title)
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 if _briefing_pilot:
-                    cursor.execute("""SELECT event_id,title,description,date_authority
+                    cursor.execute("""SELECT event_id,title,description,date_authority,source_subject,source_sender
                         FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?
+                          AND school_calendar_key IS NULL
                           AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(?)),'')""",
                         (user_id,date_part,child_name))
                 else:
-                    cursor.execute("""SELECT event_id,title,description,date_authority
-                        FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?""",
+                    cursor.execute("""SELECT event_id,title,description,date_authority,source_subject,source_sender
+                        FROM pending_events WHERE user_id=? AND substr(start_time,1,10)=?
+                          AND school_calendar_key IS NULL""",
                         (user_id,date_part))
                 for row in cursor.fetchall():
                     if _events_are_similar(
@@ -9023,8 +9061,9 @@ class Database:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_series_key, series_key_evidence, dismissed_at, school_calendar_key,
+                    school_calendar_audience)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
@@ -9033,7 +9072,7 @@ class Database:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, school_calendar_key, school_calendar_audience)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -9055,9 +9094,20 @@ class Database:
                 # return the fresh uuid, which doesn't resolve to any
                 # row, and any affordance the renderer emits pointing at
                 # it 404s (the orphan event_id bug).
+                if school_calendar_key:
+                    cursor.execute(
+                        "SELECT event_id FROM pending_events WHERE user_id=? "
+                        "AND school_calendar_key=? AND "
+                        f"{_pending_events_date_sql('start_time')}=? AND "
+                        f"{_pending_events_title_sql('title')}={_pending_events_title_sql('?')} "
+                        "AND coalesce(school_calendar_audience,'')=coalesce(?,'') LIMIT 1",
+                        (user_id, school_calendar_key, date_part, title, school_calendar_audience))
+                    existing = cursor.fetchone()
+                    conn.commit()
+                    return existing[0] if existing else None
                 recovery_sql = (
                     "SELECT event_id FROM pending_events "
-                    "WHERE user_id = ? "
+                    "WHERE user_id = ? AND school_calendar_key IS NULL "
                     f"  AND {_pending_events_date_sql('start_time')} "
                     f"      = {_pending_events_date_sql('?')} "
                     f"  AND {_pending_events_title_sql('title')} "
@@ -9552,7 +9602,9 @@ class Database:
         grouped = {}
         for row in rows:
             date_part = (row.get('start_time') or '')[:10]
-            key = (date_part, _normalize_event_title(row.get('title', '')))
+            key = (date_part, _normalize_event_title(row.get('title', '')),
+                   row.get('school_calendar_key') or '',
+                   row.get('school_calendar_audience') or '')
             existing = grouped.get(key)
             if existing is None:
                 grouped[key] = row

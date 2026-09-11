@@ -344,17 +344,15 @@ MPS_2026_27 = (
 # shared by every school in a public district. It is never matched by
 # the typed school name alone (a district has hundreds of schools and
 # the family typed one of them); it applies when the typed name carries
-# one of the district's place words, or names a school in `schools`,
-# or the family's own inbox carries the district's mail AND their
-# timezone is the district's. Always generic, so preset_applies still
-# demands that proof.
+# the explicit district name, or names a school in `schools`,
+# with supporting family timezone or district mail. Family mail by itself
+# never establishes which district a particular child attends.
 PRESETS = {
     'mps-2026-27': {
         'school_key': 'minneapolis-public-schools',
         'school_name': 'Minneapolis Public Schools',
         'district': True,
         'generic': True,
-        'families': ('emily.arsenault@gmail.com',),
         'domains': ('mpls.k12.mn.us', 'mpschools.org'),
         'timezone': 'America/Chicago',
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
@@ -844,17 +842,18 @@ def preset_is_district(preset):
 
 
 def _district_typed_hit(school_name, preset):
-    """The typed school name places itself in this district: a place
-    word ("Keewaydin Elementary Minneapolis") or a school the preset
-    lists by name ("Keewaydin Elementary" -> keewaydin)."""
+    """Only a listed school or an explicit district name establishes membership.
+
+    A city in a private school's name is not public-district enrollment.
+    """
     words = re.findall(r'[a-z0-9]+', (school_name or '').lower())
     if not words:
         return False
     padded = ' ' + ' '.join(words) + ' '
-    for w in (preset or {}).get('place_words') or ():
-        wf = ' '.join(re.findall(r'[a-z0-9]+', (w or '').lower()))
-        if wf and (' ' + wf + ' ') in padded:
-            return True
+    district_name = ' '.join(re.findall(
+        r'[a-z0-9]+', (preset.get('school_name') or '').lower()))
+    if district_name and (' ' + district_name + ' ') in padded:
+        return True
     key = school_key(school_name)
     for name in (preset or {}).get('schools') or ():
         if key and key == school_key(name):
@@ -863,30 +862,9 @@ def _district_typed_hit(school_name, preset):
 
 
 def _district_hit(school_name, preset, user_ctx):
-    """May this district's year stand in for the typed school?
-
-    Typed-name proof (place word / listed school) is enough on its own;
-    otherwise the family's inbox must carry the district's own mail AND
-    their stored timezone must be the district's. Never the name alone.
-    """
-    if not preset_is_district(preset):
-        return False
-    if not school_key(school_name):
-        return False
-    if _district_typed_hit(school_name, preset):
-        return True
-    ctx = user_ctx if isinstance(user_ctx, dict) else None
-    if not ctx or ctx.get('_any_family'):
-        return False
-    fam = (ctx.get('email') or '').strip().lower()
-    if fam and fam in {(f or '').strip().lower()
-                       for f in (preset.get('families') or ())}:
-        return True
-    tz = (ctx.get('timezone') or '').strip()
-    if tz and tz == (preset.get('timezone') or '') and _domain_hit(
-            ctx.get('sender_domains') or (), preset.get('domains') or ()):
-        return True
-    return False
+    """District membership must be evidence about this roster school."""
+    return bool(preset_is_district(preset)
+                and _district_typed_hit(school_name, preset))
 
 
 def _typed_matches_preset(school_name, preset):
@@ -913,11 +891,15 @@ def preset_for_school(school_name, user_ctx=None):
     """
     if not school_key(school_name):
         return None
+    # A child's exact school always wins over a district fallback.
     for preset in PRESETS.values():
-        if _typed_matches_preset(school_name, preset) or _district_hit(
-                school_name, preset, user_ctx):
-            if not preset_applies(_with_typed(user_ctx, school_name), preset):
-                return None
+        if _typed_matches_preset(school_name, preset):
+            if preset_applies(_with_typed(user_ctx, school_name), preset):
+                return preset
+            return None
+    for preset in PRESETS.values():
+        if (_district_hit(school_name, preset, user_ctx)
+                and preset_applies(_with_typed(user_ctx, school_name), preset)):
             return preset
     return None
 
@@ -1555,11 +1537,11 @@ def fetch_ics(url, http_get=None):
         body=body)
 
 
-def _default_http_get(url):
+def _default_http_get(url, timeout=FETCH_TIMEOUT_SEC):
     import requests
     resp = requests.get(
         url,
-        timeout=FETCH_TIMEOUT_SEC,
+        timeout=timeout,
         headers={'User-Agent': 'DailyNest/1.0 (+https://dailynest.io)'},
         allow_redirects=True,
         stream=True,
@@ -1928,7 +1910,31 @@ def _is_adult_service_not_school_day(title):
     return bool(_ADULT_SERVICE_SHAPE_RE.search(t))
 
 
-def _existing_covers_published_day(events, date_iso, title):
+def _eligible_school_kids(children, title):
+    """Use explicit source grade wording; unknown grades keep the information."""
+    from grade_utils import _all_grades_in_title, _normalize_grade_token_rescue
+    # Bare time ranges (conferences 4-7 pm) are not grade ranges.
+    grade_text = re.sub(r'\b\d{1,2}(?::\d{2})?\s*[-–]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b',
+                        '', title or '', flags=re.I)
+    explicit = re.search(r'\b(?:grades?|graders?|kindergarten|pre[- ]?k|nursery)\b|\bK\s*[-–]\s*\d',
+                         grade_text, re.I)
+    grades = set(_all_grades_in_title(grade_text)) if explicit else set()
+    # The shared extractor returns only pre-K for "Pre-K and Kindergarten".
+    if re.search(r'(?<!pre-)(?<!pre )\bkindergarten\b', grade_text, re.I):
+        grades.add('kindergarten')
+    eligible = []
+    for child in children or []:
+        raw = child.get('current_grade')
+        if raw is None or raw == '':
+            raw = child.get('grade')
+        grade = _normalize_grade_token_rescue(raw)
+        if not grades or not grade or grade in grades:
+            eligible.append(child.get('name') or '')
+    return [name for name in eligible if name]
+
+
+def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
+                                  eligible_names=None, family_names=None):
     """Return the matching brief row, or None.
 
     An adult congregation service on the same date is not a match even
@@ -1943,6 +1949,32 @@ def _existing_covers_published_day(events, date_iso, title):
             continue
         if (ev.get('date') or '')[:10] != want:
             continue
+        if calendar_key is not None:
+            existing_key = (ev.get('_school_calendar_key')
+                            or ev.get('school_calendar_key'))
+            if existing_key and existing_key != calendar_key:
+                continue
+            if (not existing_key and ev.get('_school_calendar') and ev.get('location')
+                    and school_key(ev['location']) != calendar_key):
+                continue
+            audience = (ev.get('child') or ev.get('child_name') or '').strip()
+            eligible = set(eligible_names or [])
+            if audience in ('', 'Family'):
+                recorded = ev.get('_school_calendar_children')
+                if recorded is None and ev.get('school_calendar_audience'):
+                    try:
+                        recorded = json.loads(ev['school_calendar_audience'])
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(recorded, list):
+                        continue
+                if recorded is not None:
+                    if set(recorded) != eligible:
+                        continue
+                elif eligible != set(family_names or []):
+                    continue
+            elif audience not in eligible or len(eligible) != 1:
+                continue
         ev_title = ev.get('title')
         if _is_adult_service_not_school_day(ev_title):
             continue
@@ -2065,7 +2097,6 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
         if not key or key in seen_schools:
             continue
         seen_schools.add(key)
-        kid = _kid_label(kids_by_key.get(key))
         school_name = (preset.get('school_name') or '').strip()
         for row in (preset.get('dates') or ()):
             if not isinstance(row, dict):
@@ -2080,15 +2111,23 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
             end_d = (row.get('end_date') or date)[:10]
             if end_d < start or date > end:
                 continue
-            existing = _existing_covers_published_day(events, date, title)
+            eligible = _eligible_school_kids(
+                [c for c in children or [] if c.get('name') in kids_by_key.get(key, [])], title)
+            if not eligible:
+                continue
+            existing = _existing_covers_published_day(
+                events, date, title, calendar_key=key, eligible_names=eligible,
+                family_names=[c.get('name') for c in children or [] if c.get('name')])
             if existing is not None:
                 _stamp_published_school_day(existing, kind)
+                existing['_school_calendar_key'] = key
+                existing['_school_calendar_children'] = eligible
                 continue
             ev = {
                 'title': title,
                 'date': date,
                 'time': '',
-                'child': kid,
+                'child': _kid_label(eligible),
                 'location': school_name,
                 'description': 'Published school calendar',
                 'source_subject': 'published school calendar',
@@ -2097,6 +2136,8 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 'source': 'school_calendar',
                 '_school_calendar': True,
                 '_school_calendar_kind': kind,
+                '_school_calendar_key': key,
+                '_school_calendar_children': eligible,
             }
             if row.get('end_date') and str(row.get('end_date'))[:10] != date:
                 ev['end_date'] = str(row.get('end_date'))[:10]
@@ -2616,6 +2657,8 @@ def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
             if abs_u.lower() in seen_nested:
                 continue
             seen_nested.add(abs_u.lower())
+            if school_name and not _school_link_associated(abs_u, text, school_name, domain):
+                continue
             child = follow_calendar_url(
                 abs_u, http_get=http_get, pdf_http_get=pdf_http_get,
                 claude_call=claude_call, school_name=school_name,
@@ -2779,7 +2822,7 @@ def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
     return _claude_extract_dates_with(prompt, claude_call, as_of)
 
 
-def default_extract_call(user_text):
+def default_extract_call(user_text, timeout=60.0):
     """The one model call the calendar reader makes (JSON only)."""
     import yaml
     model = 'claude-sonnet-4-6'
@@ -2789,7 +2832,7 @@ def default_extract_call(user_text):
                 'model') or model
     except Exception:
         pass
-    client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
+    client = llm_client.make_client(timeout=timeout, max_retries=0)
     resp = client.messages.create(
         model=model,
         max_tokens=4000,
@@ -2899,9 +2942,6 @@ def guess_domain(school_name, key=None):
     return ''
 
 
-_SCHOOL_DOMAIN_SHAPE_RE = re.compile(
-    r'(\.k12\.|\.edu$|school|schools|academy|district|\bisd\b|\busd\b|'
-    r'\bsd\.|\.sch\.)', re.I)
 _GENERIC_SCHOOL_WORDS = frozenset({
     'school', 'schools', 'elementary', 'middle', 'high', 'academy', 'the',
     'public', 'district', 'day', 'community', 'charter', 'primary', 'upper',
@@ -2915,39 +2955,60 @@ _PERSONAL_MAIL_DOMAINS = frozenset({
 
 
 def inbox_school_domain(sender_domains, school_name):
-    """The school's (or district's) own domain, read off the family's
-    inbox when SCHOOL_DOMAINS does not know the school.
+    """Return one school-associated domain, never a school-shaped guess.
 
-    A domain wins when it carries a distinctive word of the typed school
-    name ("keewaydin" in keewaydin.mpls.k12.mn.us) or is school-shaped
-    (.k12., .edu, school/academy/district/isd). Personal mail hosts and
-    mass-mail relays never qualify. Best score, then shortest; '' when
-    nothing fits, which means the lookup reads email links only.
+    Curated mappings establish identity; otherwise all distinctive name
+    words must appear together in the host. Multiple matching sites are
+    ambiguous and return empty instead of choosing by length.
     """
+    known = {guess_domain(school_name)} - {''}
+    for preset in PRESETS.values():
+        if _typed_matches_preset(school_name, preset) or _district_hit(
+                school_name, preset, None):
+            known.update(preset.get('domains') or ())
     words = [w for w in re.findall(r'[a-z0-9]+', (school_name or '').lower())
-             if len(w) >= 4 and w not in _GENERIC_SCHOOL_WORDS]
-    best, best_score = '', 0
+             if w not in _GENERIC_SCHOOL_WORDS]
+    distinctive = ''.join(words)
+    candidates = set()
     for raw in sender_domains or ():
         d = (raw or '').strip().lower().strip('.')
         if not d or '.' not in d or d in _PERSONAL_MAIL_DOMAINS:
             continue
-        score = 0
-        if any(w in d for w in words):
-            score += 3
-        if _SCHOOL_DOMAIN_SHAPE_RE.search(d):
-            score += 2
-        if score < 2:
-            continue
-        # Prefer the registrable root over a relay-ish subdomain.
         parts = d.split('.')
         while len(parts) > 2 and parts[0] in (
-                'mail', 'email', 'news', 'info', 'mg', 'em', 'notify',
+                'www', 'mail', 'email', 'news', 'info', 'mg', 'em', 'notify',
                 'notifications', 'noreply', 'no-reply', 'marketing', 'go'):
             parts = parts[1:]
         d = '.'.join(parts)
-        if score > best_score or (score == best_score and len(d) < len(best)):
-            best, best_score = d, score
-    return best
+        mapped = next((k for k in sorted(known) if _domain_hit([d], [k])), '')
+        compact_host = re.sub(r'[^a-z0-9]', '', '.'.join(parts[:-1]))
+        if mapped:
+            candidates.add(mapped)
+        elif len(distinctive) >= 5 and distinctive in compact_host:
+            candidates.add(d)
+    return next(iter(candidates)) if len(candidates) == 1 else ''
+
+
+def _school_link_associated(url, text, school, domain):
+    """Proof belongs to the link, not an unrelated school name in the email."""
+    host = (urlparse(_rewrite_webcal(url)).hostname or '').lower()
+    if domain and _domain_hit([host], [domain]):
+        return True
+    if inbox_school_domain([host], school):
+        return True
+    # Hosted calendars are usable when the actual anchor names this school.
+    name = ' '.join(re.findall(r'[a-z0-9]+', school.lower()))
+    if not name:
+        return False
+    for href, label in re.findall(
+            r'<a\b[^>]*href=[\"\']([^\"\']+)[\"\'][^>]*>(.*?)</a>',
+            text or '', re.I | re.S):
+        if _rewrite_webcal(href) != _rewrite_webcal(url):
+            continue
+        label = ' '.join(re.findall(r'[a-z0-9]+', re.sub(r'<[^>]+>', ' ', label).lower()))
+        if (' ' + name + ' ') in (' ' + label + ' '):
+            return True
+    return False
 
 
 def calendar_page_urls(domain):
@@ -3017,7 +3078,7 @@ def clean_page_dates(dates):
 
     A synagogue service that shares a holiday name is not a closure
     (`_is_adult_service_not_school_day`) and is dropped. A bare holiday
-    name ("Yom Kippur") on a closure / PD / conference / half-day row
+    name ("Yom Kippur") on an explicit no-school row
     gains " - school closed", so downstream never mistakes it for an
     adult service and the parent reads what it means. Structure kinds
     only; the rest (events, breaks the classifier could not place) pass
@@ -3032,7 +3093,7 @@ def clean_page_dates(dates):
         if kind in STRUCTURE_KINDS:
             if _is_adult_service_not_school_day(title):
                 continue
-            if (kind in ('no_school', 'pd_day', 'conference', 'half_day')
+            if (kind == 'no_school'
                     and title and not _SCHOOL_DAY_SHAPE_RE.search(title)):
                 title = title + ' - school closed'
         item = dict(row)
@@ -3084,17 +3145,19 @@ def page_dates_trustworthy(dates, as_of=None):
 
 
 class _Deadline:
-    """Wall-clock budget for one family's lookup. Past it, every fetch
-    and model call answers empty, so a slow school site cannot hold a
-    letter build."""
+    """Remaining transport budget and late-result rejection.
+
+    Production discovery additionally runs in a killable process, which
+    bounds blocked DNS, streaming reads, PDF extraction, and SDK calls.
+    """
 
     def __init__(self, seconds, http_get=None, pdf_http_get=None,
                  claude_call=None, clock=None):
         self._clock = clock or time.monotonic
-        self.until = self._clock() + max(1, int(seconds or 1))
-        self._http = http_get or _default_http_get
+        self.until = self._clock() + max(0.001, float(seconds or 0.001))
+        self._http = http_get
         self._pdf = pdf_http_get
-        self._claude = claude_call or default_extract_call
+        self._claude = claude_call
         self.hit = False
 
     def expired(self):
@@ -3103,23 +3166,84 @@ class _Deadline:
             return True
         return False
 
+    def remaining(self):
+        return max(0.0, self.until - self._clock())
+
     def http_get(self, url):
         if self.expired():
             return '', '', 'lookup_deadline'
-        return self._http(url)
+        result = (self._http(url) if self._http else
+                  _default_http_get(url, timeout=min(FETCH_TIMEOUT_SEC, self.remaining())))
+        return ('', '', 'lookup_deadline') if self.expired() else result
 
     def pdf_http_get(self, url):
         if self.expired():
             raise TimeoutError('lookup_deadline')
         if self._pdf is not None:
-            return self._pdf(url)
-        from link_fetcher import _urllib_http_get
-        return _urllib_http_get(url)
+            result = self._pdf(url)
+        else:
+            # fetch_content owns redirect validation. Buffer this one response
+            # inside the isolated worker so no socket escapes its lifetime.
+            import io
+            import requests
+            from link_fetcher import MAX_BYTES
+            with requests.get(url, timeout=min(FETCH_TIMEOUT_SEC, self.remaining()),
+                              allow_redirects=False, stream=True) as response:
+                chunks, total = [], 0
+                for chunk in response.iter_content(chunk_size=65536):
+                    if self.expired():
+                        raise TimeoutError('lookup_deadline')
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise ValueError('calendar_document_too_large')
+                    chunks.append(chunk)
+                result = (response.status_code, dict(response.headers),
+                          io.BytesIO(b''.join(chunks)))
+        if self.expired():
+            result[2].close()
+            raise TimeoutError('lookup_deadline')
+        return result
 
     def claude_call(self, prompt):
         if self.expired():
             return ''
-        return self._claude(prompt)
+        result = (self._claude(prompt) if self._claude else
+                  default_extract_call(prompt, timeout=min(60.0, self.remaining())))
+        return '' if self.expired() else result
+
+
+def _run_discovery_process(payload, seconds, command=None):
+    """Kill and reap stalled discovery; its process has no database handle."""
+    import subprocess
+    import sys
+    command = command or [sys.executable, '-c',
+                          'from school_calendar import _discovery_worker; _discovery_worker()']
+    try:
+        completed = subprocess.run(
+            command, input=json.dumps(payload), text=True, capture_output=True,
+            timeout=max(0.001, seconds), check=True,
+            cwd=os.path.dirname(os.path.abspath(__file__)))
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run kills and waits before raising, so there is no work
+        # continuing behind the letter after this timeout.
+        raise TimeoutError('lookup_deadline') from exc
+    return json.loads(completed.stdout)
+
+
+def _discovery_worker():
+    """JSON-only, read-only entry point for the bounded lookup process."""
+    import contextlib
+    import sys
+    payload = json.load(sys.stdin)
+    deadline = _Deadline(payload.pop('budget_seconds'))
+    with contextlib.redirect_stdout(sys.stderr):
+        result = discover_school(
+            None, execute=False, include_candidate=True,
+            http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
+            claude_call=deadline.claude_call, **payload)
+    if deadline.expired():
+        result = {'outcome': 'lookup_deadline', 'stored': False}
+    print(json.dumps(result))
 
 
 def _parse_stamp(raw):
@@ -3154,7 +3278,7 @@ def _notify_calendar_found(notify, user_email, school, result):
     try:
         winner = result.get('winner') or {}
         cal = result.get('calendar') or {}
-        dates = winner.get('preview') or []
+        dates = (result.get('_candidate') or {}).get('dates') or winner.get('preview') or []
         total = winner.get('n') or len(dates)
         lines = [
             'DailyNest found and stored a published school calendar.',
@@ -3242,12 +3366,27 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
             domain = guess_domain(school) or inbox_school_domain(
                 ctx.get('sender_domains') or (), school)
             try:
-                result = discover_school(
-                    db, school, domain=domain or None, user_id=user_id,
-                    execute=True,
-                    apply_pages=True, http_get=deadline.http_get,
-                    pdf_http_get=deadline.pdf_http_get,
-                    claude_call=deadline.claude_call, as_of=as_of)
+                if http_get is None and pdf_http_get is None and claude_call is None and clock is None:
+                    payload = dict(school=school, domain=domain or None,
+                                   email_blobs=_email_blobs_for_user(db, user_id),
+                                   as_of=as_of, budget_seconds=deadline.remaining())
+                    result = _run_discovery_process(payload, deadline.remaining())
+                else:
+                    # Dependency-injected offline runs retain their deterministic
+                    # clock, but use the identical read-only/apply boundary.
+                    result = discover_school(
+                        db, school, domain=domain or None, user_id=user_id,
+                        execute=False, include_candidate=True,
+                        http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
+                        claude_call=deadline.claude_call, as_of=as_of)
+                if deadline.expired() or result.get('outcome') == 'lookup_deadline':
+                    deadline.hit = True
+                    result = {'outcome': 'lookup_deadline', 'stored': False}
+                else:
+                    _apply_discovery_candidate(db, result, apply_pages=True, as_of=as_of)
+            except TimeoutError:
+                deadline.hit = True
+                result = {'outcome': 'lookup_deadline', 'stored': False}
             except Exception as e:
                 result = {'outcome': 'error', 'stored': False,
                           'error': '%s: %s' % (type(e).__name__, e)}
@@ -3319,7 +3458,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
                 continue
             cal = find_calendar(db, school, stored=stored, user_ctx=ctx)
             if cal:
-                kids_by_key.setdefault(cal.get('school_key') or '', []).append(name)
+                kids_by_key.setdefault(cal.get('school_key') or '', []).append(child)
     except Exception as e:
         print('[school-calendar] stored-day kid map skipped: %s' % e)
     events = list(parsed.get('events') or [])
@@ -3333,9 +3472,27 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
         end_d = (row.get('end_date') or date)[:10]
         if end_d < start or date > end:
             continue
-        existing = _existing_covers_published_day(events, date, title)
+        key = row.get('school_key') or ''
+        eligible = _eligible_school_kids(kids_by_key.get(key), title)
+        if not eligible:
+            continue
+        existing = _existing_covers_published_day(
+            events, date, title, calendar_key=key, eligible_names=eligible,
+            family_names=[c.get('name') for c in children or [] if c.get('name')])
         if existing is not None:
             _stamp_published_school_day(existing, kind)
+            existing['_school_calendar_key'] = key
+            existing['_school_calendar_children'] = eligible
+            if (not existing.get('gmail_id') and not existing.get('source_email_id')
+                    and str(existing.get('source_subject') or '').strip().lower()
+                        == 'published school calendar'):
+                # Pending-event storage retains the canonical source subject but
+                # not calendar metadata. Recover its link from this school row.
+                source_url = str(row.get('source_url') or '').strip()
+                if source_url.startswith(('http://', 'https://')):
+                    existing['source_url'] = source_url
+                existing['source'] = 'school_calendar'
+                existing['location'] = row.get('school_name') or ''
             stamped += 1
             continue
         school_name = (row.get('school_name') or '').strip()
@@ -3343,7 +3500,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             'title': title,
             'date': date,
             'time': '',
-            'child': _kid_label(kids_by_key.get(row.get('school_key') or '')),
+            'child': _kid_label(eligible),
             'location': school_name,
             'description': 'Published school calendar',
             'source_subject': 'published school calendar',
@@ -3352,6 +3509,8 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             'source': 'school_calendar',
             '_school_calendar': True,
             '_school_calendar_kind': kind,
+            '_school_calendar_key': key,
+            '_school_calendar_children': eligible,
         }
         url = str(row.get('source_url') or '').strip()
         if url.startswith(('http://', 'https://')):
@@ -3370,7 +3529,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
 def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
-                    apply_pages=False):
+                    apply_pages=False, email_blobs=None, include_candidate=False):
     """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
     execute=True stores an ICS that has structure kinds as active
@@ -3411,10 +3570,13 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
 
     # (a) Email link scan — ICS/webcal and Ramapo-style click-here HTML.
     email_urls = []
-    if user_id:
-        for source_label, text in _email_blobs_for_user(db, user_id, days=days):
+    if email_blobs is not None or user_id:
+        blobs = email_blobs if email_blobs is not None else _email_blobs_for_user(
+            db, user_id, days=days)
+        for source_label, text in blobs:
             for u in find_calendar_page_urls(text) + find_calendar_pdfs(text):
-                email_urls.append((source_label, u))
+                if _school_link_associated(u, text, school, domain):
+                    email_urls.append((source_label, u))
         for source_label, u in email_urls[:8]:
             hit = _take(u, 'email', source_label)
             if (hit and hit.get('kind') in ('feed', 'html_feed')
@@ -3479,17 +3641,47 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     elif pdf_hits:
         outcome = 'found_pdf_unparsed'
 
+    result = {
+        'school': school or domain,
+        'school_key': key,
+        'domain': domain,
+        'outcome': outcome,
+        'site_probe_url': probed_url,
+        'site_probe_ok': bool(probed and probed.ok),
+        'site_probe_n': len(probed.events) if probed and probed.ok else 0,
+        'site_probe_n_structure': len(structure),
+        'site_probe_preview': (probed.events[:8] if probed and probed.ok else []),
+        'email_links': [_hit_summary(h) for h in hits if h.get('origin') == 'email'],
+        'followed': [_hit_summary(h) for h in hits],
+        'pdfs': [_hit_summary(h) for h in pdf_hits],
+        'winner': _hit_summary(winner) if winner else None,
+        'execute': execute,
+        'stored': False,
+        'reason': '',
+        'calendar': None,
+        '_candidate': winner,
+    }
+    if execute:
+        _apply_discovery_candidate(db, result, apply_pages=apply_pages, as_of=as_of)
+    if not include_candidate:
+        result.pop('_candidate', None)
+    return result
+
+
+def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
+    school, domain, key = result['school'], result['domain'], result['school_key']
+    outcome, winner = result['outcome'], result.get('_candidate')
     stored = False
     cal = None
     reason = ''
-    if execute and outcome == 'found_feed' and winner:
+    if outcome == 'found_feed' and winner:
         source = 'email_link' if winner.get('origin') == 'email' else 'web'
         cal = apply_dates(
             db, school or domain, school or domain,
             winner.get('dates') or [], source=source,
             feed_url=winner.get('url') or '')
         stored = True
-    elif (execute and apply_pages and outcome in ('found_pdf', 'found_html')
+    elif (apply_pages and outcome in ('found_pdf', 'found_html')
             and winner and page_dates_trustworthy(
                 clean_page_dates(winner.get('dates')), as_of)):
         src = 'pdf' if outcome == 'found_pdf' else (
@@ -3501,7 +3693,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         winner = dict(winner, dates=cleaned, n_structure=_n_structure(cleaned))
         stored = True
         reason = 'applied_page'
-    elif execute and outcome in ('found_pdf', 'found_html') and winner:
+    elif outcome in ('found_pdf', 'found_html') and winner:
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
         _calendar_for_write(db, school or domain, key)
@@ -3518,29 +3710,13 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                 outcome, winner.get('n_structure')))
         cal = db.get_school_calendar_by_key(key)
         reason = 'needs_user'
-    elif execute:
+    else:
         reason = (
-            'no_structure_kinds' if (probed and probed.ok) else 'no_ics')
+            'no_structure_kinds' if result.get('site_probe_ok') else 'no_ics')
 
-    return {
-        'school': school or domain,
-        'school_key': key,
-        'domain': domain,
-        'outcome': outcome,
-        'site_probe_url': probed_url,
-        'site_probe_ok': bool(probed and probed.ok),
-        'site_probe_n': len(probed.events) if probed and probed.ok else 0,
-        'site_probe_n_structure': len(structure),
-        'site_probe_preview': (probed.events[:8] if probed and probed.ok else []),
-        'email_links': [_hit_summary(h) for h in hits if h.get('origin') == 'email'],
-        'followed': [_hit_summary(h) for h in hits],
-        'pdfs': [_hit_summary(h) for h in pdf_hits],
-        'winner': _hit_summary(winner) if winner else None,
-        'execute': execute,
-        'stored': stored,
-        'reason': reason,
-        'calendar': cal,
-    }
+    result.update(stored=stored, calendar=cal, reason=reason, _candidate=winner,
+                  winner=_hit_summary(winner) if winner else None)
+    return result
 
 
 def _email_blobs_for_user(db, user_id, days=90):
