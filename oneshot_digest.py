@@ -3470,11 +3470,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                     raise RuntimeError(
                         f'Gmail attachment extraction incomplete for {mid}')
                 if checkpoint_context is not None:
-                    checkpoint_context.save(
-                        f'gmail-source:{mid}', source_inputs, details,
-                        schema_version=1)
-                    checkpoint_context.save(
-                        status_stage, source_inputs, {'status': 'complete'})
+                    checkpoint_context.save_many([
+                        (f'gmail-source:{mid}', source_inputs, details, 1),
+                        (status_stage, source_inputs,
+                         {'status': 'complete'}, 1),
+                    ])
             except Exception as exc:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
@@ -3482,6 +3482,12 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                         {'status': 'failed',
                          'error_type': type(exc).__name__})
                 raise
+        elif checkpoint_context is not None:
+            # A valid source record is authoritative. Repair status left by an
+            # older non-atomic writer without repeating the provider call.
+            checkpoint_context.save(
+                f'gmail-source-status:{mid}', source_inputs,
+                {'status': 'complete'})
         return _window_email_from_details(mid, details)
 
     def _process_known():

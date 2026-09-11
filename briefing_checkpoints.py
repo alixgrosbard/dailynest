@@ -81,6 +81,12 @@ class CheckpointContext:
             self.build_id, self.lease_token, stage_key,
             input_digest(inputs), schema_version, payload)
 
+    def save_many(self, entries) -> None:
+        self.store.save_many(
+            self.build_id, self.lease_token,
+            [(stage, input_digest(inputs), version, payload)
+             for stage, inputs, payload, version in entries])
+
 
 class Checkpoints:
     """Transactional SQLite store; each method opens a short connection."""
@@ -256,6 +262,43 @@ class Checkpoints:
             )
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (self._stamp(now), build_id))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def save_many(self, build_id: str, lease_token: str, entries) -> None:
+        """Commit related completed records under one lease transaction."""
+        encoded = []
+        for stage_key, digest, schema_version, payload in entries:
+            payload_text = canonical_json(payload)
+            encoded.append((stage_key, digest, schema_version, payload_text,
+                            hashlib.sha256(payload_text.encode('utf-8')).hexdigest()))
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            now = self._clock()
+            row = conn.execute(
+                "SELECT lease_token, lease_expires_at, status FROM briefing_builds "
+                "WHERE build_id = ?", (build_id,)).fetchone()
+            if not self._owns_live_lease(row, lease_token, now):
+                raise LeaseLostError("briefing build lease expired or was superseded")
+            stamp = self._stamp(now)
+            for stage_key, digest, schema_version, payload_text, checksum in encoded:
+                conn.execute(
+                    """INSERT INTO briefing_checkpoints
+                       (build_id, stage_key, input_digest, schema_version, payload,
+                        checksum, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(build_id, stage_key, input_digest, schema_version)
+                       DO UPDATE SET payload = excluded.payload,
+                                     checksum = excluded.checksum,
+                                     completed_at = excluded.completed_at""",
+                    (build_id, stage_key, digest, schema_version, payload_text,
+                     checksum, stamp))
+            conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
+                         (stamp, build_id))
             conn.commit()
         except Exception:
             conn.rollback()

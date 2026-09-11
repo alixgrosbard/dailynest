@@ -391,6 +391,107 @@ def test_filtered_cap_stops_before_unneeded_failing_source(tmp_path):
     assert gmail.detail_calls == ["roundup", "wanted"]
 
 
+def test_legitimate_empty_attachment_extraction_is_completed_and_reused(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    part = {"filename": "empty.docx", "body": {"data": ""}}
+    calls = []
+
+    def collector(_payload, out):
+        out.append(part)
+
+    def extractor(_part, _message_id):
+        calls.append("extract")
+        return ""
+
+    assert client._extract_text_parts_checkpointed(
+        "docx", {}, "mail", "v1", collector, extractor) == ("", True)
+    assert client._extract_text_parts_checkpointed(
+        "docx", {}, "mail", "v1", collector, extractor) == ("", True)
+    assert calls == ["extract"]
+
+
+def test_inline_image_checkpointing_respects_gate_and_attachment_order(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    attached = {"mimeType": "image/png", "filename": "flyer.png",
+                "body": {"data": "YQ==", "size": 1}}
+    inline = {"mimeType": "image/png", "filename": "",
+              "body": {"data": "Yg==", "size": 40 * 1024}}
+    payload = {"parts": [inline, attached]}
+    client._extract_image_attachments = lambda part, _mid: (
+        "INLINE" if not part.get("filename") else "ATTACHED")
+    client._inline_image_ocr_enabled = lambda: True
+
+    assert client._extract_image_parts_checkpointed(payload, "mail") == (
+        "ATTACHED\n\nINLINE", True)
+
+    off = GmailClient.__new__(GmailClient)
+    off._briefing_checkpoint_context = context(tmp_path, owner="other")
+    off._extract_image_attachments = client._extract_image_attachments
+    off._inline_image_ocr_enabled = lambda: False
+    assert off._extract_image_parts_checkpointed(payload, "mail") == (
+        "ATTACHED", True)
+
+
+def test_source_cache_hit_repairs_missing_complete_status(tmp_path):
+    ctx = context(tmp_path)
+    gmail = FakeGmail(
+        {None: {"messages": [{"id": "source", "version": "1"}]}},
+        {"source": details("source")})
+    fetch(gmail, ctx)
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        conn.execute(
+            "DELETE FROM briefing_checkpoints WHERE stage_key = ?",
+            ("gmail-source-status:source",))
+
+    restarted = FakeGmail({}, {"source": details("source")})
+    fetch(restarted, reopen(ctx))
+
+    assert restarted.detail_calls == []
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        payload = json.loads(conn.execute(
+            "SELECT payload FROM briefing_checkpoints WHERE stage_key = ?",
+            ("gmail-source-status:source",)).fetchone()[0])
+    assert payload == {"status": "complete"}
+
+
+def test_related_source_records_do_not_partially_commit(tmp_path):
+    ctx = context(tmp_path)
+    with pytest.raises(ValueError):
+        ctx.save_many([
+            ("source", {"id": "one"}, {"body": "safe"}, 1),
+            ("status", {"id": "one"}, {"bad": float("nan")}, 1),
+        ])
+    assert ctx.load("source", {"id": "one"}) is None
+
+
+def test_explicit_attachment_fetch_failure_stays_pending(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    part = {"filename": "form.docx", "body": {"attachmentId": "missing"}}
+    client._fetch_part_attachment_data = lambda *_args: (_ for _ in ()).throw(
+        RuntimeError("provider failed"))
+    calls = []
+
+    def collector(_payload, out):
+        out.append(part)
+
+    for _ in range(2):
+        value, completed = client._extract_text_parts_checkpointed(
+            "docx", {}, "mail", "v1", collector,
+            lambda *_args: calls.append("extract") or "")
+        assert value == ""
+        assert completed is False
+    assert calls == []
+
+
 def test_shadow_does_not_receive_checkpoint_context(monkeypatch):
     seen = []
     monkeypatch.setattr(

@@ -238,9 +238,8 @@ class GmailClient:
             # B-30: image attachments (schedule screenshots, flyers).
             # Uses OCR via pytesseract. Best-effort: low-quality OCR
             # output still beats invisibility.
-            image_text, image_complete = self._extract_text_parts_checkpointed(
-                'image', payload, message_id, 'image-ocr-v1',
-                self._collect_image_parts, self._extract_image_attachments)
+            image_text, image_complete = self._extract_image_parts_checkpointed(
+                payload, message_id)
             if image_text:
                 if body:
                     body = body + '\n\n' + IMAGE_MARKER + '\n\n' + image_text
@@ -595,12 +594,36 @@ class GmailClient:
         if not parts:
             return '', True
         def produce(part):
+            body = part.get('body', {}) or {}
+            if body.get('attachmentId') and not body.get('data'):
+                try:
+                    if self._fetch_part_attachment_data(
+                            message_id, body['attachmentId'], part) is None:
+                        return '', False
+                except Exception:
+                    return '', False
             value = extractor(part, message_id)
-            return value, bool(value)
+            # Empty text is a valid completed extraction when the MIME bytes
+            # were present. Only an explicit fetch/producer failure is pending.
+            return value, True
         values, complete = self._checkpoint_attachment_parts(
             kind, message_id, parts, extractor_version,
             produce)
         return '\n\n'.join(value for value in values if value), complete
+
+    def _extract_image_parts_checkpointed(self, payload, message_id):
+        parts = []
+        self._collect_image_parts(payload, parts)
+        if self._inline_image_ocr_enabled():
+            inline_parts = []
+            self._collect_inline_image_parts(payload, inline_parts)
+            parts.extend(inline_parts[:self._INLINE_IMG_MAX_PER_EMAIL])
+        if not parts:
+            return '', True
+        return self._extract_text_parts_checkpointed(
+            'image', {'parts': parts}, message_id, 'image-ocr-v1',
+            lambda _payload, out: out.extend(parts),
+            self._extract_image_attachments)
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
