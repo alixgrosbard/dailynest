@@ -482,21 +482,6 @@ def run_watchdog_sweep() -> dict:
             )
             out['retries_spawned'] += 1
 
-        # Missed-digest check (B3, 2026-07-29): each sweep, look for active
-        # households whose expected send (their own timezone) is >30 min past
-        # with no success row in digest_jobs today, and alert NOTIFY_EMAIL —
-        # at most once per household per day (digest_quality_events
-        # kind='digest_missed_alert' is the dedup marker). Gated by the
-        # MISSED_DIGEST_ALERT_ENABLED env var (read at call time; default OFF
-        # = shadow: JSON only, no email). Fail-soft: its own try/except so it
-        # can never block the retry sweep above, and it never raises.
-        try:
-            import missed_digest_watchdog as _mdw
-            out['missed_digest_check'] = _mdw.check_missed_digests(db)
-        except Exception as e:
-            print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
-            out['missed_digest_check'] = {'error': str(e)}
-
         # Recovery pass (2026-08-26). The retry sweep above only ever
         # looks at rows still marked 'running', so a letter whose retry
         # was ALSO killed leaves nothing behind for it to find — that is
@@ -512,6 +497,16 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
+
+        # Alert only after recovery has had a chance to claim and start a
+        # replacement job. The missed check sees that running job and stays
+        # quiet; it emails only when no automatic path took responsibility.
+        try:
+            import missed_digest_watchdog as _mdw
+            out['missed_digest_check'] = _mdw.check_missed_digests(db)
+        except Exception as e:
+            print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
+            out['missed_digest_check'] = {'error': str(e)}
 
         # Expire the paused-drip backlog (founder 2026-09-07). One-shot on
         # DRIP_BACKLOG_EXPIRE_NOW; does nothing at all without a fresh
