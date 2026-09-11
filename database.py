@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Dict, Optional
 
 from entitlement import entitled_sql as _entitled_sql
+import complimentary
 
 
 def _normalize_digest_history_sent_at(value):
@@ -1905,6 +1906,7 @@ class Database:
                 UPDATE users SET grandfathered = 1
                 WHERE created_at < '2026-04-28' AND grandfathered = 0
             """)
+            complimentary.stamp_sqlite(cursor)
 
             # Fix any users with bad digest_days values.
             # Valid values: 'everyday', 'weekdays', or a single day for weekly users
@@ -5137,7 +5139,7 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_email(self, email: str) -> Optional[Dict]:
         """Get a user by email."""
@@ -5146,7 +5148,7 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
         """Get a user by email, ignoring case. Empty input returns None."""
@@ -5160,7 +5162,7 @@ class Database:
                 "SELECT * FROM users WHERE lower(email) = ?", (email,)
             )
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return complimentary.apply_to_user(dict(row) if row else None)
 
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         """Get a user by their verified E.164 phone (exact match). Feeds inbound
@@ -16163,7 +16165,12 @@ class Database:
                     (user_id,)).fetchone()
             if row is None:
                 return True          # no such user — not ours to gate
-            return bool(row[0])
+            if bool(row[0]):
+                return True
+            # Complimentary families stay entitled even if the column
+            # has not been stamped yet (long-lived process, new row).
+            user = self.get_user(user_id)
+            return complimentary.is_complimentary((user or {}).get('email'))
         except Exception as e:                       # noqa: BLE001 — fail-open
             print(f"[DB] is_user_entitled failed for {user_id} "
                   f"(treating as entitled): {e}")
@@ -16197,9 +16204,15 @@ class Database:
                         ) THEN 1 ELSE 0 END
                         FROM households h WHERE h.id = ?""",
                     (household_id,)).fetchone()
-            if row is None:
-                return True          # no such household — not ours to gate
-            return bool(row[0])
+                if row is None:
+                    return True          # no such household — not ours to gate
+                if bool(row[0]):
+                    return True
+                members = conn.execute(
+                    "SELECT email FROM users WHERE household_id = ? "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id,)).fetchall()
+                return any(complimentary.is_complimentary(m[0]) for m in members)
         except Exception as e:                       # noqa: BLE001 — fail-open
             print(f"[DB] is_household_entitled failed for {household_id} "
                   f"(treating as entitled): {e}")
@@ -17604,7 +17617,7 @@ class Database:
                   AND (stripe_customer_id IS NULL OR stripe_customer_id = '')
                   AND abandoned_billing_email_sent_at IS NULL
             """, (cutoff,))
-            return [dict(row) for row in cursor.fetchall()]
+            return complimentary.drop_from([dict(row) for row in cursor.fetchall()])
 
     def mark_connect_stall_alerted(self, user_id: str):
         """Record that the founder was alerted about this user's Gmail-connect
@@ -17734,7 +17747,7 @@ class Database:
                 continue
             row['trial_end_dt'] = ends
             out.append(row)
-        return out
+        return complimentary.drop_from(out)
 
     def get_trial_ending_eligible_users(self, lead_days: int = None,
                                         now: datetime = None) -> List[Dict]:
