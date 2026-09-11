@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 import importlib.util
+import json
 from pathlib import Path
+import sqlite3
 import time
 from unittest.mock import MagicMock
 
@@ -128,6 +130,14 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     with pytest.raises(RuntimeError, match="attachment interrupted"):
         fetch(first, ctx)
     assert set(first.detail_calls) == {"new", "old", "oldest"}
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        statuses = {
+            row[0].removeprefix("gmail-source-status:"): json.loads(row[1])["status"]
+            for row in conn.execute(
+                "SELECT stage_key, payload FROM briefing_checkpoints "
+                "WHERE stage_key LIKE 'gmail-source-status:%'")
+        }
+    assert statuses == {"new": "complete", "old": "failed", "oldest": "complete"}
 
     second = FakeGmail({}, {"new": details("new"), "old": details("old"),
                             "oldest": details("oldest")})
@@ -137,6 +147,11 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     assert second.list_calls == []
     assert second.detail_calls == ["old"]
     assert [item["gmail_id"] for item in result] == ["new", "old", "oldest"]
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        failed_status = json.loads(conn.execute(
+            "SELECT payload FROM briefing_checkpoints "
+            "WHERE stage_key = 'gmail-source-status:old'").fetchone()[0])
+    assert failed_status == {"status": "complete"}
 
 
 def test_restart_after_page_commit_resumes_at_saved_cursor(tmp_path):
@@ -261,24 +276,119 @@ def test_completed_attachment_extraction_is_reused_after_sibling_failure(tmp_pat
     GmailClient = real_gmail_client_class()
     client = GmailClient.__new__(GmailClient)
     client._briefing_checkpoint_context = ctx
-    client._briefing_attachment_failures = 0
     calls = []
+    part = {"filename": "dates.pdf",
+            "body": {"attachmentId": "attachment-one"}}
 
-    value = client._checkpoint_attachment_extraction(
-        "pdf", "mail", {"parts": [{"body": {"size": 3}}]}, "extractor-v1",
-        lambda: calls.append("pdf") or {"text": "dates", "errored": 0})
+    value, completed = client._checkpoint_attachment_part(
+        "pdf", "mail", part, 0, "extractor-v1",
+        lambda _part: calls.append("pdf") or {"text": "dates", "errored": 0},
+        lambda result: result.get("errored") == 0)
+    assert completed is True
     assert value["text"] == "dates"
-    client._briefing_attachment_failures += 1  # a later sibling failed
 
     restarted = GmailClient.__new__(GmailClient)
     restarted._briefing_checkpoint_context = reopen(ctx)
-    restarted._briefing_attachment_failures = 0
-    value = restarted._checkpoint_attachment_extraction(
-        "pdf", "mail", {"parts": [{"body": {"size": 3}}]}, "extractor-v1",
-        lambda: calls.append("repeated") or {"text": "wrong"})
+    value, completed = restarted._checkpoint_attachment_part(
+        "pdf", "mail", part, 0, "extractor-v1",
+        lambda _part: calls.append("repeated") or {"text": "wrong"},
+        lambda result: result.get("errored") == 0)
 
+    assert completed is True
     assert value["text"] == "dates"
     assert calls == ["pdf"]
+
+
+def test_errored_pdf_extraction_is_never_cached(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    part = {"mimeType": "application/pdf", "filename": "bad.pdf",
+            "body": {"attachmentId": "bad", "size": 12}}
+    calls = []
+
+    def producer(_part):
+        calls.append("called")
+        return {"text": "", "parts": 1, "errored": 1, "empty": 0,
+                "ocred": 0, "empty_filenames": []}
+
+    for _ in range(2):
+        value, completed = client._checkpoint_attachment_part(
+            "pdf", "mail", part, 0, "extractor-v1", producer,
+            lambda result: result.get("errored") == 0)
+        assert completed is False
+        assert value["errored"] == 1
+    assert calls == ["called", "called"]
+
+
+def test_empty_attachment_provider_response_is_retried(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._PDF_FETCH_MAX_ATTEMPTS = 1
+    client._briefing_checkpoint_context = ctx
+    client.service = MagicMock()
+    execute = client.service.users.return_value.messages.return_value \
+        .attachments.return_value.get.return_value.execute
+    execute.side_effect = [{"data": ""}, {"data": "later-data"}]
+
+    assert client._fetch_attachment_data("mail", "empty") is None
+    assert client._fetch_attachment_data("mail", "empty") == "later-data"
+    assert execute.call_count == 2
+
+
+def test_attachment_parts_checkpoint_by_identity_and_keep_mime_order(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    parts = [
+        {"filename": "first.docx", "body": {"attachmentId": "one"}},
+        {"filename": "second.docx", "body": {"attachmentId": "two"}},
+    ]
+    calls = []
+
+    def first_run(part):
+        attachment_id = part["body"]["attachmentId"]
+        calls.append(attachment_id)
+        if attachment_id == "two":
+            return "", False
+        return "FIRST", True
+
+    values, complete = client._checkpoint_attachment_parts(
+        "docx", "mail", parts, "extractor-v1", first_run)
+    assert values == ["FIRST", ""]
+    assert complete is False
+
+    def retry(part):
+        attachment_id = part["body"]["attachmentId"]
+        calls.append(attachment_id)
+        return "SECOND", True
+
+    values, complete = client._checkpoint_attachment_parts(
+        "docx", "mail", parts, "extractor-v1", retry)
+    assert values == ["FIRST", "SECOND"]
+    assert complete is True
+    assert calls == ["one", "two", "two"]
+
+
+def test_filtered_cap_stops_before_unneeded_failing_source(tmp_path):
+    ctx = context(tmp_path)
+    gmail = FakeGmail(
+        {None: {"messages": [{"id": "roundup", "version": "1"},
+                              {"id": "wanted", "version": "1"},
+                              {"id": "unneeded", "version": "1"}]}},
+        {"roundup": details("roundup"), "wanted": details("wanted"),
+         "unneeded": details("unneeded")}, fail_once={"unneeded"})
+
+    result = oneshot_digest._fetch_window_emails(
+        "user-a", 2, cap=1, checkpoint_context=ctx,
+        gmail_client=gmail, now=NOW,
+        exclude_email=lambda email: email["gmail_id"] == "roundup")
+
+    assert [item["gmail_id"] for item in result] == ["wanted"]
+    assert gmail.detail_calls == ["roundup", "wanted"]
 
 
 def test_shadow_does_not_receive_checkpoint_context(monkeypatch):

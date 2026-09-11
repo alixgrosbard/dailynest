@@ -187,11 +187,11 @@ class GmailClient:
             payload = message.get('payload', {})
             body = self._extract_body(payload)
             email_body = body
-            pdf_status = self._checkpoint_attachment_extraction(
-                'pdf', message_id, payload, 'pypdf+ocr-v1',
-                lambda: self._extract_pdf_text_with_status(payload, message_id))
+            pdf_status, pdf_complete = self._extract_pdf_parts_checkpointed(
+                payload, message_id)
             pdf_text = pdf_status['text']
-            ics_text = self._extract_ics_attachments(payload, message_id)
+            ics_text, ics_complete = self._extract_ics_parts_checkpointed(
+                payload, message_id)
 
             # If the email had a PDF, append its text so the parser sees it
             # as part of the email content. Marker line lets the parser
@@ -215,9 +215,9 @@ class GmailClient:
 
             # B-28: .docx Word documents (camp packing lists, registration
             # forms, school handbooks).
-            docx_text = self._checkpoint_attachment_extraction(
-                'docx', message_id, payload, 'python-docx-v1',
-                lambda: self._extract_docx_attachments(payload, message_id))
+            docx_text, docx_complete = self._extract_text_parts_checkpointed(
+                'docx', payload, message_id, 'python-docx-v1',
+                self._collect_docx_parts, self._extract_docx_attachments)
             if docx_text:
                 if body:
                     body = body + '\n\n' + DOCX_MARKER + '\n\n' + docx_text
@@ -226,9 +226,9 @@ class GmailClient:
 
             # B-29: .xlsx spreadsheets (camp/sports schedules,
             # registration rosters).
-            xlsx_text = self._checkpoint_attachment_extraction(
-                'xlsx', message_id, payload, 'openpyxl-v1',
-                lambda: self._extract_xlsx_attachments(payload, message_id))
+            xlsx_text, xlsx_complete = self._extract_text_parts_checkpointed(
+                'xlsx', payload, message_id, 'openpyxl-v1',
+                self._collect_xlsx_parts, self._extract_xlsx_attachments)
             if xlsx_text:
                 if body:
                     body = body + '\n\n' + XLSX_MARKER + '\n\n' + xlsx_text
@@ -238,9 +238,9 @@ class GmailClient:
             # B-30: image attachments (schedule screenshots, flyers).
             # Uses OCR via pytesseract. Best-effort: low-quality OCR
             # output still beats invisibility.
-            image_text = self._checkpoint_attachment_extraction(
-                'image', message_id, payload, 'image-ocr-v1',
-                lambda: self._extract_image_attachments(payload, message_id))
+            image_text, image_complete = self._extract_text_parts_checkpointed(
+                'image', payload, message_id, 'image-ocr-v1',
+                self._collect_image_parts, self._extract_image_attachments)
             if image_text:
                 if body:
                     body = body + '\n\n' + IMAGE_MARKER + '\n\n' + image_text
@@ -322,6 +322,10 @@ class GmailClient:
                 # Filenames of the image-only PDFs, so the parser can emit a
                 # deterministic 'open the attached <filename>' pointer.
                 'pdf_no_text_filenames': list(pdf_status.get('empty_filenames') or []),
+                'attachment_extraction_status': (
+                    'completed' if all((pdf_complete, ics_complete, docx_complete,
+                                        xlsx_complete, image_complete))
+                    else 'pending'),
             }
             if include_source_parts:
                 parts = []
@@ -469,29 +473,134 @@ class GmailClient:
     # fragile step that, when it hiccupped, silently lost the whole newsletter.
     _PDF_FETCH_MAX_ATTEMPTS = 3
 
-    def _checkpoint_attachment_extraction(
-            self, kind, message_id, payload, extractor_version, producer):
-        """Reuse one completed attachment extraction inside a source retry."""
+    @staticmethod
+    def _attachment_part_id(part, index):
+        body = part.get('body', {}) or {}
+        attachment_id = body.get('attachmentId')
+        if attachment_id:
+            return str(attachment_id)
+        raw = json.dumps(part, sort_keys=True, separators=(',', ':'),
+                         ensure_ascii=False).encode('utf-8')
+        import hashlib
+        return f'inline-{index}-{hashlib.sha256(raw).hexdigest()}'
+
+    def _checkpoint_attachment_part(
+            self, kind, message_id, part, index, extractor_version,
+            producer, completed_when):
+        """Return one extraction and whether it has a typed completion."""
         checkpoint = getattr(self, '_briefing_checkpoint_context', None)
+        part_id = self._attachment_part_id(part, index)
         if checkpoint is None:
-            return producer()
+            value = producer(part)
+            return value, bool(completed_when(value))
         inputs = {
             'provider': 'gmail', 'message_id': str(message_id),
-            'kind': str(kind), 'source_version': payload,
+            'kind': str(kind), 'attachment_id': part_id,
+            'source_version': part,
             'extractor_version': str(extractor_version),
         }
-        stage = f'gmail-extraction:{message_id}:{kind}'
+        stage = f'gmail-extraction:{message_id}:{kind}:{part_id}'
         saved = checkpoint.load(stage, inputs)
-        if isinstance(saved, dict) and saved.get('completed') is True:
-            return saved.get('value')
-        failures_before = int(getattr(
-            self, '_briefing_attachment_failures', 0) or 0)
-        value = producer()
-        failures_after = int(getattr(
-            self, '_briefing_attachment_failures', 0) or 0)
-        if failures_after == failures_before:
-            checkpoint.save(stage, inputs, {'completed': True, 'value': value})
-        return value
+        if isinstance(saved, dict) and saved.get('status') == 'completed':
+            return saved.get('value'), True
+        value = producer(part)
+        completed = bool(completed_when(value))
+        if completed:
+            checkpoint.save(
+                stage, inputs, {'status': 'completed', 'value': value})
+        return value, completed
+
+    def _checkpoint_attachment_parts(
+            self, kind, message_id, parts, extractor_version, producer):
+        """Checkpoint parts independently and return values in MIME order."""
+        values = []
+        all_complete = True
+        for index, part in enumerate(parts):
+            checkpoint = getattr(self, '_briefing_checkpoint_context', None)
+            part_id = self._attachment_part_id(part, index)
+            inputs = {
+                'provider': 'gmail', 'message_id': str(message_id),
+                'kind': str(kind), 'attachment_id': part_id,
+                'source_version': part,
+                'extractor_version': str(extractor_version),
+            }
+            stage = f'gmail-extraction:{message_id}:{kind}:{part_id}'
+            saved = checkpoint.load(stage, inputs) if checkpoint else None
+            if isinstance(saved, dict) and saved.get('status') == 'completed':
+                value, completed = saved.get('value'), True
+            else:
+                value, completed = producer(part)
+                completed = bool(completed)
+                if checkpoint is not None and completed:
+                    checkpoint.save(
+                        stage, inputs,
+                        {'status': 'completed', 'value': value})
+            values.append(value)
+            all_complete = all_complete and completed
+        return values, all_complete
+
+    def _extract_pdf_parts_checkpointed(self, payload, message_id):
+        parts = []
+        self._collect_pdf_parts(payload, parts)
+        empty = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0,
+                 'ocred': 0, 'empty_filenames': []}
+        if not parts:
+            return empty, True
+        def produce(part):
+            value = self._extract_pdf_text_with_status(part, message_id)
+            return value, (not bool(value.get('errored'))
+                           and int(value.get('parts') or 0) == 1)
+        values, complete = self._checkpoint_attachment_parts(
+            'pdf', message_id, parts, 'pypdf+ocr-v1', produce)
+        combined = dict(empty)
+        combined['parts'] = len(parts)
+        combined['text'] = '\n\n'.join(
+            value.get('text') or '' for value in values
+            if value.get('text')).strip()
+        for key in ('errored', 'empty', 'ocred'):
+            combined[key] = sum(int(value.get(key) or 0) for value in values)
+        combined['empty_filenames'] = [
+            name for value in values
+            for name in (value.get('empty_filenames') or [])]
+        return combined, complete
+
+    def _extract_ics_parts_checkpointed(self, payload, message_id):
+        parts = []
+        self._collect_ics_parts(payload, parts)
+        self._last_ics_raw_parts = []
+        if not parts:
+            return '', True
+
+        def produce(part):
+            text = self._extract_ics_attachments(part, message_id)
+            raw_parts = list(getattr(self, '_last_ics_raw_parts', []) or [])
+            size = int((part.get('body', {}) or {}).get('size') or 0)
+            completed = bool(raw_parts) or size > 2 * 1024 * 1024
+            return {'text': text, 'raw_parts': raw_parts}, completed
+
+        values, complete = self._checkpoint_attachment_parts(
+            'ics', message_id, parts, 'ics-prose-v1', produce)
+        self._last_ics_raw_parts = [
+            raw for value in values for raw in (value.get('raw_parts') or [])]
+        text = '\n\n'.join(
+            value.get('text') or '' for value in values
+            if value.get('text')).strip()
+        return text, complete
+
+    def _extract_text_parts_checkpointed(
+            self, kind, payload, message_id, extractor_version,
+            collector, extractor):
+        parts = []
+        collector(payload, parts)
+        if not parts:
+            return '', True
+        def produce(part):
+            value = extractor(part, message_id)
+            return value, bool(value)
+        values, complete = self._checkpoint_attachment_parts(
+            kind, message_id, parts, extractor_version,
+            produce)
+        return '\n\n'.join(value for value in values if value), complete
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
@@ -499,19 +608,23 @@ class GmailClient:
         import time
         time.sleep(seconds)
 
-    def _fetch_attachment_data(self, message_id: str, attachment_id: str):
+    def _fetch_attachment_data(self, message_id: str, attachment_id: str,
+                               source_version=None):
         """Fetch one attachment's base64 data, retrying transient errors.
         Raises the last exception if every attempt fails (the caller counts
         that as an errored part rather than swallowing it silently)."""
         checkpoint = getattr(self, '_briefing_checkpoint_context', None)
         inputs = {
             'provider': 'gmail', 'message_id': str(message_id),
-            'attachment_id': str(attachment_id), 'payload_version': 1,
+            'attachment_id': str(attachment_id),
+            'source_version': source_version,
+            'payload_version': 1,
         }
         if checkpoint is not None:
             saved = checkpoint.load(
                 f'gmail-attachment:{message_id}:{attachment_id}', inputs)
-            if isinstance(saved, dict) and 'data' in saved:
+            if (isinstance(saved, dict) and saved.get('status') == 'completed'
+                    and saved.get('data')):
                 return saved.get('data')
         last_exc = None
         for attempt in range(self._PDF_FETCH_MAX_ATTEMPTS):
@@ -522,19 +635,23 @@ class GmailClient:
                     id=attachment_id,
                 ).execute()
                 data = att.get('data')
-                if checkpoint is not None:
+                if checkpoint is not None and data:
                     checkpoint.save(
                         f'gmail-attachment:{message_id}:{attachment_id}',
-                        inputs, {'data': data})
-                return data
+                        inputs, {'status': 'completed', 'data': data})
+                return data or None
             except Exception as e:
                 last_exc = e
                 if attempt < self._PDF_FETCH_MAX_ATTEMPTS - 1:
                     self._pdf_fetch_sleep(0.5 * (attempt + 1))
-        self._briefing_attachment_failed = True
-        self._briefing_attachment_failures = int(getattr(
-            self, '_briefing_attachment_failures', 0) or 0) + 1
         raise last_exc
+
+    def _fetch_part_attachment_data(self, message_id, attachment_id, part):
+        """Include MIME metadata in live checkpoint identity."""
+        if getattr(self, '_briefing_checkpoint_context', None) is not None:
+            return self._fetch_attachment_data(
+                message_id, attachment_id, source_version=part)
+        return self._fetch_attachment_data(message_id, attachment_id)
 
     def _extract_pdf_text_with_status(self, payload: Dict, message_id: str) -> Dict:
         """Walk MIME parts, pull text from PDFs, and report what happened.
@@ -581,7 +698,8 @@ class GmailClient:
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
-                    data = self._fetch_attachment_data(message_id, attachment_id)
+                    data = self._fetch_part_attachment_data(
+                        message_id, attachment_id, part)
                 if not data:
                     result['errored'] += 1
                     continue
@@ -813,8 +931,8 @@ class GmailClient:
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
-                    data = self._fetch_attachment_data(
-                        message_id, attachment_id)
+                    data = self._fetch_part_attachment_data(
+                        message_id, attachment_id, part)
                 if not data:
                     continue
                 raw_bytes = base64.urlsafe_b64decode(data)
@@ -864,8 +982,8 @@ class GmailClient:
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
-                    data = self._fetch_attachment_data(
-                        message_id, attachment_id)
+                    data = self._fetch_part_attachment_data(
+                        message_id, attachment_id, part)
                 if not data:
                     continue
                 raw = base64.urlsafe_b64decode(data)
@@ -918,8 +1036,8 @@ class GmailClient:
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
-                    data = self._fetch_attachment_data(
-                        message_id, attachment_id)
+                    data = self._fetch_part_attachment_data(
+                        message_id, attachment_id, part)
                 if not data:
                     continue
                 raw = base64.urlsafe_b64decode(data)
@@ -1114,7 +1232,8 @@ class GmailClient:
             data = body.get('data')
             attachment_id = body.get('attachmentId')
             if attachment_id and not data:
-                data = self._fetch_attachment_data(message_id, attachment_id)
+                data = self._fetch_part_attachment_data(
+                    message_id, attachment_id, part)
             return data
         except Exception as e:
             print(f"[Gmail] image data fetch failed for one part: {e}")

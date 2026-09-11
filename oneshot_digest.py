@@ -3453,33 +3453,46 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # the whole source, while successfully completed siblings remain.
             detail_gmail = _detail_gmail()
             detail_gmail._briefing_checkpoint_context = checkpoint_context
-            detail_gmail._briefing_attachment_failed = False
-            detail_gmail._briefing_attachment_failures = 0
-            details = detail_gmail._get_email_details(mid)
-            attachment_failed = bool(getattr(
-                detail_gmail, '_briefing_attachment_failed', False))
-            if checkpoint_context is not None and details is None:
-                raise RuntimeError(f'Gmail source fetch incomplete for {mid}')
-            if checkpoint_context is not None and (
-                    attachment_failed or details.get('pdf_extraction_failed')):
-                raise RuntimeError(
-                    f'Gmail attachment extraction incomplete for {mid}')
-            if (checkpoint_context is not None and details is not None
-                    and not attachment_failed):
+            status_stage = f'gmail-source-status:{mid}'
+            if checkpoint_context is not None:
                 checkpoint_context.save(
-                    f'gmail-source:{mid}', source_inputs, details,
-                    schema_version=1)
+                    status_stage, source_inputs, {'status': 'pending'})
+            try:
+                details = detail_gmail._get_email_details(mid)
+                if checkpoint_context is not None and details is None:
+                    raise RuntimeError(f'Gmail source fetch incomplete for {mid}')
+                if (checkpoint_context is not None
+                        and details.get('attachment_extraction_status') == 'pending'):
+                    raise RuntimeError(
+                        f'Gmail attachment extraction incomplete for {mid}')
+                if (checkpoint_context is not None
+                        and details.get('pdf_extraction_failed')):
+                    raise RuntimeError(
+                        f'Gmail attachment extraction incomplete for {mid}')
+                if checkpoint_context is not None:
+                    checkpoint_context.save(
+                        f'gmail-source:{mid}', source_inputs, details,
+                        schema_version=1)
+                    checkpoint_context.save(
+                        status_stage, source_inputs, {'status': 'complete'})
+            except Exception as exc:
+                if checkpoint_context is not None:
+                    checkpoint_context.save(
+                        status_stage, source_inputs,
+                        {'status': 'failed',
+                         'error_type': type(exc).__name__})
+                raise
         return _window_email_from_details(mid, details)
 
     def _process_known():
         nonlocal processed, excluded
         if processed >= len(messages) or len(emails) >= cap:
             return
-        batch = list(enumerate(messages[processed:], start=processed))
-        processed = len(messages)
         if checkpoint_context is None:
             # Preserve the original serial provider behavior while the
             # default-off checkpoint switch is disabled.
+            batch = list(enumerate(messages[processed:], start=processed))
+            processed = len(messages)
             for _index, message in batch:
                 if len(emails) >= cap:
                     break
@@ -3492,31 +3505,34 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 emails.append(email)
             return
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        resolved = {}
-        workers = min(8, len(batch))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(_email_from_message, message): index
-                for index, message in batch
-            }
-            for future in as_completed(futures):
-                index = futures[future]
-                try:
-                    resolved[index] = future.result()
-                except Exception as exc:  # siblings still finish and commit
-                    resolved[index] = None
-                    source_errors.append(exc)
-        # Provider completion order never affects prompt/source numbering.
-        for index, _message in batch:
-            if len(emails) >= cap:
-                break
-            email = resolved.get(index)
-            if not email:
-                continue
-            if exclude_email is not None and exclude_email(email):
-                excluded += 1
-                continue
-            emails.append(email)
+        while processed < len(messages) and len(emails) < cap:
+            remaining = cap - len(emails)
+            wave_end = min(len(messages), processed + min(8, remaining))
+            batch = list(enumerate(
+                messages[processed:wave_end], start=processed))
+            processed = wave_end
+            resolved = {}
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = {
+                    pool.submit(_email_from_message, message): index
+                    for index, message in batch
+                }
+                for future in as_completed(futures):
+                    index = futures[future]
+                    try:
+                        resolved[index] = future.result()
+                    except Exception as exc:  # siblings still finish and commit
+                        resolved[index] = None
+                        source_errors.append(exc)
+            # Provider completion order never affects prompt/source numbering.
+            for index, _message in batch:
+                email = resolved.get(index)
+                if not email:
+                    continue
+                if exclude_email is not None and exclude_email(email):
+                    excluded += 1
+                    continue
+                emails.append(email)
 
     _process_known()
     while len(emails) < cap and not complete:
