@@ -354,6 +354,7 @@ def process_inbound_payload(payload: dict, db, *,
         'body': norm['body'],
         'sender': norm['source_sender'],
         'source_sender': norm['source_sender'],
+        'truncated': norm['truncated'],
     }
 
     try:
@@ -365,7 +366,7 @@ def process_inbound_payload(payload: dict, db, *,
         # Fully fail-open: an extraction/persist error must not raise into the
         # webhook. Mark the forward processed (so it counts + won't reprocess on
         # a Resend retry) and send the honest-miss reply.
-        log(f"pipeline error for {owner_uid} (fail-open): {type(e).__name__}: {e}")
+        log(f"pipeline error for {owner_uid} (fail-open): {type(e).__name__}")
         _mark_processed(db, owner_uid, fwd_id, norm['subject'], norm['source_sender'])
         _log_quality(db, owner_uid, user.get('email'), 'error',
                      {'err': f"{type(e).__name__}"})
@@ -525,11 +526,31 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
 
     This is the ONE shared ingest path. Both /email/inbound (forward-in) and the
     Twilio SMS webhook build an email dict and hand it here, so extraction +
-    persistence stay identical across channels. `source_id` is the provenance
-    marker used as the fallback source_email_id when the parser doesn't echo
-    one back (fwd-<uuid> for forwards, sms-<MessageSid> for texts)."""
+    persistence stay identical across channels. `source_id` is the canonical
+    provenance marker for known submissions (fwd-<uuid> for forwards,
+    sms-<MessageSid> for texts); parser output cannot replace it."""
     from main import _normalize_activity_type
     from time_utils import today_iso
+
+    is_forward = str(source_id or '').startswith(FWD_PREFIX)
+    is_submission = is_forward or str(source_id or '').startswith('sms-')
+    if is_forward:
+        # Retain the normalized input before extraction can persist an item.
+        db.save_submitted_source(
+            user_id=owner_uid, source_id=source_id, submitting_user_id=user['id'],
+            subject=email_for_parser.get('subject') or '',
+            sender=email_for_parser.get('source_sender') or email_for_parser.get('sender') or '',
+            body=email_for_parser.get('body') or '',
+            truncated=bool(email_for_parser.get('truncated')))
+
+    def source_fields(parsed_row):
+        if is_submission:
+            return dict(source_email_id=source_id,
+                        source_subject=email_for_parser.get('subject') or '',
+                        source_sender=email_for_parser.get('source_sender') or email_for_parser.get('sender') or '')
+        return dict(source_email_id=parsed_row.get('gmail_id') or source_id,
+                    source_subject=parsed_row.get('source_subject_full') or parsed_row.get('source_subject') or '',
+                    source_sender=parsed_row.get('source_sender') or '')
 
     user_tz = user.get('timezone') or 'America/New_York'
     today_str = today_iso(user_tz)
@@ -605,10 +626,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 description=event.get('description') or '',
                 all_day=event.get('all_day', True),
                 child_name=event.get('child'),
-                source_email_id=event.get('gmail_id') or source_id,
-                source_subject=(event.get('source_subject_full')
-                                or event.get('source_subject') or ''),
-                source_sender=event.get('source_sender') or '',
+                **source_fields(event),
                 user_id=owner_uid,
                 memory_type=mt,
                 activity_type=_normalize_activity_type(event.get('activity_type')),
@@ -627,7 +645,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
             events_persisted += 1
         except Exception as pe:
             if log:
-                log(f"persist event failed src={source_id}: {type(pe).__name__}: {pe}")
+                log(f"persist event failed src={source_id}: {type(pe).__name__}")
 
     # Schedule changes (founder pilot 2026-07-19: a texted "half day of camp
     # Tuesday" parsed as a schedule_change and then VANISHED — this loop only
@@ -671,9 +689,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 description=sc.get('description') or '',
                 all_day=not (' ' in start_time),
                 child_name=sc.get('child'),
-                source_email_id=sc.get('gmail_id') or source_id,
-                source_subject=(sc.get('source_subject') or ''),
-                source_sender=sc.get('source_sender') or '',
+                **source_fields(sc),
                 user_id=owner_uid,
                 memory_type='schedule_change',
                 activity_type=_normalize_activity_type(sc.get('activity_type')),
@@ -682,7 +698,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
             events_persisted += 1
         except Exception as pe:
             if log:
-                log(f"persist schedule_change failed src={source_id}: {type(pe).__name__}: {pe}")
+                log(f"persist schedule_change failed src={source_id}: {type(pe).__name__}")
 
     actions_persisted = 0
     # items_to_bring persist as bring-type action rows (4th bucket; same
@@ -706,8 +722,9 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 item_id=uuid.uuid4().hex, task=task, user_id=owner_uid,
                 deadline=item.get('deadline'), urgency=item.get('urgency', 'low'),
                 child_name=item.get('child'),
-                source_email_id=item.get('gmail_id') or source_id,
-                source_subject=item.get('source_subject_full') or '',
+                source_email_id=source_fields(item)['source_email_id'],
+                source_subject=(source_fields(item)['source_subject'] if is_submission
+                                else item.get('source_subject_full') or ''),
                 item_type='action',
                 activity_type=_normalize_activity_type(item.get('activity_type')),
                 priority=bool(item.get('priority')),
@@ -717,7 +734,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
             actions_persisted += 1
         except Exception as pa:
             if log:
-                log(f"persist action failed src={source_id}: {type(pa).__name__}: {pa}")
+                log(f"persist action failed src={source_id}: {type(pa).__name__}")
 
     return events_persisted, actions_persisted
 

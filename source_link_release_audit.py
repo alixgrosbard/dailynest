@@ -1,7 +1,7 @@
 """Bounded, resumable SQLite release audit. No sends, schedules, or new policy.
 
-Each report directory is one immutable coverage snapshot and one mode. Use a
-new directory for a fresh pass or to execute after a dry run. Artifacts contain
+Each report directory is one immutable read-only coverage snapshot. Use a
+new directory for a fresh pass. The reviewed apply adapter owns mutations. Artifacts contain
 private row evidence, never email bodies; stdout should contain report counts
 only. Sources unresolved by the existing content test remain unresolved.
 """
@@ -131,6 +131,8 @@ def run_page(database_path, report_dir, body_reader, *, max_sources=100,
     An interrupted evaluated source resumes from its saved verdict, not a new
     Gmail read. A completed pass is coverage only, never proof of correctness.
     """
+    if execute:
+        raise ValueError('Execute mode is disabled; use the reviewed source-link apply adapter')
     if max_sources < 1 or max_seconds <= 0:
         raise ValueError('Budgets must be positive')
     db_path = Path(database_path).resolve(strict=True)
@@ -148,12 +150,11 @@ def run_page(database_path, report_dir, body_reader, *, max_sources=100,
 
 
 def _run_locked(db_path, folder, body_reader, max_sources, max_seconds, execute, quiet):
+    if execute:
+        raise ValueError('Execute mode is disabled; use the reviewed source-link apply adapter')
     started = time.monotonic()
-    if quiet is None:
-        from digest_qa import quiet_window_state
-        quiet = lambda: quiet_window_state()[0]
     def allowed():
-        return time.monotonic() - started < max_seconds and (not execute or bool(quiet()))
+        return time.monotonic() - started < max_seconds
     version = hashlib.sha256(Path(repairs.__file__).read_bytes()).hexdigest()
     audit_version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     state_path = folder / 'cursor.json'
@@ -203,25 +204,8 @@ def _run_locked(db_path, folder, body_reader, max_sources, max_seconds, execute,
             stats['out_of_scope'] += skipped
             source['result'] = {key: stats.get(key, 0) for key in COUNTS}
             source['actions'] = actions
-            # Persist evidence BEFORE changes. Resume never re-fetches a
-            # source just because execution was interrupted between writes.
+            # Persist flagged evidence before advancing the read-only cursor.
             _save(state_path, state)
-        if execute and source['actions']:
-            while source.get('action_cursor', 0) < len(source['actions']) and allowed():
-                action_index = source.get('action_cursor', 0)
-                writer = _CASWriter(db_path, source['rows'], allowed)
-                repairs.apply_repairs(writer, uid, [source['actions'][action_index]], execute=True)
-                # A quiet/time boundary is a pause, not a consumed repair.
-                # If no CAS reached the database, resume this same action.
-                if writer.paused:
-                    break
-                for key, value in (('clear_attempted', writer.attempted), ('cleared', writer.changed),
-                                   ('cas_conflicts', writer.conflicts), ('write_failed', writer.failed)):
-                    source['result'][key] += value
-                source['action_cursor'] = action_index + 1
-                _save(state_path, state)
-            if source.get('action_cursor', 0) < len(source['actions']):
-                break
         state['cursor'] += 1
         visited_this_page += 1
         _save(state_path, state)

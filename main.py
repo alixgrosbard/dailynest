@@ -965,6 +965,15 @@ def _one_brain_dual_trial_must_fail_closed(user_email):
     return oneshot_digest.one_brain_strict_for(user_email)
 
 
+def _source_binding_trial_must_fail_closed(error):
+    """Citation failures cannot silently turn a 2.0 trial into a 1.0 send."""
+    try:
+        from oneshot_source_binding import SourceBindingError
+        return isinstance(error, SourceBindingError)
+    except ImportError:
+        return False
+
+
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None,
                              allow_repeat=False, job_trigger_source=None):
@@ -2744,7 +2753,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     f"{((_dual.get('grade') or {}).get('winner') or '')}"
                 )
         except Exception as _dual_err:
-            if _one_brain_dual_trial_must_fail_closed(user_email):
+            if (_source_binding_trial_must_fail_closed(_dual_err)
+                    or _one_brain_dual_trial_must_fail_closed(user_email)):
                 print(f"[one-brain] dual trial failed closed for "
                       f"{user_email}: {_dual_err}")
                 raise

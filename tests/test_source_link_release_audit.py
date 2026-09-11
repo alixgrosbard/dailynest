@@ -85,33 +85,6 @@ def test_dry_run_never_mutates_and_cannot_resume_as_execute(db_path, tmp_path):
         run_page(db_path, folder, lambda uid: None, execute=True, quiet=lambda: True)
 
 
-def test_execute_only_clears_proven_unsupported_rows_and_preserves_words(db_path, tmp_path):
-    add(db_path, 'u1', 'r1', 'm1')
-    report = run_page(db_path, tmp_path / 'audit', lambda uid: lambda gid: WRONG,
-                      execute=True, quiet=lambda: True)
-    assert report['clear_attempted'] == report['cleared'] == 1
-    assert report['fully_supported'] is False
-    with sqlite3.connect(db_path) as conn:
-        row = conn.execute('SELECT title,source_email_id,source_subject FROM pending_events').fetchone()
-    assert row == ('Blue dragon rehearsal', None, None)
-
-
-def test_quiet_window_and_concurrent_edit_prevent_stale_writes(db_path, tmp_path):
-    add(db_path, 'u1', 'r1', 'm1')
-    folder = tmp_path / 'audit'
-    blocked = run_page(db_path, folder, lambda uid: pytest.fail('Outside quiet'),
-                       execute=True, quiet=lambda: False)
-    assert blocked['sources_visited'] == 0
-    def factory(uid):
-        def read(gid):
-            with sqlite3.connect(db_path) as conn:
-                conn.execute("UPDATE pending_events SET source_email_id='new-id'")
-            return WRONG
-        return read
-    report = run_page(db_path, folder, factory, execute=True, quiet=lambda: True)
-    assert report['cleared'] == 0
-    assert report['cas_conflicts'] == 1
-    assert report['current_uncovered_rows'] == 1
 
 
 def test_private_artifacts_and_no_customer_content_in_report(db_path, tmp_path):
@@ -126,25 +99,6 @@ def test_private_artifacts_and_no_customer_content_in_report(db_path, tmp_path):
     assert 'u1' not in report
     assert 'm1' not in report
 
-
-def test_quiet_boundary_after_read_resumes_saved_evidence_without_refetch(db_path, tmp_path):
-    add(db_path, 'u1', 'r1', 'm1')
-    folder = tmp_path / 'audit'
-    is_quiet = [True]
-    calls = []
-    def factory(uid):
-        def read(gid):
-            calls.append(gid)
-            is_quiet[0] = False
-            return WRONG
-        return read
-    report = run_page(db_path, folder, factory, execute=True, quiet=lambda: is_quiet[0])
-    assert report['sources_visited'] == 0
-    assert report['cleared'] == 0
-    report = run_page(db_path, folder, factory, execute=True, quiet=lambda: True)
-    assert report['sources_visited'] == 1
-    assert report['cleared'] == 1
-    assert calls == ['m1']
 
 
 def test_changed_snapshot_row_is_out_of_scope_not_verified(db_path, tmp_path):
@@ -170,23 +124,6 @@ def test_cli_default_is_dry_and_never_imports_web_worker_or_sends(db_path, tmp_p
     assert report['unsupported'] == 1
 
 
-def test_quiet_boundary_between_row_writes_keeps_pending_repairs_resumable(db_path, tmp_path):
-    add(db_path, 'u1', 'r1', 'm1')
-    add(db_path, 'u1', 'r2', 'm1')
-    folder = tmp_path / 'audit'
-    def before_first_clear():
-        with sqlite3.connect(db_path) as conn:
-            return conn.execute('SELECT count(*) FROM pending_events WHERE source_email_id IS NULL').fetchone()[0] == 0
-    first = run_page(db_path, folder, lambda uid: lambda gid: WRONG,
-                     execute=True, quiet=before_first_clear)
-    assert first['sources_visited'] == 0
-    assert first['cleared'] == 1
-    second = run_page(db_path, folder, lambda uid: pytest.fail('Refetched cached source'),
-                      execute=True, quiet=lambda: True)
-    assert second['sources_visited'] == 1
-    assert second['cleared'] == 2
-    assert second['cas_conflicts'] == 0
-
 
 def test_new_pass_retries_unreadable_sources_and_old_done_marker_is_irrelevant(db_path, tmp_path):
     add(db_path, 'u1', 'r1', 'm1')
@@ -210,13 +147,13 @@ def test_changed_audit_version_refuses_to_reuse_coverage(db_path, tmp_path):
         run_page(db_path, folder, lambda uid: pytest.fail('Stale pass reused'))
 
 
-def test_unsupported_link_clears_wrong_subject_to_prevent_same_email_search(db_path, tmp_path):
+
+
+@pytest.mark.parametrize('quiet_now', [True, False])
+def test_original_audit_refuses_to_apply_heuristic_flags(db_path, tmp_path, quiet_now):
     add(db_path, 'u1', 'r1', 'm1')
+    with pytest.raises(ValueError, match='reviewed'):
+        run_page(db_path, tmp_path / 'audit', lambda uid: pytest.fail('Reader accessed'),
+                 execute=True, quiet=lambda: quiet_now)
     with sqlite3.connect(db_path) as conn:
-        conn.execute("UPDATE pending_events SET source_subject='Lunch menu'")
-    report = run_page(db_path, tmp_path / 'audit', lambda uid: lambda gid: WRONG,
-                      execute=True, quiet=lambda: True)
-    assert report['cleared'] == 1
-    with sqlite3.connect(db_path) as conn:
-        source = conn.execute('SELECT source_email_id,source_subject FROM pending_events').fetchone()
-    assert source == (None, None)
+        assert conn.execute('SELECT source_email_id,source_subject FROM pending_events').fetchone() == ('m1', 'School details')

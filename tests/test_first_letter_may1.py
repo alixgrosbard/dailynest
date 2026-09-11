@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import main
 import oneshot_digest
+import oneshot_source_binding
 from tests.test_oneshot_cutover import _cutover_db
 from tests.test_oneshot_deep_scan import AS_OF, OLD_NEWS, OLD_REG, RECENT
 from tests.test_oneshot_digest import CANNED_JSON, CHILDREN, _mock_client
@@ -412,26 +413,30 @@ def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv(
         'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    old_ref = oneshot_source_binding.build_registry(
+        [OLD_REG], 'alixgrosbard@gmail.com').entries[0].source_ref
+    school_ref = oneshot_source_binding.build_registry(
+        [FIRST_DAY], 'alixgrosbard@gmail.com').entries[0].source_ref
     first = json.dumps({
         'summary': 'Gymnastics starts in September.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': old_ref, 'events': [{
             'title': 'Gymnastics start', 'date': '2026-09-02',
             'child': 'Lucie', 'description': 'Registration confirmed.',
             'layer': 'worth_knowing',
-        }],
-        'action_items': [],
+            'source_evidence': {'identity': 'Gymnastics registration confirmed',
+                                'date': 'September 2'},
+        }], 'action_items': []}],
     })
     retry = json.dumps({
         'summary': 'The older school email has the missing first day.',
-        'events': [{
-            'title': 'Gymnastics start', 'date': '2026-09-02',
-            'child': 'Lucie', 'description': 'Bring a leotard.',
-            'layer': 'worth_knowing',
-        }, {
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': school_ref, 'events': [{
             'title': 'First day of school', 'date': '2026-09-08',
             'child': 'Jack', 'layer': 'must_know',
-        }],
-        'action_items': [],
+            'source_evidence': {'identity': 'First day of school',
+                                'date': 'September 8'},
+        }], 'action_items': []}],
     })
 
     parsed = oneshot_digest.run_oneshot_digest(

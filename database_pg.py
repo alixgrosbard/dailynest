@@ -153,6 +153,16 @@ class PostgresDatabase:
         finally:
             self._pool.putconn(conn)
 
+    def save_submitted_source(self, user_id, source_id, submitting_user_id,
+                              subject, sender, body, truncated=False):
+        from submitted_sources import save_submitted_source
+        return save_submitted_source(self, user_id, source_id, submitting_user_id,
+                                     subject, sender, body, truncated)
+
+    def get_submitted_source(self, user_id, source_id):
+        from submitted_sources import get_submitted_source
+        return get_submitted_source(self, user_id, source_id)
+
     @staticmethod
     def _dict_cursor(conn):
         """Equivalent of sqlite3's `conn.row_factory = sqlite3.Row` + `dict(row)`
@@ -448,6 +458,10 @@ class PostgresDatabase:
                     "DELETE FROM referrals WHERE referrer_user_id = %s OR referred_user_id = %s",
                     (user_id, user_id)
                 )
+
+            if 'submitted_sources' in existing:
+                cursor.execute('DELETE FROM submitted_sources WHERE submitting_user_id = %s',
+                               (user_id,))
 
             # Mirrors database.py: sms_pending_confirms has two user columns
             # (whoever texted vs. the household's resolved state-owner).
@@ -1683,7 +1697,8 @@ class PostgresDatabase:
                           date_resolved: str = None,
                           date_span_ok: int = None,
                           source_series_key: str = None,
-                          series_key_evidence: str = None) -> str:
+                          series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1734,7 +1749,7 @@ class PostgresDatabase:
                     cur.execute(
                         "SELECT subject, sender FROM processed_emails "
                         "WHERE email_id = %s AND user_id = %s LIMIT 1",
-                        (source_email_id, user_id)
+                        (source_email_id, source_mailbox_user_id or user_id)
                     )
                     row = cur.fetchone()
                 if row:
@@ -1953,8 +1968,8 @@ class PostgresDatabase:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (user_id, {date_col_expr}, {child_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -1965,7 +1980,7 @@ class PostgresDatabase:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, source_mailbox_user_id)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -2532,7 +2547,8 @@ class PostgresDatabase:
                         date_resolved: str = None,
                         date_span_ok: int = None,
                         source_series_key: str = None,
-                        series_key_evidence: str = None) -> str:
+                        series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None) -> str:
         """Persist an action item. Four-stage dedup pipeline (exact-email,
         exact-twin, amount-signature, fuzzy word-overlap) then INSERT — all
         pure Python/SQL-read logic over already-translated helpers, no new
@@ -2764,8 +2780,8 @@ class PostgresDatabase:
                     priority, thread_id, event_group_id, parent_actionable,
                     attribution_evidence,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
@@ -2773,7 +2789,7 @@ class PostgresDatabase:
                   else (0 if str(parent_actionable).strip() == '0' else None)),
                  attribution_evidence,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, source_mailbox_user_id)
             )
             if _series_stop_id:
                 cursor.execute("""INSERT INTO parent_decision_targets

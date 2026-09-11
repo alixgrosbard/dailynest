@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import oneshot_digest
+import oneshot_source_binding
 import digest_autofix
 import digest_safety_gate
 import main
@@ -127,6 +128,12 @@ def test_one_brain_fail_closed_boundary_stays_founder_only(monkeypatch):
 
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
     assert oneshot_digest.one_brain_strict_for(FOUNDER) is False
+
+
+def test_source_binding_failure_is_fail_closed_for_a_new_family():
+    error = oneshot_source_binding.SourceBindingError('missing source_ref')
+    assert main._source_binding_trial_must_fail_closed(error) is True
+    assert main._source_binding_trial_must_fail_closed(RuntimeError('down')) is False
 
 
 def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
@@ -870,6 +877,12 @@ def _writer_response(payload):
     return response
 
 
+def _source_group(email, events=None, actions=None):
+    ref = oneshot_source_binding.build_registry([email], FOUNDER).entries[0].source_ref
+    return {'source_ref': ref, 'events': events or [],
+            'action_items': actions or []}
+
+
 def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     """Catches recovery, checker, cap, or attribution code editing the letter."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -900,20 +913,28 @@ def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
         'task': 'Stored component tries to re-inject this'}]
     db.get_week_ahead_events.return_value = [{
         'title': 'Stored component tries to re-inject this'}]
+    source_email = dict(
+        EMAILS[0], gmail_id='week-source',
+        body=('School picture day is September 1. '
+              'Pay ballet tuition by September 3.'))
     payload = {
         'summary': 'The writer owns this letter.',
-        'events': [{
+        'events': [], 'action_items': [], 'source_groups': [_source_group(
+            source_email, events=[{
             'title': 'School picture day', 'date': '2026-09-01',
             'child': 'Jack', 'layer': 'must_know',
-        }],
-        'action_items': [{
+            'source_evidence': {'identity': 'School picture day',
+                                'date': 'September 1'},
+        }], actions=[{
             'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
             'child': 'Lucie', 'layer': 'worth_knowing',
-        }],
+            'source_evidence': {'identity': 'Pay ballet tuition',
+                                'date': 'September 3'},
+        }])],
     }
 
     out = oneshot_digest.run_oneshot_digest(
-        db, 'u1', client=_writer_client(payload), emails=EMAILS,
+        db, 'u1', client=_writer_client(payload), emails=[source_email],
         persist=False, as_of='2026-08-29', check=True,
         first_double_check=True)
 
@@ -937,14 +958,15 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
     db.get_week_ahead_events.return_value = []
     client = _writer_client({
         'summary': 'Homecoming is on the calendar.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [_source_group(HOMECOMING_EMAIL, events=[{
             'title': 'ECFS Homecoming', 'date': '2026-09-26',
             'time': '11:30 AM', 'child': 'Family',
             'description': 'Fieldston campus. RSVP by September 22.',
-            'layer': 'must_know', 'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
-        }],
-        'action_items': [],
+            'layer': 'must_know',
+            'source_evidence': {'identity': 'Homecoming is Saturday',
+                                'date': 'September 26', 'time': '11:30 AM'},
+        }])],
     })
 
     out = oneshot_digest.run_oneshot_digest(
@@ -982,17 +1004,20 @@ def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
     homecoming = dict(HOMECOMING_EMAIL)
     client = MagicMock()
     client.messages.create.side_effect = [
-        _writer_response({'summary': '', 'events': [], 'action_items': []}),
+        _writer_response({'summary': '', 'events': [], 'action_items': [],
+                          'source_groups': []}),
         _writer_response({
             'summary': 'Homecoming is coming up.',
-            'events': [{
+            'events': [], 'action_items': [],
+            'source_groups': [_source_group(homecoming, events=[{
                 'title': 'ECFS Homecoming', 'date': '2026-09-26',
                 'time': '11:30 AM', 'child': 'Family',
                 'description': 'Fieldston campus.',
-                'layer': 'worth_knowing', 'source_email_num': 1,
-                'source_subject': homecoming['subject'],
-            }],
-            'action_items': [],
+                'layer': 'worth_knowing',
+                'source_evidence': {'identity': 'Homecoming is Saturday',
+                                    'date': 'September 26',
+                                    'time': '11:30 AM'},
+            }])],
         }),
     ]
 
@@ -1061,6 +1086,7 @@ def test_one_brain_restores_provenance_from_exact_stored_row(monkeypatch):
     db.get_user_children.return_value = CHILDREN
     db.get_open_action_items.return_value = []
     db.get_week_ahead_events.return_value = [{
+        'event_id': 'stored-event-1',
         'title': 'ECFS Homecoming', 'start_time': '2026-09-26',
         'child_name': 'Family', 'source_email_id': 'stored-homecoming',
         'source_subject': HOMECOMING_EMAIL['subject'],
@@ -1070,10 +1096,11 @@ def test_one_brain_restores_provenance_from_exact_stored_row(monkeypatch):
     client = _writer_client({
         'summary': 'Homecoming is coming up.',
         'events': [{
-            'title': 'ECFS Homecoming', 'date': '2026-09-26',
-            'child': 'Family', 'layer': 'worth_knowing',
-            'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
+                'title': 'ECFS Homecoming', 'date': '2026-09-26',
+                'child': 'Family', 'layer': 'worth_knowing',
+                'source_kind': 'memory', 'item_id': 'stored-event-1',
+                'source_email_id': 'stored-homecoming',
+                'source_subject': HOMECOMING_EMAIL['subject'],
         }],
         'action_items': [],
     })
@@ -1126,13 +1153,14 @@ def test_roundups_cannot_spend_the_writer_email_cap(monkeypatch):
     db.get_week_ahead_events.return_value = []
     client = _writer_client({
         'summary': 'Homecoming is on the calendar.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [_source_group(HOMECOMING_EMAIL, events=[{
             'title': 'ECFS Homecoming', 'date': '2026-09-26',
             'time': '11:30 AM', 'child': 'Family',
-            'layer': 'must_know', 'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
-        }],
-        'action_items': [],
+            'layer': 'must_know',
+            'source_evidence': {'identity': 'Homecoming is Saturday',
+                                'date': 'September 26', 'time': '11:30 AM'},
+        }])],
     })
     roundups = [dict(ROUNDUP_EMAIL, gmail_id=f'roundup-{i}')
                 for i in range(oneshot_digest.MAX_EMAILS)]
@@ -1165,7 +1193,7 @@ def test_one_brain_fetch_pages_until_the_primary_evidence_cap(monkeypatch):
         'cc-summary': ROUNDUP_EMAIL,
         'homecoming-direct': HOMECOMING_EMAIL,
     }
-    gmail._get_email_details.side_effect = lambda mid: by_id[mid]
+    gmail._get_email_details.side_effect = lambda mid, **_kwargs: by_id[mid]
     monkeypatch.setattr(auth, 'get_user_credentials', lambda _user_id: object())
     monkeypatch.setattr(gmail_client, 'GmailClient', lambda credentials: gmail)
 
@@ -1188,24 +1216,34 @@ def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
     db.get_user_children.return_value = CHILDREN
     db.get_dismissed_titles.return_value = []
     db.get_open_action_items.return_value = [{
+        'item_id': 'stored-action-1',
         'task': 'Return the camp medical form',
         'deadline': '2026-09-08', 'child_name': 'Jack',
+        'source_email_id': 'sms-action-source',
+        'source_subject': 'Text message',
     }]
     db.get_week_ahead_events.return_value = [{
+        'event_id': 'stored-event-1',
         'title': 'Soccer season begins',
         'start_time': '2026-09-12 09:00', 'child_name': 'Jack',
+        'source_email_id': 'direct-source:event-1',
+        'source_subject': 'Calendar',
     }]
     db.get_digest_history.return_value = []
     client = _writer_client({
         'summary': 'The writer saw the stored facts.',
         'events': [{
-            'title': 'Soccer season begins', 'date': '2026-09-12',
-            'time': '9:00 AM', 'child': 'Jack', 'layer': 'worth_knowing',
-        }],
+                'title': 'Soccer season begins', 'date': '2026-09-12',
+                'time': '9:00 AM', 'child': 'Jack', 'layer': 'worth_knowing',
+                'source_kind': 'memory', 'item_id': 'stored-event-1',
+                'source_email_id': 'direct-source:event-1',
+            }],
         'action_items': [{
-            'task': 'Return the camp medical form',
-            'deadline': '2026-09-08', 'child': 'Jack',
-            'layer': 'must_know',
+                'task': 'Return the camp medical form',
+                'deadline': '2026-09-08', 'child': 'Jack',
+                'layer': 'must_know',
+                'source_kind': 'memory', 'item_id': 'stored-action-1',
+                'source_email_id': 'sms-action-source',
         }],
     })
 
