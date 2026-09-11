@@ -32,6 +32,20 @@ def input_digest(value: Any) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
+def normalize_slot_key(value: Any) -> str:
+    """Normalize an aware scheduled slot to its UTC instant."""
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("slot_key must be an ISO-8601 datetime") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("slot_key must include a timezone offset")
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class LeaseLostError(RuntimeError):
     """The caller no longer owns a live lease for this build."""
 
@@ -73,26 +87,37 @@ class Checkpoints:
         return parsed.astimezone(timezone.utc)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path, timeout=10)
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
 
     def claim(self, owner_id: str, slot_key: str, purpose: str, generation: int,
-              worker_id: str) -> ClaimResult:
+              worker_id: str, *, input_manifest: Any = None,
+              pipeline_version: str = "") -> ClaimResult:
         if not self.enabled:
             return ClaimResult(False, None, None, "disabled")
         if not all(str(v).strip() for v in (owner_id, slot_key, purpose, worker_id)):
             raise ValueError("owner, slot, purpose, and worker are required")
+        normalized_slot = normalize_slot_key(slot_key)
+        manifest_json = canonical_json(input_manifest if input_manifest is not None else {})
+        manifest_digest = hashlib.sha256(manifest_json.encode("utf-8")).hexdigest()
 
-        now = self._clock()
-        expires = self._stamp(now + timedelta(seconds=self.lease_seconds))
         token = secrets.token_urlsafe(32)
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Capture time only after obtaining the write lock. A process may
+            # wait here longer than the old owner's remaining lease.
+            now = self._clock()
+            expires = self._stamp(now + timedelta(seconds=self.lease_seconds))
             row = conn.execute(
                 """SELECT build_id, status, lease_expires_at
                    FROM briefing_builds
-                   WHERE owner_id = ? AND slot_key = ? AND purpose = ? AND generation = ?""",
-                (owner_id, slot_key, purpose, generation),
+                   WHERE owner_id = ? AND slot_key = ? AND purpose = ?
+                         AND generation = ? AND input_digest = ?
+                         AND pipeline_version = ?""",
+                (owner_id, normalized_slot, purpose, generation,
+                 manifest_digest, pipeline_version),
             ).fetchone()
             if row is None:
                 build_id = str(uuid.uuid4())
@@ -100,10 +125,11 @@ class Checkpoints:
                 conn.execute(
                     """INSERT INTO briefing_builds
                        (build_id, owner_id, slot_key, purpose, generation,
-                        input_manifest, pipeline_version, status, lease_owner,
+                        input_manifest, input_digest, pipeline_version, status, lease_owner,
                         lease_token, lease_expires_at, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, '{}', '', 'active', ?, ?, ?, ?, ?)""",
-                    (build_id, owner_id, slot_key, purpose, generation, worker_id,
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)""",
+                    (build_id, owner_id, normalized_slot, purpose, generation,
+                     manifest_json, manifest_digest, pipeline_version, worker_id,
                      token, expires, stamp, stamp),
                 )
                 conn.commit()
@@ -134,10 +160,10 @@ class Checkpoints:
             conn.close()
 
     def renew(self, build_id: str, lease_token: str) -> bool:
-        now = self._clock()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            now = self._clock()
             row = conn.execute(
                 "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
                 (build_id,),
@@ -186,10 +212,10 @@ class Checkpoints:
              schema_version: int, payload: Any) -> None:
         payload_text = canonical_json(payload)
         checksum = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
-        now = self._clock()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            now = self._clock()
             row = conn.execute(
                 "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
                 (build_id,),
@@ -220,10 +246,10 @@ class Checkpoints:
     def finish(self, build_id: str, lease_token: str, terminal_state: str) -> None:
         if terminal_state not in {"completed", "failed", "abandoned"}:
             raise ValueError("invalid terminal state")
-        now = self._clock()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            now = self._clock()
             row = conn.execute(
                 "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
                 (build_id,),

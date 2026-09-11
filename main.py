@@ -2493,6 +2493,19 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # scheduler's own default (scheduler.py) — rather than server UTC.
         user_tz = (user.get('timezone') or 'America/New_York')
 
+        # Durable ownership for scheduled and advance builds. The checkpoint
+        # service is default-off; when enabled, retries for the same family and
+        # timezone-derived slot share one build and one renewable lease.
+        if (render_variant or 'prod') == 'prod':
+            from briefing_checkpoint_lifecycle import begin_digest_checkpoint
+            _checkpoint_claim = begin_digest_checkpoint(
+                db, user, job_id, _job_trigger_source or 'direct')
+            if _checkpoint_claim.busy or _checkpoint_claim.reason == 'terminal':
+                db.complete_digest_job(
+                    job_id, status='skipped',
+                    error='skipped: briefing build already owned')
+                return None
+
         # Account-holder email. Bound UNCONDITIONALLY here: it's read later by the
         # consolidation gate, the pre-send instrumentation, and logging — all of
         # which run regardless of how recipients were resolved. Previously it was

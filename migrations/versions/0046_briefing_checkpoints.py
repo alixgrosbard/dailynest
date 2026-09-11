@@ -29,6 +29,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE digest_jobs DROP COLUMN IF EXISTS checkpoint_lease_token")
+    op.execute("ALTER TABLE digest_jobs DROP COLUMN IF EXISTS checkpoint_build_id")
     op.execute("DROP TABLE IF EXISTS briefing_checkpoints")
     op.execute("DROP INDEX IF EXISTS idx_briefing_builds_lease")
     op.execute("DROP TABLE IF EXISTS briefing_builds")

@@ -6,7 +6,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from briefing_checkpoints import Checkpoints, LeaseLostError, input_digest
+from briefing_checkpoints import (
+    Checkpoints,
+    LeaseLostError,
+    input_digest,
+    normalize_slot_key,
+)
 from database import Database
 
 
@@ -29,8 +34,11 @@ def store(tmp_path):
     return Checkpoints(str(path), enabled=True, lease_seconds=30, clock=clock), clock
 
 
-def claim(store, owner="family-a", slot="2026-09-11T08:00:00-04:00", worker="worker-a"):
-    result = store.claim(owner, slot, "daily", 1, worker)
+def claim(store, owner="family-a", slot="2026-09-11T08:00:00-04:00", worker="worker-a",
+          manifest=None, pipeline="briefing-v1"):
+    result = store.claim(owner, slot, "daily", 1, worker,
+                         input_manifest=manifest or {"sources": ["email-1"]},
+                         pipeline_version=pipeline)
     assert result.acquired
     return result
 
@@ -83,9 +91,11 @@ def test_corrupt_payload_checksum_is_a_cache_miss(store):
 
 def test_family_and_slot_have_independent_builds(store):
     checkpoints, _ = store
-    family_a = claim(checkpoints, owner="family-a", slot="morning", worker="a")
-    family_b = claim(checkpoints, owner="family-b", slot="morning", worker="b")
-    next_slot = claim(checkpoints, owner="family-a", slot="evening", worker="c")
+    morning = "2026-09-11T08:00:00-04:00"
+    evening = "2026-09-11T19:00:00-04:00"
+    family_a = claim(checkpoints, owner="family-a", slot=morning, worker="a")
+    family_b = claim(checkpoints, owner="family-b", slot=morning, worker="b")
+    next_slot = claim(checkpoints, owner="family-a", slot=evening, worker="c")
 
     assert len({family_a.build_id, family_b.build_id, next_slot.build_id}) == 3
 
@@ -98,6 +108,39 @@ def test_changed_input_digest_invalidates_a_saved_stage(store):
 
     assert checkpoints.load(lease.build_id, "gather", "manifest-v2", 1) is None
     assert checkpoints.load(lease.build_id, "gather", "manifest-v1", 1) == ["email-1"]
+
+
+def test_build_identity_includes_manifest_and_pipeline_version(store):
+    checkpoints, clock = store
+    first = claim(checkpoints, manifest={"sources": ["email-1"]})
+    clock.advance(31)
+    changed_inputs = claim(checkpoints, worker="worker-b",
+                           manifest={"sources": ["email-2"]})
+    changed_pipeline = claim(checkpoints, worker="worker-c",
+                             manifest={"sources": ["email-1"]}, pipeline="briefing-v2")
+
+    assert len({first.build_id, changed_inputs.build_id,
+                changed_pipeline.build_id}) == 3
+    with sqlite3.connect(checkpoints.db_path) as conn:
+        row = conn.execute(
+            "SELECT input_manifest, input_digest, pipeline_version "
+            "FROM briefing_builds WHERE build_id = ?", (first.build_id,),
+        ).fetchone()
+    assert json.loads(row[0]) == {"sources": ["email-1"]}
+    assert row[1] == input_digest({"sources": ["email-1"]})
+    assert row[2] == "briefing-v1"
+
+
+def test_equivalent_timezone_offsets_claim_the_same_slot(store):
+    checkpoints, _ = store
+    first = claim(checkpoints, slot="2026-09-11T08:00:00-04:00")
+    second = checkpoints.claim(
+        "family-a", "2026-09-11T12:00:00+00:00", "daily", 1, "worker-b",
+        input_manifest={"sources": ["email-1"]}, pipeline_version="briefing-v1")
+
+    assert normalize_slot_key("2026-09-11T08:00:00-04:00") == "2026-09-11T12:00:00Z"
+    assert not second.acquired
+    assert second.build_id == first.build_id
 
 
 def test_competing_claims_across_connections_have_one_winner(store):
@@ -128,7 +171,9 @@ def test_expired_lease_can_be_taken_over_without_losing_checkpoints(store):
     clock.advance(31)
 
     second = checkpoints.claim("family-a", "2026-09-11T08:00:00-04:00",
-                               "daily", 1, "worker-b")
+                               "daily", 1, "worker-b",
+                               input_manifest={"sources": ["email-1"]},
+                               pipeline_version="briefing-v1")
 
     assert second.acquired
     assert second.build_id == first.build_id
@@ -143,7 +188,9 @@ def test_old_worker_cannot_write_after_lease_takeover(store):
     first = claim(checkpoints)
     clock.advance(31)
     second = checkpoints.claim("family-a", "2026-09-11T08:00:00-04:00",
-                               "daily", 1, "worker-b")
+                               "daily", 1, "worker-b",
+                               input_manifest={"sources": ["email-1"]},
+                               pipeline_version="briefing-v1")
     assert second.acquired
 
     with pytest.raises(LeaseLostError):
@@ -175,7 +222,9 @@ def test_finish_fences_later_writes_and_claims(store):
     with pytest.raises(LeaseLostError):
         checkpoints.save(lease.build_id, lease.lease_token, "writer", "inputs-a", 1, {})
     retry = checkpoints.claim("family-a", "2026-09-11T08:00:00-04:00",
-                              "daily", 1, "worker-b")
+                              "daily", 1, "worker-b",
+                              input_manifest={"sources": ["email-1"]},
+                              pipeline_version="briefing-v1")
     assert not retry.acquired
     assert retry.reason == "terminal"
 
@@ -201,3 +250,77 @@ def test_default_off_switch_refuses_claim(tmp_path, monkeypatch):
 
     assert not result.acquired
     assert result.reason == "disabled"
+
+
+def test_clock_is_read_after_waiting_for_the_write_lock(store):
+    checkpoints, clock = store
+    first = claim(checkpoints)
+    blocker = sqlite3.connect(checkpoints.db_path)
+    blocker.execute("BEGIN IMMEDIATE")
+    started = threading.Event()
+
+    class WaitingClock:
+        def __call__(self):
+            started.set()
+            return clock.value
+
+    contender = Checkpoints(str(checkpoints.db_path), enabled=True,
+                            lease_seconds=30, clock=WaitingClock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            contender.claim, "family-a", "2026-09-11T08:00:00-04:00",
+            "daily", 1, "worker-b",
+            input_manifest={"sources": ["email-1"]},
+            pipeline_version="briefing-v1")
+        assert not started.wait(0.05), "clock was captured before the database lock"
+        clock.advance(31)
+        blocker.commit()
+        blocker.close()
+        result = future.result(timeout=2)
+
+    assert result.acquired
+    assert result.build_id == first.build_id
+
+
+def test_save_waiting_on_a_lock_cannot_write_after_lease_expiry(store):
+    checkpoints, clock = store
+    lease = claim(checkpoints)
+    blocker = sqlite3.connect(checkpoints.db_path)
+    blocker.execute("BEGIN IMMEDIATE")
+    clock_read = threading.Event()
+
+    class WaitingClock:
+        def __call__(self):
+            clock_read.set()
+            return clock.value
+
+    writer = Checkpoints(str(checkpoints.db_path), enabled=True,
+                         lease_seconds=30, clock=WaitingClock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            writer.save, lease.build_id, lease.lease_token, "writer",
+            "inputs-a", 1, {"subject": "too late"})
+        assert not clock_read.wait(0.05)
+        clock.advance(31)
+        blocker.commit()
+        blocker.close()
+        with pytest.raises(LeaseLostError):
+            future.result(timeout=2)
+
+    assert checkpoints.load(lease.build_id, "writer", "inputs-a", 1) is None
+
+
+def test_foreign_key_cascade_removes_checkpoints_with_the_build(store):
+    checkpoints, _ = store
+    lease = claim(checkpoints)
+    checkpoints.save(lease.build_id, lease.lease_token, "gather", "inputs-a", 1,
+                     {"private": "mail body"})
+
+    with checkpoints._connect() as conn:
+        conn.execute("DELETE FROM briefing_builds WHERE build_id = ?", (lease.build_id,))
+    with sqlite3.connect(checkpoints.db_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM briefing_checkpoints WHERE build_id = ?",
+            (lease.build_id,),
+        ).fetchone()[0]
+    assert count == 0

@@ -2358,7 +2358,9 @@ class Database:
                     trigger_source TEXT DEFAULT 'manual',
                     error TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    completed_at TIMESTAMP
+                    completed_at TIMESTAMP,
+                    checkpoint_build_id TEXT,
+                    checkpoint_lease_token TEXT
                 )
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_jobs_user ON digest_jobs(user_id, created_at)")
@@ -2376,6 +2378,14 @@ class Database:
             try:
                 cursor.execute("ALTER TABLE digest_jobs ADD COLUMN parent_job_id TEXT")
                 print("[DB Migration] Added parent_job_id column to digest_jobs")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE digest_jobs ADD COLUMN checkpoint_build_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE digest_jobs ADD COLUMN checkpoint_lease_token TEXT")
             except sqlite3.OperationalError:
                 pass
 
@@ -4540,6 +4550,7 @@ class Database:
                     purpose TEXT NOT NULL,
                     generation INTEGER NOT NULL,
                     input_manifest TEXT NOT NULL,
+                    input_digest TEXT NOT NULL,
                     pipeline_version TEXT NOT NULL,
                     status TEXT NOT NULL,
                     lease_owner TEXT,
@@ -4548,7 +4559,8 @@ class Database:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     finished_at TEXT,
-                    UNIQUE(owner_id, slot_key, purpose, generation)
+                    UNIQUE(owner_id, slot_key, purpose, generation,
+                           input_digest, pipeline_version)
                 )
             """)
             cursor.execute("""
@@ -15417,12 +15429,56 @@ class Database:
 
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
         """Mark a digest job as completed (success or failed)."""
+        checkpoint = None
         with self._connection() as conn:
             cursor = conn.cursor()
+            checkpoint = cursor.execute(
+                "SELECT checkpoint_build_id, checkpoint_lease_token "
+                "FROM digest_jobs WHERE id = ?", (job_id,)).fetchone()
             cursor.execute(
                 "UPDATE digest_jobs SET status = ?, error = ?, completed_at = ? WHERE id = ?",
                 (status, error, datetime.now(), job_id)
             )
+        if checkpoint and checkpoint[0] and checkpoint[1]:
+            try:
+                from briefing_checkpoints import Checkpoints, LeaseLostError
+                terminal = ('completed' if status in {
+                    'success', 'skipped', 'skipped_duplicate',
+                    'duplicate_blocked'} else 'failed')
+                Checkpoints(str(self.db_path), enabled=True).finish(
+                    checkpoint[0], checkpoint[1], terminal)
+            except LeaseLostError:
+                pass
+            except Exception as checkpoint_error:
+                print(f"[briefing-checkpoint] finish failed for job {job_id}: "
+                      f"{checkpoint_error}")
+
+    def attach_digest_job_checkpoint(self, job_id: str, build_id: str,
+                                     lease_token: str) -> None:
+        """Persist the checkpoint lease owned by a running digest job."""
+        with self._connection() as conn:
+            changed = conn.execute(
+                """UPDATE digest_jobs
+                   SET checkpoint_build_id = ?, checkpoint_lease_token = ?
+                   WHERE id = ? AND status = 'running'""",
+                (build_id, lease_token, job_id),
+            ).rowcount
+        if changed != 1:
+            raise RuntimeError("digest job is no longer running")
+
+    def renew_digest_job_checkpoint(self, job_id: str) -> bool:
+        """Renew the live checkpoint lease attached to this digest job."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_build_id, checkpoint_lease_token "
+                "FROM digest_jobs WHERE id = ? AND status = 'running'",
+                (job_id,),
+            ).fetchone()
+        if not row or not row[0] or not row[1]:
+            return False
+        from briefing_checkpoints import Checkpoints
+        return Checkpoints(str(self.db_path), enabled=True,
+                           lease_seconds=4 * 60 * 60).renew(row[0], row[1])
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
@@ -15529,7 +15585,8 @@ class Database:
             # Find stale jobs (existing logic, includes retry_count + parent_job_id now).
             cursor.execute(
                 f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
-                          dj.created_at, dj.retry_count, dj.parent_job_id
+                          dj.created_at, dj.retry_count, dj.parent_job_id,
+                          dj.checkpoint_build_id, dj.checkpoint_lease_token
                    FROM digest_jobs dj
                    LEFT JOIN users u ON u.id = dj.user_id
                    WHERE dj.status = 'running'
@@ -15554,9 +15611,24 @@ class Database:
                 _send_admin_alert = None
 
             for job in stale_jobs:
-                job_id, user_id, email, trigger_source, created_at, retry_count, parent_job_id = job
+                (job_id, user_id, email, trigger_source, created_at, retry_count,
+                 parent_job_id, checkpoint_build_id, checkpoint_lease_token) = job
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
+
+                if checkpoint_build_id and checkpoint_lease_token:
+                    lease = cursor.execute(
+                        """SELECT 1 FROM briefing_builds
+                           WHERE build_id = ? AND status = 'active'
+                             AND lease_token = ?
+                             AND lease_expires_at > strftime(
+                                 '%Y-%m-%dT%H:%M:%f+00:00', 'now')""",
+                        (checkpoint_build_id, checkpoint_lease_token),
+                    ).fetchone()
+                    if lease:
+                        print(f"[Watchdog] Job {job_id} left running: "
+                              "durable briefing lease is live")
+                        continue
 
 
                 # Step 1: Success-check. The digest may have actually

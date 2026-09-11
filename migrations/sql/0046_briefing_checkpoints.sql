@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS briefing_builds (
     purpose TEXT NOT NULL,
     generation INTEGER NOT NULL,
     input_manifest TEXT NOT NULL,
+    input_digest TEXT NOT NULL,
     pipeline_version TEXT NOT NULL,
     status TEXT NOT NULL,
     lease_owner TEXT,
@@ -13,7 +14,7 @@ CREATE TABLE IF NOT EXISTS briefing_builds (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     finished_at TEXT,
-    UNIQUE(owner_id, slot_key, purpose, generation)
+    UNIQUE(owner_id, slot_key, purpose, generation, input_digest, pipeline_version)
 );
 
 CREATE INDEX IF NOT EXISTS idx_briefing_builds_lease
@@ -29,3 +30,6 @@ CREATE TABLE IF NOT EXISTS briefing_checkpoints (
     completed_at TEXT NOT NULL,
     PRIMARY KEY (build_id, stage_key, input_digest, schema_version)
 );
+
+ALTER TABLE digest_jobs ADD COLUMN IF NOT EXISTS checkpoint_build_id TEXT;
+ALTER TABLE digest_jobs ADD COLUMN IF NOT EXISTS checkpoint_lease_token TEXT;
