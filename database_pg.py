@@ -1686,7 +1686,9 @@ class PostgresDatabase:
                           date_resolved: str = None,
                           date_span_ok: int = None,
                           source_series_key: str = None,
-                          series_key_evidence: str = None) -> str:
+                          series_key_evidence: str = None,
+                          school_calendar_key: str = None,
+                          school_calendar_audience: str = None) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1704,6 +1706,10 @@ class PostgresDatabase:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_pending_event'
             )
+        school_calendar_key = str(school_calendar_key or '').strip() or None
+        if school_calendar_key and (not user_id or source_email_id
+                or (source_subject or '').strip().lower() != 'published school calendar'):
+            raise ValueError('school calendar scope requires a synthetic calendar source')
         if source_series_key and not _valid_source_series_key(
                 source_series_key, series_key_evidence):
             source_series_key = series_key_evidence = None
@@ -1819,6 +1825,12 @@ class PostgresDatabase:
                 )
 
         date_part = (start_time or '')[:10]
+        if school_calendar_key:
+            school_calendar_audience = school_calendar_audience or json.dumps([child_name or ''])
+            identity = json.dumps([str(user_id), school_calendar_key, date_part,
+                                   title or '', school_calendar_audience])
+            event_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                     'dailynest:school-calendar:' + identity))
 
         # Re-scan drift dedup. §2.4 catalog: datetime('now', '-5 minutes')
         # -> (NOW() AT TIME ZONE 'UTC') + INTERVAL '-5 minutes'.
@@ -1876,14 +1888,15 @@ class PostgresDatabase:
                         return row['event_id']
 
         # Dedupe: fuzzy-similar event already exists for this user/date.
-        if user_id and date_part:
+        if user_id and date_part and not school_calendar_key:
             normalized_new = _normalize_event_title(title)
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    """SELECT event_id, title, description, date_authority
+                    """SELECT event_id, title, description, date_authority, source_subject, source_sender
                        FROM pending_events
-                       WHERE user_id = %s AND substr(start_time, 1, 10) = %s""",
+                       WHERE user_id = %s AND substr(start_time, 1, 10) = %s
+                         AND school_calendar_key IS NULL""",
                     (user_id, date_part)
                 )
                 for row in cursor.fetchall():
@@ -1955,9 +1968,10 @@ class PostgresDatabase:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
+                    source_series_key, series_key_evidence, dismissed_at, school_calendar_key,
+                    school_calendar_audience)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
@@ -1967,7 +1981,7 @@ class PostgresDatabase:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, school_calendar_key, school_calendar_audience)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -1981,9 +1995,18 @@ class PostgresDatabase:
                     VALUES (%s,'event',%s,%s,%s) ON CONFLICT DO NOTHING""",
                     (_series_correction_id,event_id,_series_original_child,child_name))
             if not _inserted:
+                if school_calendar_key:
+                    cursor.execute(
+                        "SELECT event_id FROM pending_events WHERE user_id=%s "
+                        "AND school_calendar_key=%s AND "
+                        f"{date_col_expr}=%s AND {title_col_expr}={title_expr} "
+                        "AND coalesce(school_calendar_audience,'')=coalesce(%s,'') LIMIT 1",
+                        (user_id, school_calendar_key, date_part, title, school_calendar_audience))
+                    existing = cursor.fetchone()
+                    return existing[0] if existing else None
                 recovery_sql = (
                     "SELECT event_id FROM pending_events "
-                    "WHERE user_id = %s "
+                    "WHERE user_id = %s AND school_calendar_key IS NULL "
                     f"  AND {date_col_expr} = {date_expr} "
                     f"  AND {title_col_expr} = {title_expr} "
                     "LIMIT 1"
@@ -2423,7 +2446,9 @@ class PostgresDatabase:
         grouped = {}
         for row in rows:
             date_part = (row.get('start_time') or '')[:10]
-            key = (date_part, _normalize_event_title(row.get('title', '')))
+            key = (date_part, _normalize_event_title(row.get('title', '')),
+                   row.get('school_calendar_key') or '',
+                   row.get('school_calendar_audience') or '')
             existing = grouped.get(key)
             if existing is None:
                 grouped[key] = row

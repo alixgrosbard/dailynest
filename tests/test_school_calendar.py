@@ -380,7 +380,8 @@ def test_remember_golden_flag_on(tmp_path, monkeypatch):
 
 
 def test_remember_flag_off_byte_identical(tmp_path, monkeypatch):
-    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    # A kill switch since 2026-09-09: unset is ON, so off is said as 0.
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-cal2', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -395,7 +396,7 @@ def test_remember_flag_off_byte_identical(tmp_path, monkeypatch):
 
 def test_flag_off_prompt_has_no_calendar_rule(monkeypatch):
     monkeypatch.delenv('CONFLICT_HEADSUP_ENABLED', raising=False)
-    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
     profile = {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'}
     a = oneshot_digest.build_oneshot_prompt(
         profile, CHILDREN, EMAILS, '2026-08-15')
@@ -468,8 +469,35 @@ def test_click_here_without_calendar_is_ignored():
     assert urls == []
 
 
-def test_env_may_only_narrow(monkeypatch):
+def test_unset_is_on_for_everyone(monkeypatch):
+    # 2026-09-09: both switches are kill switches. Nothing set = every
+    # family reads their school's stored year.
+    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_LOOKUP', raising=False)
+    assert sc.school_calendar_spine_enabled() is True
+    assert sc.school_calendar_fleet_enabled() is True
+    assert sc.school_calendar_lookup_enabled() is True
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('beckykatzdavis@gmail.com') is True
+    assert sc.enabled_for('') is False
+
+
+def test_zero_kills_the_spine_for_everyone(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
+    assert sc.school_calendar_spine_enabled() is False
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.school_calendar_lookup_enabled() is False
+    assert sc.enabled_for('alixgrosbard@gmail.com') is False
+    for off in ('false', 'no', 'off', 'OFF'):
+        monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', off)
+        assert sc.school_calendar_spine_enabled() is False
+
+
+def test_env_may_only_narrow_with_the_fleet_off(monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '0')
     assert sc.enabled_for('alixgrosbard@gmail.com') is True
     assert sc.enabled_for('beckykatzdavis@gmail.com') is False
     monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'beckykatzdavis@gmail.com')
@@ -478,7 +506,7 @@ def test_env_may_only_narrow(monkeypatch):
 
 def test_fleet_off_is_founder_only(monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
-    monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '0')
     monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
     assert sc.school_calendar_fleet_enabled() is False
     assert sc.enabled_for('alixgrosbard@gmail.com') is True
@@ -507,9 +535,11 @@ def test_fleet_accounts_narrows_the_rollout(monkeypatch):
 
 
 def test_fleet_is_chained_to_the_spine(monkeypatch):
-    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
     monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_LOOKUP', '1')
     assert sc.school_calendar_fleet_enabled() is False
+    assert sc.school_calendar_lookup_enabled() is False
     assert sc.enabled_for('joshgold@gmail.com') is False
 
 

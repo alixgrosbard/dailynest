@@ -16955,6 +16955,8 @@ class DigestSender:
         # freshly-parsed events that didn't get an id attached upstream.
         event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
         if (not event_id and self.db and self.user_id
+                and not (event_dict.get('_school_calendar_key')
+                         or event_dict.get('school_calendar_key'))
                 and not getattr(self, '_oneshot_read_only', False)):
             try:
                 event_id = self.db.find_pending_event_id(
