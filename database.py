@@ -1469,6 +1469,18 @@ class Database:
                 )
             """)
 
+            # Durable once-only proof for classroom-opening source emails.
+            # Deliberately independent of digest_history because routine
+            # history cleanup deletes old rendered HTML.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS classroom_opening_receipts (
+                    user_id TEXT NOT NULL,
+                    source_key TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, source_key)
+                )
+            """)
+
             # Digest recipients (per user)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS digest_recipients (
@@ -5705,6 +5717,7 @@ class Database:
         'briefing_item_state',
         'briefing_schedule_changes',
         'briefing_change_claims',
+        'classroom_opening_receipts',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -11117,8 +11130,31 @@ class Database:
                  digest_state, resend_message_id, subject)
             )
             new_id = cursor.lastrowid
-            conn.commit()
+            if user_id:
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT OR IGNORE INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (?, ?)""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return new_id
+
+    def get_classroom_opening_receipts(self, user_id: str, keys) -> set:
+        """Return the requested classroom source keys already delivered."""
+        import re
+        valid = sorted({str(key) for key in (keys or [])
+                        if re.fullmatch(r'[a-f0-9]{64}', str(key))})
+        if not user_id or not valid:
+            return set()
+        placeholders = ','.join('?' for _ in valid)
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""SELECT source_key FROM classroom_opening_receipts
+                    WHERE user_id = ? AND source_key IN ({placeholders})""",
+                (user_id, *valid),
+            )
+            return {row[0] for row in cursor.fetchall()}
 
     def set_digest_history_sent_at(self, history_id, sent_at: str) -> bool:
         """Re-date one digest_history row. Only hand_send uses this, to

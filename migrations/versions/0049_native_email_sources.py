@@ -2,13 +2,13 @@
 import os
 from alembic import op
 
-revision = '0048'
-down_revision = '0047'
+revision = '0049'
+down_revision = '0048'
 branch_labels = None
 depends_on = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0048_native_email_sources.sql')
+                         '0049_native_email_sources.sql')
 
 
 def upgrade():

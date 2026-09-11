@@ -47689,6 +47689,11 @@ _KNOWN_FLAGS = (
     # widen deliberately, then retire when this is the only 2.0 path. The
     # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
+    # Source-proven teacher/class updates open the next Digest 2.0 once,
+    # while every ask and date remains in the normal rows. Default OFF.
+    # SUNSET: retire after two clean school weeks with no replay, wrong-child
+    # attribution, or missing normal row, then make this the 2.0 default.
+    ('CLASSROOM_OPENINGS_ENABLED', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env

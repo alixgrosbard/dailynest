@@ -1657,6 +1657,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         'leave source_ref/source_evidence empty. Never label inbox evidence as '
         'text.' if one_brain and controls_v2 else '')
 
+    try:
+        from classroom_opening import enabled as _classroom_opening_enabled
+        _classroom_on = _classroom_opening_enabled()
+    except Exception:
+        _classroom_on = False
+    classroom_schema = '''\n  ,"classroom_openings": [
+    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did; if there is no learning recap, one brief honest logistics sentence",
+      "child": "one registered child or Unknown", "source_subject": str,
+      "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
+      "photo_urls": ["exact https URL printed in that same email"]}
+  ]''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: for every current teacher or classroom update, emit one
+   classroom_openings entry. This is a special top-of-letter recap, while every
+   ask, event, and logistical fact still remains in the normal lists below.
+   Prefer what the children learned, made, discussed, or practiced. If the
+   source contains logistics only, say that plainly and briefly. Do not infer a
+   child, activity, URL, or detail. Copy one supporting quote and only photo or
+   gallery URLs printed in that exact email. Do not emit school-wide bulletins,
+   activity-program mail, remembered state, or an update with no exact source.
+   A learning-only classroom update is legitimate even with no event or ask.
+   A gallery link belongs only in this opening. A request to send, bring, or
+   upload photos remains a normal action. Keep dismissal, clothing, contact,
+   and other daily class instructions in the normal rows too, without inventing
+   dates or claiming a conditional request is unfinished.\n''' if _classroom_on else ''
+
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
 {kids_block}
@@ -1680,10 +1705,10 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields},
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}}}
-  ]{schema_extra}
+  ]{classroom_schema}{schema_extra}
 }}
 
-Rules:
+Rules:{classroom_rule}
 1. Calendar first: today, tomorrow, later. Dated homework (reply, RSVP,
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
@@ -3277,6 +3302,9 @@ def _normalize_parsed(data, children, one_brain=False):
         'coming_up': [],
         '_state_updates': [dict(u) for u in (data.get('state_updates') or [])
                            if isinstance(u, dict)],
+        '_classroom_opening_candidates': [
+            dict(row) for row in (data.get('classroom_openings') or [])
+            if isinstance(row, dict)],
     }
     if one_brain:
         parsed['_one_brain_two_layer'] = True
@@ -3534,6 +3562,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         one_brain_override=one_brain)
     used_lean = False
     prompted_source = source
+    writer_source = [dict(em, body=trim_body(em.get('body', '')))
+                     for em in source]
     try:
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
@@ -3550,6 +3580,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
         prompted_source = _lean_emails(source)
+        writer_source = [dict(em, body=trim_body(em.get('body', '')))
+                         for em in prompted_source]
         prompt = build_oneshot_prompt(
             user, children, prompted_source, today_iso,
             remember_block=remember, one_brain_override=one_brain)
@@ -3563,6 +3595,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     parsed, resp, data = _normalize_and_bind_sources(
         data, children, prompted_source, user, user_id, client, model,
         prompt, resp, caller, one_brain, remember)
+    try:
+        from classroom_opening import resolve_candidates
+        parsed['_classroom_openings'] = resolve_candidates(
+            parsed.pop('_classroom_opening_candidates', []), writer_source,
+            [c.get('name') for c in children if c.get('name')])
+    except Exception as exc:
+        parsed.pop('_classroom_opening_candidates', None)
+        parsed['_classroom_openings'] = []
+        print(f'[classroom-opening] source resolution skipped: {exc}')
     for update in parsed.get('_state_updates') or []:
         if update.get('source_email_ids'):
             update.pop('source_email_nums', None)
@@ -12315,6 +12356,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         ignored_email_ids = []
         ignored_source_ids = []
         state_updates = []
+        classroom_openings = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -12323,6 +12365,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
             state_updates.extend(parsed.get('_state_updates') or [])
+            classroom_openings.extend(parsed.get('_classroom_openings') or [])
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
@@ -12345,6 +12388,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'output_tokens': output_tokens,
             },
             '_state_updates': state_updates,
+            '_classroom_openings': classroom_openings,
         }
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
@@ -12353,11 +12397,13 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
+    classroom_openings = []
     for parsed in chunks or []:
         if not parsed or parsed.get('error'):
             continue
         if parsed.get('summary'):
             summaries.append(parsed['summary'])
+        classroom_openings.extend(parsed.get('_classroom_openings') or [])
         for e in parsed.get('events') or []:
             if _dup(e, 'event', seen_e):
                 continue
@@ -12376,6 +12422,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         'schedule_changes': [],
         'items_to_bring': [],
         'coming_up': [],
+        '_classroom_openings': classroom_openings,
     }
 
 
@@ -12848,6 +12895,16 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     parsed = attach_source_from_emails(
         parsed, emails, require_subject_proof=bool(one_brain),
         clear_email_num=True)
+    try:
+        from classroom_opening import resolve_candidates
+        parsed['_classroom_openings'] = resolve_candidates(
+            parsed.pop('_classroom_opening_candidates', []),
+            [dict(em, body=trim_body(em.get('body', ''))) for em in emails],
+            [c.get('name') for c in children if c.get('name')])
+    except Exception as exc:
+        parsed.pop('_classroom_opening_candidates', None)
+        parsed['_classroom_openings'] = []
+        print(f'[classroom-opening] chunk resolution skipped: {exc}')
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
@@ -13053,7 +13110,7 @@ def hold_if_still_empty(parsed, user_email=None):
     (the job is retried and the founder is alerted by the caller's
     existing fail-closed path); never fall through to a blank send."""
     parsed = parsed or {}
-    if letter_has_any_row(parsed):
+    if letter_has_any_row(parsed) or parsed.get('_classroom_opening_eligible'):
         return parsed
     parsed['_empty_hold'] = True
     parsed['error'] = EMPTY_LETTER_HOLD_ERROR
@@ -13069,7 +13126,14 @@ def ensure_one_brain_letter_has_row(
     """Search, recover stored truth, or fail before a zero-row letter ships."""
     parsed = parsed or {}
     emails = list(emails or [])
+    try:
+        from classroom_opening import freeze_for_send
+        parsed['_classroom_opening_eligible'] = bool(freeze_for_send(
+            parsed, db, user_id, 'https://dailynest.io').get('html'))
+    except Exception:
+        parsed['_classroom_opening_eligible'] = False
     if (not letter_has_any_row(parsed)
+            and not parsed.get('_classroom_opening_eligible')
             and not parsed.get('_empty_proven')
             and parsed.get('_empty_rescue') != 'error'):
         if client is None:
@@ -13084,7 +13148,8 @@ def ensure_one_brain_letter_has_row(
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)
-    if not letter_has_any_row(parsed):
+    if (not letter_has_any_row(parsed)
+            and not parsed.get('_classroom_opening_eligible')):
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
