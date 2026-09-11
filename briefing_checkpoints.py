@@ -62,6 +62,26 @@ class ClaimResult:
         return self.reason == "busy"
 
 
+@dataclass(frozen=True)
+class CheckpointContext:
+    """Lease-bound convenience wrapper used by resumable pipeline stages."""
+
+    store: "Checkpoints"
+    build_id: str
+    lease_token: str
+
+    def load(self, stage_key: str, inputs: Any,
+             schema_version: int = 1) -> Optional[Any]:
+        return self.store.load(
+            self.build_id, stage_key, input_digest(inputs), schema_version)
+
+    def save(self, stage_key: str, inputs: Any, payload: Any,
+             schema_version: int = 1) -> None:
+        self.store.save(
+            self.build_id, self.lease_token, stage_key,
+            input_digest(inputs), schema_version, payload)
+
+
 class Checkpoints:
     """Transactional SQLite store; each method opens a short connection."""
 

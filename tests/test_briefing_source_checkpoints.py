@@ -1,0 +1,329 @@
+from datetime import datetime, timezone
+import importlib.util
+from pathlib import Path
+import time
+from unittest.mock import MagicMock
+
+import pytest
+
+import main
+import oneshot_digest
+from briefing_checkpoints import CheckpointContext, Checkpoints
+from database import Database
+
+
+def real_gmail_client_class():
+    path = Path(__file__).parents[1] / "gmail_client.py"
+    spec = importlib.util.spec_from_file_location("checkpoint_real_gmail_client", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GmailClient
+
+
+NOW = datetime(2026, 9, 11, 12, 0, tzinfo=timezone.utc)
+
+
+class Execute:
+    def __init__(self, value=None, error=None):
+        self.value = value
+        self.error = error
+
+    def execute(self):
+        if self.error:
+            raise self.error
+        return self.value
+
+
+class Messages:
+    def __init__(self, gmail):
+        self.gmail = gmail
+
+    def list(self, **kwargs):
+        token = kwargs.get("pageToken")
+        self.gmail.list_calls.append(token)
+        value = self.gmail.pages[token]
+        return Execute(error=value if isinstance(value, Exception) else None,
+                       value=None if isinstance(value, Exception) else value)
+
+
+class Users:
+    def __init__(self, gmail):
+        self.gmail = gmail
+
+    def messages(self):
+        return Messages(self.gmail)
+
+
+class Service:
+    def __init__(self, gmail):
+        self.gmail = gmail
+
+    def users(self):
+        return Users(self.gmail)
+
+
+class FakeGmail:
+    def __init__(self, pages, details, fail_once=(), delays=None):
+        self.pages = pages
+        self.details = details
+        self.fail_once = set(fail_once)
+        self.list_calls = []
+        self.detail_calls = []
+        self.completed_calls = []
+        self.delays = delays or {}
+        self.service = Service(self)
+
+    def _get_email_details(self, message_id):
+        self.detail_calls.append(message_id)
+        if self.delays.get(message_id):
+            time.sleep(self.delays[message_id])
+        if message_id in self.fail_once:
+            self.fail_once.remove(message_id)
+            raise RuntimeError("attachment interrupted")
+        self.completed_calls.append(message_id)
+        return self.details[message_id]
+
+
+def details(message_id):
+    return {
+        "id": message_id, "threadId": "t-" + message_id,
+        "sender": "school@example.org", "subject": message_id,
+        "date": "Thu, 11 Sep 2026 08:00:00 -0400",
+        "body": "body " + message_id, "raw_html": "",
+    }
+
+
+def context(tmp_path, owner="family-a", slot="2026-09-11T11:00:00-04:00",
+            manifest=None):
+    path = tmp_path / "resume.db"
+    Database(str(path))
+    store = Checkpoints(str(path), enabled=True, lease_seconds=3600)
+    claim = store.claim(owner, slot, "daily", 1, "worker",
+                        input_manifest=manifest or {"mailbox": owner},
+                        pipeline_version="source-test-v1")
+    assert claim.acquired
+    return CheckpointContext(store, claim.build_id, claim.lease_token)
+
+
+def reopen(ctx):
+    return CheckpointContext(
+        Checkpoints(str(ctx.store.db_path), enabled=True, lease_seconds=3600),
+        ctx.build_id, ctx.lease_token)
+
+
+def fetch(gmail, ctx, cap=10, now=NOW):
+    return oneshot_digest._fetch_window_emails(
+        "user-a", 2, cap=cap, checkpoint_context=ctx,
+        gmail_client=gmail, now=now)
+
+
+def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_order(tmp_path):
+    ctx = context(tmp_path)
+    first = FakeGmail(
+        {None: {"messages": [{"id": "new", "version": "1"},
+                              {"id": "old", "version": "1"},
+                              {"id": "oldest", "version": "1"}]}},
+        {"new": details("new"), "old": details("old"),
+         "oldest": details("oldest")}, fail_once={"old"})
+    with pytest.raises(RuntimeError, match="attachment interrupted"):
+        fetch(first, ctx)
+    assert set(first.detail_calls) == {"new", "old", "oldest"}
+
+    second = FakeGmail({}, {"new": details("new"), "old": details("old"),
+                            "oldest": details("oldest")})
+    result = fetch(second, reopen(ctx),
+                   now=datetime(2026, 9, 11, 12, 30, tzinfo=timezone.utc))
+
+    assert second.list_calls == []
+    assert second.detail_calls == ["old"]
+    assert [item["gmail_id"] for item in result] == ["new", "old", "oldest"]
+
+
+def test_restart_after_page_commit_resumes_at_saved_cursor(tmp_path):
+    ctx = context(tmp_path)
+    first = FakeGmail(
+        {None: {"messages": [{"id": "a", "version": "1"}],
+                "nextPageToken": "p2"},
+         "p2": RuntimeError("list interrupted")},
+        {"a": details("a")})
+    with pytest.raises(RuntimeError, match="list interrupted"):
+        fetch(first, ctx)
+
+    second = FakeGmail(
+        {"p2": {"messages": [{"id": "b", "version": "1"}]}},
+        {"a": details("a"), "b": details("b")})
+    result = fetch(second, reopen(ctx))
+
+    assert second.list_calls == ["p2"]
+    assert second.detail_calls == ["b"]
+    assert [item["gmail_id"] for item in result] == ["a", "b"]
+
+
+def test_source_version_change_invalidates_only_that_result(tmp_path):
+    ctx = context(tmp_path)
+    first = FakeGmail(
+        {None: {"messages": [{"id": "a", "version": "1"}]}},
+        {"a": details("a")})
+    assert fetch(first, ctx)[0]["body"] == "body a"
+
+    # A different query scope creates a fresh manifest. The source cache sees
+    # the new provider version and must refetch the message.
+    second = FakeGmail(
+        {None: {"messages": [{"id": "a", "version": "2"}]}},
+        {"a": {**details("a"), "body": "updated"}})
+    result = oneshot_digest._fetch_window_emails(
+        "user-a", 3, cap=10, checkpoint_context=reopen(ctx),
+        gmail_client=second, now=NOW)
+    assert second.detail_calls == ["a"]
+    assert result[0]["body"] == "updated"
+
+
+def test_concurrent_source_completion_reassembles_gmail_order(tmp_path):
+    ctx = context(tmp_path)
+    gmail = FakeGmail(
+        {None: {"messages": [{"id": "slow", "version": "1"},
+                              {"id": "fast", "version": "1"}]}},
+        {"slow": details("slow"), "fast": details("fast")},
+        delays={"slow": 0.05})
+
+    result = fetch(gmail, ctx)
+
+    assert gmail.completed_calls == ["fast", "slow"]
+    assert [item["gmail_id"] for item in result] == ["slow", "fast"]
+
+
+def test_build_identity_isolates_family_and_slot_source_results(tmp_path):
+    first_ctx = context(tmp_path, owner="family-a")
+    gmail = FakeGmail(
+        {None: {"messages": [{"id": "same", "version": "1"}]}},
+        {"same": details("same")})
+    fetch(gmail, first_ctx)
+
+    other_family = context(tmp_path, owner="family-b")
+    other = FakeGmail(
+        {None: {"messages": [{"id": "same", "version": "1"}]}},
+        {"same": details("same")})
+    fetch(other, other_family)
+    assert other.detail_calls == ["same"]
+
+    other_slot = context(tmp_path, owner="family-a",
+                         slot="2026-09-12T11:00:00-04:00")
+    later = FakeGmail(
+        {None: {"messages": [{"id": "same", "version": "1"}]}},
+        {"same": details("same")})
+    fetch(later, other_slot)
+    assert later.detail_calls == ["same"]
+
+
+def test_attachment_failure_is_not_committed_and_retries(tmp_path):
+    ctx = context(tmp_path)
+    failed = FakeGmail(
+        {None: {"messages": [{"id": "attachment", "version": "7"}]}},
+        {"attachment": details("attachment")}, fail_once={"attachment"})
+    with pytest.raises(RuntimeError):
+        fetch(failed, ctx)
+
+    retry = FakeGmail({}, {"attachment": details("attachment")})
+    assert fetch(retry, reopen(ctx))[0]["gmail_id"] == "attachment"
+    assert retry.detail_calls == ["attachment"]
+
+
+def test_each_attachment_payload_commits_independently(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._PDF_FETCH_MAX_ATTEMPTS = 1
+    client._briefing_checkpoint_context = ctx
+    client.service = MagicMock()
+    execute = client.service.users.return_value.messages.return_value \
+        .attachments.return_value.get.return_value.execute
+    execute.side_effect = [{"data": "saved-data"}, RuntimeError("offline")]
+
+    assert client._fetch_attachment_data("mail", "good") == "saved-data"
+    with pytest.raises(RuntimeError, match="offline"):
+        client._fetch_attachment_data("mail", "bad")
+
+    restarted = GmailClient.__new__(GmailClient)
+    restarted._PDF_FETCH_MAX_ATTEMPTS = 1
+    restarted._briefing_checkpoint_context = reopen(ctx)
+    restarted.service = MagicMock()
+    retry_execute = restarted.service.users.return_value.messages.return_value \
+        .attachments.return_value.get.return_value.execute
+    retry_execute.return_value = {"data": "retried-data"}
+
+    assert restarted._fetch_attachment_data("mail", "good") == "saved-data"
+    assert restarted._fetch_attachment_data("mail", "bad") == "retried-data"
+    assert retry_execute.call_count == 1
+
+
+def test_completed_attachment_extraction_is_reused_after_sibling_failure(tmp_path):
+    ctx = context(tmp_path)
+    GmailClient = real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client._briefing_checkpoint_context = ctx
+    client._briefing_attachment_failures = 0
+    calls = []
+
+    value = client._checkpoint_attachment_extraction(
+        "pdf", "mail", {"parts": [{"body": {"size": 3}}]}, "extractor-v1",
+        lambda: calls.append("pdf") or {"text": "dates", "errored": 0})
+    assert value["text"] == "dates"
+    client._briefing_attachment_failures += 1  # a later sibling failed
+
+    restarted = GmailClient.__new__(GmailClient)
+    restarted._briefing_checkpoint_context = reopen(ctx)
+    restarted._briefing_attachment_failures = 0
+    value = restarted._checkpoint_attachment_extraction(
+        "pdf", "mail", {"parts": [{"body": {"size": 3}}]}, "extractor-v1",
+        lambda: calls.append("repeated") or {"text": "wrong"})
+
+    assert value["text"] == "dates"
+    assert calls == ["pdf"]
+
+
+def test_shadow_does_not_receive_checkpoint_context(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        oneshot_digest, "_fetch_window_emails",
+        lambda *args, **kwargs: seen.append(kwargs.get("checkpoint_context")) or [])
+    monkeypatch.setattr(
+        oneshot_digest, "_one_brain_enabled_for_run", lambda *args, **kwargs: False)
+    db = MagicMock()
+    db.get_user.return_value = {"id": "user-a", "email": "parent@example.com"}
+    db.get_user_children.return_value = []
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+
+    result = oneshot_digest.run_oneshot_digest(
+        db, "user-a", persist=False, check=False,
+        checkpoint_context=object(), as_of="2026-09-11")
+
+    assert result.get("error") is None
+    assert seen == [None]
+
+
+def test_live_oneshot_receives_lease_bound_context(monkeypatch):
+    checkpoint = object()
+    captured = {}
+    monkeypatch.setattr("auth.get_user_credentials", lambda _user_id: object())
+    monkeypatch.setattr(main, "_build_gmail_client_from_creds", lambda _creds: object())
+    monkeypatch.setattr(main, "_already_sent_recently", lambda *args, **kwargs: False)
+    monkeypatch.setattr(oneshot_digest, "first_letter_may1_enabled", lambda: False)
+    monkeypatch.setattr(oneshot_digest, "maybe_spawn_cutover_deep_scan", lambda *args: None)
+    monkeypatch.setattr(oneshot_digest, "maybe_alert_failclosed", lambda *args: None)
+
+    def run(*args, **kwargs):
+        captured.update(kwargs)
+        return {"error": "stop before delivery"}
+
+    monkeypatch.setattr(oneshot_digest, "run_oneshot_digest", run)
+    db = MagicMock()
+
+    result = main._run_oneshot_live_digest(
+        db, {"id": "user-a", "email": "parent@example.com"},
+        "user-a", "parent@example.com", "job-a",
+        ["parent@example.com"], {}, checkpoint_context=checkpoint)
+
+    assert result is None
+    assert captured["persist"] is True
+    assert captured["checkpoint_context"] is checkpoint

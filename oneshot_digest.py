@@ -3354,7 +3354,8 @@ def _window_email_from_details(mid, details):
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
-                         before_days=None, exclude_email=None):
+                         before_days=None, exclude_email=None,
+                         checkpoint_context=None, gmail_client=None, now=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -3370,13 +3371,17 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     from auth import get_user_credentials
     from gmail_client import GmailClient
 
-    creds = get_user_credentials(user_id)
-    if not creds:
-        raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
-                         f'Please re-authenticate.')
-    gmail = GmailClient(credentials=creds)
+    gmail = gmail_client
+    creds = None
+    if gmail is None:
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
+                             f'Please re-authenticate.')
+        gmail = GmailClient(credentials=creds)
 
-    after_ts = int((datetime.now() - timedelta(days=days)).timestamp())
+    window_now = now or datetime.now()
+    after_ts = int((window_now - timedelta(days=days)).timestamp())
     try:
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
@@ -3385,58 +3390,176 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     except Exception:
         query = f'after:{after_ts} -category:social'
     if before_days is not None:
-        before_ts = int((datetime.now() - timedelta(days=int(before_days))).timestamp())
+        before_ts = int((window_now - timedelta(days=int(before_days))).timestamp())
         query += f' before:{before_ts}'
     if extra_query:
         query += ' ' + extra_query.strip()
 
-    def _email_from_id(mid):
-        return _window_email_from_details(mid, gmail._get_email_details(mid))
+    manifest_inputs = {
+        'provider': 'gmail', 'user_id': str(user_id), 'days': int(days),
+        'before_days': (int(before_days) if before_days is not None else None),
+        'extra_query': str(extra_query or '').strip(),
+        'cap': int(cap), 'exclude_mode': exclude_email is not None,
+        'manifest_version': 1,
+    }
+    manifest = (checkpoint_context.load(
+        'gmail-page-manifest', manifest_inputs, schema_version=1)
+        if checkpoint_context is not None else None)
+    if not isinstance(manifest, dict):
+        manifest = {'messages': [], 'next_page_token': None, 'complete': False,
+                    'query': query}
+    else:
+        # A retry continues the exact admitted window even if wall-clock time
+        # has advanced since the first process built its Gmail query.
+        query = manifest.get('query') or query
+    messages = list(manifest.get('messages') or [])
+    page_token = manifest.get('next_page_token')
+    complete = bool(manifest.get('complete'))
+    seen_ids = {str(item.get('id')) for item in messages if item.get('id')}
+    emails = []
+    excluded = 0
+    processed = 0
+    source_errors = []
 
-    # The one-brain path must fill its cap with primary evidence, not let a
-    # run of machine summaries consume all 120 slots before they are removed.
-    # The flag-off path below is intentionally unchanged.
-    if exclude_email is not None:
-        emails = []
-        excluded = 0
-        page_token = None
-        while len(emails) < cap:
-            resp = gmail.service.users().messages().list(
-                userId='me', q=query, maxResults=200,
-                pageToken=page_token,
-            ).execute()
-            for message in (resp.get('messages') or []):
-                email = _email_from_id(message['id'])
+    # Google API transports are not thread-safe. Production workers therefore
+    # get one client per thread; injected fakes may be shared by tests.
+    import threading
+    detail_local = threading.local()
+
+    def _detail_gmail():
+        if checkpoint_context is None or gmail_client is not None:
+            return gmail
+        client = getattr(detail_local, 'gmail', None)
+        if client is None:
+            client = GmailClient(credentials=creds)
+            detail_local.gmail = client
+        return client
+
+    def _email_from_message(message):
+        mid = str(message['id'])
+        source_inputs = {
+            'provider': 'gmail', 'source_id': mid,
+            # Gmail list metadata (history/version in fakes and any fields the
+            # provider adds) fences reuse when a source revision changes.
+            'source_version': {k: v for k, v in message.items() if k != 'id'},
+            'details_version': 1,
+        }
+        details = (checkpoint_context.load(
+            f'gmail-source:{mid}', source_inputs, schema_version=1)
+            if checkpoint_context is not None else None)
+        if details is None:
+            # _get_email_details includes attachment fetch and extraction. A
+            # failure therefore leaves no completed source record and retries
+            # the whole source, while successfully completed siblings remain.
+            detail_gmail = _detail_gmail()
+            detail_gmail._briefing_checkpoint_context = checkpoint_context
+            detail_gmail._briefing_attachment_failed = False
+            detail_gmail._briefing_attachment_failures = 0
+            details = detail_gmail._get_email_details(mid)
+            attachment_failed = bool(getattr(
+                detail_gmail, '_briefing_attachment_failed', False))
+            if checkpoint_context is not None and details is None:
+                raise RuntimeError(f'Gmail source fetch incomplete for {mid}')
+            if checkpoint_context is not None and (
+                    attachment_failed or details.get('pdf_extraction_failed')):
+                raise RuntimeError(
+                    f'Gmail attachment extraction incomplete for {mid}')
+            if (checkpoint_context is not None and details is not None
+                    and not attachment_failed):
+                checkpoint_context.save(
+                    f'gmail-source:{mid}', source_inputs, details,
+                    schema_version=1)
+        return _window_email_from_details(mid, details)
+
+    def _process_known():
+        nonlocal processed, excluded
+        if processed >= len(messages) or len(emails) >= cap:
+            return
+        batch = list(enumerate(messages[processed:], start=processed))
+        processed = len(messages)
+        if checkpoint_context is None:
+            # Preserve the original serial provider behavior while the
+            # default-off checkpoint switch is disabled.
+            for _index, message in batch:
+                if len(emails) >= cap:
+                    break
+                email = _email_from_message(message)
                 if not email:
                     continue
-                if exclude_email(email):
+                if exclude_email is not None and exclude_email(email):
                     excluded += 1
                     continue
                 emails.append(email)
-                if len(emails) >= cap:
-                    break
-            page_token = resp.get('nextPageToken')
-            if not page_token:
+            return
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        resolved = {}
+        workers = min(8, len(batch))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_email_from_message, message): index
+                for index, message in batch
+            }
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    resolved[index] = future.result()
+                except Exception as exc:  # siblings still finish and commit
+                    resolved[index] = None
+                    source_errors.append(exc)
+        # Provider completion order never affects prompt/source numbering.
+        for index, _message in batch:
+            if len(emails) >= cap:
                 break
-        if excluded:
-            print(f'[one-brain] excluded {excluded} machine roundup '
-                  f'email(s) while filling the writer window')
-        return emails
+            email = resolved.get(index)
+            if not email:
+                continue
+            if exclude_email is not None and exclude_email(email):
+                excluded += 1
+                continue
+            emails.append(email)
 
-    ids = []
-    page_token = None
-    while len(ids) < cap:
+    _process_known()
+    while len(emails) < cap and not complete:
+        max_results = 200 if exclude_email is not None else min(
+            200, cap - len(messages))
+        if max_results <= 0:
+            complete = True
+            break
         resp = gmail.service.users().messages().list(
-            userId='me', q=query, maxResults=min(200, cap - len(ids)),
+            userId='me', q=query, maxResults=max_results,
             pageToken=page_token,
         ).execute()
-        ids.extend(m['id'] for m in (resp.get('messages') or []))
+        for message in (resp.get('messages') or []):
+            mid = str(message.get('id') or '')
+            if mid and mid not in seen_ids:
+                messages.append(dict(message))
+                seen_ids.add(mid)
         page_token = resp.get('nextPageToken')
-        if not page_token:
-            break
-    ids = ids[:cap]  # newest-first; keep the most recent slice
+        complete = not bool(page_token)
+        if checkpoint_context is not None:
+            # IDs and the cursor commit together, so a restart never advances
+            # beyond a page whose source identities were not made durable.
+            checkpoint_context.save(
+                'gmail-page-manifest', manifest_inputs,
+                {'messages': messages, 'next_page_token': page_token,
+                 'complete': complete, 'query': query}, schema_version=1)
+        _process_known()
+        if exclude_email is None and len(messages) >= cap:
+            complete = True
 
-    return [email for email in (_email_from_id(mid) for mid in ids) if email]
+    if checkpoint_context is not None and not manifest.get('complete') and complete:
+        checkpoint_context.save(
+            'gmail-page-manifest', manifest_inputs,
+            {'messages': messages, 'next_page_token': page_token,
+             'complete': True, 'query': query}, schema_version=1)
+    if excluded:
+        print(f'[one-brain] excluded {excluded} machine roundup '
+              f'email(s) while filling the writer window')
+    if source_errors:
+        # All independent successes above are durable, but the overall gather
+        # fails closed so omitted sources are retried before a letter is built.
+        raise source_errors[0]
+    return emails[:cap]
 
 
 # --------------------------------------------------------------------------
@@ -10010,7 +10133,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        first_double_check=False, parsed=None,
                        may1_first=False, school_retry_emails=None,
                        school_retry_may1_emails=None, strict_shadow=False,
-                       remember_override=None):
+                       remember_override=None, checkpoint_context=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -10027,6 +10150,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     letter retries May 1 tomorrow. persist=False (shadow / dual trial)
     never spends the claim. Later mornings peek the claim and stay
     2-day. School retry lists are test injects."""
+    # Preview and shadow runs are deliberately outside the durable build.
+    checkpoint_context = checkpoint_context if persist else None
     claimed_this_run = False
     persisted_ok = False
     try:
@@ -10063,7 +10188,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     client, model, user=user, emails_injected=False,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
-                    school_ctx=school_ctx)
+                    school_ctx=school_ctx,
+                    checkpoint_context=checkpoint_context)
                 if parsed.get('error'):
                     parsed['_email_count'] = int(
                         parsed.get('_email_count') or 0)
@@ -10155,28 +10281,37 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                    user_email):
                         claimed_this_run = True
                         emails = gather_may1_emails(
-                            user_id, as_of=today_iso)
+                            user_id, as_of=today_iso,
+                            checkpoint_context=checkpoint_context)
                         gathered_via_may1 = True
                     elif _lookback_already_claimed(
                             db, user_id, one_brain=one_brain):
-                        emails = _fetch_window_emails(user_id, days)
+                        emails = _fetch_window_emails(
+                            user_id, days,
+                            checkpoint_context=checkpoint_context)
                     else:
                         # Claim helper failed. Still gather so spring
                         # mail is not skipped; lock after persist.
                         emails = gather_may1_emails(
-                            user_id, as_of=today_iso)
+                            user_id, as_of=today_iso,
+                            checkpoint_context=checkpoint_context)
                         gathered_via_may1 = True
                 else:
-                    emails = gather_may1_emails(user_id, as_of=today_iso)
+                    emails = gather_may1_emails(
+                        user_id, as_of=today_iso,
+                        checkpoint_context=checkpoint_context)
                     gathered_via_may1 = True
             else:
                 if one_brain:
                     emails = _fetch_window_emails(
                         user_id, days,
                         exclude_email=lambda email: _is_roundup_email(
-                            email, user_email))
+                            email, user_email),
+                        checkpoint_context=checkpoint_context)
                 else:
-                    emails = _fetch_window_emails(user_id, days)
+                    emails = _fetch_window_emails(
+                        user_id, days,
+                        checkpoint_context=checkpoint_context)
             emails = _augment_gathered_emails(
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
@@ -10317,7 +10452,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 school_retry_emails=school_retry_emails,
                 school_retry_may1_emails=school_retry_may1_emails,
                 one_brain=one_brain, open_events=open_events,
-                narrow=True)
+                narrow=True, checkpoint_context=checkpoint_context)
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx)
@@ -10328,7 +10463,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 client, model, user=user, emails_injected=emails_injected,
                 rescue_emails=school_retry_may1_emails,
                 open_actions=open_actions, open_events=open_events,
-                school_ctx=school_ctx)
+                school_ctx=school_ctx,
+                checkpoint_context=checkpoint_context)
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
@@ -11794,7 +11930,8 @@ def _merge_window_emails(recent, older):
 
 def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
                            extra_query=ENROLLMENT_GMAIL_QUERY,
-                           matcher=None, label='may1'):
+                           matcher=None, label='may1',
+                           checkpoint_context=None):
     """Two-tier gather back to May 1 (120-day floor, NOT 30 days — the
     "30-day backfill" phrasing elsewhere in this repo is stale and has
     misled readers, founder question 2026-08-30):
@@ -11851,11 +11988,13 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     if days is None:
         days = lookback_days_to_may1(as_of)
     recent = _fetch_window_emails(
-        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
+        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP,
+        checkpoint_context=checkpoint_context)
     older = _fetch_window_emails(
         user_id, days, cap=DEEP_SCAN_OLDER_CAP,
         extra_query=extra_query,
-        before_days=DEEP_SCAN_RECENT_DAYS)
+        before_days=DEEP_SCAN_RECENT_DAYS,
+        checkpoint_context=checkpoint_context)
     out = _merge_window_emails(recent, older)
     print(f'[oneshot] {label} gather uid={user_id} days={days} '
           f'recent={len(recent)} older={len(older)} kept={len(out)} '
@@ -11863,7 +12002,8 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     return out
 
 
-def gather_may1_emails(user_id, as_of=None, emails=None):
+def gather_may1_emails(user_id, as_of=None, emails=None,
+                       checkpoint_context=None):
     """Signup deep look, back to May 1 (120-day floor). Recent 30 days
     full fidelity; older mail only when it matches the enrollment query.
     See gather_lookback_emails for the tiering and its tradeoff."""
@@ -11871,13 +12011,14 @@ def gather_may1_emails(user_id, as_of=None, emails=None):
         user_id, as_of=as_of, emails=emails,
         days=lookback_days_to_may1(as_of),
         extra_query=ENROLLMENT_GMAIL_QUERY,
-        matcher=_is_enrollment_mail, label='may1')
+        matcher=_is_enrollment_mail, label='may1',
+        checkpoint_context=checkpoint_context)
 
 
 def gather_school_lookback_emails(user_id, as_of=None, emails=None,
                                   until='sept1', exclude_ids=None,
                                   children=None, seed_emails=None,
-                                  parsed=None):
+                                  parsed=None, checkpoint_context=None):
     """School-item retry gather. `until` is 'sept1' or 'may1'."""
     if until == 'may1':
         days = lookback_days_to_may1(as_of)
@@ -11894,7 +12035,7 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
     gathered = gather_lookback_emails(
         user_id, as_of=as_of, emails=emails, days=days,
         extra_query=extra_query, matcher=matcher,
-        label=label)
+        label=label, checkpoint_context=checkpoint_context)
     skip = {i for i in (exclude_ids or ()) if i}
     if skip:
         gathered = [e for e in gathered
@@ -12181,7 +12322,8 @@ def hold_if_still_empty(parsed, user_email=None):
 def ensure_one_brain_letter_has_row(
         db, user_id, user_email, parsed, emails, children, today_iso,
         client, model, user=None, emails_injected=False, rescue_emails=None,
-        open_actions=None, open_events=None, school_ctx=None):
+        open_actions=None, open_events=None, school_ctx=None,
+        checkpoint_context=None):
     """Search, recover stored truth, or fail before a zero-row letter ships."""
     parsed = parsed or {}
     emails = list(emails or [])
@@ -12196,7 +12338,8 @@ def ensure_one_brain_letter_has_row(
         parsed, emails = rescue_empty_letter(
             user_id, parsed, children, emails, today_iso,
             client, model, user=user, injected=emails_injected,
-            rescue_emails=rescue_emails, one_brain=True)
+            rescue_emails=rescue_emails, one_brain=True,
+            checkpoint_context=checkpoint_context)
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)
@@ -12223,7 +12366,8 @@ def letter_has_any_row(parsed):
 
 def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
                         client, model, user=None, injected=False,
-                        rescue_emails=None, one_brain=None):
+                        rescue_emails=None, one_brain=None,
+                        checkpoint_context=None):
     """A letter with NOTHING in it re-searches the whole spring before it
     is allowed to say the inbox is quiet.
 
@@ -12258,7 +12402,9 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
             parsed['_empty_rescue'] = 'skip_injected'
             return parsed, emails
         else:
-            extra = gather_may1_emails(user_id, as_of=today_iso)
+            extra = gather_may1_emails(
+                user_id, as_of=today_iso,
+                checkpoint_context=checkpoint_context)
         seen = {(e.get('gmail_id') or '') for e in emails
                 if e.get('gmail_id')}
         extra = [e for e in (extra or [])
@@ -12305,7 +12451,7 @@ def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
         school_retry_may1_emails=None, one_brain=None, open_events=None,
-        narrow=False):
+        narrow=False, checkpoint_context=None):
     """If we know the school and this letter has no first day /
     orientation, look back again — Sept 1 first, then May 1 if still
     nothing. Chess and calendar-login do not count as already having
@@ -12354,7 +12500,8 @@ def maybe_school_item_lookback(
         try:
             return _narrow(gather_school_lookback_emails(
                 user_id, as_of=today_iso, until=until, exclude_ids=seen,
-                children=children, seed_emails=emails, parsed=parsed), until)
+                children=children, seed_emails=emails, parsed=parsed,
+                checkpoint_context=checkpoint_context), until)
         except Exception as e:
             print(f'[oneshot] school lookback {until} skipped: {e}')
             return []

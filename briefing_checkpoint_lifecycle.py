@@ -4,11 +4,20 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
-from briefing_checkpoints import Checkpoints, ClaimResult
+from briefing_checkpoints import CheckpointContext, Checkpoints, ClaimResult
 
 
 PIPELINE_VERSION = "briefing-pipeline-v1"
 LEASE_SECONDS = 4 * 60 * 60
+
+
+def context_for_claim(db, claim, *, lease_seconds=LEASE_SECONDS):
+    """Return a stage helper only for the worker that acquired the build."""
+    if not claim.acquired or not claim.build_id or not claim.lease_token:
+        return None
+    return CheckpointContext(
+        Checkpoints(str(db.db_path), enabled=True, lease_seconds=lease_seconds),
+        claim.build_id, claim.lease_token)
 
 
 def _slot_instant(user, trigger_source, now):
