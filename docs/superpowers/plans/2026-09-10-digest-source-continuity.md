@@ -4,7 +4,7 @@
 
 **Goal:** Preserve the original email for every email-derived Digest item and make stored repairs work when an item-bound link is opened.
 
-**Architecture:** Keep the existing single editorial writer. Carry server-owned source references through that writer, normalization, chunk union, persistence and rendering. Resolve signed item links through the exact owned stored row. Retain forwarded email content because its internal ID is not a Gmail message ID.
+**Architecture:** Keep the existing single editorial writer. Carry server-owned source references through that writer, normalization, chunk union, persistence and rendering. Resolve signed item links through the exact owned stored row. Retain forwarded email content because its internal ID is not a Gmail message ID. Native-email retention is a separate default-OFF capture feature pending explicit privacy and release approval; it saves encrypted intake snapshots only for actual saved items, keyed to the state owner, source mailbox and Gmail message ID.
 
 **Tech Stack:** Python, Flask, SQLite, existing PostgreSQL migration mirror, Gmail API, existing encryption utilities.
 
@@ -72,9 +72,47 @@
 ## Task 5: Review and release readiness
 
 - [ ] Review all Claude notes against final implementation and request review on the final PR tree.
-- [ ] Run focused integrated tests; compare any full-suite failures to the unchanged baseline. Execute PostgreSQL migrations in a test database before claiming PG coverage.
+- [x] Run focused integrated tests; compare any full-suite failures to the unchanged baseline. Execute PostgreSQL migrations in a test database before claiming PG coverage. Verified for the frozen tree against abd010ef; integration of newer main and review of the resulting tree remain release work.
 - [ ] Update PR and existing Notion card/source page with exact evidence and remaining limits, keeping production log unchanged before merge.
 - [ ] Present concrete release approval only when ready. After authorized deploy, verify deployment safety, intended production SHA, actual flags and authenticated source viewing. Delivered HTML remains unmeasured unless actually retrieved.
+
+## Task 6: Keep selected native originals available after mailbox loss
+
+**Owner/files:** durable_controls owns native_sources.py, database.py/database_pg.py/dual_write.py, migration 0048, web_server.py viewer, privacy wording and storage/viewer tests. source_links owns trusted intake snapshots and selected-item capture in oneshot_digest.py. This work has begun; it is not live.
+
+**Interface:** db.save_native_source(owner, source_id, mailbox, subject, sender, body, raw_html='', truncated=False) requires an existing exact source-backed event/action. db.get_native_source(owner, source_id, mailbox) rechecks active accounts, current household authorization and exact saved-item source identity. First intake snapshot is immutable. Capture uses NATIVE_SOURCE_RETENTION_ENABLED, default OFF; reads may serve already-retained copies after authorization.
+
+- [x] Inspect privacy and retention contracts. The existing policy promised no stored email bodies, so prepare accurate disclosure in the same change and keep native capture disabled pending approval.
+- [x] Implement encrypted item-backed storage, exact mailbox isolation, fresh authorization on each read and owner/mailbox account-deletion cleanup. Do not archive the whole inbox or manufacture source text from generated items.
+- [x] Prefer current Gmail content; use only the verified saved snapshot on deletion/disconnection. Label saved/truncated copies and disclose that original attachment files are not retained. Escape text and sandbox HTML.
+- [x] Test source-ID collisions across mailboxes, membership changes, ciphertext transplant, account deletion, default-OFF capture, actual encryption, viewer fallback and current-Gmail preference on SQLite and PostgreSQL.
+- [x] Wire snapshots from before writer truncation through validated source references. After successful persistence, verify the stored owner/mailbox/source triple before archiving. Enabled capture failures must block send rather than silently promise an original that was not saved. Parent reviewed the implementation and independently exercised integrated source/archive tests.
+- [x] Verify a fresh PostgreSQL upgrade from the initial schema through 0048 and rerun integrated source-retention checks after intake wiring lands. The fresh migration passed; the combined household, May1, storage, viewer, forwarded-source and schema suite passed 168 tests with actual SQLite and PostgreSQL. Main persistence regression suites passed 45 tests separately.
+- [ ] Obtain explicit approval of the saved-copy disclosure and retention activation before changing the live capture flag. This is separate from merging the code. Do not claim native permanence for all users while capture is off.
+
+## Task 7: Preserve the actual mailbox through household intake
+
+**Owner/files:** durable_controls owns main.py household executor/intake transport and the optional live-source-loader seam inside the existing one-shot claim/gather branch; source_links owns source binding and private snapshot transport. The parent reviews integration independently.
+
+- [x] Stamp each scanned message with its actual member mailbox before household deduplication or extraction; never stamp a merged partner message as the primary's inbox. Mailbox-local ID collisions remain distinct, including identical shortened bodies with different original content.
+- [x] Carry the selected source's mailbox through parser/persistence and through the live one-shot household path, including failed-extraction behavior. Legacy unknown ownership remains unknown until proven. Parent independently reviewed the source, viewer, archive and mailbox integration.
+- [x] Exercise primary and partner original viewing, missing/revoked mailbox credentials, and current membership changes without falling back to another inbox.
+
+The live household and new-user dual-trial paths now supply a mailbox-aware loader inside the existing May1 gather branch, so a short current window cannot falsely complete a first deep scan. Live failures release the claim for retry; trial gathers never spend it. With capture enabled, an ambiguous mailbox or an old legacy survivor with no verified mailbox fails closed; this change does not invent ownership for historical rows.
+
+## Final frozen-tree evidence before the next main integration
+
+The full suite completed with 17 failures, 17,737 passes, 624 skips, 58 expected failures and 10 unexpected passes in 663.94 seconds. The parent compared the exact failure IDs against unchanged abd010ef: all 17 were identical baseline failures, with none added by this tree. The parent also independently passed 157 integrated source, archive, household and viewer tests with actual SQLite and PostgreSQL on the fresh 0048 schema. Confidence is high in these recorded results. Suites overlap and are not additive; the full suite is not green.
+
+All current-source, signed-viewer, encrypted-original and mailbox implementation tasks above are implemented and parent-reviewed. The latest Claude review of the older f66a0ebb tree has been reviewed, but the new tree still needs external review. Main has since advanced to a commit beginning 8fcea; its integration and renewed verification are pending after the current commit. These results do not cover that future combined tree.
+
+Historical repairs are separate from the code release. The additional batch of 126 source-only repairs committed successfully, and independent read-only verification after the separate homepage deployment confirmed all corrected sources and every non-source field unchanged at 11:05:55pm ET on September 10. Including the three earlier repairs, this effort has repaired 129 source links. A total of 273 candidate items have now received full evidence review; two more PDF-supported repairs are approved but not executed. Fifty originals recovered from partner inboxes remain unproven and require the mailbox schema plus item-specific proof before repair. Confidence is high in these parent-verified counts. Remaining historical work stays unchecked because not all history is fixed.
+
+Code remains frozen for parent review. This task has made no merge to main, deployment, live flag change or customer send. Native retained-original capture remains default OFF, with privacy disclosure and activation awaiting explicit release approval. Release, final-tree review and universal historical verification remain open.
+
+## Earlier integration checkpoint after current-main merge
+
+The local combined SQLite/PostgreSQL database suites passed 1,145 checks with nine failures; all nine IDs and errors reproduced on unchanged current main abd010ef. Schema migration 0047 now executes its frozen SQL file using the repository convention: all five schema-drift checks pass, and the SQL-file schema matched the prior inline migration in a fresh PostgreSQL upgrade. These verified local results do not imply a live deployment or a green full suite.
 
 ## Parent verification checkpoint (September 10, 2026, 9:55 p.m. ET)
 

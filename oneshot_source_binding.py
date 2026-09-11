@@ -1,13 +1,43 @@
 """Deterministic source transport for the existing one-shot editorial writer."""
 
 from dataclasses import dataclass
+from collections import OrderedDict
 import hashlib
 import json
 import re
+import secrets
 
 
 class SourceBindingError(ValueError):
     pass
+
+
+_ARCHIVE_SNAPSHOTS = OrderedDict()
+_ARCHIVE_SNAPSHOT_CAP = 512
+INVALID_ARCHIVE_SNAPSHOT = object()
+
+
+def _hold_archive_snapshot(snapshot):
+    token = secrets.token_urlsafe(24)
+    _ARCHIVE_SNAPSHOTS[token] = snapshot
+    while len(_ARCHIVE_SNAPSHOTS) > _ARCHIVE_SNAPSHOT_CAP:
+        _ARCHIVE_SNAPSHOTS.popitem(last=False)
+    return token
+
+
+def take_archive_snapshot(row):
+    """Consume server-held plaintext only when its row binding is unchanged."""
+    token = str((row or {}).pop('_source_archive_token', '') or '')
+    snapshot = _ARCHIVE_SNAPSHOTS.pop(token, None)
+    if not isinstance(snapshot, dict):
+        return None
+    expected = (str((row or {}).get('_source_binding_ref') or ''),
+                str((row or {}).get('gmail_id') or ''),
+                str((row or {}).get('source_mailbox_user_id') or ''))
+    actual = (snapshot.get('source_ref'), snapshot.get('source_email_id'),
+              snapshot.get('source_mailbox_user_id'))
+    return snapshot if actual == expected and all(expected) \
+        else INVALID_ARCHIVE_SNAPSHOT
 
 
 @dataclass(frozen=True)
@@ -20,6 +50,9 @@ class SourceEntry:
     parent_ref: str = ''
     kind: str = 'gmail'
     mailbox_user_id: str = ''
+    archive_body: str = ''
+    raw_html: str = ''
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,9 +86,17 @@ def build_registry(emails, account_scope, mailbox_user_id=''):
         body = str(email.get('body') or '')
         source_mailbox = str(email.get('source_mailbox_user_id')
                              or mailbox_user_id or '')
+        archive_body = str(email.get('_source_archive_body')
+                           if '_source_archive_body' in email else body)
+        raw_html = str(email.get('_source_archive_raw_html')
+                       if '_source_archive_raw_html' in email
+                       else email.get('raw_html') or '')
+        truncated = bool(email.get('truncated') or email.get('body_truncated'))
         root_ref = _ref(account_scope, gid, 'gmail', index, body)
         entries.append(SourceEntry(root_ref, gid, subject, sender, body,
-                                   mailbox_user_id=source_mailbox))
+                                   mailbox_user_id=source_mailbox,
+                                   archive_body=archive_body, raw_html=raw_html,
+                                   truncated=truncated))
         for part_index, part in enumerate(email.get('source_parts') or []):
             if not isinstance(part, dict) or not str(part.get('body') or '').strip():
                 continue
@@ -66,7 +107,8 @@ def build_registry(emails, account_scope, mailbox_user_id=''):
             entries.append(SourceEntry(
                 part_ref, gid, subject, sender, part_body,
                 parent_ref=root_ref, kind=str(part.get('kind') or 'attachment'),
-                mailbox_user_id=source_mailbox))
+                mailbox_user_id=source_mailbox, archive_body=archive_body,
+                raw_html=raw_html, truncated=truncated))
     return SourceRegistry(str(account_scope or ''), tuple(entries))
 
 
@@ -220,15 +262,19 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
             for candidate in registry.entries:
                 haystack = _norm('\n'.join((candidate.subject, candidate.body)))
                 if identity in haystack:
-                    matching_roots.add(candidate.root_gmail_id)
-            if matching_roots != {entry.root_gmail_id}:
+                    matching_roots.add((candidate.mailbox_user_id,
+                                        candidate.root_gmail_id))
+            entry_identity = (entry.mailbox_user_id, entry.root_gmail_id)
+            if matching_roots != {entry_identity}:
                 roots = [candidate for candidate in registry.entries
                          if not candidate.parent_ref
-                         and candidate.root_gmail_id in matching_roots]
+                         and (candidate.mailbox_user_id,
+                              candidate.root_gmail_id) in matching_roots]
                 content = {(_norm(candidate.subject), _norm(candidate.body))
                            for candidate in roots}
                 if (len(content) != 1 or not roots
-                        or roots[0].root_gmail_id != entry.root_gmail_id):
+                        or (roots[0].mailbox_user_id,
+                            roots[0].root_gmail_id) != entry_identity):
                     raise SourceBindingError(
                         'source evidence does not identify one source')
             stamps.append((row, entry, field_refs))
@@ -239,6 +285,14 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
         row['source_sender'] = entry.sender
         row['source_mailbox_user_id'] = entry.mailbox_user_id
         row['_source_binding_ref'] = entry.source_ref
+        row['_source_archive_token'] = _hold_archive_snapshot({
+            'source_ref': entry.source_ref,
+            'source_email_id': entry.root_gmail_id,
+            'source_mailbox_user_id': entry.mailbox_user_id,
+            'source_subject': entry.subject, 'source_sender': entry.sender,
+            'body': entry.archive_body, 'raw_html': entry.raw_html,
+            'truncated': entry.truncated,
+        })
         if field_refs:
             row['_source_field_refs'] = field_refs
     return parsed

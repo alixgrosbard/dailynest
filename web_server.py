@@ -14323,7 +14323,8 @@ def _email_unavailable(reason, status=503, sign_in=False):
 
 def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
     """Resolve only the signed user's exact saved item, never a subject match."""
-    from source_email_links import authorized_mailbox, native_gmail_id, owned_source_row
+    from source_email_links import (authorized_mailbox, native_gmail_id,
+                                    owned_source_row, signed_item_email_url)
     from digest_sender import signed_email_url
     try:
         db = Database()
@@ -14361,27 +14362,70 @@ def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
             return ''
         if not authorized_mailbox(db, user_id, mailbox):
             return ''
-        return signed_email_url(request.host_url.rstrip('/'), mailbox, source)
+        return signed_item_email_url(request.host_url.rstrip('/'), user_id,
+                                     kind, item_id, source)
     except Exception:
         return ''
 
 
 @app.route('/email/item/<kind>/<item_id>')
 def view_item_email(kind, item_id):
-    from source_email_links import verify_item_email_token
+    from source_email_links import (verify_item_email_token, owned_source_row,
+                                    authorized_mailbox, native_gmail_id)
     user_id = (request.args.get('u') or '').strip()
     source = (request.args.get('s') or '').strip()
     token = (request.args.get('t') or '').strip()
     if not verify_item_email_token(user_id, kind, item_id, source, token):
         return _email_unavailable('This email link could not be verified.', 401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        current = str((row or {}).get('source_email_id') or '').strip()
+        mailbox = str((row or {}).get('source_mailbox_user_id') or '').strip()
+        if native_gmail_id(current):
+            if not mailbox or not authorized_mailbox(db, user_id, mailbox):
+                return _email_unavailable('The original email for this item is unavailable.', 404)
+            # Only this verified item capability may supply a different state
+            # owner from the mailbox. Neither value is accepted from query data.
+            return view_email(current, _archive_owner_id=user_id,
+                              _archive_mailbox_id=mailbox)
+    except Exception:
+        return _email_unavailable('The original email for this item is unavailable.', 404)
     destination = _current_item_email_destination(user_id, kind, item_id)
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
 
 
+def _saved_native_source_page(owner_id, mailbox_id, message_id):
+    try:
+        saved = Database().get_native_source(owner_id, message_id, mailbox_id)
+    except Exception:
+        return None
+    if not saved:
+        return None
+    # Display text escaped by Jinja. The snapshot can contain normalized
+    # attachment text, but it is not a copy of the original attachment files.
+    return render_template_string('''<!DOCTYPE html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saved original email - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:760px;margin:40px auto;padding:24px;">
+<a href="/dashboard">DailyNest</a><h1>{{ saved.subject }}</h1>
+<p>From: {{ saved.sender }}</p><p>Saved original email. The inbox copy is currently unavailable.</p>
+{% if saved.truncated %}<p>This saved copy was shortened when received.</p>{% endif %}
+<p>Original attachment files are not included in this saved copy.</p>
+{% if saved.raw_html %}
+<iframe title="Saved email content" srcdoc="{{ saved.raw_html }}"
+ sandbox="allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:70vh;border:0;"></iframe>
+{% else %}
+<div style="white-space:pre-wrap;overflow-wrap:anywhere;">{{ saved.body }}</div>
+{% endif %}
+</main></body></html>''', saved=saved)
+
+
 @app.route('/email/<message_id>')
-def view_email(message_id):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14399,11 +14443,17 @@ def view_email(message_id):
     resolved_user_id = None
     token_user = (request.args.get('u') or '').strip()
     token_sig = (request.args.get('t') or '').strip()
-    if token_user and token_sig:
+    if _archive_owner_id and _archive_mailbox_id:
+        # Internal call from a verified item route. Query parameters here
+        # belong to that item capability, not a direct-email capability.
+        resolved_user_id = _archive_mailbox_id
+    elif token_user and token_sig:
         from digest_sender import verify_email_token
         if verify_email_token(token_user, message_id, token_sig):
             resolved_user_id = token_user
-    if token_user or token_sig:
+    if _archive_owner_id and _archive_mailbox_id:
+        pass
+    elif token_user or token_sig:
         if not resolved_user_id:
             return _email_unavailable(
                 "This email link could not be verified. Sign in and open "
@@ -14447,6 +14497,10 @@ def view_email(message_id):
         try:
             creds = get_user_credentials(resolved_user_id)
             if not creds:
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
                 return _email_unavailable(
                     "Your inbox connection is unavailable. Open DailyNest to "
                     "reconnect your inbox, then try this email again.")
@@ -14553,6 +14607,12 @@ def view_email(message_id):
                     content_raw=body_text)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
+            status = getattr(getattr(e, 'resp', None), 'status', None)
+            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
 
     return _email_unavailable(
         "We could not open the original email. It may have been removed, "
@@ -47463,6 +47523,12 @@ _KNOWN_FLAGS = (
     #   path; SOURCE_LINK_PROOF remains independent. SUNSET after historical
     #   source repair and two clean weeks of delivered-link/control evidence.
     ('DIGEST_CONTROLS_V2', 'killsw', None),
+    # Default OFF until the saved-original privacy disclosure and capture
+    # activation are explicitly approved. Reads remain available for copies
+    # already saved, subject to current account/household authorization.
+    # SUNSET: remove after approved privacy rollout and two verified weeks
+    # of saved-source reopening, never by silently changing the default.
+    ('NATIVE_SOURCE_RETENTION_ENABLED', 'bool', None),
     #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
     #   one renderer choke point: stale to-dos, fragment titles and
     #   duplicate twins go to the Hidden page (recoverable); a kid's

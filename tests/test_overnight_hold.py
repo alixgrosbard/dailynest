@@ -186,6 +186,14 @@ class _DBWithLetters:
     def complete_digest_job(self, *a, **k):
         pass
 
+    def count_digest_history(self, user_id):
+        # 2026-09-09: first_letter_freeze.letters_sent stopped running its
+        # own SELECT against `_connection()` and started calling this
+        # shared method instead. Match the real Database.count_digest_history
+        # contract (an int) so `never_had_a_letter` sees the same count
+        # this fixture's `_count` always meant.
+        return self._count
+
 
 def test_first_two_letters_are_never_held(flag_on, monkeypatch):
     """With the send-now switch ON, a family inside their first two

@@ -227,7 +227,7 @@ def _door_kid_source_of(item):
 
 
 def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
-                                     log_prefix='[InitialScan]'):
+                                     log_prefix='[InitialScan]', source_emails=None):
     """Write parser output the way the signup/admin initial scan does.
 
     No digest, no customer email. One persistence rule for initial scan
@@ -268,6 +268,7 @@ def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
                 all_day=event.get('all_day', True),
                 child_name=event.get('child'),
                 source_email_id=event.get('gmail_id') or '',
+                source_mailbox_user_id=_source_mailbox_for_row(event, source_emails),
                 source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
                 source_sender=event.get('source_sender') or '',
                 user_id=user_id,
@@ -279,6 +280,7 @@ def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
                 door_kid_source=_door_kid_source_of(event),
             )
             counts['events_persisted'] += 1
+            event['event_id'] = returned
             if returned == new_id:
                 counts['events_added'] += 1
             else:
@@ -312,6 +314,7 @@ def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
                 urgency=item.get('urgency', 'low'),
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=_source_mailbox_for_row(item, source_emails),
                 source_subject=item.get('source_subject_full') or '',
                 item_type='action',
                 activity_type=_normalize_activity_type(item.get('activity_type')),
@@ -322,6 +325,7 @@ def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
                 door_kid_source=_door_kid_source_of(item),
             )
             counts['action_items_persisted'] += 1
+            item['_action_id'] = returned
             if returned == new_id:
                 counts['actions_added'] += 1
             else:
@@ -401,6 +405,8 @@ def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
         print(f"{log_prefix} class_life save failed: {e}")
         counts['persist_errors'].append(f'class_life: {e}')
 
+    if source_emails is not None:
+        _retain_selected_native_sources(db, user_id, parsed_data, source_emails)
     return counts
 
 
@@ -544,6 +550,122 @@ def _build_gmail_client_from_creds(creds):
     return gmail_client
 
 
+def _stamp_scanned_mailbox(emails, mailbox_user_id):
+    """The scanner's authenticated account owns these sources, not the model."""
+    result = []
+    for original in emails or []:
+        if not isinstance(original, dict):
+            continue
+        row = dict(original)
+        row['source_mailbox_user_id'] = mailbox_user_id
+        row['gmail_id'] = str(row.get('gmail_id') or row.get('id')
+                              or row.get('message_id') or '').strip()
+        result.append(row)
+    return result
+
+
+def _dedup_household_sources(emails):
+    """Keep mailbox-local identities; collapse only identical full content."""
+    import json
+    seen_ids, seen_content, result = set(), set(), []
+    for row in emails:
+        source_id = str(row.get('gmail_id') or row.get('id') or row.get('message_id') or '')
+        identity = (row.get('source_mailbox_user_id'), source_id)
+        body = str(row.get('_source_archive_body') if '_source_archive_body' in row
+                   else row.get('body') or '')
+        content = json.dumps([row.get('subject'), row.get('sender'),
+                              row.get('date') or row.get('sent_date'), body,
+                              row.get('raw_html') or '', row.get('source_parts') or []],
+                             sort_keys=True, default=str)
+        if source_id and identity in seen_ids:
+            continue
+        if body.strip() and content in seen_content:
+            continue
+        if source_id:
+            seen_ids.add(identity)
+        if body.strip():
+            seen_content.add(content)
+        result.append(row)
+    return result
+
+
+def _source_mailbox_for_row(item, emails):
+    """An ambiguous source ID cannot establish a household mailbox."""
+    source_id = str(item.get('source_email_id') or item.get('gmail_id') or '').strip()
+    mailboxes = {str(row.get('source_mailbox_user_id') or '')
+                 for row in emails or [] if isinstance(row, dict)
+                 and str(row.get('gmail_id') or row.get('id') or row.get('message_id') or '').strip() == source_id}
+    return next(iter(mailboxes)) if source_id and len(mailboxes) == 1 and '' not in mailboxes else None
+
+
+def _retain_selected_native_sources(db, user_id, parsed, emails):
+    """Archive fetched originals only after exact source-backed item saves."""
+    import native_sources
+    from source_email_links import native_gmail_id
+    if not native_sources.enabled():
+        return
+    by_source = {}
+    for email in emails or []:
+        if not isinstance(email, dict):
+            continue
+        gid = str(email.get('gmail_id') or email.get('id') or email.get('message_id') or '')
+        by_source.setdefault(gid, []).append(email)
+    saved = set()
+    for key, kind, id_key in (
+            ('events','event','event_id'), ('_hidden_events','event','event_id'),
+            ('schedule_changes','event','event_id'), ('action_items','action','_action_id'),
+            ('items_to_bring','action','_action_id'), ('_hidden_actions','action','_action_id'),
+            ('_hidden_brings','action','_action_id')):
+        for item in parsed.get(key) or []:
+            item_id = item.get(id_key)
+            if not item_id:
+                continue
+            row = (db.get_pending_event(item_id) if kind=='event' else db.get_action_item(item_id))
+            if not row or row.get('user_id') != user_id:
+                raise ValueError('Native source item ownership could not be verified')
+            gid = str(row.get('source_email_id') or '')
+            if not native_gmail_id(gid) or gid not in by_source:
+                continue  # Stored memory has no new intake snapshot this run.
+            mailbox = _source_mailbox_for_row({'gmail_id':gid}, emails)
+            if not mailbox:
+                raise ValueError('Native source mailbox is ambiguous')
+            if row.get('source_mailbox_user_id') != mailbox:
+                raise ValueError('Saved item source mailbox could not be verified')
+            if (mailbox,gid) in saved:
+                continue
+            source=next(e for e in by_source[gid] if e.get('source_mailbox_user_id')==mailbox)
+            result=db.save_native_source(user_id,gid,mailbox,
+                str(source.get('subject') or ''),str(source.get('sender') or ''),
+                str(source.get('_source_archive_body') if '_source_archive_body' in source
+                    else source.get('body') or ''),str(source.get('raw_html') or ''),
+                bool(source.get('truncated') or source.get('body_truncated')))
+            if result != gid:
+                raise ValueError('Native source archive was not confirmed')
+            saved.add((mailbox,gid))
+
+
+def _household_oneshot_source_loader(db, user, preloaded_emails):
+    """Keep the existing May1 claim owner while gathering each actual inbox."""
+    def load(mode, as_of):
+        if mode == 'current':
+            return list(preloaded_emails)
+        if mode != 'may1':
+            raise ValueError('Unknown household source window')
+        import oneshot_digest
+        household_id = user.get('household_id')
+        members = db.fetch_active_users_for_household(household_id) if household_id else []
+        if not members:
+            raise ValueError('No active household source accounts')
+        gathered = []
+        for member in members:
+            # Do not mark the household's first deep scan complete if one
+            # required inbox failed. Existing claim cleanup handles retry.
+            gathered.extend(_stamp_scanned_mailbox(
+                oneshot_digest.gather_may1_emails(member['id'], as_of=as_of), member['id']))
+        return _dedup_household_sources(gathered)
+    return load
+
+
 def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     """Scan every active member's inbox and return the merged + deduped
     pool of kid-related raw emails for the household.
@@ -567,14 +689,11 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     without coverage of the failed inbox. For a 1-person household this
     degrades to "no emails this run."
 
-    Wires `dedup_raw_emails` (claude_parser.py) so the same school email
-    arriving in both parents' inboxes (cc'd, group-list) is collapsed
-    BEFORE the Claude extraction pass — saves AI cost and prevents two
-    action items from one underlying event. For a 1-person household
-    this is a no-op (a single source has no cross-source duplicates).
+    Preserve each mailbox's message identity. Cross-inbox copies collapse
+    only when their available original content and metadata are identical;
+    matching subjects or message IDs alone cannot establish a duplicate.
     """
     from auth import get_user_credentials
-    from claude_parser import dedup_raw_emails
     from inbox_health import inbox_health_disclosure_enabled, first_name_for
 
     config = load_config()
@@ -630,7 +749,8 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
                 user_id=member_uid,
                 db=db,
             )
-            member_emails = scanner.scan(hours_back=scan_hours)
+            member_emails = _stamp_scanned_mailbox(
+                scanner.scan(hours_back=scan_hours), member_uid)
             print(
                 f"[Digest] Household {household_id}: found "
                 f"{len(member_emails)} kid-related emails in "
@@ -649,7 +769,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
             _note_inbox_failure(member)
             continue
 
-    deduped = dedup_raw_emails(merged_raw_emails)
+    deduped = _dedup_household_sources(merged_raw_emails)
     if len(deduped) != len(merged_raw_emails):
         print(
             f"[Digest] Household {household_id}: dedup collapsed "
@@ -702,7 +822,7 @@ def _merge_durable_open_actions(parsed_actions, durable_rows):
     return out
 
 
-def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
+def _persist_and_filter_action_items(db, parsed_data, user_id, base_url, source_emails=None):
     """Persist parsed action_items + items_to_bring to the action_items
     table, drop the ones the parent already marked done/dismissed, and stamp
     a _done_url on the survivors.
@@ -731,6 +851,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 urgency=item.get('urgency', 'low'),
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=_source_mailbox_for_row(item, source_emails),
                 source_subject=item.get('source_subject_full') or '',
                 item_type='action',
                 activity_type=_normalize_activity_type(item.get('activity_type')),
@@ -769,6 +890,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 urgency='low',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=_source_mailbox_for_row(item, source_emails),
                 source_subject=item.get('source_subject_full') or '',
                 item_type='bring',
                 activity_type='admin',
@@ -976,7 +1098,8 @@ def _source_binding_trial_must_fail_closed(error):
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None,
-                             allow_repeat=False, job_trigger_source=None):
+                             allow_repeat=False, job_trigger_source=None,
+                             preloaded_emails=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -1079,12 +1202,14 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         # this family still has an unspent opening-letter slot. It used to be
         # `graded is None`, which meant a new family's graded FIRST letter was
         # the only letter the deep read never saw.
+        source_kwargs = ({'live_source_loader': _household_oneshot_source_loader(
+            db, user, preloaded_emails)} if preloaded_emails is not None else {})
         parsed = oneshot_digest.run_oneshot_digest(
             db, user_id, days=2, persist=True, base_url=base_url,
             caller_prefix='oneshot_digest',
             first_double_check=True,
             parsed=graded,
-            may1_first=may1_first)
+            may1_first=may1_first, **source_kwargs)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -2417,10 +2542,9 @@ def _first_send_gate_sentinel(db, user_id):
     if not (_dsg_first.first_digest_coverage_gate_enabled()
             or _dsg_first.first_digest_ai_review_enabled()):
         return None
-    with db._connection() as _fd_conn:
-        _fd_seen = _fd_conn.execute(
-            "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
-            (user_id,)).fetchone()
+    # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
+    # placeholders); now database.py/database_pg.py's has_digest_history.
+    _fd_seen = db.has_digest_history(user_id)
     return None if _fd_seen else _dsg_first.FIRST_DIGEST_SENTINEL
 
 
@@ -2632,7 +2756,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     db, user, user_id, user_email, job_id,
                     recipient_emails, config,
                     allow_repeat=allow_repeat,
-                    job_trigger_source=_job_trigger_source)
+                    job_trigger_source=_job_trigger_source,
+                    preloaded_emails=_preloaded_emails)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2688,7 +2813,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # has class_life material from the whole week (newsletters that
             # arrived Mon-Fri) — daily run keeps the standard 24h window.
             scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
-            emails = scanner.scan(hours_back=scan_hours)
+            emails = _stamp_scanned_mailbox(
+                scanner.scan(hours_back=scan_hours), user_id)
             print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
         # INBOX-BASED CAMP DETECTION (2026-06-13). Refresh the family's detected
@@ -2738,7 +2864,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                       f"for {user_email}")
                 _dual = _cutover.run_new_user_dual_trial(
                     db, user, emails=emails or [],
-                    children=known_children, spawn_scan=False)
+                    children=known_children, spawn_scan=False,
+                    **({'live_source_loader': _household_oneshot_source_loader(
+                        db, user, emails)} if _preloaded_emails is not None else {}))
                 if _dual.get('use_oneshot'):
                     print(f"[Digest] dual trial picked 2.0 for {user_email}")
                     return _run_oneshot_live_digest(
@@ -3132,7 +3260,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Persist action items and filter out done ones (before summary generation)
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
-        _persist_and_filter_action_items(db, parsed_data, user_id, base_url)
+        _persist_and_filter_action_items(db, parsed_data, user_id, base_url,
+                                         source_emails=emails)
 
         # Durable open to-dos (Findings #3/#16): re-load every still-open to-do
         # (not done, not dismissed, not past) and merge into this run's actions,
@@ -3261,6 +3390,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     all_day=event.get('all_day', True),
                     child_name=event.get('child'),
                     source_email_id=event.get('gmail_id') or '',
+                    source_mailbox_user_id=_source_mailbox_for_row(event, emails),
                     source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
                     source_sender=event.get('source_sender') or '',
                     user_id=user_id,
@@ -3333,6 +3463,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     all_day=h_event.get('all_day', True),
                     child_name=h_event.get('child'),
                     source_email_id=h_event.get('gmail_id') or '',
+                    source_mailbox_user_id=_source_mailbox_for_row(h_event, emails),
                     source_subject=h_event.get('source_subject_full') or h_event.get('source_subject') or '',
                     source_sender=h_event.get('source_sender') or '',
                     user_id=user_id,
@@ -3367,6 +3498,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     urgency=h_act.get('urgency', 'low'),
                     child_name=h_act.get('child'),
                     source_email_id=h_act.get('gmail_id') or '',
+                    source_mailbox_user_id=_source_mailbox_for_row(h_act, emails),
                     source_subject=h_act.get('source_subject_full') or '',
                     item_type='action',
                     activity_type=_normalize_activity_type(h_act.get('activity_type')),
@@ -3398,6 +3530,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     urgency='low',
                     child_name=h_bring.get('child'),
                     source_email_id=h_bring.get('gmail_id') or '',
+                    source_mailbox_user_id=_source_mailbox_for_row(h_bring, emails),
                     source_subject=h_bring.get('source_subject_full') or '',
                     item_type='bring',
                     activity_type='admin',
@@ -3492,6 +3625,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     all_day=(' ' not in start_time and 'T' not in start_time),
                     child_name=sc.get('child'),
                     source_email_id=sc.get('gmail_id') or '',
+                    source_mailbox_user_id=_source_mailbox_for_row(sc, emails),
                     source_subject=sc.get('source_subject_full') or sc.get('source_subject') or '',
                     source_sender=sc.get('source_sender') or '',
                     user_id=user_id,
@@ -3553,6 +3687,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 f"[Digest] dismissed-schedule_change filter failed "
                 f"(non-fatal): {e}"
             )
+
+        _retain_selected_native_sources(db, user_id, parsed_data, emails)
 
         # Fetch upcoming events from pending_events for "Coming Up" section
         parsed_data.setdefault('_undated_carryover', [])
@@ -5495,9 +5631,8 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
          Per-member resilience: a revoked-token / scan failure for one
          member is logged and skipped; the rest of the inboxes still
          contribute to the digest.
-      2. The merged pool is deduped by (normalized_subject, sender,
-         sent_date) so the same school email cc'd to both parents only
-         produces one extraction.
+      2. Preserve mailbox-local identities and deduplicate only identical
+         available original content across inboxes before extraction.
       3. The post-scan pipeline (parse, hallucination guard, persist
          events/actions, kid discovery, build digest, send) is delegated
          to run_digest_for_user via the internal _preloaded_emails hatch,
@@ -5589,19 +5724,14 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     try:
         import digest_safety_gate as _dn_gate_fd
         if _dn_gate_fd.first_digest_on_schedule_enabled():
+            # 2026-09-09: was raw SQL against a raw SQLite handle (a hand-built
+            # IN(...) placeholder string, SQLite-only ? marks); now real
+            # methods on both backends.
             _member_ids = [m['id'] for m in members]
-            with db._connection() as _fg_conn:
-                _qmarks = ','.join('?' * len(_member_ids))
-                _has_history = _fg_conn.execute(
-                    f"SELECT 1 FROM digest_history WHERE user_id IN ({_qmarks}) "
-                    f"LIMIT 1", _member_ids).fetchone()
-                _backfill_running = None
-                if not _has_history:
-                    _backfill_running = _fg_conn.execute(
-                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                        "AND trigger_source = 'initial_scan' "
-                        "AND status = 'running' LIMIT 1",
-                        (_stop_owner_uid,)).fetchone()
+            _has_history = db.has_digest_history_for_any(_member_ids)
+            _backfill_running = False
+            if not _has_history:
+                _backfill_running = db.has_running_initial_scan_job(_stop_owner_uid)
             if not _has_history and _backfill_running:
                 if not job_id:
                     job_id = db.create_digest_job(_stop_owner_uid,
@@ -5957,7 +6087,8 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         # the signup preview (also newest-first) showed the opposite. Only
         # future-dated events are persisted below anyway, so the month-old
         # tail was mostly discarded after parsing.
-        emails = scanner.scan(hours_back=hours_back, prefer_newest=True)
+        emails = _stamp_scanned_mailbox(
+            scanner.scan(hours_back=hours_back, prefer_newest=True), user_id)
         counts['emails_scanned'] = len(emails)
         print(f"[InitialScan] {len(emails)} kid-related emails found in last {hours_back}h for {user.get('email')}")
 
@@ -5989,7 +6120,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         parsed_data = parser.parse_emails(emails)
 
         persisted = persist_parsed_like_initial_scan(
-            db, user_id, parsed_data, user_tz)
+            db, user_id, parsed_data, user_tz, source_emails=emails)
         counts['events_persisted'] = persisted['events_persisted']
         counts['action_items_persisted'] = persisted['action_items_persisted']
 

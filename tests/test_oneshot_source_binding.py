@@ -6,6 +6,16 @@ import oneshot_source_binding as sb
 import oneshot_digest as od
 
 
+def test_window_merge_keeps_same_gmail_id_from_distinct_mailboxes():
+    recent = [{'gmail_id': 'collision',
+               'source_mailbox_user_id': 'mailbox-a'}]
+    older = [{'gmail_id': 'collision',
+              'source_mailbox_user_id': 'mailbox-b'},
+             {'gmail_id': 'collision',
+              'source_mailbox_user_id': 'mailbox-a'}]
+    assert od._merge_window_emails(recent, older) == [recent[0], older[0]]
+
+
 def _emails():
     return [{
         'gmail_id': 'gmail-root-1',
@@ -38,6 +48,9 @@ def test_attachment_citation_projects_to_parent_gmail_message():
     assert row['source_email_id'] == 'gmail-root-1'
     assert row['source_subject'] == 'September information'
     assert row['source_mailbox_user_id'] == 'mailbox-user-1'
+    assert 'Please read the attached calendar.' not in repr(row)
+    snapshot = sb.take_archive_snapshot(row)
+    assert snapshot['body'] == 'Please read the attached calendar.'
 
 
 def test_unknown_or_cross_account_reference_is_rejected():
@@ -121,6 +134,42 @@ def test_quote_shared_by_two_messages_cannot_bind_by_reference_alone():
               'action_items': []}
     with pytest.raises(sb.SourceBindingError, match='does not identify one source'):
         sb.bind_parsed_rows(parsed, registry)
+
+
+def test_same_gmail_id_in_two_mailboxes_is_not_one_source():
+    emails = [
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-a',
+         'subject': 'Reminder', 'sender': 'School',
+         'body': 'Picture Day is coming. Wear blue.'},
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-b',
+         'subject': 'Reminder', 'sender': 'Other school',
+         'body': 'Picture Day is coming. Wear red.'},
+    ]
+    registry = sb.build_registry(emails, 'household-owner')
+    parsed = {'events': [{'title': 'Picture Day', 'source_kind': 'email',
+                          'source_ref': registry.entries[0].source_ref,
+                          'source_evidence': {'identity': 'Picture Day'}}],
+              'action_items': []}
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
+        sb.bind_parsed_rows(parsed, registry)
+
+
+def test_prompt_keeps_same_gmail_id_sources_from_two_mailboxes_distinct(
+        monkeypatch):
+    monkeypatch.delenv('DIGEST_CONTROLS_V2', raising=False)
+    emails = [
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-a',
+         'subject': 'Blue notice', 'sender': 'School', 'body': 'Wear blue.'},
+        {'gmail_id': 'same-id', 'source_mailbox_user_id': 'mailbox-b',
+         'subject': 'Red notice', 'sender': 'School', 'body': 'Wear red.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    prompt = od.build_oneshot_prompt(
+        {'email': 'parent@example.com'}, [], emails, '2026-09-10',
+        one_brain_override=True)
+    assert registry.entries[0].source_ref in prompt
+    assert registry.entries[1].source_ref in prompt
 
 
 def test_controls_prompt_uses_opaque_source_refs_and_source_evidence(monkeypatch):
@@ -448,3 +497,154 @@ def test_exact_blank_source_memory_is_kept_without_inventing_a_link():
     assert not row.get('source_subject')
     assert od.verified_source_update(row) is None
     assert od.verified_stored_control_id(row, 'event') == 'event-blank'
+
+
+def test_enabled_native_archive_uses_only_bound_server_snapshot(monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    calls = []
+    db = SimpleNamespace(save_native_source=lambda *args: calls.append(args) or args[1])
+    row = {'_source_binding_ref': 'osrc_1', 'gmail_id': 'gmail-1',
+           'source_mailbox_user_id': 'mailbox-1',
+           '_source_archive_token': sb._hold_archive_snapshot({
+               'source_ref': 'osrc_1', 'source_email_id': 'gmail-1',
+               'source_mailbox_user_id': 'mailbox-1',
+               'source_subject': 'Notice', 'source_sender': 'School',
+               'body': 'Original full body', 'raw_html': '<p>Original</p>',
+               'truncated': False})}
+    od._archive_bound_native_source(db, 'owner-1', row)
+    assert calls[0] == ('owner-1', 'gmail-1', 'mailbox-1', 'Notice',
+                        'School', 'Original full body', '<p>Original</p>', False)
+
+
+def test_lean_writer_input_keeps_full_body_for_selected_archive():
+    body = 'Picture Day is September 18. ' + ('details ' * 1000)
+    lean = od._lean_emails([{'gmail_id': 'g1', 'subject': 'Picture Day',
+                             'sender': 'School', 'body': body}])
+    assert len(lean[0]['body']) < len(body)
+    entry = sb.build_registry(lean, 'u1').entries[0]
+    assert entry.archive_body == body
+
+    lean_again = od._lean_emails(lean)
+    assert sb.build_registry(lean_again, 'u1').entries[0].archive_body == body
+
+
+def test_enabled_native_archive_rejects_forged_or_missing_snapshot(monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    row = {'_source_binding_ref': 'osrc_1', 'gmail_id': 'gmail-1',
+           'source_mailbox_user_id': 'mailbox-1',
+           '_source_archive_token': sb._hold_archive_snapshot({
+               'source_ref': 'osrc_1',
+               'source_email_id': 'different',
+               'source_mailbox_user_id': 'mailbox-1'})}
+    with pytest.raises(od._NativeSourceArchiveError):
+        od._archive_bound_native_source(SimpleNamespace(), 'owner-1', row)
+
+
+@pytest.mark.parametrize('source_id', ['fwd-submission-1', 'sms-thread-1'])
+def test_enabled_native_archive_skips_explicit_non_gmail_source(monkeypatch,
+                                                                source_id):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    row = {'_source_binding_ref': 'osrc_non_native', 'gmail_id': source_id,
+           'source_mailbox_user_id': 'mailbox-1',
+           '_source_archive_token': sb._hold_archive_snapshot({
+               'source_ref': 'osrc_non_native', 'source_email_id': source_id,
+               'source_mailbox_user_id': 'mailbox-1'})}
+    od._archive_bound_native_source(SimpleNamespace(), 'owner-1', row)
+    assert '_source_archive_token' not in row
+
+
+def test_disabled_native_archive_scrubs_process_local_snapshot(monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: False)
+    row = {'_source_binding_ref': 'osrc_1', 'gmail_id': 'gmail-1',
+           'source_mailbox_user_id': 'mailbox-1',
+           '_source_archive_token': sb._hold_archive_snapshot({
+               'source_ref': 'osrc_1', 'source_email_id': 'gmail-1',
+               'source_mailbox_user_id': 'mailbox-1', 'body': 'private'})}
+    od._archive_bound_native_source(SimpleNamespace(), 'owner-1', row)
+    assert '_source_archive_token' not in row
+    assert 'private' not in repr(row)
+
+
+def test_parked_bound_row_refetches_exact_source_after_process_restart(
+        monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    registry = sb.build_registry([{
+        'gmail_id': 'gmail-parked', 'subject': 'Original notice',
+        'sender': 'School', 'body': 'Picture Day is September 18.',
+    }], 'owner@example.com', mailbox_user_id='mailbox-1')
+    row = {'title': 'Picture Day', 'date': '2026-09-18',
+           'source_kind': 'email', 'source_ref': registry.entries[0].source_ref,
+           'source_evidence': {'identity': 'Picture Day',
+                               'date': 'September 18'}}
+    parsed = {'events': [row], 'action_items': []}
+    sb.bind_parsed_rows(parsed, registry)
+    parked = json.loads(json.dumps(parsed))['events'][0]
+    sb._ARCHIVE_SNAPSHOTS.clear()
+    monkeypatch.setattr(od, '_refetch_native_source_snapshot',
+                        lambda mailbox, gid: {
+                            'source_email_id': gid,
+                            'source_mailbox_user_id': mailbox,
+                            'source_subject': 'Original notice',
+                            'source_sender': 'School',
+                            'body': 'Picture Day is September 18.',
+                            'raw_html': '', 'truncated': False})
+    calls = []
+    db = SimpleNamespace(save_native_source=lambda *args: calls.append(args) or args[1])
+
+    od._archive_bound_native_source(db, 'owner-1', parked)
+
+    assert calls[0][1:3] == ('gmail-parked', 'mailbox-1')
+    assert '_source_archive_token' not in parked
+
+
+def test_archive_refetch_authorization_failure_blocks_cross_user_capture(
+        monkeypatch):
+    import native_sources
+    monkeypatch.setattr(native_sources, 'enabled', lambda: True)
+    monkeypatch.setattr(od, '_refetch_native_source_snapshot',
+                        lambda mailbox, gid: {
+                            'source_email_id': gid,
+                            'source_mailbox_user_id': mailbox,
+                            'source_subject': '', 'source_sender': '',
+                            'body': 'body', 'raw_html': '', 'truncated': False})
+    row = {'_source_binding_ref': 'osrc_serialized', 'gmail_id': 'gmail-1',
+           'source_mailbox_user_id': 'foreign-mailbox'}
+    db = SimpleNamespace(save_native_source=lambda *_args: (_ for _ in ()).throw(
+        ValueError('Native source mailbox is not authorized')))
+    with pytest.raises(od._NativeSourceArchiveError,
+                       match='archive failed'):
+        od._archive_bound_native_source(db, 'owner-1', row)
+
+
+def test_multiple_rows_from_one_email_keep_independent_archive_handles():
+    registry = sb.build_registry([{
+        'gmail_id': 'gmail-shared', 'subject': 'School dates',
+        'sender': 'School',
+        'body': 'Picture Day is September 18. Field Day is September 19.',
+    }], 'owner', mailbox_user_id='owner')
+    ref = registry.entries[0].source_ref
+    parsed = {'events': [
+        {'title': 'Picture Day', 'source_kind': 'email', 'source_ref': ref,
+         'source_evidence': {'identity': 'Picture Day'}},
+        {'title': 'Field Day', 'source_kind': 'email', 'source_ref': ref,
+         'source_evidence': {'identity': 'Field Day'}},
+    ], 'action_items': []}
+    sb.bind_parsed_rows(parsed, registry)
+    tokens = [row['_source_archive_token'] for row in parsed['events']]
+    assert len(set(tokens)) == 2
+    assert all(sb.take_archive_snapshot(row)['source_email_id'] == 'gmail-shared'
+               for row in parsed['events'])
+
+
+def test_archive_snapshot_cache_is_bounded_and_old_handles_refetch(monkeypatch):
+    sb._ARCHIVE_SNAPSHOTS.clear()
+    first = sb._hold_archive_snapshot({'source_ref': 'first'})
+    for index in range(sb._ARCHIVE_SNAPSHOT_CAP):
+        sb._hold_archive_snapshot({'source_ref': str(index)})
+    assert len(sb._ARCHIVE_SNAPSHOTS) == sb._ARCHIVE_SNAPSHOT_CAP
+    assert first not in sb._ARCHIVE_SNAPSHOTS

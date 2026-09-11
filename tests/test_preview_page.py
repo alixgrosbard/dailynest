@@ -17,18 +17,19 @@ R2_STRINGS = [
     # (founder, 2026-08-01) -> "Every school email, one daily summary."
     # (2026-08-01) -> "All the kid chaos. One daily summary." (2026-08-27).
     'All the kid chaos. One daily summary.',
-    'Picture day, permission slips, the practice schedule change.',
+    ('DailyNest turns school, camp, and activity emails into one daily briefing '
+     'with the dates, deadlines, and to-dos you need.'),
     'Start my 30-day free trial',
     'Secure, read-only, and verified by Google.',
     'The chaos, handled.',
     'Never forward another email. 30 days free, cancel in two clicks.',
     'Pay nothing for 30 days.',
-    'No new app. No manual event entry. Never forward another email.',
+    'Delivered by email. No new app.',
     'Do nothing. <em>Miss nothing.</em>',
-    'sorted in chronological order',   # step 02 copy (founder 2026-08-01)
+    'School, camp, and activity updates, organized by day.',
     # 'However it arrives' removed 2026-07-29 (section cut by the founder).
     # 'Text on the go' removed: the second texting mockup was cut to one.
-    'never has to sign up, install anything, or remember a login',
+    'Add your partner to the briefing so you both get the same updates.',
     'Claude, built by Anthropic',
     'Read-only by design',
     # 'Delete your account anytime' + the Google sign-in line moved to the FAQ
@@ -39,13 +40,14 @@ R2_STRINGS = [
     # the assurance must still be on the page, just not in her voice.
     "Your email is never used to train AI models",
     'Lauren, mom of 2',
+    'No separate account needed.',
     'even if only one of you ever signs up',
     'Reminder: early pick up tomorrow for Ethan',
     # 'Got it. Added:' removed 2026-07-29: it lived in the second texting
     # mockup, which the founder cut. test_no_false_capability_claims keeps a
     # conditional guard so it must be the REAL reply if it ever returns.
-    'The night before, we text you.',
-    'Capture from anywhere',   # texting eyebrow (founder, 2026-07-31)
+    'Capture from anywhere',
+    'They&rsquo;ll be included in your next briefing.',
 ]
 
 # R2 reorders the middle: hero band -> How it works -> Capture -> SECURITY ->
@@ -58,7 +60,8 @@ R2_SECTION_ORDER = [
     # Texting sits directly after How It Works as of 2026-08-01
     # (founder's explicit section order). How It Works ends on "we read
     # and sort"; texting answers "but some of it never reaches my inbox".
-    'The night before, we text you.',    # Texting demo
+    'What makes the cut',      # briefing contents
+    'Capture from anywhere',   # Texting demo
     'CASA VERIFIED',         # Security block
     'Share the load',        # section eyebrow: stable across copy edits
     'One membership.',       # Pricing
@@ -81,10 +84,10 @@ class TestHomepageR2:
 
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'All the kid chaos. One daily summary.' in body
+        assert '<h1><span>All the kid chaos.</span><em>One daily summary.</em></h1>' in body
         # The accent phrase is a COLOUR change, not italics (removed
         # site-wide 2026-08-01), so the two-tone headline survives.
-        assert 'All the kid chaos. <em>One daily summary.</em>' in body
+        assert '<span>All the kid chaos.</span><em>One daily summary.</em>' in body
         # No previous hero may linger anywhere on the page.
         assert 'The kid inbox, handled' not in body
         assert 'Never miss another school deadline' not in body
@@ -107,7 +110,7 @@ class TestHomepageR2:
         differentiator, and it was landing after the price, i.e. after the
         buy decision had already been made."""
         body = client.get('/').get_data(as_text=True)
-        assert body.find('The night before, we text you.') < body.find('One membership.')
+        assert 0 <= body.find('Capture from anywhere') < body.find('One membership.')
 
     def test_homepage_is_not_noindex(self, client, app):
         # The live homepage must stay indexable; noindex is /preview-only.
@@ -130,19 +133,15 @@ class TestHomepageR2:
     def test_homepage_texting_demo(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
-        # Cut to one mockup 2026-07-29, so no reply bubble is shown. If one
-        # returns it must match sms_inbound.REPLY_ADDED; the conditional
-        # binding lives in test_no_false_capability_claims.py.
-        # RESTORED to TWO mockups 2026-07-31 (founder). The headline
-        # promises both directions, so one phone proved only half of it.
+        # Both mockups stay present: DailyNest texts her, and she texts it.
+        # The inbound reply remains bound to the real product response in
+        # test_no_false_capability_claims.py.
         assert 'Snap the flyer' not in body
-        assert 'The night before, we text you.' in body
-        # 'No app to download' moved OUT of the section body 2026-07-31:
-        # the hero kicker now carries that promise ("No new app..."), so
-        # repeating it here was the same claim twice on one page.
-        assert 'lands in tomorrow' in body
+        assert 'Capture from anywhere' in body
+        assert 'They&rsquo;ll be included in your next briefing.' in body
         assert '8:00 PM, the night before' in body   # we text her
         assert 'Any time, from anywhere' in body     # she texts us
+        assert "Got it. Added: Return Ethan's library books Fri Aug 7." in body
 
     def test_homepage_pricing_wedge(self, client, app):
         body = client.get('/').get_data(as_text=True)

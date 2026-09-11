@@ -102,15 +102,21 @@ def _backfill(database, uid, status):
 
 
 class _DbWithBrokenDirectReads:
-    """Delegates everything to a real Database, except the raw `_connection`
-    a CALLER reaches for. The Database's own methods keep working, because
-    they resolve `_connection` on the real object."""
+    """Delegates everything to a real Database, except the quiet-start
+    guard's own backfill read. That read used to be a direct `_connection()`
+    reach from the caller, so breaking `_connection` was enough to simulate
+    a blown-up read. 2026-09-09 moved it onto `has_successful_initial_scan`
+    (a real Database method), so the read now happens INSIDE that method,
+    against the real object's own `_connection` -- a proxy that only
+    intercepts `_connection` no longer sees it. Break the method itself
+    too, matching how its docstring says it behaves on a real failure
+    ("Raises on error; the one caller already fails open around it")."""
 
     def __init__(self, real):
         self._real = real
 
     def __getattr__(self, name):
-        if name == '_connection':
+        if name in ('_connection', 'has_successful_initial_scan'):
             raise RuntimeError('digest_jobs read blew up')
         return getattr(self._real, name)
 

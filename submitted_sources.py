@@ -101,4 +101,10 @@ def get_submitted_source(db, user_id, source_id):
                            FROM submitted_sources WHERE user_id = {mark} AND source_id = {mark}''',
                        (user_id, source_id))
         stored = cursor.fetchone()
+        if stored:
+            # A previously signed URL must not preserve access after the
+            # source account leaves, is deactivated, or changes household.
+            from native_sources import _authorized
+            if not _authorized(cursor, mark, user_id, stored[0]):
+                return None
     return _decode(_cipher(), stored, user_id, source_id) if stored else None

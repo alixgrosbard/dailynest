@@ -1,4 +1,6 @@
 """Keep encrypted forwarded originals and explicitly known source mailboxes."""
+import os
+
 from alembic import op
 
 revision = '0047'
@@ -6,21 +8,20 @@ down_revision = '0046'
 branch_labels = None
 depends_on = None
 
+_SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
+                         '0047_submitted_sources.sql')
+
+
+def _statements():
+    with open(_SQL_PATH) as handle:
+        sql = ''.join(line.split('--', 1)[0] + '\n' for line in handle)
+    return [statement.strip() for statement in sql.split(';')
+            if statement.strip()]
+
 
 def upgrade():
-    # Frozen SQL: later application helper edits cannot change this migration.
-    op.execute("""CREATE TABLE submitted_sources (
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        source_id TEXT NOT NULL,
-        submitting_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        source_kind TEXT NOT NULL CHECK (source_kind = 'forwarded_email'),
-        encrypted_content TEXT NOT NULL,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (user_id, source_id)
-    )""")
-    op.execute('CREATE INDEX idx_submitted_sources_submitter ON submitted_sources(submitting_user_id)')
-    op.execute('ALTER TABLE pending_events ADD COLUMN source_mailbox_user_id TEXT')
-    op.execute('ALTER TABLE action_items ADD COLUMN source_mailbox_user_id TEXT')
+    for statement in _statements():
+        op.execute(statement)
 
 
 def downgrade():

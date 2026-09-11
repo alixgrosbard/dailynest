@@ -248,17 +248,13 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         import digest_safety_gate as _dsg_fd
         if _dsg_fd.first_digest_on_schedule_enabled():
-            with db._connection() as _fd_conn:
-                _fd_history = _fd_conn.execute(
-                    "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
-                    (primary_uid,)).fetchone()
-                _fd_backfill = None
-                if not _fd_history:
-                    _fd_backfill = _fd_conn.execute(
-                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                        "AND trigger_source = 'initial_scan' "
-                        "AND created_at >= ? LIMIT 1",
-                        (primary_uid, since_utc)).fetchone()
+            # 2026-09-09: was two raw SELECTs against a raw SQLite handle
+            # (SQLite-only placeholders); now real methods on both backends.
+            _fd_history = db.has_digest_history(primary_uid)
+            _fd_backfill = False
+            if not _fd_history:
+                _fd_backfill = bool(db.count_digest_jobs_since(
+                    primary_uid, 'initial_scan', since_utc))
             if not _fd_history and _fd_backfill:
                 return {'_skip': 'first_digest_pending'}
     except Exception:                             # noqa: BLE001 — fail-open

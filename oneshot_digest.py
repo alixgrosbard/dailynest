@@ -1457,11 +1457,13 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         from oneshot_source_binding import build_registry
         source_registry = build_registry(
             emails, user_profile.get('email') or user_profile.get('id') or '')
-        roots = {entry.root_gmail_id: entry for entry in source_registry.entries
+        roots = {(entry.mailbox_user_id, entry.root_gmail_id): entry
+                 for entry in source_registry.entries
                  if not entry.parent_ref}
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
-        root = roots.get(str(em.get('gmail_id') or em.get('id') or '')) \
+        root = roots.get((str(em.get('source_mailbox_user_id') or ''),
+                          str(em.get('gmail_id') or em.get('id') or ''))) \
             if source_registry else None
         source_line = (f"\nSource ref: {root.source_ref}" if root else '')
         email_blocks.append(
@@ -3342,6 +3344,8 @@ def _lean_emails(emails):
     lean = []
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
+        em.setdefault('_source_archive_body', str(em.get('body') or ''))
+        em.setdefault('_source_archive_raw_html', str(em.get('raw_html') or ''))
         # Lean may drop the stamped facts block and keep only the
         # invite file. Clear the flag so the prompt re-stamps from
         # ics_prose (or the leftover body).
@@ -3400,11 +3404,12 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                 if entry is None:
                     raise SourceBindingError('unknown state update source_ref')
                 entries.append(entry)
-            update['source_email_ids'] = list(dict.fromkeys(
-                entry.root_gmail_id for entry in entries))
-            update['source_mailbox_user_ids'] = list(dict.fromkeys(
-                entry.mailbox_user_id for entry in entries
-                if entry.mailbox_user_id))
+            identities = list(dict.fromkeys(
+                (entry.mailbox_user_id, entry.root_gmail_id)
+                for entry in entries))
+            update['source_email_ids'] = [gid for _mailbox, gid in identities]
+            update['source_mailbox_user_ids'] = [mailbox
+                for mailbox, _gid in identities]
         for row in ((result.get('events') or []) +
                     (result.get('action_items') or [])):
             if not isinstance(row, dict) or not row.get('_source_binding_ref'):
@@ -3998,29 +4003,12 @@ def stored_window_parsed(db, user_id, days=7):
     stored (pending_events + action_items) for rows created in the window.
     Not a fresh extraction run — label the comparison accordingly."""
     since = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-    events, actions = [], []
-    try:
-        with db._connection() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT title, start_time, child_name FROM pending_events "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for title, start_time, child in cur.fetchall():
-                events.append({'title': title or '',
-                               'date': (start_time or '')[:10] or None,
-                               'child': child or ''})
-            cur.execute(
-                "SELECT task, deadline, child_name FROM action_items "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for task, deadline, child in cur.fetchall():
-                actions.append({'task': task or '',
-                                'deadline': (deadline or '')[:10] or None,
-                                'child': child or ''})
-    except Exception as e:
-        print(f'[oneshot] stored-window read failed (non-fatal): {e}')
-    return {'summary': '', 'events': events, 'action_items': actions,
+    # 2026-09-09: was two raw SELECTs against a raw SQLite handle
+    # (SQLite-only placeholders); now database.py/database_pg.py's
+    # get_pipeline_stored_since, which already fails soft to empty lists.
+    stored = db.get_pipeline_stored_since(user_id, since)
+    return {'summary': '', 'events': stored['events'],
+            'action_items': stored['action_items'],
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
 
 
@@ -10172,6 +10160,76 @@ def apply_saved_parent_decisions(db, user_id, parsed):
     return parsed
 
 
+class _NativeSourceArchiveError(RuntimeError):
+    pass
+
+
+def _refetch_native_source_snapshot(mailbox_user_id, source_id):
+    """Fetch one already-selected Gmail message by exact ID, without search."""
+    from auth import get_user_credentials
+    from gmail_client import GmailClient
+    try:
+        credentials = get_user_credentials(mailbox_user_id)
+    except Exception as exc:
+        raise _NativeSourceArchiveError(
+            'native source mailbox unavailable') from exc
+    if not credentials:
+        raise _NativeSourceArchiveError('native source mailbox unavailable')
+    try:
+        details = GmailClient(credentials)._get_email_details(
+            source_id, include_source_parts=False)
+    except Exception as exc:
+        raise _NativeSourceArchiveError('native source refetch failed') from exc
+    returned = str((details or {}).get('gmail_id')
+                   or (details or {}).get('id') or '')
+    if not isinstance(details, dict) or returned != source_id:
+        raise _NativeSourceArchiveError('native source refetch mismatch')
+    return {
+        'source_email_id': source_id,
+        'source_mailbox_user_id': mailbox_user_id,
+        'source_subject': str(details.get('subject') or ''),
+        'source_sender': str(details.get('sender') or ''),
+        'body': str(details.get('_source_archive_body')
+                    if '_source_archive_body' in details
+                    else details.get('body') or ''),
+        'raw_html': str(details.get('raw_html') or ''),
+        'truncated': bool(details.get('truncated')
+                          or details.get('body_truncated')),
+    }
+
+
+def _archive_bound_native_source(db, user_id, item):
+    import native_sources
+    from oneshot_source_binding import (INVALID_ARCHIVE_SNAPSHOT,
+                                        take_archive_snapshot)
+    if not item.get('_source_binding_ref'):
+        return
+    snapshot = take_archive_snapshot(item)
+    if not native_sources.enabled():
+        return
+    expected = (str(item.get('_source_binding_ref') or ''),
+                str(item.get('gmail_id') or ''),
+                str(item.get('source_mailbox_user_id') or ''))
+    from source_email_links import native_gmail_id
+    if not native_gmail_id(expected[1]):
+        return
+    if snapshot is INVALID_ARCHIVE_SNAPSHOT:
+        raise _NativeSourceArchiveError('verified native source snapshot mismatch')
+    if not isinstance(snapshot, dict):
+        snapshot = _refetch_native_source_snapshot(expected[2], expected[1])
+    try:
+        saved = db.save_native_source(
+            user_id, expected[1], expected[2],
+            str(snapshot.get('source_subject') or ''),
+            str(snapshot.get('source_sender') or ''),
+            str(snapshot.get('body') or ''),
+            str(snapshot.get('raw_html') or ''), bool(snapshot.get('truncated')))
+    except Exception as exc:
+        raise _NativeSourceArchiveError('native source archive failed') from exc
+    if saved != expected[1]:
+        raise _NativeSourceArchiveError('native source archive not confirmed')
+
+
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
@@ -10231,6 +10289,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                             item[field] = exact[field]
                     if '_digest_parent_child' in exact:
                         item['child'] = exact['_digest_parent_child']
+                    _archive_bound_native_source(db, user_id, item)
                     actions.append(item)
                     continue
                 action_id = db.add_action_item(
@@ -10270,10 +10329,13 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     for field in ('done', 'done_at', 'dismissed_at'):
                         if field in stored:
                             item[field] = stored.get(field)
+                    _archive_bound_native_source(db, user_id, item)
                 elif action_id:
                     print(f'[one-brain] action affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
                           f'task={task!r}')
+            except _NativeSourceArchiveError:
+                raise
             except Exception as exc:
                 print(f'[one-brain] persist-action failed but row kept '
                       f'uid={user_id} task={task!r}: {exc}')
@@ -10305,6 +10367,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                         item['dismissed_at'] = exact['dismissed_at']
                     if '_digest_parent_child' in exact:
                         item['child'] = exact['_digest_parent_child']
+                    _archive_bound_native_source(db, user_id, item)
                     events.append(item)
                     continue
                 event_id = db.add_pending_event(
@@ -10377,10 +10440,13 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                         item['end_date'] = stored['end_time']
                     if 'dismissed_at' in stored:
                         item['dismissed_at'] = stored.get('dismissed_at')
+                    _archive_bound_native_source(db, user_id, item)
                 elif event_id:
                     print(f'[one-brain] event affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
                           f'title={title!r}')
+            except _NativeSourceArchiveError:
+                raise
             except Exception as exc:
                 print(f'[one-brain] persist-event failed but row kept '
                       f'uid={user_id} title={title!r}: {exc}')
@@ -10449,9 +10515,10 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     schedule_changes_enabled = changes_enabled_for_user(db, user_id)
     if not parent_state_enabled and not schedule_changes_enabled:
         return parsed
-    sources = {(e.get('gmail_id') or '').strip(): e
-               for e in (current_sources or []) if isinstance(e, dict)
-               and (e.get('gmail_id') or '').strip()}
+    source_rows = [e for e in (current_sources or []) if isinstance(e, dict)
+                   and (e.get('gmail_id') or '').strip()]
+    sources = {(str(e.get('source_mailbox_user_id') or user_id),
+                (e.get('gmail_id') or '').strip()): e for e in source_rows}
     for kind, key, id_key in (
             ('event', 'events', 'event_id'),
             ('action', 'action_items', '_action_id')):
@@ -10460,7 +10527,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
                 continue
-            source = sources.get((row.get('gmail_id') or '').strip())
+            source = sources.get((str(row.get('source_mailbox_user_id') or
+                                      user_id),
+                                  (row.get('gmail_id') or '').strip()))
             item_id = row.get(id_key)
             if source and item_id:
                 try:
@@ -10475,18 +10544,39 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     if apply_updates and updates:
         try:
             results = []
+            def apply_each(candidates, schedule_only=False):
+                for update in candidates:
+                    ids = [str(value or '').strip() for value in
+                           (update.get('source_email_ids') or [])]
+                    mailboxes = update.get('source_mailbox_user_ids') or []
+                    selected = []
+                    if mailboxes and len(mailboxes) == len(ids):
+                        selected = [sources.get((str(mailbox or ''), gid))
+                                    for mailbox, gid in zip(mailboxes, ids)]
+                        selected = [source for source in selected if source]
+                    else:
+                        for gid in ids:
+                            matches = [source for (mailbox, source_id), source
+                                       in sources.items() if source_id == gid]
+                            if len(matches) == 1:
+                                selected.append(matches[0])
+                    if not selected:
+                        results.append({'accepted': [], 'conflicts': [],
+                                        'skipped': [dict(update,
+                                            reason='ambiguous_source_mailbox')]})
+                        continue
+                    results.append(db.apply_briefing_state_updates(
+                        user_id, [update], selected,
+                        **({'schedule_only': True} if schedule_only else {})))
             schedule_updates = [
                 u for u in updates if isinstance(u, dict)
                 and u.get('kind') == 'event' and u.get('confirmed') is True]
             if schedule_changes_enabled and schedule_updates:
-                results.append(db.apply_briefing_state_updates(
-                    user_id, schedule_updates, list(sources.values()),
-                    schedule_only=True))
+                apply_each(schedule_updates, schedule_only=True)
             if parent_state_enabled:
                 parent_updates = [u for u in updates if u not in schedule_updates]
                 if parent_updates:
-                    results.append(db.apply_briefing_state_updates(
-                        user_id, parent_updates, list(sources.values())))
+                    apply_each(parent_updates)
             parsed['_state_update_result'] = {
                 key: [row for result in results for row in result.get(key, [])]
                 for key in ('accepted', 'skipped', 'conflicts')}
@@ -10606,7 +10696,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        first_double_check=False, parsed=None,
                        may1_first=False, school_retry_emails=None,
                        school_retry_may1_emails=None, strict_shadow=False,
-                       remember_override=None):
+                       remember_override=None, live_source_loader=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -10741,6 +10831,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         emails_injected = emails is not None
         gathered_via_may1 = False
+        # A paired live run supplies a mailbox-aware loader, not emails=:
+        # injected emails would bypass the May1 claim and falsely label a
+        # short current window as a completed first deep scan.
+        def load_initial_sources():
+            return (live_source_loader('may1', today_iso) if live_source_loader
+                    else gather_may1_emails(user_id, as_of=today_iso))
+
+        def load_current_sources(**kwargs):
+            return (live_source_loader('current', today_iso) if live_source_loader
+                    else _fetch_window_emails(user_id, days, **kwargs))
+
         if emails is None:
             if may1_first and not _lookback_already_claimed(
                     db, user_id, one_brain=one_brain):
@@ -10750,29 +10851,26 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                 user_id, one_brain=one_brain),
                                    user_email):
                         claimed_this_run = True
-                        emails = gather_may1_emails(
-                            user_id, as_of=today_iso)
+                        emails = load_initial_sources()
                         gathered_via_may1 = True
                     elif _lookback_already_claimed(
                             db, user_id, one_brain=one_brain):
-                        emails = _fetch_window_emails(user_id, days)
+                        emails = load_current_sources()
                     else:
                         # Claim helper failed. Still gather so spring
                         # mail is not skipped; lock after persist.
-                        emails = gather_may1_emails(
-                            user_id, as_of=today_iso)
+                        emails = load_initial_sources()
                         gathered_via_may1 = True
                 else:
-                    emails = gather_may1_emails(user_id, as_of=today_iso)
+                    emails = load_initial_sources()
                     gathered_via_may1 = True
             else:
                 if one_brain:
-                    emails = _fetch_window_emails(
-                        user_id, days,
+                    emails = load_current_sources(
                         exclude_email=lambda email: _is_roundup_email(
                             email, user_email))
                 else:
-                    emails = _fetch_window_emails(user_id, days)
+                    emails = load_current_sources()
             emails = _augment_gathered_emails(
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
@@ -12380,14 +12478,18 @@ def _notify_opening_letter_review(parsed, flags, ordinal, review_model,
 
 
 def _merge_window_emails(recent, older):
-    seen = {(e.get('gmail_id') or '') for e in recent}
+    def identity(email):
+        return (str(email.get('source_mailbox_user_id') or '').strip(),
+                str(email.get('gmail_id') or '').strip())
+
+    seen = {identity(e) for e in recent if identity(e)[1]}
     out = list(recent)
     for em in older:
-        gid = em.get('gmail_id') or ''
-        if gid and gid in seen:
+        source_key = identity(em)
+        if source_key[1] and source_key in seen:
             continue
-        if gid:
-            seen.add(gid)
+        if source_key[1]:
+            seen.add(source_key)
         out.append(em)
     return out
 
