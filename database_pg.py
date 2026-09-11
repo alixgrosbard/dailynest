@@ -4157,7 +4157,31 @@ class PostgresDatabase:
                  digest_state, resend_message_id, subject)
             )
             row = cursor.fetchone()
+            if user_id:
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (%s, %s)
+                       ON CONFLICT (user_id, source_key) DO NOTHING""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return row[0] if row else None
+
+    def get_classroom_opening_receipts(self, user_id: str, keys) -> set:
+        """Return the requested classroom source keys already delivered."""
+        import re
+        valid = sorted({str(key) for key in (keys or [])
+                        if re.fullmatch(r'[a-f0-9]{64}', str(key))})
+        if not user_id or not valid:
+            return set()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT source_key FROM classroom_opening_receipts
+                   WHERE user_id = %s AND source_key = ANY(%s)""",
+                (user_id, valid),
+            )
+            return {row[0] for row in cursor.fetchall()}
 
     def set_digest_history_sent_at(self, history_id, sent_at: str) -> bool:
         """Re-date one digest_history row — see the SQLite twin. Same

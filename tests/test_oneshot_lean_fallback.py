@@ -9,6 +9,7 @@ restores fail-closed immediately.
 """
 
 import types
+import json
 
 import pytest
 
@@ -111,6 +112,40 @@ def test_lean_emails_copies_and_caps():
     assert len(lean) == oneshot_digest.LEAN_EMAIL_CAP
     assert all(len(em['body']) <= oneshot_digest.LEAN_BODY_CHARS for em in lean)
     assert len(src[0]['body']) == 3000  # original untouched
+
+
+def test_brief_daily_resolves_classroom_opening_from_exact_writer_view(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    email = {'gmail_id': 'class-1', 'sender': 'teacher@example.org',
+             'mailbox': 'parent@example.org', 'subject': 'Room 4 News',
+             'date': 'Mon, 24 Aug 2026 09:00:00 -0400',
+             'body': 'Students built bridges and tested how much weight they held.'}
+    payload = {'summary': 'ok', 'events': [], 'action_items': [],
+               'classroom_openings': [{
+                   'paragraph': 'The class built bridges and tested their strength.',
+                   'child': 'Sam', 'source_subject': 'Room 4 News',
+                   'source_email_num': 1,
+                   'source_quote': 'built bridges and tested how much weight',
+                   'photo_urls': []}]}
+    parsed, *_ = _run(_FakeClient([json.dumps(payload)]), [email])
+    assert parsed['_classroom_openings'][0]['source_email_id'] == 'class-1'
+
+
+def test_lean_retry_rejects_quote_trimmed_out_of_writer_view(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    emails = _fat_emails(n=80, body_len=oneshot_digest.LEAN_BODY_CHARS + 500)
+    emails[0].update({'gmail_id': 'class-1', 'mailbox': 'parent@example.org',
+                      'subject': 'Room 4 News', 'date': '2026-08-24'})
+    hidden_quote = 'UNSEEN CLASSROOM DETAIL BEYOND THE LEAN CUT'
+    emails[0]['body'] = ('x' * (oneshot_digest.LEAN_BODY_CHARS + 50)
+                         + hidden_quote)
+    payload = {'summary': 'ok', 'events': [], 'action_items': [],
+               'classroom_openings': [{
+                   'paragraph': 'A detail the retry could not see.', 'child': 'Sam',
+                   'source_subject': 'Room 4 News', 'source_email_num': 1,
+                   'source_quote': hidden_quote, 'photo_urls': []}]}
+    parsed, *_ = _run(_FakeClient([json.dumps(payload)], fail_first=True), emails)
+    assert parsed['_classroom_openings'] == []
 
 
 def test_lean_emails_keeps_calendar_pdf_dates():
