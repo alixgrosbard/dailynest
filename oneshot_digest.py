@@ -10570,6 +10570,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
+                if checkpoint_context is not None:
+                    checkpoint_context.save(
+                        'writer-final',
+                        _writer_checkpoint_inputs(
+                            user, children, emails, today_iso, model, remember,
+                            True, extra={'kind': 'final', 'variant': 'one-brain'}),
+                        {'parsed': parsed})
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=True)
                 parsed = persist_one_brain_letter(
@@ -10869,6 +10876,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 label='oneshot-dup')
             parsed['_check_flags'] = hide_flags
             parsed = apply_unsure_family_blank(parsed, children)
+            if checkpoint_context is not None:
+                checkpoint_context.save(
+                    'writer-final',
+                    _writer_checkpoint_inputs(
+                        user, children, emails, today_iso, model, remember,
+                        False, extra={'kind': 'final', 'variant': 'standard'}),
+                    {'parsed': parsed})
             parsed = apply_writer_state_updates(
                 db, user_id, parsed, emails or [], apply_updates=True)
             parsed = persist_parsed(
@@ -12127,6 +12141,9 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                  caller='oneshot_digest.deep', remember_block=None,
                  one_brain=None, checkpoint_context=None):
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'chunk'})
@@ -12145,9 +12162,6 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         client, model, prompt, resp, user_id, caller)
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    if one_brain is None:
-        one_brain = one_brain_two_layer_enabled_for(
-            (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
