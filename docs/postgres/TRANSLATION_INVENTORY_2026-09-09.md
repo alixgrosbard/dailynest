@@ -388,3 +388,232 @@ also ran clean modulo the same one pre-existing failure.
   reconciles this branch with the PR branch's `scripts/dual_write_audit.py`.
 - The `Database(` construction-site wiring gap (539 sites, no shared
   factory) is unchanged; not in scope for a raw-SQL translation pass.
+
+## 2026-09-11, raw-SQL admin-file pass (migration step 3c)
+
+Re-measured fresh per the charter's own rule that a count is only good for
+the session that ran it -- main had moved (PR #371, "Look up each family's
+school calendar with safe sources and controls", landed between this
+session and the 2026-09-09 ones). **The re-measurement itself was the
+important finding:** three of the seven "Core" files the 2026-09-09 pass
+had brought to zero raw-SQL sites -- `first_letter_freeze.py`,
+`oneshot_digest.py`, and a fourth file never in that list,
+`briefing_changes.py` -- had ACCUMULATED NEW raw SQL since, from a whole
+feature (`briefing_state.py`'s writer-proposal / schedule-change engine,
+plus its passive "what changed since yesterday" notice system in
+`briefing_changes.py`) that shipped between 2026-09-09 and now with zero
+Postgres support at all: not even a stub method on `PostgresDatabase`, so
+a call from that engine would have raised `AttributeError` outright on
+Postgres, not merely bypassed the ORM. Both are reached directly from
+`oneshot_digest.py`'s live one-brain send path and `digest_sender.py`'s
+render path, so this was treated as Core-tier priority, not admin-tier,
+per the task brief's own instruction to do so for a new file found on the
+send path.
+
+**File counts** (same four filters, `_connection()` OR `import sqlite3`,
+measured via `git grep <pattern> HEAD` against the session's own starting
+commit `5cf35567` so the "before" number is exact and not reconstructed
+from memory):
+
+| Filter | Before (5cf35567) | After |
+|---|---:|---:|
+| `_connection()`, excl. backends/tests/scripts | 30 | **27** |
+| Same, incl. `scripts/` | 39 | **36** |
+| `_connection()` OR `import sqlite3`, excl. scripts | 35 | **32** |
+| Same union, incl. `scripts/` | 65 | **62** |
+
+Every count dropped by exactly 3 -- **six files went from having raw SQL
+to having none**, but the fourth-filter (`_connection()`-only) count only
+credits three of them here because `billing.py`, `digest_safety_gate.py`,
+and `backup_service.py` also had `_connection()` sites, same as the
+newly-discovered three; all six are listed below.
+
+**Files fully cleaned this session (zero raw SQL remaining), in the order
+worked:**
+1. `first_letter_freeze.py` -- 2 sites (a legacy-household candidate
+   scan, and a freeze-build-in-flight check), both re-appeared since
+   2026-09-09 as new code, not a miss by that session.
+2. `oneshot_digest.py` -- 2 sites (a proven-quote end-time correction on
+   `pending_events`, and a `SELECT DISTINCT event_id` reconciliation read
+   against `briefing_schedule_changes`), same story.
+3. `briefing_changes.py` -- 3 sites, all part of the passive change-notice
+   system: `reserve_change_notices`'s `BEGIN IMMEDIATE` claim transaction,
+   `load_last_delivered_snapshot`'s delivered-history join, and
+   `confirmed_changes_for_render`'s unconfirmed-changes anti-join. This
+   file was never on the 2026-09-09 session's radar at all -- it is not
+   named anywhere in that session's inventory or checkpoint entries --
+   because it is called from `digest_sender.py`, not from one of the
+   seven files that session searched for raw SQL in.
+4. `billing.py` -- 2 sites (`_set_household_tier`, the household-tier
+   UPDATE used by the upgrade-to-household path, and
+   `_deactivate_household`, the cancel-subscription webhook's two
+   UPDATEs). Genuinely admin/reporting-tier by the task brief's own
+   ranking, but small, low-risk, and money-adjacent (a live Stripe
+   webhook), so translated in the same pass rather than left.
+5. `digest_safety_gate.py` -- 2 sites, both the same UPDATE shape (a
+   first-digest AI review's kid-reattribution write, once for the
+   directly-matched row and once for each same-title twin copy).
+6. `backup_service.py` -- 2 sites, both read-only (`latest_backup_event`,
+   `recent_backup_events` -- the `/admin/backup/status` page's data).
+
+**Why `briefing_state.py` itself has no changed lines, and a NEW module
+exists instead of one:** `apply_briefing_state_updates`,
+`register_briefing_item_source`, `get_briefing_remember_state`, and
+`annotate_sms_candidates` were already real methods on `database.Database`
+before this session (each delegates to a same-named function in
+`briefing_state.py`, passing it a raw sqlite3 connection) -- so they are
+not raw SQL bypassing the ORM, they are ORM methods with no Postgres
+twin, category (a) of this document, not category (b). `briefing_state.py`
+calls `conn.execute(...)` directly (sqlite3's connection-level convenience
+method, which psycopg2 connections do not have at all -- a psycopg2 call
+must go through an explicit cursor) and uses `?` placeholders throughout a
+620-line state machine (writer-proposal validation, quote verification
+via regex, JSON provenance merging, an `INSERT ... ON CONFLICT DO UPDATE
+SET ... excluded.field` upsert). Two of that file's SQL statements are
+ALREADY portable as written -- the `ON CONFLICT ... excluded.field` upsert
+syntax is something Postgres originated and SQLite copied, so it needed no
+change -- but the connection API and placeholder style are not, and the
+repo's own measurement-parity rule (share a pure predicate by name, don't
+copy it) only covers the ~40% of this file that is pure Python with no
+SQL. The other ~60% -- `_target`, `_parent_date_conflict`, `_valid_link`,
+`register_item_source`, `apply_state_updates`, `annotate_sms_candidates`,
+`build_remember_state` -- needed a real Postgres-flavored body somewhere.
+**`briefing_state_pg.py`** is that somewhere: same function names, same
+validation order, same skip/conflict reason strings, `%s` placeholders,
+an explicit `RealDictCursor`, `INSERT ... ON CONFLICT (change_id) DO
+NOTHING` in the one spot SQLite's `INSERT OR IGNORE` has no Postgres
+equivalent -- and it imports every pure predicate
+(`_source_map`, `_source_clock`, `_clock_value`, `_date`, `_child`,
+`_skip`, `_quote_in_source`, `_normalized_schedule_value`,
+`_quote_supports_schedule_value`, `_schedule_change_id`) BY NAME from
+`briefing_state.py` rather than copying them, so a future rule change to
+quote verification or date normalization cannot drift between the two
+backends. The four `database_pg.py` methods (`apply_briefing_state_updates`,
+`register_briefing_item_source`, `get_briefing_remember_state`,
+`annotate_sms_candidates`) are one-line delegators into this module,
+mirroring the shape `database.py`'s own four already had.
+
+**`claim_briefing_change_ids` is not a literal SQL-dialect translation --
+it is a different, more correct locking strategy for the same contract,**
+because SQLite's `BEGIN IMMEDIATE` (an app-level write lock taken before a
+select-then-insert) has no Postgres equivalent and a naive select-then-insert
+on Postgres would have a real race: two concurrent claims on the same new
+change_id could both see "no existing owner" under READ COMMITTED and then
+race the actual INSERT. The Postgres twin instead does the insert FIRST
+(`INSERT ... ON CONFLICT (change_id) DO NOTHING RETURNING change_id`),
+which is unambiguous under concurrency by construction -- exactly one
+transaction's INSERT can return a given change_id in RETURNING, so
+"which ids did I just win" is answered by the database's own conflict
+resolution instead of an app-level lock -- and only THEN checks ownership
+of whatever ids it did not just win. Net contract is identical to the
+SQLite version (unclaimed ids go to the caller; ids already held by the
+SAME owner stay allowed; ids held by someone else are excluded), verified
+directly against real Postgres including the same-owner-reclaim and
+different-owner-contention cases the existing `test_confirmed_schedule_changes.py`
+race test already covers on SQLite.
+
+**Needs a migration:** nothing. Every table this pass's methods touch
+(`briefing_item_state`, `briefing_schedule_changes`, `briefing_change_claims`,
+`digest_history`, `email_events`, `held_digests`, `pending_events`,
+`action_items`, `digest_jobs`, `households`, `users`,
+`digest_quality_events`) already exists at Alembic head 0046, confirmed
+against a fresh `alembic upgrade head` on this session's own Postgres.
+
+**New shared methods, all with a real Postgres twin** (16 total; the
+first 9 follow the file-by-file order above, the last 2 are the
+`backup_service.py` read pair):
+`legacy_active_user_ids_without_household`, `has_running_freeze_build_job`,
+`update_pending_event_end_time_if_source`, `get_schedule_change_event_ids`,
+`claim_briefing_change_ids`, `get_last_delivered_digest_snapshot`,
+`get_unconfirmed_schedule_changes`, `set_household_billing_tier`,
+`deactivate_household_and_members`, `set_item_child_name`,
+`get_latest_quality_event_by_kind`, `get_recent_quality_events_by_kind`,
+plus the 4 `briefing_state_pg.py` delegators
+(`apply_briefing_state_updates`, `register_briefing_item_source`,
+`get_briefing_remember_state`, `annotate_sms_candidates`) which existed
+on `database.py` already and only gained a Postgres twin here.
+`freeze_held_digest_change_notices` also only gained a Postgres twin
+(the SQLite method already existed, added by an earlier session for the
+parked-letter change-notice reservation flow, but had never been called
+from anywhere until `briefing_changes.reserve_change_notices` shipped and
+`web_server.py`'s release-hold path started calling it).
+
+**Verification.** Real Postgres 16.13 (`alembic upgrade head` to 0046, a
+FRESH database for this session -- 0043 was the prior sessions' head,
+confirming three more migrations landed between 2026-09-09 and now).
+Every new/changed method was smoke-tested directly against both SQLite and
+this Postgres BEYOND the pytest suite, with positive and negative paths,
+specifically because a mocked test cannot catch a dialect gap (this is how
+the earlier `OVERRIDING SYSTEM VALUE` identity-column gap was found, and
+the same caution applies here): `legacy_active_user_ids_without_household`,
+`has_running_freeze_build_job` (false to true via a real inserted
+`digest_jobs` row), `update_pending_event_end_time_if_source` (matched
+source accepted, mismatched source refused), `get_schedule_change_event_ids`,
+`get_unconfirmed_schedule_changes` (present before a delivered letter
+cites the change_id, absent after), `get_last_delivered_digest_snapshot`,
+`claim_briefing_change_ids` (own-reclaim, contested-by-another-owner,
+mixed contested-plus-new all correct), `freeze_held_digest_change_notices`
+(status-guard refuses a wrong `expected_status`), `register_briefing_item_source`
++ `get_briefing_remember_state` + `apply_briefing_state_updates` including
+the harder `schedule_only=True` field-quote-verification branch (a proven
+time-move accepted, written to `pending_events`, and recorded in
+`briefing_schedule_changes`) + `annotate_sms_candidates`,
+`set_household_billing_tier`, `deactivate_household_and_members`,
+`set_item_child_name` (for both `event` and `action` kinds, plus a
+mismatched-user refusal), `get_latest_quality_event_by_kind` +
+`get_recent_quality_events_by_kind` (through the real
+`backup_service.latest_backup_event` / `recent_backup_events` callers,
+not just the raw DB methods). All smoke tests passed identically on both
+backends.
+
+**Regression, same Postgres** (fresh database, since the first run's test
+database had picked up leftover rows from this session's own manual smoke
+testing and produced one contamination-caused failure that a clean
+re-run did not reproduce -- noted here as a lesson, not hidden):
+`test_database_dual.py` + `test_dual_write.py` + `test_schema_drift.py`
++ `test_gate_selectors_dual_variant.py` + `test_database_dual_translation.py`
+on a freshly migrated database = see `CHECKPOINT_2.md`'s dated entry for
+the exact numbers this session recorded. The 9 `[postgres]` failures
+named in every prior session's entry (`add_action_item` stage-1 dedup,
+`has_running_digest_job_false_when_idle`, two `delete_user`
+household-invite cases, five orphaned-household find/repair cases) were
+reconfirmed unchanged and are not this session's. `tests/test_briefing_changes.py`
+needed one test-fixture update: its own minimal `_Db` stand-in (used by 4
+tests around `load_last_delivered_snapshot`) gained the one real method
+that function now calls, mirroring the SQL that moved into
+`database.py`; all 29 tests in that file pass. Full suites for every
+touched area also ran clean: `test_briefing_state.py` +
+`test_briefing_reinstatement.py` + `test_confirmed_schedule_changes.py`
+(35 passed, including the existing claim-race test against
+`claim_briefing_change_ids`'s SQLite path), `test_first_letter_freeze.py`
++ `test_digest_safety_gate.py` + `test_household_billing.py` (227 passed,
+2 xfailed -- pre-existing), `test_backup_service.py` (37 passed),
+`test_oneshot_digest.py` + 5 more oneshot files (304 passed), and a
+27-file sweep of every test importing `billing` (614 passed, 3 failed --
+all 3 are static-source-text assertions about `web_server.py` onboarding
+routes and `templates/onboard/plan.html`, neither file touched this
+session, confirmed pre-existing via `git diff --stat` showing zero
+changes to either file).
+
+**What remains after this pass:**
+- The file-count table above still leaves 24 non-core files with raw SQL
+  (`_connection()`-only, excl. scripts), `web_server.py`'s ~220
+  admin-diagnostic sites overwhelmingly dominating that number, matching
+  the worker-split design's standing call that these can reasonably 500 on
+  Postgres post-cutover without customer impact.
+- **Re-run this file scan again before the next session trusts it.** This
+  session's whole finding was that three "already done" Core files had
+  silently regrown raw SQL in two days of ordinary feature work; the same
+  can happen again between now and whenever this branch next gets picked
+  up, and the fix each time is the same five-minute grep, not a bigger
+  process.
+- `account_diagnostics.py`'s `_rows(db, sql, params)` helper takes
+  ARBITRARY SQL text from many call sites throughout that one
+  admin-diagnostics module -- translating it properly means auditing every
+  query it is called with, not just the helper signature, so it was left
+  for a dedicated admin-surface pass rather than done partially here.
+- The `Database(` construction-site wiring gap (539 sites, no shared
+  factory) is unchanged; not in scope for a raw-SQL translation pass.
+- The dual-write audit's blind spot on `secrets.token_urlsafe` /
+  `cursor.lastrowid` id-generation shapes (2026-09-09 finding, still
+  unfixed on this branch) is unchanged.
