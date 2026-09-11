@@ -9898,14 +9898,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                                     _quote_in_source(end_quote, source_quote) and
                                     _quote_supports_schedule_value(
                                         'end_time', desired_end, end_quote)):
-                                with db._connection() as conn:
-                                    conn.execute(
-                                        'UPDATE pending_events SET end_time=? '
-                                        'WHERE event_id=? AND user_id=? AND '
-                                        'source_email_id=?',
-                                        (desired_end, event_id, user_id,
-                                         item.get('gmail_id') or ''))
-                                    conn.commit()
+                                # 2026-09-11: was an inline UPDATE against a
+                                # raw SQLite handle; now a real method on
+                                # both backends.
+                                db.update_pending_event_end_time_if_source(
+                                    user_id, event_id,
+                                    item.get('gmail_id') or '', desired_end)
                                 stored = db.get_pending_event(event_id) or stored
                         except Exception as exc:
                             print('[briefing-state] ordinary end correction '
@@ -10046,10 +10044,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     # the old clock or date.
     if schedule_changes_enabled:
         try:
-            with db._connection() as conn:
-                known_events = {row[0] for row in conn.execute(
-                    'SELECT DISTINCT event_id FROM briefing_schedule_changes '
-                    'WHERE user_id=?', (user_id,)).fetchall()}
+            # 2026-09-11: was a raw SELECT DISTINCT against a raw SQLite
+            # handle; now a real method on both backends.
+            known_events = db.get_schedule_change_event_ids(user_id)
             reconciled |= {
                 ('event', row.get('_state_item_id'))
                 for row in (parsed.get('events') or [])
