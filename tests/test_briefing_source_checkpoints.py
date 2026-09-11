@@ -423,7 +423,7 @@ def test_inline_image_checkpointing_respects_gate_and_attachment_order(tmp_path)
     inline = {"mimeType": "image/png", "filename": "",
               "body": {"data": "Yg==", "size": 40 * 1024}}
     payload = {"parts": [inline, attached]}
-    client._extract_image_attachments = lambda part, _mid: (
+    client._extract_image_attachments = lambda part, _mid, **_kwargs: (
         "INLINE" if not part.get("filename") else "ATTACHED")
     client._inline_image_ocr_enabled = lambda: True
 
