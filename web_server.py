@@ -46834,8 +46834,8 @@ _KNOWN_FLAGS = (
     #   LETTER_OUTAGE_PAGER_ENABLED — when the same fail-closed bug hits
     #     a second family, start a Cursor agent so the fix can land
     #     before the next send wave (founder 2026-09-12, after 4am
-    #     emails and a dead 7am). Kill switch, unset = ON. Needs
-    #     CURSOR_API_KEY or the outage webhook pair. SUNSET: keep as
+    #     emails and a dead 7am). Kill switch, unset = ON. Operational
+    #     with CURSOR_API_KEY (status + cancel). SUNSET: keep as
     #     the never-page kill switch.
     ('LETTER_OUTAGE_PAGER_ENABLED', 'killsw', None),
     #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or

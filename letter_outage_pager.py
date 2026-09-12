@@ -9,18 +9,30 @@ Cursor cloud agent (or a Cursor automation webhook).
 A launch is claimed on disk before the HTTP call, so a timeout or a
 crash after the provider accepted the request cannot start a second
 agent. At most LETTER_OUTAGE_MAX_AGENTS (default 2, clamp 1-5) agents
-start per Eastern day across every category. The founder mail says an
-agent started looking, not that the letters are already fixed.
+start per Eastern day across every category, and a second category
+waits while another incident's run is still CREATING/RUNNING.
 
-It never mails a parent. The agent prompt carries an allowlisted
-category and a household count, never raw error text. A missing key
-logs and still emails the founder twice, then goes quiet so she is
-not woken thirty times.
+Cursor has no create-time spend cap. The supported stop is
+POST /v1/agents/{id}/runs/{runId}/cancel. We call it on the next
+fail-closed if that run has been going longer than
+LETTER_OUTAGE_MAX_MINUTES (default 45, clamp 15-90). There is no
+background poll and no extra model call.
+
+A claimed launch with no URL is not "fixed." After a two-minute
+grace we GET the agent (client-supplied id, then the named list).
+If it is still missing, or the run ERROR/EXPIRED/CANCELLED, or it
+FINISHED and letters are still dying, we email the founder once and
+do not launch again for that category that day.
+
+The founder mail says an agent started looking, not that the letters
+are already fixed. It never mails a parent. The agent prompt carries
+an allowlisted category and a household count, never raw error text.
 
 LETTER_OUTAGE_PAGER_ENABLED is a kill switch (unset = ON). Needs
-CURSOR_API_KEY, or CURSOR_OUTAGE_WEBHOOK_URL plus
-CURSOR_OUTAGE_WEBHOOK_KEY. Saving those in Render restarts the box —
-do that outside a send window.
+CURSOR_API_KEY to be operational (status + stop). A webhook URL plus
+key can still start a helper but cannot status or cancel it.
+Saving those in Render restarts the box — do that outside a send
+window.
 
 SUNSET: keep the kill switch. Retire the Cursor API branch only if a
 standing automation owns the wake-up.
@@ -33,6 +45,7 @@ import json
 import os
 import re
 import tempfile
+import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -45,6 +58,12 @@ CLUSTER_MIN = 2
 REPO_URL = 'https://github.com/alixgrosbard/dailynest'
 CURSOR_AGENTS_URL = 'https://api.cursor.com/v1/agents'
 AGENT_NAME = 'Morning letters cannot go out'
+RECONCILE_GRACE_SECONDS = 120
+DEFAULT_MAX_LAUNCHES = 2
+DEFAULT_MAX_MINUTES = 45
+ACTIVE_STATUSES = frozenset({'claimed', 'launched', 'running'})
+TERMINAL_RUN = frozenset({'FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED'})
+RUNNING_RUN = frozenset({'CREATING', 'RUNNING'})
 
 _ONISH = frozenset({'1', 'true', 'yes', 'on'})
 _OFFISH = frozenset({'0', 'false', 'no', 'off'})
@@ -54,7 +73,7 @@ _UUID_RE = re.compile(
     re.I)
 _URL_RE = re.compile(r'https?://\S+', re.I)
 _EXC_RE = re.compile(r'\b([A-Z][A-Za-z0-9_]{2,}(?:Error|Exception))\b')
-DEFAULT_MAX_LAUNCHES = 2
+_AGENT_ID_RE = re.compile(r'(bc-[0-9a-f-]{36})', re.I)
 CATEGORIES = frozenset({
     'source_bind',
     'empty_letter',
@@ -89,6 +108,26 @@ def can_start_agent():
     return bool(_webhook_url() and _webhook_key())
 
 
+def can_status_and_stop():
+    """Webhook can start. Only the Cloud Agents API can status and cancel."""
+    return bool(_cursor_api_key())
+
+
+def readiness():
+    """What is configured. Does not launch an agent. Does not probe live."""
+    key = bool(_cursor_api_key())
+    webhook = bool(_webhook_url() and _webhook_key())
+    return {
+        'pager_on': pager_enabled(),
+        'can_start': can_start_agent(),
+        'api_key': key,
+        'webhook': webhook,
+        'can_status_and_stop': can_status_and_stop(),
+        'stop': 'POST /v1/agents/{id}/runs/{runId}/cancel',
+        'operational': pager_enabled() and key,
+    }
+
+
 def max_launches_per_day():
     """Cap on Cursor agents per Eastern day. Default 2, clamp 1-5."""
     raw = (os.environ.get('LETTER_OUTAGE_MAX_AGENTS') or '').strip()
@@ -97,6 +136,16 @@ def max_launches_per_day():
     except ValueError:
         n = DEFAULT_MAX_LAUNCHES
     return max(1, min(5, n))
+
+
+def max_runtime_minutes():
+    """Then we POST cancel. Default 45, clamp 15-90. Not an HTTP timeout."""
+    raw = (os.environ.get('LETTER_OUTAGE_MAX_MINUTES') or '').strip()
+    try:
+        n = int(raw) if raw else DEFAULT_MAX_MINUTES
+    except ValueError:
+        n = DEFAULT_MAX_MINUTES
+    return max(15, min(90, n))
 
 
 def is_shadow_subject(subject):
@@ -147,6 +196,23 @@ def _today_et(now=None):
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     return now.astimezone(ET).date().isoformat()
+
+
+def _iso(now):
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc).isoformat()
+
+
+def _parse_iso(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
 
 
 def minutes_until_next_heavy(now=None):
@@ -213,6 +279,262 @@ def _with_lock(path):
     return handle
 
 
+def _blank_row():
+    return {
+        'families': [],
+        'alerted': 0,
+        'claimed': False,
+        'claimed_at': None,
+        'paged': False,
+        'agent_url': None,
+        'agent_id': None,
+        'run_id': None,
+        'idempotency_key': None,
+        'status': None,
+        'last_run_status': None,
+        'last_checked_at': None,
+        'escalated': False,
+        'cancelled': False,
+    }
+
+
+def _row(state, category):
+    row = state['sigs'].setdefault(category, {})
+    for key, value in _blank_row().items():
+        row.setdefault(key, value)
+    if not isinstance(row.get('families'), list):
+        row['families'] = []
+    return row
+
+
+def client_agent_id(day, category):
+    """Stable bc- UUID so a lost POST body can still be GET/cancelled."""
+    kind = category if category in CATEGORIES else 'unknown'
+    return 'bc-' + str(uuid.uuid5(
+        uuid.NAMESPACE_URL, f'dn-letter-outage-{day}-{kind}'))
+
+
+def agent_id_from_url(url):
+    match = _AGENT_ID_RE.search(str(url or ''))
+    return match.group(1) if match else None
+
+
+def _auth_headers():
+    key = _cursor_api_key()
+    if not key:
+        return None
+    return {
+        'Authorization': f'Bearer {key}',
+        'Content-Type': 'application/json',
+    }
+
+
+def _parse_launch(result):
+    if not result:
+        return None
+    if isinstance(result, str):
+        aid = agent_id_from_url(result)
+        return {
+            'url': result,
+            'agent_id': aid,
+            'run_id': None,
+        }
+    if not isinstance(result, dict):
+        return None
+    url = result.get('url') or result.get('agent_url')
+    aid = result.get('agent_id') or agent_id_from_url(url)
+    return {
+        'url': url,
+        'agent_id': aid,
+        'run_id': result.get('run_id'),
+    }
+
+
+def _incident_active(row):
+    if not row:
+        return False
+    if row.get('status') in ACTIVE_STATUSES:
+        return True
+    return bool(row.get('claimed') and not row.get('escalated')
+                and row.get('status') not in (
+                    'failed', 'stalled', 'cancelled', 'finished', 'uncertain'))
+
+
+def _any_other_active(state, category):
+    for name, row in (state.get('sigs') or {}).items():
+        if name == category:
+            continue
+        if _incident_active(row):
+            return True
+    return False
+
+
+def _age_seconds(row, now):
+    started = _parse_iso(row.get('claimed_at'))
+    if started is None:
+        return 0
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return max(0, int((now - started).total_seconds()))
+
+
+def _map_lifecycle(run_status):
+    status = str(run_status or '').upper()
+    if status in RUNNING_RUN:
+        return 'running'
+    if status == 'FINISHED':
+        return 'finished'
+    if status == 'CANCELLED':
+        return 'cancelled'
+    if status in ('ERROR', 'EXPIRED'):
+        return 'failed'
+    return None
+
+
+def fetch_agent_run(agent_id):
+    """GET agent + latest run. One inexpensive non-LLM check. Never raises."""
+    headers = _auth_headers()
+    aid = str(agent_id or '').strip()
+    if not headers or not aid:
+        return None
+    try:
+        resp = requests.get(
+            f'{CURSOR_AGENTS_URL}/{aid}', headers=headers, timeout=8)
+        if resp.status_code == 404:
+            return {'missing': True, 'agent_id': aid}
+        resp.raise_for_status()
+        agent = resp.json() if resp.content else {}
+        if not isinstance(agent, dict):
+            return None
+        run_id = agent.get('latestRunId') or agent.get('latest_run_id')
+        run_status = None
+        if run_id:
+            run_resp = requests.get(
+                f'{CURSOR_AGENTS_URL}/{aid}/runs/{run_id}',
+                headers=headers, timeout=8)
+            run_resp.raise_for_status()
+            run = run_resp.json() if run_resp.content else {}
+            if isinstance(run, dict):
+                run_status = run.get('status')
+                run_id = run.get('id') or run_id
+        return {
+            'missing': False,
+            'agent_id': agent.get('id') or aid,
+            'url': agent.get('url') or f'https://cursor.com/agents/{aid}',
+            'run_id': run_id,
+            'run_status': run_status,
+        }
+    except Exception as exc:
+        print(f'[letter-outage] agent status failed: {exc}')
+        return None
+
+
+def find_named_outage_agent():
+    """Newest agents named like ours. Used when create returned no id."""
+    headers = _auth_headers()
+    if not headers:
+        return None
+    try:
+        resp = requests.get(
+            CURSOR_AGENTS_URL, headers=headers,
+            params={'limit': 10}, timeout=8)
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        items = data.get('items') if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get('name') or '') != AGENT_NAME:
+                continue
+            aid = item.get('id')
+            if not aid:
+                continue
+            return {
+                'missing': False,
+                'agent_id': aid,
+                'url': item.get('url') or f'https://cursor.com/agents/{aid}',
+                'run_id': item.get('latestRunId') or item.get('latest_run_id'),
+                'run_status': None,
+            }
+    except Exception as exc:
+        print(f'[letter-outage] agent list failed: {exc}')
+    return None
+
+
+def cancel_run(agent_id, run_id):
+    """POST the documented cancel. Not a guessed timeout. Never raises."""
+    headers = _auth_headers()
+    aid = str(agent_id or '').strip()
+    rid = str(run_id or '').strip()
+    if not headers or not aid or not rid:
+        return False
+    try:
+        resp = requests.post(
+            f'{CURSOR_AGENTS_URL}/{aid}/runs/{rid}/cancel',
+            headers=headers, timeout=8)
+        if resp.status_code in (200, 201):
+            return True
+        if resp.status_code == 409:
+            return True
+        resp.raise_for_status()
+        return True
+    except Exception as exc:
+        print(f'[letter-outage] cancel failed: {exc}')
+        return False
+
+
+def reconcile_incident(row, now=None):
+    """Update one claimed incident from Cursor. Event-driven, not a poll."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    row = dict(row or {})
+    age = _age_seconds(row, now)
+    found = None
+    aid = str(row.get('agent_id') or '').strip()
+    if can_status_and_stop() and aid:
+        found = fetch_agent_run(aid)
+    if ((found is None or (found and found.get('missing')))
+            and can_status_and_stop() and not row.get('agent_url')):
+        named = find_named_outage_agent()
+        if named:
+            found = fetch_agent_run(named.get('agent_id')) or named
+    if found and not found.get('missing'):
+        row['agent_id'] = found.get('agent_id') or row.get('agent_id')
+        row['agent_url'] = found.get('url') or row.get('agent_url')
+        row['run_id'] = found.get('run_id') or row.get('run_id')
+        if found.get('run_status'):
+            row['last_run_status'] = found.get('run_status')
+        mapped = _map_lifecycle(row.get('last_run_status'))
+        if mapped:
+            row['status'] = mapped
+        elif row.get('agent_url'):
+            row['status'] = 'launched'
+        row['paged'] = bool(row.get('agent_url'))
+    elif not row.get('agent_url'):
+        row['status'] = (
+            'uncertain' if age >= RECONCILE_GRACE_SECONDS else 'claimed')
+
+    mapped = _map_lifecycle(row.get('last_run_status'))
+    if mapped:
+        row['status'] = mapped
+    if (row.get('status') == 'running'
+            and age >= max_runtime_minutes() * 60
+            and not row.get('cancelled')):
+        if cancel_run(row.get('agent_id'), row.get('run_id')):
+            row['cancelled'] = True
+            row['status'] = 'stalled'
+            row['last_run_status'] = 'CANCELLED'
+        else:
+            row['status'] = 'stalled'
+    row['last_checked_at'] = _iso(now)
+    return row
+
+
 def _agent_prompt(category, families, now=None, error_cls=''):
     minutes = minutes_until_next_heavy(now)
     if minutes == 0:
@@ -249,10 +571,12 @@ def _agent_prompt(category, families, now=None, error_cls=''):
         "backup is running.\n"
         "5. Never mail a parent. Never call Resend for a briefing. Never "
         "write customer names into git or Notion.\n"
+        "6. Stop on your own when the letters can go out, or after 45 "
+        "minutes. The pager will POST cancel if you are still running then.\n"
     )
 
 
-def _start_cursor_agent(prompt, idempotency_key=None):
+def _start_cursor_agent(prompt, idempotency_key=None, agent_id=None):
     key = _cursor_api_key()
     if not key:
         return None
@@ -262,22 +586,41 @@ def _start_cursor_agent(prompt, idempotency_key=None):
     }
     if idempotency_key:
         headers['Idempotency-Key'] = idempotency_key
+    payload = {
+        'prompt': {'text': prompt},
+        'name': AGENT_NAME,
+        'repos': [{'url': REPO_URL, 'startingRef': 'main'}],
+        'autoCreatePR': True,
+    }
+    if agent_id:
+        payload['agentId'] = agent_id
     resp = requests.post(
         CURSOR_AGENTS_URL,
         headers=headers,
-        json={
-            'prompt': {'text': prompt},
-            'name': AGENT_NAME,
-            'repos': [{'url': REPO_URL, 'startingRef': 'main'}],
-            'autoCreatePR': True,
-        },
+        json=payload,
         timeout=8,
     )
+    if resp.status_code == 409 and agent_id:
+        found = fetch_agent_run(agent_id)
+        if found and not found.get('missing'):
+            return {
+                'url': found.get('url'),
+                'agent_id': found.get('agent_id') or agent_id,
+                'run_id': found.get('run_id'),
+            }
+        return None
     resp.raise_for_status()
     data = resp.json() if resp.content else {}
     agent = data.get('agent') or {}
-    return agent.get('url') or (
-        f"https://cursor.com/agents/{agent['id']}" if agent.get('id') else None)
+    run = data.get('run') or {}
+    aid = agent.get('id') or agent_id
+    url = agent.get('url') or (
+        f'https://cursor.com/agents/{aid}' if aid else None)
+    return {
+        'url': url,
+        'agent_id': aid,
+        'run_id': run.get('id'),
+    }
 
 
 def _start_webhook(prompt, idempotency_key=None):
@@ -301,25 +644,72 @@ def _start_webhook(prompt, idempotency_key=None):
     try:
         data = resp.json()
     except ValueError:
-        return url
+        return {'url': url, 'agent_id': None, 'run_id': None}
     if isinstance(data, dict):
-        return data.get('url') or data.get('agent_url') or url
-    return url
+        got = data.get('url') or data.get('agent_url') or url
+        return {
+            'url': got,
+            'agent_id': data.get('id') or agent_id_from_url(got),
+            'run_id': data.get('run_id') or data.get('runId'),
+        }
+    return {'url': url, 'agent_id': None, 'run_id': None}
 
 
 def start_agent(category, families, now=None, idempotency_key=None,
-                error_cls=''):
-    """Start one Cursor agent. Returns a url or None. Never raises."""
+                error_cls='', agent_id=None):
+    """Start one Cursor agent. Returns a launch dict or None. Never raises."""
     if not pager_enabled() or not can_start_agent():
         return None
     prompt = _agent_prompt(category, families, now=now, error_cls=error_cls)
     try:
         if _cursor_api_key():
-            return _start_cursor_agent(prompt, idempotency_key=idempotency_key)
+            return _start_cursor_agent(
+                prompt, idempotency_key=idempotency_key, agent_id=agent_id)
         return _start_webhook(prompt, idempotency_key=idempotency_key)
     except Exception as exc:
         print(f'[letter-outage] agent start failed: {exc}')
         return None
+
+
+def _quiet_result(row, families):
+    return {
+        'email': False,
+        'copy': 'agent' if row.get('agent_url') else 'action',
+        'families': families,
+        'paged': bool(row.get('paged')),
+        'agent_url': row.get('agent_url'),
+        'status': row.get('status'),
+    }
+
+
+def _followup_after_reconcile(row, families, now=None):
+    """One escalate for stuck/failed/unrepaired. Never a second launch."""
+    now = now or datetime.now(timezone.utc)
+    status = row.get('status')
+    age = _age_seconds(row, now)
+    if row.get('escalated'):
+        return _quiet_result(row, families)
+    if status == 'running' or status == 'launched':
+        return _quiet_result(row, families)
+    if status == 'claimed' and age < RECONCILE_GRACE_SECONDS:
+        return _quiet_result(row, families)
+    if (status in ('uncertain', 'failed', 'stalled', 'cancelled', 'finished')
+            or (not row.get('agent_url')
+                and age >= RECONCILE_GRACE_SECONDS)):
+        row['escalated'] = True
+        if not status or status == 'claimed':
+            row['status'] = 'uncertain'
+        copy = 'stuck'
+    else:
+        return _quiet_result(row, families)
+    return {
+        'email': True,
+        'copy': copy,
+        'families': families,
+        'paged': bool(row.get('paged')),
+        'agent_url': row.get('agent_url'),
+        'status': row.get('status'),
+    }
 
 
 def note_failclosed(subject, body, now=None, household_id=None):
@@ -327,10 +717,11 @@ def note_failclosed(subject, body, now=None, household_id=None):
 
     Returns a dict:
       email: send a founder email
-      copy: 'action' (she must look) or 'agent' (one started looking)
+      copy: 'action' | 'agent' | 'stuck'
       families: distinct households on this category today
       paged: True after we saved an agent url
       agent_url: Cursor url when we have one
+      status: claimed / launched / running / failed / stalled / ...
     """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -342,6 +733,7 @@ def note_failclosed(subject, body, now=None, household_id=None):
             'families': 1,
             'paged': False,
             'agent_url': None,
+            'status': None,
         }
 
     category = error_category(body)
@@ -349,18 +741,12 @@ def note_failclosed(subject, body, now=None, household_id=None):
     household = _household_key(subject, household_id)
     path = state_path()
     launch = None
+    reconcile = False
     result = None
     lock = _with_lock(path)
     try:
         state = _load_state(path, day)
-        row = state['sigs'].setdefault(category, {
-            'families': [],
-            'alerted': 0,
-            'claimed': False,
-            'paged': False,
-            'agent_url': None,
-            'idempotency_key': None,
-        })
+        row = _row(state, category)
         is_new = household not in row['families']
         if is_new:
             row['families'].append(household)
@@ -370,12 +756,14 @@ def note_failclosed(subject, body, now=None, household_id=None):
 
         if claimed:
             _dump_state(path, state)
+            reconcile = True
             result = {
                 'email': False,
-                'copy': 'agent' if row.get('agent_url') else 'action',
+                'copy': 'action',
                 'families': families,
                 'paged': bool(row.get('paged')),
                 'agent_url': row.get('agent_url'),
+                'status': row.get('status'),
             }
         elif families < CLUSTER_MIN:
             if not is_new:
@@ -386,6 +774,7 @@ def note_failclosed(subject, body, now=None, household_id=None):
                     'families': families,
                     'paged': False,
                     'agent_url': None,
+                    'status': None,
                 }
             else:
                 row['alerted'] = alerted + 1
@@ -396,9 +785,11 @@ def note_failclosed(subject, body, now=None, household_id=None):
                     'families': families,
                     'paged': False,
                     'agent_url': None,
+                    'status': None,
                 }
         elif (not pager_enabled() or not can_start_agent()
-              or int(state.get('launches') or 0) >= max_launches_per_day()):
+              or int(state.get('launches') or 0) >= max_launches_per_day()
+              or _any_other_active(state, category)):
             if alerted >= CLUSTER_MIN:
                 _dump_state(path, state)
                 print('[letter-outage] same bug, no more founder mail')
@@ -408,6 +799,7 @@ def note_failclosed(subject, body, now=None, household_id=None):
                     'families': families,
                     'paged': False,
                     'agent_url': None,
+                    'status': row.get('status'),
                 }
             else:
                 row['alerted'] = alerted + 1
@@ -418,12 +810,17 @@ def note_failclosed(subject, body, now=None, household_id=None):
                     'families': families,
                     'paged': False,
                     'agent_url': None,
+                    'status': row.get('status'),
                 }
         else:
             # Claim before the HTTP call so a lost response cannot launch twice.
             idem = f'dn-letter-outage-{day}-{category}'
+            aid = client_agent_id(day, category)
             row['claimed'] = True
+            row['claimed_at'] = _iso(now)
+            row['status'] = 'claimed'
             row['idempotency_key'] = idem
+            row['agent_id'] = aid
             row['alerted'] = alerted + 1
             state['launches'] = int(state.get('launches') or 0) + 1
             _dump_state(path, state)
@@ -432,6 +829,7 @@ def note_failclosed(subject, body, now=None, household_id=None):
                 'families': families,
                 'idempotency_key': idem,
                 'error_cls': error_class(body),
+                'agent_id': aid,
             }
             result = {
                 'email': True,
@@ -439,6 +837,7 @@ def note_failclosed(subject, body, now=None, household_id=None):
                 'families': families,
                 'paged': False,
                 'agent_url': None,
+                'status': 'claimed',
             }
     finally:
         try:
@@ -446,23 +845,60 @@ def note_failclosed(subject, body, now=None, household_id=None):
         except Exception:
             pass
 
+    if reconcile:
+        lock = _with_lock(path)
+        try:
+            state = _load_state(path, day)
+            row = _row(state, category)
+            snapshot = dict(row)
+        finally:
+            try:
+                lock.close()
+            except Exception:
+                pass
+        updated = reconcile_incident(snapshot, now=now)
+        lock = _with_lock(path)
+        try:
+            state = _load_state(path, day)
+            row = _row(state, category)
+            for key in (
+                    'agent_id', 'agent_url', 'run_id', 'status',
+                    'last_run_status', 'last_checked_at', 'paged',
+                    'cancelled', 'escalated'):
+                if key in updated:
+                    row[key] = updated[key]
+            result = _followup_after_reconcile(row, families, now=now)
+            _dump_state(path, state)
+        finally:
+            try:
+                lock.close()
+            except Exception:
+                pass
+        return result
+
     if not launch:
         return result
 
-    agent_url = start_agent(
+    got = _parse_launch(start_agent(
         launch['category'], launch['families'], now=now,
         idempotency_key=launch['idempotency_key'],
-        error_cls=launch['error_cls'])
-    if not agent_url:
-        print('[letter-outage] launch claimed; no agent url returned')
-        return result
-
+        error_cls=launch['error_cls'],
+        agent_id=launch['agent_id']))
     lock = _with_lock(path)
     try:
         state = _load_state(path, day)
-        row = state['sigs'].setdefault(category, {})
+        row = _row(state, category)
+        if not got:
+            row['status'] = 'claimed'
+            _dump_state(path, state)
+            print('[letter-outage] launch claimed; no agent url returned')
+            result['status'] = 'claimed'
+            return result
         row['paged'] = True
-        row['agent_url'] = agent_url
+        row['agent_url'] = got.get('url')
+        row['agent_id'] = got.get('agent_id') or row.get('agent_id')
+        row['run_id'] = got.get('run_id')
+        row['status'] = 'launched'
         _dump_state(path, state)
     finally:
         try:
@@ -470,8 +906,9 @@ def note_failclosed(subject, body, now=None, household_id=None):
         except Exception:
             pass
     print(f'[letter-outage] agent started families={launch["families"]} '
-          f'url={agent_url}')
+          f'url={got.get("url")}')
     result['copy'] = 'agent'
     result['paged'] = True
-    result['agent_url'] = agent_url
+    result['agent_url'] = got.get('url')
+    result['status'] = 'launched'
     return result

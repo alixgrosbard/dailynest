@@ -5266,6 +5266,30 @@ def _agent_started_failclosed_email(decision, body):
     return clear_subject, clear_body
 
 
+def _helper_stuck_failclosed_email(decision, body):
+    """The helper is not a repaired outage. Ask her to look once."""
+    families = int((decision or {}).get('families') or 2)
+    status = str((decision or {}).get('status') or 'uncertain')
+    if status == 'uncertain':
+        what = ("we tried to start a helper and never got a link. "
+                "We did not start a second one.")
+    elif status == 'stalled':
+        what = ("a helper was still running past its time, so DailyNest "
+                "stopped it.")
+    elif status in ('failed', 'cancelled'):
+        what = "a helper stopped without fixing the letters."
+    else:
+        what = "a helper is no longer looking and the letters still cannot go out."
+    clear_subject = "Action needed: this morning's letters are still failing"
+    clear_body = (
+        f"What happened: the same bug has now blocked {families} families. "
+        f"What is happening: {what}\n\n"
+        "That is not the same as the letters being fixed. Look at the "
+        "jobs page and the helper link if there is one."
+    )
+    return clear_subject, clear_body
+
+
 def maybe_alert_failclosed(subject, body, automatic_recovery=False,
                          household_id=None):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
@@ -5294,6 +5318,8 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
         from notifications import send_alert_email
         if decision.get('copy') == 'agent':
             subject, body = _agent_started_failclosed_email(decision, body)
+        elif decision.get('copy') == 'stuck':
+            subject, body = _helper_stuck_failclosed_email(decision, body)
         else:
             subject, body = _actionable_failclosed_email(subject, body)
         send_alert_email(subject, body)
