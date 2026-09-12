@@ -113,11 +113,32 @@ def can_status_and_stop():
     return bool(_cursor_api_key())
 
 
-def readiness():
-    """What is configured. Does not launch an agent. Does not probe live."""
+def probe_cursor_api():
+    """GET /v1/agents?limit=1. Proves the key can talk to Cursor. Never launches."""
+    headers = _auth_headers()
+    if not headers:
+        return {'ok': False, 'reason': 'no_api_key'}
+    try:
+        resp = requests.get(
+            CURSOR_AGENTS_URL, headers=headers,
+            params={'limit': 1}, timeout=8)
+        if resp.status_code in (401, 403):
+            return {'ok': False, 'reason': 'unauthorized'}
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        if not isinstance(data, dict):
+            return {'ok': False, 'reason': 'bad_payload'}
+        return {'ok': True, 'reason': 'ok'}
+    except Exception as exc:
+        print(f'[letter-outage] cursor probe failed: {exc}')
+        return {'ok': False, 'reason': 'unreachable'}
+
+
+def readiness(probe=False):
+    """What is configured. Probe is a GET list, never a launch."""
     key = bool(_cursor_api_key())
     webhook = bool(_webhook_url() and _webhook_key())
-    return {
+    out = {
         'pager_on': pager_enabled(),
         'can_start': can_start_agent(),
         'api_key': key,
@@ -125,7 +146,17 @@ def readiness():
         'can_status_and_stop': can_status_and_stop(),
         'stop': 'POST /v1/agents/{id}/runs/{runId}/cancel',
         'operational': pager_enabled() and key,
+        'probed': False,
+        'api_reachable': None,
     }
+    if probe:
+        checked = probe_cursor_api()
+        out['probed'] = True
+        out['api_reachable'] = bool(checked.get('ok'))
+        out['probe_reason'] = checked.get('reason')
+        if not checked.get('ok'):
+            out['operational'] = False
+    return out
 
 
 def max_launches_per_day():

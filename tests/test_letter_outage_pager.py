@@ -377,6 +377,40 @@ def test_readiness_needs_an_api_key_to_be_operational(monkeypatch):
     assert ready['operational'] is True
     assert ready['can_status_and_stop'] is True
     assert 'cancel' in ready['stop']
+    assert ready['probed'] is False
+
+
+def test_probe_is_a_list_get_and_never_launches(monkeypatch):
+    seen = {}
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        seen['url'] = url
+        seen['params'] = params
+        seen['method'] = 'GET'
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.content = b'{"items":[]}'
+        resp.json.return_value = {'items': []}
+        resp.raise_for_status.return_value = None
+        return resp
+
+    posted = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'secret-key')
+    monkeypatch.setattr(pager.requests, 'get', fake_get)
+    monkeypatch.setattr(
+        pager.requests, 'post', lambda *a, **k: posted.append(1))
+    ready = pager.readiness(probe=True)
+    assert ready['probed'] is True
+    assert ready['api_reachable'] is True
+    assert ready['operational'] is True
+    assert seen['url'] == pager.CURSOR_AGENTS_URL
+    assert seen['params'] == {'limit': 1}
+    assert posted == []
+
+
+def test_probe_without_a_key_is_not_operational():
+    assert pager.probe_cursor_api() == {'ok': False, 'reason': 'no_api_key'}
+    assert pager.readiness(probe=True)['operational'] is False
 
 
 def test_running_helper_stays_quiet(monkeypatch):
