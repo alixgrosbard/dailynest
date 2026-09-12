@@ -331,6 +331,45 @@ def test_same_child_conflicting_rooms_makes_two_boxes_both_paragraphs_kept(
     assert 'planted bean seeds' in html
 
 
+def test_unlabeled_does_not_block_a_later_room_split(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    room2 = _opening('Maya', 'Room 2 Weekly Update',
+                     'Room 2 explored shadows this week.', 'q1', 'r2')
+    unlabeled = _opening('Maya', 'Weekly Update',
+                         'Maya had a wonderful day today.', 'q2', 'u1',
+                         num_offset=1)
+    room3 = _opening('Maya', 'Room 3 Weekly Update',
+                     'Room 3 planted bean seeds this week.', 'q3', 'r3',
+                     num_offset=2)
+    parsed = {'_classroom_openings': [room2, unlabeled, room3]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 2
+    assert 'explored shadows' in html
+    assert 'wonderful day' in html
+    assert 'planted bean seeds' in html
+
+
+def test_duplicate_paragraph_still_keeps_every_source_link(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    first = _opening('Maya', 'Weekly Update',
+                     'Maya explored shadows this week.', 'q1', 'dup-1',
+                     photo_urls=['https://photos.example.org/one'])
+    twin = _opening('Maya', 'Weekly Update',
+                    'Maya explored shadows this week.', 'q2', 'dup-2',
+                    photo_urls=['https://photos.example.org/two'],
+                    num_offset=1)
+    parsed = {'_classroom_openings': [first, twin]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 1
+    assert html.count(html_escape('Maya explored shadows this week.')) == 1
+    assert html.count('<!--dn-classroom-opening:') == 2
+    assert html.count('See the teacher') == 2
+    assert 'https://photos.example.org/one' in html
+    assert 'https://photos.example.org/two' in html
+
+
 def test_same_child_one_labeled_one_unlabeled_merges_into_one_box(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     labeled = _opening('Maya', '2S Weekly Update',

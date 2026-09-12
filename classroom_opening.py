@@ -183,6 +183,17 @@ def _identities_conflict(row_a, row_b):
         str(row_b.get('source_subject') or ''))
 
 
+def _conflicts_with_identified(row, group):
+    """Unlabeled openings never block a later split. A new opening only
+    starts (or joins) a second box when it conflicts with every member
+    of the group that already named a classroom."""
+    identified = [existing for existing, _ in group
+                  if _classroom_identity(existing)]
+    if not identified:
+        return False
+    return all(_identities_conflict(row, existing) for existing in identified)
+
+
 def _child_key(row):
     child = str((row or {}).get('child') or '').strip()
     return child if child else 'Unknown'
@@ -191,7 +202,7 @@ def _child_key(row):
 def _group_for_display(fresh):
     """Group flat (row, key) openings into presentation boxes: one box
     per child by default, a second box only when an opening conflicts
-    with every opening already in the first box for that child. A third
+    with every identified opening already in the first box. A third
     conflicting opening folds into the second box rather than opening a
     third. Never merges different children."""
     order = []
@@ -209,14 +220,12 @@ def _group_for_display(fresh):
         child_groups = [[items[0]]]
         for row, key in items[1:]:
             if len(child_groups) == 1:
-                if all(_identities_conflict(row, existing_row)
-                       for existing_row, _ in child_groups[0]):
+                if _conflicts_with_identified(row, child_groups[0]):
                     child_groups.append([(row, key)])
                 else:
                     child_groups[0].append((row, key))
             else:
-                if all(_identities_conflict(row, existing_row)
-                       for existing_row, _ in child_groups[0]):
+                if _conflicts_with_identified(row, child_groups[0]):
                     child_groups[1].append((row, key))
                 else:
                     child_groups[0].append((row, key))
@@ -240,13 +249,6 @@ def _render_group(group, user_id, base_url):
     marker_html = ''
     for row, key in group:
         marker_html += receipt_marker(key)
-        paragraph = str(row.get('paragraph') or '').strip()
-        norm = _norm(paragraph)
-        if not paragraph or norm in seen_paragraphs:
-            continue
-        seen_paragraphs.add(norm)
-        paragraph_htmls.append(paragraph)
-        paragraph_texts.append(paragraph)
         for url in row.get('photo_urls') or []:
             if url not in photo_urls:
                 photo_urls.append(url)
@@ -259,6 +261,13 @@ def _render_group(group, user_id, base_url):
                 url = ''
             if url and url not in source_urls:
                 source_urls.append(url)
+        paragraph = str(row.get('paragraph') or '').strip()
+        norm = _norm(paragraph)
+        if not paragraph or norm in seen_paragraphs:
+            continue
+        seen_paragraphs.add(norm)
+        paragraph_htmls.append(paragraph)
+        paragraph_texts.append(paragraph)
 
     links = []
     for url in photo_urls:
