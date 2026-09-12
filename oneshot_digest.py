@@ -3456,7 +3456,6 @@ def _writer_checkpoint_inputs(user, children, emails, today_iso, model,
         'one_brain': bool(one_brain),
         'extra': extra or {},
     }
-
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
