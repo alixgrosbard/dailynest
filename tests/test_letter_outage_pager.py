@@ -89,10 +89,23 @@ def test_second_family_starts_agent_once(monkeypatch):
     def fake_start(category, families, now=None, idempotency_key=None,
                    error_cls='', agent_id=None):
         calls.append((category, families, idempotency_key))
-        return 'https://cursor.com/agents/bc-test'
+        return {
+            'url': 'https://cursor.com/agents/bc-test',
+            'agent_id': agent_id or 'bc-test',
+            'run_id': 'run-1',
+        }
 
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
     monkeypatch.setattr(pager, 'start_agent', fake_start)
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0] if a else 'bc-test',
+            'url': 'https://cursor.com/agents/' + (a[0] if a else 'bc-test'),
+            'run_id': 'run-1',
+            'run_status': 'RUNNING',
+        })
     pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',

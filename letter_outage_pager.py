@@ -518,7 +518,9 @@ def reconcile_incident(row, now=None):
             row['confirmed_missing'] = True
             row['status'] = 'uncertain'
         else:
-            row['status'] = 'claimed'
+            # Create can 404 for a few seconds. Keep the claim; do not
+            # treat that as "the helper is gone."
+            row['status'] = row.get('status') or 'claimed'
         row['last_checked_at'] = _iso(now)
         return row
     if found and not found.get('missing'):
