@@ -170,6 +170,50 @@ def test_fresh_classroom_only_letter_sends_without_quiet_start_or_rows(
         uid, [source_key(uid, opening)]) == {source_key(uid, opening)}
 
 
+def test_friday_update_survives_ordinary_digest_until_saturday_delivery(
+        sender, monkeypatch):
+    import email_service
+    from classroom_opening import source_key
+    from zoneinfo import ZoneInfo
+    s, db, uid = sender
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    s._oneshot_path = True
+    s._v2_local_now_cache = datetime(
+        2026, 9, 12, 9, 0, tzinfo=ZoneInfo('America/New_York'))
+    s._maybe_send_quiet_start = lambda _to: (_ for _ in ()).throw(
+        AssertionError('quiet start must not run'))
+    opening = {
+        'paragraph': 'The class built bridges and tested their strength.',
+        'child': 'Jack', 'source_subject': 'Friday Room 4 News',
+        'source_email_id': 'friday-class', 'source_mailbox': 'blair@example.com',
+        'source_quote': 'built bridges and tested how much weight',
+        'source_received_at': '2026-09-11T14:00:00+00:00', 'photo_urls': [],
+    }
+    parsed = {
+        'summary': '', 'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+        '_one_brain_two_layer': True, '_classroom_openings': [opening],
+    }
+    key = source_key(uid, opening)
+    # A later ordinary Friday digest has no classroom marker and therefore
+    # cannot consume the update.
+    db.log_digest(2, 1, '<html>ordinary Friday digest</html>', user_id=uid)
+    preview = s.generate_and_send(['blair@example.com'], parsed, 1, dry_run=True)
+    assert 'The class built bridges' in preview['html']
+    assert db.get_classroom_opening_receipts(uid, [key]) == set()
+
+    sent = []
+    monkeypatch.setattr(email_service, 'send_email', lambda **kw: (
+        sent.append(kw['html_body']) or {'id': 're-saturday'}))
+    assert s.generate_and_send(['blair@example.com'], parsed, 1) is True
+    assert 'The class built bridges' in sent[0]
+    assert db.get_classroom_opening_receipts(uid, [key]) == {key}
+
+    with pytest.raises(RuntimeError, match='zero-row Digest blocked'):
+        s.generate_and_send(['blair@example.com'], parsed, 1)
+    assert len(sent) == 1
+
+
 def test_early_log_keeps_manifest_row_linked(sender, monkeypatch):
     """log_digest's return id still feeds the sent-manifest persist."""
     import email_service

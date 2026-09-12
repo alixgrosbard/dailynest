@@ -145,15 +145,10 @@ def _choose(parsed, db, user_id, now=None):
     keys = [source_key(user_id, row) for row in rows]
     try:
         seen = db.get_classroom_opening_receipts(user_id, keys) if db else set()
-        history = db.get_user_digest_history(user_id, 1) if db else []
     except Exception:
         return None
     current = _parse_time(now) or datetime.now(timezone.utc)
-    recent_floor = current - timedelta(days=7)
-    last_sent = _parse_time(history[0].get('sent_at')) if history else None
-    cutoff = max(last_sent, recent_floor) if last_sent is not None else recent_floor
-    if cutoff is None:
-        return None
+    cutoff = current - timedelta(days=7)
     fresh, emitted = [], set()
     for row, key in zip(rows, keys):
         received = _parse_time(row.get('source_received_at'))
