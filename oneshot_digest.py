@@ -1813,8 +1813,8 @@ Rules:{classroom_rule}
    A school-wide or synagogue-wide event is Unknown, not Family. Never guess
    from the sender, a camp, or "this family usually." Adult services, High
    Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
-4. Ignore marketing, promotions, newsletter filler, receipts/order
-   confirmations, social-media notifications, adult
+4. Ignore marketing, promotions, newsletter filler,
+   receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/municipal content (elections,
    town water/trash/road closures) unless it names a kid or these kids'
@@ -1842,7 +1842,7 @@ Rules:{classroom_rule}
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
-   emails mention it. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
+   emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
    Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
    Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
