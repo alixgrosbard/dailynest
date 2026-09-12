@@ -15,6 +15,99 @@ from urllib.parse import urlparse
 _MARKER_RE = re.compile(r'<!--dn-classroom-opening:([a-f0-9]{64})-->')
 _URL_RE = re.compile(r'https://[^\s<>"\']+')
 
+# Pointer-only phrasing: a verb telling the parent to go read something,
+# aimed at the newsletter/app/inbox itself rather than at a fact.
+_POINTER_VERB_RE = re.compile(
+    r'\b(read|see|check|open|click|view|look)\b', re.IGNORECASE)
+_POINTER_TARGET_RE = re.compile(
+    r'\b(newsletter|update|email|message|app|link|here)\b', re.IGNORECASE)
+
+# Explicit meta-commentary about a missing recap. The writer prompt now
+# forbids this phrasing outright; this is a backstop for whatever slips
+# through anyway.
+_NO_RECAP_RE = re.compile(
+    r'rather than a learning recap|there was no recap|'
+    r'no recap of what the children learned|no learning recap',
+    re.IGNORECASE)
+
+# Fluff-only phrasing: a good/wonderful day, meeting-the-teachers small talk,
+# with nothing a parent could act on or remember.
+_FLUFF_ONLY_RE = re.compile(
+    r'\b(wonderful|great job|excited|settling in|classmates|'
+    r'introduce(?:d)? (?:themselves|himself|herself)|'
+    r'start[- ]of[- ]year reminders?|start(?:ed|ing)? the year together|'
+    r'sent an? (?:friday )?update)\b',
+    re.IGNORECASE)
+
+_KID_NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]+(?:['’]s)?\b")
+
+# "Read the newsletter" is a pointer. "Read Pete the Cat" / "read a story"
+# is a recap. The pointer gate below already refuses newsletter/email/app
+# targets when nothing else useful is present.
+_READ_LEARNING_RE = re.compile(
+    r'\bread\s+(?!the\s+(?:newsletter|email|update|app|message)\b)\S+',
+    re.IGNORECASE)
+
+_LEARNING_VERB_RE = re.compile(
+    r'\b(made|make|making|explored|explore|exploring|practiced|practice|'
+    r'practicing|planted|plant|planting|painted|paint|painting|drew|drawn|'
+    r'draws?|wrote|written|writes?|writing|sang|sing|sings|singing|'
+    r'counted|count|counting|measured|measure|measuring|discussed|discuss|'
+    r'discussing|studied|study|studies|studying|built|build|builds|'
+    r'building|created|create|creates|creating|finished|finish|finishes|'
+    r'finishing|presented|present|presents|presenting|found|talked|talk|'
+    r'talking|played|play|plays|playing)\b',
+    re.IGNORECASE)
+
+_LEARNING_PHRASE_RE = re.compile(
+    r"wash(?:ed|ing)?\s+(?:their |his |her |)?hands|art table|"
+    r'placemats?|paint sticks?|sun prints?|circle time|story time|'
+    r'outdoor play',
+    re.IGNORECASE)
+
+_LOGISTICS_PHRASE_RE = re.compile(
+    r'picture day|no school|early dismissal|dismissal|field trip|'
+    r'\blibrary\b|permission (?:slip|form)|\bform\b|\bsnack\b|'
+    r'water bottle|\bshoes\b|\bsweater\b|\blocker\b|\bintake\b|'
+    r'\bconfirm\b|\bwear\b|\bbring\b|\bpack\b|\breturn(?:ed|ing)?\b|'
+    r'\bdue\b|\bcancell?ed\b|\bdelayed\b|\bschedule\b',
+    re.IGNORECASE)
+
+_TIME_PATTERN_RE = re.compile(
+    r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b|\b\d+-minute\b', re.IGNORECASE)
+
+
+def _has_learning(text):
+    return bool(_READ_LEARNING_RE.search(text) or _LEARNING_VERB_RE.search(text)
+                or _LEARNING_PHRASE_RE.search(text))
+
+
+def _has_useful_logistics(text):
+    return bool(_LOGISTICS_PHRASE_RE.search(text) or _TIME_PATTERN_RE.search(text))
+
+
+def paragraph_is_useful(paragraph, quote='', source_body=''):
+    """True when the opening is a real recap or useful logistics, not empty meta.
+
+    Conservative on purpose: when in doubt this keeps the row rather than
+    dropping a real fact. `quote`/`source_body` are accepted for future use
+    but the decision never requires token overlap with the quote — a
+    paraphrase of a proven quote is still a fact.
+    """
+    text = str(paragraph or '').strip()
+    if not text:
+        return False
+    if _NO_RECAP_RE.search(text):
+        return False
+    if (_POINTER_VERB_RE.search(text) and _POINTER_TARGET_RE.search(text)
+            and not (_has_learning(text) or _has_useful_logistics(text))):
+        return False
+    stripped = _KID_NAME_WORD_RE.sub('', text)
+    if (_FLUFF_ONLY_RE.search(stripped)
+            and not (_has_learning(text) or _has_useful_logistics(text))):
+        return False
+    return _has_learning(text) or _has_useful_logistics(text)
+
 
 def enabled():
     return os.getenv('CLASSROOM_OPENINGS_ENABLED', '0').strip().lower() in {
@@ -53,6 +146,8 @@ def resolve_candidates(candidates, emails, child_names):
         quote = str(raw.get('source_quote') or '').strip()
         subject = str(raw.get('source_subject') or '').strip()
         if not paragraph or len(quote) < 12 or not subject:
+            continue
+        if not paragraph_is_useful(paragraph, quote=quote):
             continue
         quote_norm = _norm(quote)
         try:

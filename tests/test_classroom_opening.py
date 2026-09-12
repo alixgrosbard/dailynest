@@ -349,3 +349,101 @@ def test_raw_two_day_gather_includes_already_processed_friday_source(monkeypatch
     assert [row['gmail_id'] for row in gathered] == ['processed-friday']
     assert queries and 'after:' in queries[0]
     assert 'processed' not in queries[0].lower()
+
+
+def test_paragraph_is_useful_keeps_learning_and_logistics_rejects_empty_meta():
+    # Keep: real learning recap.
+    assert co.paragraph_is_useful(
+        'Maya’s Pre-K class had a full second day: they made placemats to '
+        'get ready for lunch, explored paint sticks at the art table, and '
+        'talked through Monday’s schedule. They also found Pete the Cat in '
+        'the bathroom and practiced washing hands.')
+    # Keep: useful logistics with a concrete ask, time, and item.
+    assert co.paragraph_is_useful(
+        'Leo’s 2S teachers welcomed families after the first two days and '
+        'asked anyone who hasn’t yet to confirm a permanent dismissal plan, '
+        'send two photos, and book a 10-minute intake. Dismissal is 3:10 '
+        'p.m. on the southwest side of 63rd Street, with daily P.E. shoes '
+        'and a locker sweater; they also shared a class photo gallery.')
+    # Keep: honest uncertainty that still names a concrete thing.
+    assert co.paragraph_is_useful(
+        'The note mentioned a field trip but did not name the day.')
+    # Keep: pointer plus a real fact.
+    assert co.paragraph_is_useful(
+        'See the photos — the class made sun prints.')
+    # Keep: concrete logistics.
+    assert co.paragraph_is_useful('Picture Day is Thursday. Wear a blue shirt.')
+    assert co.paragraph_is_useful('Library books are due Monday.')
+    assert co.paragraph_is_useful('No school Friday for a teacher workday.')
+    # Keep: a named book is a recap, not "read the newsletter."
+    assert co.paragraph_is_useful('They read Pete the Cat and sang the hello song.')
+    assert co.paragraph_is_useful("They talked through Monday’s schedule.")
+
+    # Reject: blank.
+    assert not co.paragraph_is_useful('')
+    assert not co.paragraph_is_useful('   ')
+    # Reject: empty first-day fluff.
+    assert not co.paragraph_is_useful(
+        'Leo’s 2S class had a wonderful first day of school. The students '
+        'did a great job settling in and were excited to see their '
+        'classmates and start the year together.')
+    # Reject: meta about a missing recap.
+    assert not co.paragraph_is_useful(
+        'Maya’s Pre-K teachers said they had an absolutely wonderful day '
+        'and sent start-of-year reminders rather than a learning recap.')
+    # Reject: intro plus explicit no-recap commentary.
+    assert not co.paragraph_is_useful(
+        '2S class parents wrote to introduce themselves and to share '
+        'start-of-year reminders for families. There was no recap of what '
+        'the children learned or did in class.')
+    # Reject: generic pointers.
+    assert not co.paragraph_is_useful("See this week's classroom newsletter for more.")
+    assert not co.paragraph_is_useful('Check the email for details.')
+    assert not co.paragraph_is_useful('The teacher sent a Friday update.')
+
+
+def test_resolve_drops_empty_meta_and_newsletter_pointers(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    fluff = dict(_candidate(subject='2S Weekly News', num=1),
+                 paragraph='Leo’s 2S class had a wonderful first day of school. '
+                           'The students did a great job settling in and were '
+                           'excited to see their classmates and start the year '
+                           'together.',
+                 source_quote='wonderful first day of school')
+    pointer = dict(_candidate(subject='2S Weekly News', num=1),
+                   paragraph="See this week's classroom newsletter for more.",
+                   source_quote='classroom newsletter for more')
+    emails = [_email('m1', '2S Weekly News',
+                     'It was a wonderful first day of school. The students did '
+                     'a great job settling in and were excited to see their '
+                     'classmates and start the year together. See this week\'s '
+                     'classroom newsletter for more.')]
+    assert co.resolve_candidates([fluff], emails, ['Leo']) == []
+    assert co.resolve_candidates([pointer], emails, ['Leo']) == []
+
+
+def test_resolve_keeps_learning_recap_and_useful_logistics(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    recap = dict(_candidate(subject='Pre-K Friday News', num=1, child='Maya'))
+    logistics = dict(
+        _candidate(subject='2S Weekly News', num=2, child='Leo'),
+        paragraph='Dismissal is 3:10 p.m.; please send two photos and book a '
+                  '10-minute intake.',
+        source_quote='Dismissal is 3:10 p.m.')
+    emails = [
+        _email('m1', 'Pre-K Friday News',
+               'We explored shadows and made sun prints. '
+               'https://photos.example.org/room-2'),
+        _email('m2', '2S Weekly News', 'Dismissal is 3:10 p.m.; send two photos.'),
+    ]
+    got = co.resolve_candidates([recap, logistics], emails, ['Maya', 'Leo'])
+    assert [row['source_email_id'] for row in got] == ['m1', 'm2']
+
+
+def test_flag_on_prompt_omits_empty_classroom_openings(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.com'}, [{'name': 'Maya'}],
+        [_email('m1', 'Room 2 Friday News', 'A normal update')], '2026-09-11')
+    assert 'for every current teacher' not in prompt
+    assert 'omit the entry' in prompt.lower()

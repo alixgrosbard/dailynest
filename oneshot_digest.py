@@ -1720,17 +1720,22 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did; if there is no learning recap, one brief honest logistics sentence",
+    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did, or one brief useful logistics fact; omit the entry entirely when the source has neither",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: for every current teacher or classroom update, emit one
-   classroom_openings entry. This is a special top-of-letter recap, while every
-   ask, event, and logistical fact still remains in the normal lists below.
-   Prefer what the children learned, made, discussed, or practiced. If the
-   source contains logistics only, say that plainly and briefly. Do not infer a
-   child, activity, URL, or detail. Copy one supporting quote and only photo or
+    classroom_rule = '''\n0. CLASSROOM OPENING: emit a classroom_openings entry ONLY when a current
+   teacher or classroom update contains a concrete learning recap (what the
+   children learned, made, discussed, or practiced) OR a useful logistics fact
+   a parent can act on or remember (a date, time, item to send/wear/bring, a
+   dismissal plan, a schedule change, or similar). This is a special
+   top-of-letter recap, while every ask, event, and logistical fact still
+   remains in the normal lists below. Omit the entry entirely when the source
+   only says it was a good or wonderful day, asks the parent to read, open, or
+   check the newsletter, email, or app, only introduces the teachers, or has
+   no recap. Do not write that there was no recap. Do not infer a child,
+   activity, URL, or detail. Copy one supporting quote and only photo or
    gallery URLs printed in that exact email. Do not emit school-wide bulletins,
    activity-program mail, remembered state, or an update with no exact source.
    A learning-only classroom update is legitimate even with no event or ask.
