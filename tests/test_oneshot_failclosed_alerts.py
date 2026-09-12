@@ -45,7 +45,7 @@ def test_scrub_drops_anthropic_docs_link():
     assert 'APITimeoutError' in out
 
 
-def test_maybe_alert_muted_when_off(monkeypatch):
+def test_actionable_failure_sends_even_when_legacy_flag_is_off(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
@@ -54,13 +54,13 @@ def test_maybe_alert_muted_when_off(monkeypatch):
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
         'APITimeoutError: Request timed out. '
         'See https://docs.anthropic.com/en/api/errors#long-requests')
-    assert sent_ok is False
-    assert sent == []
+    assert sent_ok is True
+    assert sent[0][0].startswith('Action needed:')
 
 
-def test_never_claim_day_clear_unmutes_failclosed(monkeypatch):
-    """A broken write must be visible the same day. This kill switch
-    unmutes founder fail-closed alerts even when the storm-mute is off."""
+def test_transient_provider_failure_stays_quiet_during_automatic_recovery(
+        monkeypatch):
+    """A temporary provider outage is logged and retried, not emailed."""
     sent = []
     monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
     monkeypatch.setattr(
@@ -68,13 +68,16 @@ def test_never_claim_day_clear_unmutes_failclosed(monkeypatch):
         lambda *a, **k: sent.append(a))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
-        'APITimeoutError: Request timed out.')
+        "Error code: 503 - {'code': 'unavailable', 'error': "
+        "'Service temporarily unavailable. The model availability is "
+        "currently degraded.'}", automatic_recovery=True)
     assert oneshot_digest.failclosed_alerts_enabled() is True
-    assert sent_ok is True
-    assert len(sent) == 1
+    assert sent_ok is False
+    assert sent == []
 
 
-def test_maybe_alert_sends_when_on(monkeypatch):
+def test_maybe_alert_sends_clear_action_email_for_non_transient_failure(
+        monkeypatch):
     sent = []
     monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
     monkeypatch.setattr(
@@ -82,15 +85,45 @@ def test_maybe_alert_sends_when_on(monkeypatch):
         lambda *a, **k: sent.append(a))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
-        'APITimeoutError: Request timed out. '
-        'See https://docs.anthropic.com/en/api/errors#long-requests')
+        'Invalid response schema: required briefing field is missing')
     assert sent_ok is True
     assert len(sent) == 1
-    assert 'jenna.p.wood@gmail.com' in sent[0][0]
-    assert 'docs.anthropic.com' not in sent[0][1]
+    assert sent[0][0] == (
+        'Action needed: DailyNest could not prepare a briefing for '
+        'jenna.p.wood@gmail.com')
+    assert 'What happened:' in sent[0][1]
+    assert 'What to do:' in sent[0][1]
+    assert '/admin/digest-jobs' in sent[0][1]
 
 
-def test_live_path_mutes_failclosed_email(monkeypatch):
+def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for missed@example.com',
+        'HTTP 503 Service Unavailable', automatic_recovery=False)
+    assert sent_ok is True
+    assert sent[0][0] == (
+        'Action needed: DailyNest could not prepare a briefing for '
+        'missed@example.com')
+
+
+def test_unexpected_failure_emails_even_with_automatic_recovery(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for missed@example.com',
+        'Invalid response schema: required briefing field is missing',
+        automatic_recovery=True)
+    assert sent_ok is True
+    assert sent[0][0].startswith('Action needed:')
+
+
+def test_live_path_emails_when_no_automatic_recovery_exists(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
@@ -112,14 +145,15 @@ def test_live_path_mutes_failclosed_email(monkeypatch):
         'u1', 'jenna.p.wood@gmail.com', 'job1',
         ['jenna.p.wood@gmail.com'], {'web_server': {}})
     assert out is None
-    assert sent == []
+    assert len(sent) == 1
+    assert sent[0][0].startswith('Action needed:')
     db.complete_digest_job.assert_called_once()
     assert 'oneshot fail-closed' in db.complete_digest_job.call_args.kwargs.get(
         'error', '') or 'oneshot fail-closed' in str(
             db.complete_digest_job.call_args)
 
 
-def test_live_path_emails_when_flag_on(monkeypatch):
+def test_live_path_does_not_email_on_transient_timeout(monkeypatch):
     sent = []
     monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
     monkeypatch.setattr(
@@ -132,6 +166,8 @@ def test_live_path_emails_when_flag_on(monkeypatch):
     monkeypatch.setattr(
         oneshot_digest, 'first_letter_may1_enabled', lambda: False)
     monkeypatch.setattr(
+        'first_letter_freeze._freeze_jobs_today', lambda *a, **k: 1)
+    monkeypatch.setattr(
         oneshot_digest, 'run_oneshot_digest',
         lambda *a, **k: {
             'error': 'APITimeoutError: Request timed out. '
@@ -140,9 +176,9 @@ def test_live_path_emails_when_flag_on(monkeypatch):
     main._run_oneshot_live_digest(
         db, {'id': 'u1', 'email': 'jenna.p.wood@gmail.com'},
         'u1', 'jenna.p.wood@gmail.com', 'job1',
-        ['jenna.p.wood@gmail.com'], {'web_server': {}})
-    assert len(sent) == 1
-    assert 'docs.anthropic.com' not in sent[0][1]
+        ['jenna.p.wood@gmail.com'], {'web_server': {}},
+        job_trigger_source='freeze_build')
+    assert sent == []
 
 
 def test_flag_is_registered():
@@ -184,7 +220,7 @@ def test_watchdog_sweep_waits_for_the_shared_threshold():
     assert 'max_age_minutes=stale_job_minutes()' in text
 
 
-def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
+def test_watchdog_timeout_alerts_when_retries_are_exhausted(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     from database import Database
     db = Database()
@@ -214,7 +250,8 @@ def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
     job = db.get_digest_job(job_id)
     assert job['status'] == 'failed'
     assert 'Timed out after retry' in job['error']
-    assert alerts == []
+    assert len(alerts) == 1
+    assert alerts[0].startswith('Action needed:')
 
 
 def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
@@ -245,5 +282,8 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
         lambda subject, details: alerts.append((subject, details)))
     db.expire_stale_digest_jobs(max_age_minutes=10)
     assert len(alerts) == 1
-    assert 'jenna.p.wood@gmail.com' in alerts[0][0]
+    assert alerts[0][0] == (
+        'Action needed: DailyNest briefing timed out for '
+        'jenna.p.wood@gmail.com')
+    assert 'What to do:' in alerts[0][1]
     assert 'Anthropic' not in alerts[0][1]

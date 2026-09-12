@@ -4487,17 +4487,54 @@ def scrub_failclosed_error(err):
     return text.strip()
 
 
-def maybe_alert_failclosed(subject, body):
+def _transient_failclosed_error(err):
+    """True when the failed attempt is safe to leave to automatic recovery."""
+    text = str(err or '').lower()
+    signals = (
+        'timeout',
+        'request timed out',
+        'deadline exceeded',
+        'service temporarily unavailable',
+        "'code': 'unavailable'",
+        'service unavailable',
+        'overloaded',
+        'rate limit',
+        'connection error',
+    )
+    return (any(signal in text for signal in signals)
+            or bool(re.search(r'\b(?:429|500|502|503|504)\b', text)))
+
+
+def _actionable_failclosed_email(subject, body):
+    """Turn an internal failure into a short founder action request."""
+    match = re.search(r'for\s+([^\s]+@[^\s]+)$', str(subject or '').strip())
+    account = match.group(1) if match else 'a customer'
+    clear_subject = (
+        f'Action needed: DailyNest could not prepare a briefing for {account}')
+    clear_body = (
+        f"What happened: DailyNest could not prepare {account}'s briefing, "
+        "and this does not look like a temporary provider outage. No briefing "
+        "was sent from this attempt.\n\n"
+        "What to do: Open /admin/digest-jobs, review the latest failed job, "
+        "and rerun it after fixing the reported problem.\n\n"
+        f"Technical detail:\n{body}"
+    )
+    return clear_subject, clear_body
+
+
+def maybe_alert_failclosed(subject, body, automatic_recovery=False):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
 
     Default OFF. Returns True only when an email was handed to Resend.
     """
     body = scrub_failclosed_error(body)
-    if not failclosed_alerts_enabled():
-        print(f'[oneshot] fail-closed alert muted: {subject}')
+    if automatic_recovery and _transient_failclosed_error(body):
+        print(f'[oneshot] fail-closed alert muted; automatic '
+              f'recovery remains responsible: {subject}')
         return False
     try:
         from notifications import send_alert_email
+        subject, body = _actionable_failclosed_email(subject, body)
         send_alert_email(subject, body)
         return True
     except Exception as e:

@@ -393,7 +393,10 @@ class TestGaveUpAlert:
                               send_alert_fn=alert)
         assert out['exhausted'] == 1
         assert len(alert.calls) == 1
-        assert 'no briefing today' in alert.calls[0][0]
+        assert alert.calls[0][0] == (
+            'Action needed: 1 family still has no briefing today')
+        assert 'Automatic recovery is finished' in alert.calls[0][1]
+        assert 'What to do:' in alert.calls[0][1]
         # ...and not again on the next sweep.
         out2 = dr.run_recovery(temp_db, now=now, dispatch=_Dispatch(),
                                send_alert_fn=alert)

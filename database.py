@@ -16137,26 +16137,19 @@ class Database:
                 )
                 if _send_admin_alert is not None:
                     try:
-                        from oneshot_digest import failclosed_alerts_enabled
-                        _alert_ok = failclosed_alerts_enabled()
-                    except Exception:
-                        _alert_ok = True
-                    if not _alert_ok:
-                        print(
-                            f"[Watchdog] timeout alert muted for "
-                            f"{email or user_id} (job {job_id})"
+                        _send_admin_alert(
+                            ("Action needed: DailyNest briefing timed out "
+                             f"for {email or user_id}"),
+                            ("Automatic timeout recovery is finished. "
+                             f"Job {job_id} ({trigger_source}), the retry "
+                             f"of {parent_job_id}, stayed running for more "
+                             f"than {threshold} minutes.\n\nWhat to do: "
+                             "Open /admin/digest-jobs, confirm no briefing "
+                             "was sent, inspect the latest job, and rerun "
+                             "only after fixing the failure."),
                         )
-                    else:
-                        try:
-                            _send_admin_alert(
-                                f"Digest timed out for {email or user_id} (retry also stuck)",
-                                (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
-                                 f"and ALSO got stuck in 'running' for over {threshold} minutes. "
-                                 f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
-                                 f"Investigate a hung briefing-API call, Gmail auth issues, or DB locks."),
-                            )
-                        except Exception as e:
-                            print(f"[Watchdog] Alert send failed: {e}")
+                    except Exception as e:
+                        print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
 

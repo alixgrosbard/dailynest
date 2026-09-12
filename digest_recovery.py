@@ -651,19 +651,22 @@ def _alert_exhausted(db, rows, now, send_alert_fn=None):
     if not fresh:
         return 0
     n = len(fresh)
-    subject = (f"{n} famil{'y' if n == 1 else 'ies'} got no briefing today")
+    subject = (f"Action needed: {n} famil"
+               f"{'y' if n == 1 else 'ies'} still "
+               f"{'has' if n == 1 else 'have'} no briefing today")
     lines = [
-        "These accounts are past their send time, have no letter today, "
-        "and we have used up every automatic retry. Nobody is coming to "
-        "fix this on its own.",
+        "Automatic recovery is finished. These accounts are past their "
+        "send time, have no briefing today, and have used every automatic "
+        "retry.",
         "",
     ]
     for r in fresh:
         lines.append(f"- {r['email']}: {r['skip']}")
     lines += [
         "",
-        "The usual cause is the box restarting while their letter was "
-        "being written. Check /deploy-safety before the next deploy.",
+        "What to do: Open /admin/digest-jobs, inspect the latest failure, "
+        "and rerun the briefing after fixing it. Check /deploy-safety before "
+        "any deploy.",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

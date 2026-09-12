@@ -1089,9 +1089,31 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                                             RuntimeError(str(err)))
             except Exception as _rp_err:
                 print(f"[reauth-pause] 2.0 handler failed (non-fatal): {_rp_err}")
+        automatic_recovery = False
+        try:
+            if job_trigger_source == 'recovery':
+                # The recovery pass owns the single, deduplicated alert after
+                # every attempt is spent. An individual attempt is noise.
+                automatic_recovery = True
+            elif job_trigger_source == 'freeze_build':
+                import first_letter_freeze as _flf_retry
+                automatic_recovery = (
+                    _flf_retry._freeze_jobs_today(db, user,
+                                                  datetime.now(timezone.utc))
+                    < 2)
+            else:
+                import digest_recovery as _drec_retry
+                automatic_recovery = (
+                    _drec_retry.recovery_enabled()
+                    and user_email.lower() in _drec_retry.recovery_accounts())
+        except Exception:
+            # Unknown recovery state means alert. Silence is only earned by
+            # proof that another automatic attempt owns the failure.
+            automatic_recovery = False
         oneshot_digest.maybe_alert_failclosed(
             f"DailyNest: 2.0 digest failed closed for {user_email}",
-            f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
+            f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}",
+            automatic_recovery=automatic_recovery)
         try:
             db.complete_digest_job(
                 job_id, status='failed',

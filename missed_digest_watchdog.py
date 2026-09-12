@@ -400,8 +400,8 @@ def _send_alert(db, missed: list, send_alert_fn=None):
     if send_alert_fn is None:
         from notifications import send_alert_email as send_alert_fn
     n = len(missed)
-    subject = (f"DailyNest watchdog: {n} household"
-               f"{'s' if n != 1 else ''} missed today's digest")
+    subject = (f"Action needed: {n} household"
+               f"{'s' if n != 1 else ''} missed today's briefing")
     lines = [
         "The digest watchdog found households whose scheduled digest is more "
         f"than {GRACE_MINUTES} minutes late with no successful send recorded "
@@ -416,8 +416,9 @@ def _send_alert(db, missed: list, send_alert_fn=None):
         )
     lines += [
         "",
-        "Each household is alerted at most once per day. Start at "
-        "/admin/digest-jobs or the scheduler health card on /admin.",
+        "What to do: Open /admin/digest-jobs and inspect the latest job for "
+        "each household. Rerun only after confirming no briefing was sent. "
+        "This alert is sent at most once per household per day.",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

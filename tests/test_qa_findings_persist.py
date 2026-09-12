@@ -149,8 +149,7 @@ class TestPersistBeyondCap:
 
 
 class TestEmailBodyUnchanged:
-    def test_body_identical_with_and_without_persistence_db(self):
-        # A DB that persists vs one that doesn't must produce the same email.
+    def test_routine_findings_stay_silent_with_or_without_persistence(self):
         def _db(cls):
             return cls(users=[{"id": "u1", "email": "alix@e.com",
                                "created_at": "2025-01-01 00:00:00"}],
@@ -162,19 +161,23 @@ class TestEmailBodyUnchanged:
         class _NoPersistDB(_FakeDB):
             record_qa_findings = None   # no attr -> persistence skipped
 
-        bodies = {}
+        calls = []
 
         def cap(key):
-            return lambda s, b: bodies.__setitem__(key, b)
+            return lambda s, b: calls.append((key, s, b))
 
-        run_digest_qa(_db(_FakeDB), None, cap("with"),
-                      today_iso="2026-06-06", now_utc=NOW)
+        with_summary = run_digest_qa(
+            _db(_FakeDB), None, cap("with"),
+            today_iso="2026-06-06", now_utc=NOW)
         # Strip the attr so hasattr is False for the no-persist variant.
         nd = _db(_FakeDB)
         nd.record_qa_findings = None
-        run_digest_qa(nd, None, cap("without"),
-                      today_iso="2026-06-06", now_utc=NOW)
-        assert bodies["with"] == bodies["without"]
+        without_summary = run_digest_qa(
+            nd, None, cap("without"),
+            today_iso="2026-06-06", now_utc=NOW)
+        assert calls == []
+        assert with_summary["sent"] is False
+        assert without_summary["sent"] is False
 
 
 class TestPersistFailOpen:
@@ -192,9 +195,11 @@ class TestPersistFailOpen:
         summary = run_digest_qa(db, None,
                                 lambda s, b: sent.update(body=b),
                                 today_iso="2026-06-06", now_utc=NOW)
-        # Run completes, email still sent despite the persistence failure.
-        assert summary["sent"] is True
-        assert "long" in sent["body"].lower()
+        # Run completes and the routine finding remains non-actionable even
+        # when durable persistence is temporarily unavailable.
+        assert summary["sent"] is False
+        assert summary["known"] >= 1
+        assert sent == {}
 
 
 class TestRealDBCrud:
