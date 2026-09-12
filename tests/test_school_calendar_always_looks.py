@@ -274,8 +274,13 @@ def test_a_stored_day_already_in_the_letter_is_stamped_not_doubled():
         sc.apply_dates(db, 'Hannah Senesh Community Day School',
                        'Hannah Senesh Community Day School', list(STORED),
                        source='web')
-        letter = {'events': [{'title': 'Yom Kippur, no school', 'date': '2026-09-21',
-                              'child': 'Gabe', 'gmail_id': 'abc'}]}
+        letter = {'events': [{
+            'title': 'Yom Kippur, no school',
+            'date': '2026-09-21',
+            'child': 'Gabe',
+            'gmail_id': 'abc',
+            'location': 'Hannah Senesh Community Day School',
+        }]}
         parsed = sc.merge_stored_school_days(db, uid, letter, children, TODAY)
         on_day = [e for e in parsed['events'] if e['date'] == '2026-09-21']
         assert len(on_day) == 1
