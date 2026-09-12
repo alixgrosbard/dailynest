@@ -5261,16 +5261,63 @@ def _actionable_failclosed_email(subject, body):
         "and this does not look like a temporary provider outage. No briefing "
         "was sent from this attempt.\n\n"
         "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem.\n\n"
+        "and rerun it after fixing the reported problem. If a second family "
+        "hits the same bug, an agent should start itself before the next "
+        "send wave.\n\n"
         f"Technical detail:\n{body}"
     )
     return clear_subject, clear_body
 
 
-def maybe_alert_failclosed(subject, body, automatic_recovery=False):
+def _agent_started_failclosed_email(decision, body):
+    """One founder note: the same bug is fleet-wide and an agent started."""
+    families = int((decision or {}).get('families') or 2)
+    agent_url = (decision or {}).get('agent_url') or ''
+    clear_subject = "An agent started looking at this morning's letters"
+    where = f'\n\nAgent: {agent_url}' if agent_url else ''
+    clear_body = (
+        f"What happened: the same bug just blocked {families} families. "
+        "No briefings went out from those attempts.\n\n"
+        "What is happening: an agent started looking. That is not the "
+        "same as the letters being fixed. Check in if nothing has landed "
+        "before the send wave."
+        f"{where}"
+    )
+    return clear_subject, clear_body
+
+
+def _helper_stuck_failclosed_email(decision, body):
+    """The helper is not a repaired outage. Ask her to look once."""
+    families = int((decision or {}).get('families') or 2)
+    status = str((decision or {}).get('status') or 'uncertain')
+    if status == 'uncertain':
+        what = ("we tried to start a helper and never got a link. "
+                "We did not start a second one.")
+    elif status == 'stalled':
+        what = ("a helper was still running past its time, so DailyNest "
+                "stopped it.")
+    elif status in ('failed', 'cancelled'):
+        what = "a helper stopped without fixing the letters."
+    else:
+        what = "a helper is no longer looking and the letters still cannot go out."
+    clear_subject = "Action needed: this morning's letters are still failing"
+    clear_body = (
+        f"What happened: the same bug has now blocked {families} families. "
+        f"What is happening: {what}\n\n"
+        "That is not the same as the letters being fixed. Look at the "
+        "jobs page and the helper link if there is one."
+    )
+    return clear_subject, clear_body
+
+
+def maybe_alert_failclosed(subject, body, automatic_recovery=False,
+                         household_id=None):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
 
-    Default OFF. Returns True only when an email was handed to Resend.
+    Non-transient failures still email. The same bug on a second
+    household starts a Cursor agent and then goes quiet so she is not
+    mailed once per household. Returns True only when an email was
+    handed to Resend.
     """
     body = scrub_failclosed_error(body)
     if automatic_recovery and _transient_failclosed_error(body):
@@ -5278,8 +5325,23 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False):
               f'recovery remains responsible: {subject}')
         return False
     try:
+        from letter_outage_pager import note_failclosed
+        decision = note_failclosed(
+            subject=subject, body=body, household_id=household_id)
+    except Exception as e:
+        print(f'[oneshot] outage pager skipped: {e}')
+        decision = {'email': True, 'copy': 'action'}
+    if not decision.get('email'):
+        print('[oneshot] fail-closed email skipped; same outage already noted')
+        return False
+    try:
         from notifications import send_alert_email
-        subject, body = _actionable_failclosed_email(subject, body)
+        if decision.get('copy') == 'agent':
+            subject, body = _agent_started_failclosed_email(decision, body)
+        elif decision.get('copy') == 'stuck':
+            subject, body = _helper_stuck_failclosed_email(decision, body)
+        else:
+            subject, body = _actionable_failclosed_email(subject, body)
         send_alert_email(subject, body)
         return True
     except Exception as e:

@@ -46,7 +46,7 @@ condition, dedup behavior.
 | Subject | Module.function | Fires when | Dedup |
 |---|---|---|---|
 | `May-1 mail sweep failed for {email}` | `oneshot_digest.py` (~10783) | The one-time May 1 lookback errors | None |
-| various fail-closed subjects | `oneshot_digest._alert_failclosed` | A 2.0 letter can't be written | Gated OFF by default (`ONESHOT_FAILCLOSED_ALERTS`); when on, fires per attempt (storms by design of the flag's own doc) |
+| various fail-closed subjects | `oneshot_digest.maybe_alert_failclosed` | A 2.0 letter can't be written | First family emails. Same error on a second family starts a Cursor agent (`letter_outage_pager`) and then goes quiet. Shadows are not clustered. Transient + automatic recovery still muted |
 | cutover wave subject | `oneshot_cutover.py` (~1761) | Daily grade-then-promote wave report / halt | Once per wave run |
 | exhausted-family subject | `digest_recovery._alert_exhausted` | A named recovery family spends all attempts with still nothing sent | Once per family per local day (`EXHAUSTED_KIND` quality event) — deliberately NOT on `ONESHOT_FAILCLOSED_ALERTS` |
 | `School calendar found: {school} ({n} dates)` | `school_calendar._notify_calendar_found` (via `ensure_calendars_for_user`) | A live build's calendar lookup stored a year for a registered school (an ICS feed, a structured page, or a page/PDF whose model-read dates passed `page_dates_trustworthy`); names the family, the source URL and every date | Once per store: the school then has an active calendar and the lookup skips it; a lookup that finds nothing sends nothing (marker row, retried after `REFRESH_AFTER_DAYS`) |

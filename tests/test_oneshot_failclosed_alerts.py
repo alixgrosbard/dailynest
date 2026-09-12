@@ -20,9 +20,13 @@ import oneshot_digest
 
 
 @pytest.fixture(autouse=True)
-def _clear_flag(monkeypatch):
+def _clear_flag(tmp_path, monkeypatch):
     monkeypatch.delenv('ONESHOT_FAILCLOSED_ALERTS', raising=False)
     monkeypatch.delenv('NEVER_CLAIM_DAY_CLEAR', raising=False)
+    monkeypatch.delenv('CURSOR_API_KEY', raising=False)
+    monkeypatch.delenv('CURSOR_OUTAGE_WEBHOOK_URL', raising=False)
+    monkeypatch.delenv('CURSOR_OUTAGE_WEBHOOK_KEY', raising=False)
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
 
 
 def test_flag_off_by_default():
@@ -94,6 +98,7 @@ def test_maybe_alert_sends_clear_action_email_for_non_transient_failure(
     assert 'What happened:' in sent[0][1]
     assert 'What to do:' in sent[0][1]
     assert '/admin/digest-jobs' in sent[0][1]
+    assert 'second family' in sent[0][1]
 
 
 def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
