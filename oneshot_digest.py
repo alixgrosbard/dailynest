@@ -3457,6 +3457,12 @@ def _writer_checkpoint_inputs(user, children, emails, today_iso, model,
         'extra': extra or {},
     }
 
+def _ship_without_proven_links(parsed, error):
+    print('[oneshot] source-bind: shipping letter '
+          f'without proven links: {error}')
+    return parsed
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
@@ -3468,8 +3474,13 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
         expand_source_groups, memory_sources_from_block)
-    data = expand_source_groups(data)
+    try:
+        data = expand_source_groups(data)
+    except SourceBindingError as error:
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        return _ship_without_proven_links(parsed, error), resp, data
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    original_parsed = parsed
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -3534,12 +3545,22 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         try:
             retry_data = _extract_json(_response_text(retry))
         except (TypeError, ValueError) as retry_error:
-            raise SourceBindingError(
-                'source correction returned no JSON object') from retry_error
-        if not isinstance(retry_data, dict):
-            raise SourceBindingError(
+            bind_error = SourceBindingError(
                 'source correction returned no JSON object')
-        retry_data = expand_source_groups(retry_data)
+            bind_error.__cause__ = retry_error
+            return (_ship_without_proven_links(original_parsed, bind_error),
+                    retry, data)
+        if not isinstance(retry_data, dict):
+            return (_ship_without_proven_links(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction returned no JSON object')),
+                    retry, data)
+        try:
+            retry_data = expand_source_groups(retry_data)
+        except SourceBindingError as expand_error:
+            return (_ship_without_proven_links(original_parsed, expand_error),
+                    retry, retry_data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
         semantic_after = [
             (key, {k: v for k, v in row.items()
@@ -3552,9 +3573,16 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
         if semantic_after != semantic_before:
-            raise SourceBindingError(
-                'source correction changed or removed editorial rows')
-        return _trusted(retry_parsed), retry, retry_data
+            return (_ship_without_proven_links(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction changed or removed editorial rows')),
+                    retry, retry_data)
+        try:
+            return _trusted(retry_parsed), retry, retry_data
+        except SourceBindingError as retry_error:
+            return (_ship_without_proven_links(original_parsed, retry_error),
+                    retry, retry_data)
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
@@ -11485,8 +11513,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, open_events, open_actions, require_exact=True)
             from digest_controls_config import enabled as _source_controls_v2
             if _source_controls_v2():
-                from oneshot_source_binding import require_restored_memory
-                parsed = require_restored_memory(parsed)
+                from oneshot_source_binding import (
+                    SourceBindingError, require_restored_memory)
+                try:
+                    parsed = require_restored_memory(parsed)
+                except SourceBindingError as error:
+                    parsed = _ship_without_proven_links(parsed, error)
             parsed = attach_source_from_emails(
                 parsed, emails, require_subject_proof=True)
             parsed = _gate_source_links(parsed, emails)

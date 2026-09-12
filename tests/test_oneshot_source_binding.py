@@ -281,20 +281,81 @@ def test_invalid_citation_gets_one_full_writer_correction(monkeypatch):
     assert used_data['events'][0]['source_ref'] == child.source_ref
 
 
-def test_malformed_source_correction_remains_a_binding_failure(monkeypatch):
+def test_malformed_source_correction_still_ships_the_letter(monkeypatch):
     bad = {'events': [{'title': 'School pictures', 'source_kind': 'email'}],
            'action_items': []}
     retry = SimpleNamespace(content=[SimpleNamespace(text='not JSON')])
     monkeypatch.setattr(od, '_messages_create', lambda _client, **_kwargs: retry)
     monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
 
-    with pytest.raises(sb.SourceBindingError,
-                       match='source correction returned no JSON object'):
-        od._normalize_and_bind_sources(
-            bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
-            object(), 'model', 'prompt',
-            SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))]),
-            'test', True)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt',
+        SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))]),
+        'test', True)
+
+    assert parsed['events'][0]['title'] == 'School pictures'
+
+
+def test_source_correction_that_drops_rows_still_ships_the_original_letter(
+        monkeypatch):
+    bad = {'events': [{'title': 'Picture Day', 'source_kind': 'email'}],
+           'action_items': []}
+    correction = {'events': [], 'action_items': []}
+    response = SimpleNamespace(content=[SimpleNamespace(
+        text=json.dumps(correction))])
+    monkeypatch.setattr(od, '_messages_create', lambda _client, **_kwargs: response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt',
+        SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))]),
+        'test', True)
+
+    assert parsed['events'][0]['title'] == 'Picture Day'
+
+
+def test_uncorrectable_citation_still_ships_the_letter(monkeypatch):
+    emails = [
+        {'gmail_id': 'g1', 'subject': 'Weekly update', 'sender': 'School',
+         'body': 'Picture Day is coming soon.'},
+        {'gmail_id': 'g2', 'subject': 'Weekly update', 'sender': 'School',
+         'body': 'Picture Day is coming soon.'},
+    ]
+    registry = sb.build_registry(emails, 'u1')
+    bad = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': registry.entries[1].source_ref,
+        'events': [{'title': 'Picture Day',
+                    'source_evidence': {'identity': 'Picture Day'}}],
+        'action_items': [],
+    }]}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda client, **kwargs: calls.append(kwargs) or response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *args, **kwargs: None)
+
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt',
+        SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))]),
+        'test', True)
+
+    assert len(calls) == 1
+    assert parsed['events'][0]['title'] == 'Picture Day'
+    assert not parsed['events'][0].get('gmail_id')
+    assert not parsed['events'][0].get('_source_binding_ref')
+
+
+def test_ship_without_proven_links_logs_and_returns_parsed(capsys):
+    parsed = {'events': [{'title': 'School pictures'}], 'action_items': []}
+    result = od._ship_without_proven_links(
+        parsed, sb.SourceBindingError('test error'))
+    assert result is parsed
+    out = capsys.readouterr().out
+    assert '[oneshot] source-bind: shipping letter without proven links:' in out
+    assert 'test error' in out
 
 
 def test_source_group_transport_stamps_group_ref_on_each_row():
