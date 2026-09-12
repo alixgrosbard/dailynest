@@ -5241,8 +5241,28 @@ def _actionable_failclosed_email(subject, body):
         "and this does not look like a temporary provider outage. No briefing "
         "was sent from this attempt.\n\n"
         "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem.\n\n"
+        "and rerun it after fixing the reported problem. If a second family "
+        "hits the same bug, an agent should start itself before the next "
+        "send wave.\n\n"
         f"Technical detail:\n{body}"
+    )
+    return clear_subject, clear_body
+
+
+def _agent_started_failclosed_email(decision, body):
+    """One founder note: the same bug is fleet-wide and an agent is on it."""
+    families = int((decision or {}).get('families') or 2)
+    agent_url = (decision or {}).get('agent_url') or ''
+    clear_subject = (
+        "An agent is fixing this morning's letters")
+    where = f"\n\nAgent: {agent_url}" if agent_url else ''
+    clear_body = (
+        f"What happened: the same bug just blocked {families} families. "
+        "No briefings went out from those attempts.\n\n"
+        "What is happening: an agent started and should keep the letters "
+        "going before the next send wave. You do not need to tap anything "
+        "unless it asks.\n\n"
+        f"Technical detail:\n{body}{where}"
     )
     return clear_subject, clear_body
 
@@ -5250,7 +5270,9 @@ def _actionable_failclosed_email(subject, body):
 def maybe_alert_failclosed(subject, body, automatic_recovery=False):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
 
-    Default OFF. Returns True only when an email was handed to Resend.
+    Non-transient failures still email. The same bug on a second family
+    starts a Cursor agent and then goes quiet so she is not mailed once
+    per household. Returns True only when an email was handed to Resend.
     """
     body = scrub_failclosed_error(body)
     if automatic_recovery and _transient_failclosed_error(body):
@@ -5258,8 +5280,20 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False):
               f'recovery remains responsible: {subject}')
         return False
     try:
+        from letter_outage_pager import note_failclosed
+        decision = note_failclosed(subject=subject, body=body)
+    except Exception as e:
+        print(f'[oneshot] outage pager skipped: {e}')
+        decision = {'email': True, 'copy': 'action'}
+    if not decision.get('email'):
+        print('[oneshot] fail-closed email skipped; same outage already noted')
+        return False
+    try:
         from notifications import send_alert_email
-        subject, body = _actionable_failclosed_email(subject, body)
+        if decision.get('copy') == 'agent':
+            subject, body = _agent_started_failclosed_email(decision, body)
+        else:
+            subject, body = _actionable_failclosed_email(subject, body)
         send_alert_email(subject, body)
         return True
     except Exception as e:

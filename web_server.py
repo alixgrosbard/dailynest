@@ -46831,6 +46831,13 @@ _KNOWN_FLAGS = (
     #     a never-send kill switch, or delete once the morning
     #     scoreboard is the only alarm.
     ('ONESHOT_FAILCLOSED_ALERTS', 'bool', None),
+    #   LETTER_OUTAGE_PAGER_ENABLED — when the same fail-closed bug hits
+    #     a second family, start a Cursor agent so the fix can land
+    #     before the next send wave (founder 2026-09-12, after 4am
+    #     emails and a dead 7am). Kill switch, unset = ON. Needs
+    #     CURSOR_API_KEY or the outage webhook pair. SUNSET: keep as
+    #     the never-page kill switch.
+    ('LETTER_OUTAGE_PAGER_ENABLED', 'killsw', None),
     #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or
     #     imply the day is clear. Allison Grant 2026-08-29: inbox subject
     #     "Your day's clear" after we read 34 emails and showed zero rows.
