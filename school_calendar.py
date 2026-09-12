@@ -1968,7 +1968,8 @@ def _audience_covers_eligible(audience, eligible_names):
     return False
 
 
-def _row_names_this_school(ev, calendar_key):
+def _row_names_this_school(ev, calendar_key, published_title=None,
+                           eligible_names=None, family_names=None):
     """True when this row is about the published calendar's school.
 
     A dance-studio closure on the same holiday is not the school's day
@@ -1999,9 +2000,26 @@ def _row_names_this_school(ev, calendar_key):
                  if w not in _SCHOOL_KEY_STOP}
     if key_words and key_words <= words:
         return True
-    # Bare "Yom Kippur - school closed" still covers. An org prefix
-    # that is not this school (Dance Workshop:) does not.
-    return not prefix
+    # With no school evidence, an audience can preserve the legacy match only
+    # when the title is the published title after punctuation and whitespace
+    # normalization. Extra organization words are evidence of a different
+    # institution even when the writer omitted a colon or location.
+    title_norm = ' '.join(re.findall(r'[a-z0-9]+', title.lower()))
+    published_norm = ' '.join(re.findall(
+        r'[a-z0-9]+', str(published_title or '').lower()))
+    if not title_norm or title_norm != published_norm:
+        return False
+    audience = (ev.get('child') or ev.get('child_name') or '').strip()
+    eligible = {_audience_first(name) for name in eligible_names or []}
+    eligible.discard('')
+    family = {_audience_first(name) for name in family_names or []}
+    family.discard('')
+    named = _audience_first(audience)
+    if audience.lower() not in _GENERIC_COVER_AUDIENCE:
+        return len(eligible) == 1 and named in eligible
+    if audience.lower() == 'unknown':
+        return False
+    return bool(eligible) and eligible == family and not prefix
 
 
 def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
@@ -2028,7 +2046,10 @@ def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
             if (not existing_key and ev.get('_school_calendar') and ev.get('location')
                     and school_key(ev['location']) != calendar_key):
                 continue
-            if not _row_names_this_school(ev, calendar_key):
+            if not _row_names_this_school(
+                    ev, calendar_key, published_title=title,
+                    eligible_names=eligible_names,
+                    family_names=family_names):
                 continue
             audience = (ev.get('child') or ev.get('child_name') or '').strip()
             eligible = set(eligible_names or [])

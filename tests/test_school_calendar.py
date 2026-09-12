@@ -5,6 +5,8 @@ import sys
 from datetime import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import school_calendar as sc
@@ -321,6 +323,55 @@ def test_dance_studio_closure_is_not_the_schools_holiday():
         [dance], '2026-09-21', 'no school (Yom Kippur)',
         calendar_key=key, eligible_names=['Scarlett'],
         family_names=['Scarlett']) is None
+
+
+@pytest.mark.parametrize(('title', 'audience', 'eligible', 'family'), [
+    ('Dance Workshop closed for Yom Kippur', 'Unknown',
+     ['Jack', 'Lucie'], ['Jack', 'Lucie']),
+    ('Horace Mann School closed for Yom Kippur', 'Family',
+     ['Jack', 'Lucie'], ['Jack', 'Lucie']),
+    ('Dance Workshop closed for Yom Kippur', 'Jack', ['Jack'], ['Jack']),
+])
+def test_foreign_institution_without_punctuation_does_not_cover_ecfs(
+        title, audience, eligible, family):
+    foreign = {
+        'title': title,
+        'date': '2026-09-21',
+        'child': audience,
+    }
+    assert sc._existing_covers_published_day(
+        [foreign], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=eligible, family_names=family) is None
+
+
+@pytest.mark.parametrize('identity', [
+    {'location': 'Horace Mann School'},
+    {'_school_calendar_key': sc.school_key('Horace Mann School')},
+])
+def test_explicit_different_school_identity_does_not_cover_ecfs(identity):
+    foreign = {
+        'title': 'Yom Kippur - school closed',
+        'date': '2026-09-21',
+        'child': 'Jack',
+        **identity,
+    }
+    assert sc._existing_covers_published_day(
+        [foreign], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=['Jack'], family_names=['Jack']) is None
+
+
+def test_named_only_child_generic_closure_still_covers_their_school_day():
+    writer = {
+        'title': 'Yom Kippur - school closed',
+        'date': '2026-09-21',
+        'child': 'Jack',
+    }
+    assert sc._existing_covers_published_day(
+        [writer], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=['Jack'], family_names=['Jack']) is writer
 
 
 def test_merge_stamps_surviving_newsletter_closed_day():
