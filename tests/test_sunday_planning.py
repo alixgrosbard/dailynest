@@ -126,6 +126,8 @@ def test_writer_prompt_keeps_prep_dates_and_negative_statuses_fail_safe(
     assert 'high for confirmed; high|medium|low for a negative status' in prompt
     assert sp.enabled_for(FOUNDER, MONDAY) is False
     assert sp.enabled_for('', SUNDAY) is False
+    monkeypatch.setenv('SUNDAY_PLANNING', '')
+    assert sp.enabled_for(FOUNDER, SUNDAY) is True
     monkeypatch.setenv('SUNDAY_PLANNING', '0')
     assert sp.enabled_for(FOUNDER, SUNDAY) is False
     monkeypatch.delenv('SUNDAY_PLANNING', raising=False)

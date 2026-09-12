@@ -78,6 +78,12 @@ def test_sunday_planning_registry_matches_default_on_rollback_gate(
     assert flags['SUNDAY_PLANNING'] == {
         'set': False, 'on': True, 'effective': True, 'default': 'on'}
 
+    monkeypatch.setenv('SUNDAY_PLANNING', '')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is True
+
     monkeypatch.setenv('SUNDAY_PLANNING', '0')
     flags = client.get(
         '/admin/flags?key=test-admin-key-only').get_json()['flags']

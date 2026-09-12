@@ -79,7 +79,8 @@ def _norm_email(value):
 def enabled_for(email, local_dt):
     """Default-on fleet gate, narrowed by account list and local Sunday."""
     raw_flag = os.environ.get('SUNDAY_PLANNING')
-    if raw_flag is not None and not _truthy(raw_flag):
+    if (raw_flag is not None
+            and raw_flag.strip().lower() in ('0', 'false', 'no', 'off')):
         return False
     if not is_week_view_day(local_dt):
         return False
