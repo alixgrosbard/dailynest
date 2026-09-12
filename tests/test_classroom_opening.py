@@ -231,3 +231,57 @@ def test_old_last_send_does_not_make_spring_newsletter_fresh(monkeypatch):
     assert co.freeze_for_send({'_classroom_openings': [opening]}, db, 'u1',
                               'https://dailynest.io',
                               now='2026-09-11T15:00:00+00:00')['html'] == ''
+
+
+def test_unrelated_digest_after_friday_update_does_not_consume_saturday_opening(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    opening = dict(_candidate(), source_email_id='friday-class',
+                   source_mailbox='parent@example.com',
+                   source_received_at='2026-09-11T14:00:00+00:00')
+    db = _Receipts(history=[{'sent_at': '2026-09-11T22:00:00+00:00'}])
+    html = co.freeze_for_send({'_classroom_openings': [opening]}, db, 'u1',
+                              'https://dailynest.io',
+                              now='2026-09-12T13:00:00+00:00')['html']
+    assert 'Maya’s class explored shadows' in html
+
+
+def test_raw_two_day_gather_includes_already_processed_friday_source(monkeypatch):
+    import auth
+    import gmail_client
+    queries = []
+
+    class _Request:
+        def __init__(self, payload):
+            self.payload = payload
+        def execute(self):
+            return self.payload
+
+    class _Messages:
+        def list(self, **kwargs):
+            queries.append(kwargs['q'])
+            return _Request({'messages': [{'id': 'processed-friday'}]})
+
+    class _Users:
+        def messages(self):
+            return _Messages()
+
+    class _Service:
+        def users(self):
+            return _Users()
+
+    class _Gmail:
+        def __init__(self, credentials):
+            self.service = _Service()
+        def _get_email_details(self, mid):
+            return {'sender': 'Teacher <teacher@example.org>',
+                    'subject': 'Friday classroom update',
+                    'date': 'Fri, 11 Sep 2026 10:00:00 -0400',
+                    'body': 'The class built bridges.'}
+
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(gmail_client, 'GmailClient', _Gmail)
+    gathered = oneshot_digest._fetch_window_emails('u1', days=2)
+    assert [row['gmail_id'] for row in gathered] == ['processed-friday']
+    assert queries and 'after:' in queries[0]
+    assert 'processed' not in queries[0].lower()
