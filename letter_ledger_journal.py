@@ -497,6 +497,86 @@ class Journal:
                 "UPDATE source_queue SET status='pending', claimed_at=NULL, last_error=? WHERE source_id=?",
                 (error, source_id))
 
+    def claim_specific(self, source_ids, now: datetime) -> List[SourceEnvelope]:
+        """Re-claim named pending sources, e.g. the surviving half of a shrunk batch."""
+        source_ids = list(source_ids)
+        if not source_ids:
+            return []
+        now_text = utc_iso(now)
+        with self.connection:
+            claimed_ids = []
+            for source_id in source_ids:
+                cursor = self.connection.execute(
+                    "UPDATE source_queue SET status='claimed', claimed_at=? "
+                    "WHERE source_id=? AND status='pending'",
+                    (now_text, source_id))
+                if cursor.rowcount:
+                    claimed_ids.append(source_id)
+            if not claimed_ids:
+                return []
+            rows = {
+                row["source_id"]: row for row in self.connection.execute(
+                    f"SELECT * FROM source_records WHERE source_id IN "
+                    f"({','.join('?' for _ in claimed_ids)})",
+                    tuple(claimed_ids))
+            }
+        return [SourceEnvelope.from_record(dict(rows[source_id]))
+                for source_id in claimed_ids if source_id in rows]
+
+    def migrate_legacy_link_inventory(self) -> Dict[str, int]:
+        """Fold retired html-link-inventory-v1 rows into the parent's metadata.
+
+        These rows predate the switch to recording unfetched HTML links as
+        parent metadata instead of one journal row per unused link. This never
+        touches camp-link-fetcher-v1 pages, extracted pages, attachments, ICS,
+        or gmail roots.
+        """
+        migrated = 0
+        excluded_orphans = 0
+        parents_touched = set()
+        rows = [dict(row) for row in self.connection.execute("""
+            SELECT source_id, parent_source_id, source_url, title
+            FROM source_records
+            WHERE kind='linked_page' AND extractor_version='html-link-inventory-v1'
+        """)]
+        with self.connection:
+            for row in rows:
+                source_id = row["source_id"]
+                parent_id = row["parent_source_id"]
+                url = row["source_url"] or row["title"] or ""
+                parent_row = (
+                    self.connection.execute(
+                        "SELECT metadata FROM source_records WHERE source_id=?",
+                        (parent_id,)).fetchone()
+                    if parent_id else None)
+                if not parent_id or parent_row is None:
+                    self.connection.execute("""
+                        UPDATE source_queue SET status='excluded',
+                          last_error='legacy unused page link with no parent'
+                        WHERE source_id=?
+                    """, (source_id,))
+                    excluded_orphans += 1
+                    continue
+                metadata = json.loads(parent_row["metadata"] or "{}")
+                inventory = dict(metadata.get("source_link_inventory") or {})
+                urls = list(inventory.get("unfetched_urls") or [])
+                if url and url not in urls:
+                    urls.append(url)
+                inventory["unfetched_urls"] = urls
+                inventory["unfetched_count"] = len(urls)
+                metadata["source_link_inventory"] = inventory
+                self.connection.execute(
+                    "UPDATE source_records SET metadata=? WHERE source_id=?",
+                    (json.dumps(metadata, sort_keys=True), parent_id))
+                parents_touched.add(parent_id)
+                self.connection.execute(
+                    "DELETE FROM source_queue WHERE source_id=?", (source_id,))
+                self.connection.execute(
+                    "DELETE FROM source_records WHERE source_id=?", (source_id,))
+                migrated += 1
+        return {"migrated": migrated, "excluded_orphans": excluded_orphans,
+                "parents_updated": len(parents_touched)}
+
     def queue_progress(self, now: datetime) -> Dict[str, Any]:
         counts = {row["status"]: row["n"] for row in self.connection.execute(
             "SELECT status, COUNT(*) n FROM source_queue GROUP BY status")}
