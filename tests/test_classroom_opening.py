@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import classroom_opening as co
 import oneshot_digest
+from digest_sender import signed_email_url
 
 
 def _email(gid, subject, body, sender='teacher@example.org'):
@@ -244,6 +245,185 @@ def test_unrelated_digest_after_friday_update_does_not_consume_saturday_opening(
                               'https://dailynest.io',
                               now='2026-09-12T13:00:00+00:00')['html']
     assert 'Maya’s class explored shadows' in html
+
+
+def _opening(child, subject, paragraph, quote, eid, photo_urls=None, num_offset=0):
+    return {
+        'paragraph': paragraph,
+        'child': child,
+        'source_subject': subject,
+        'source_email_id': eid,
+        'source_mailbox': f'parent{num_offset}@example.com',
+        'source_quote': quote,
+        'source_received_at': '2026-09-12T14:00:00+00:00',
+        'photo_urls': photo_urls or [],
+    }
+
+
+def test_alix_saturday_fixture_groups_into_two_boxes_lucie_then_jack(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    lucie_1 = _opening(
+        'Lucie', 'Pre-K Weekly Update',
+        "Lucie's Pre-K class had a full second day: they made placemats to "
+        "get ready for lunch, explored paint sticks at the art table, and "
+        "talked through Monday's schedule. They also found Pete the Cat in "
+        "the bathroom and practiced washing hands, a hunt Veronica says you "
+        "may hear about all weekend.",
+        'quote a', 'lucie-1')
+    lucie_2 = _opening(
+        'Lucie', 'Pre-K Weekly Update',
+        "Lucie's Pre-K teachers said they had an absolutely wonderful day "
+        "and sent start-of-year reminders rather than a learning recap.",
+        'quote b', 'lucie-2', num_offset=1)
+    jack_1 = _opening(
+        'Jack', '2S Weekly Update',
+        "Jack's 2S teachers welcomed families after the first two days and "
+        "asked anyone who hasn't yet to confirm a permanent dismissal plan, "
+        "send two photos, and book a 10-minute intake. Dismissal is 3:10 "
+        "p.m. on the southwest side of 63rd Street, with daily P.E. shoes "
+        "and a locker sweater; they also shared a class photo gallery.",
+        'quote c', 'jack-1', photo_urls=['https://photos.example.org/2s'],
+        num_offset=2)
+    jack_2 = _opening(
+        'Jack', '2S Weekly Update',
+        "Jack's 2S class had a wonderful first day of school. The students "
+        "did a great job settling in and were excited to see their "
+        "classmates and start the year together.",
+        'quote d', 'jack-2', num_offset=3)
+    jack_3 = _opening(
+        'Jack', '2S Weekly Update',
+        "2S class parents Ukeme and Sandra wrote to introduce themselves "
+        "and to share start-of-year reminders for families. There was no "
+        "recap of what the children learned or did in class.",
+        'quote e', 'jack-3', num_offset=4)
+    parsed = {'_classroom_openings': [lucie_1, lucie_2, jack_1, jack_2, jack_3]}
+    frozen = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                                now='2026-09-12T15:00:00+00:00')
+    html = frozen['html']
+    assert html.count('data-dn-classroom-opening="1"') == 2
+    assert html.index('Lucie’s classroom') < html.index('Jack’s classroom')
+    for opening in (lucie_1, lucie_2, jack_1, jack_2, jack_3):
+        assert html.count(html_escape(opening['paragraph'])) == 1
+    assert 'See the classroom photos' in html
+    assert 'https://photos.example.org/2s' in html
+    assert html.count('<!--dn-classroom-opening:') == 5
+    assert html.count('See the teacher') == 5
+
+
+def html_escape(text):
+    import html as _html
+    return _html.escape(text)
+
+
+def test_same_child_conflicting_rooms_makes_two_boxes_both_paragraphs_kept(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    room2 = _opening('Maya', 'Room 2 Weekly Update',
+                     'Room 2 explored shadows this week.', 'q1', 'r2')
+    room3 = _opening('Maya', 'Room 3 Weekly Update',
+                     'Room 3 planted bean seeds this week.', 'q2', 'r3',
+                     num_offset=1)
+    parsed = {'_classroom_openings': [room2, room3]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 2
+    assert 'explored shadows' in html
+    assert 'planted bean seeds' in html
+
+
+def test_same_child_one_labeled_one_unlabeled_merges_into_one_box(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    labeled = _opening('Maya', '2S Weekly Update',
+                       'The 2S class explored shadows this week.', 'q1', 'l1')
+    unlabeled = _opening('Maya', 'Weekly Update',
+                         'Maya had a wonderful day today.', 'q2', 'l2',
+                         num_offset=1)
+    parsed = {'_classroom_openings': [labeled, unlabeled]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 1
+    assert 'explored shadows' in html
+    assert 'wonderful day' in html
+
+
+def test_named_child_does_not_merge_with_unknown(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    named = _opening('Maya', 'Weekly Update',
+                     'Maya explored shadows this week.', 'q1', 'n1')
+    unknown = _opening('Unknown', 'Weekly Update',
+                       'The class planted bean seeds.', 'q2', 'n2',
+                       num_offset=1)
+    parsed = {'_classroom_openings': [named, unknown]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 2
+    assert 'From Maya’s classroom' in html
+    assert 'From the classroom' in html
+
+
+def test_three_conflicting_rooms_fold_third_into_second_box_all_facts_kept(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    room2 = _opening('Maya', 'Room 2 Weekly Update',
+                     'Room 2 explored shadows this week.', 'q1', 'r2')
+    room3 = _opening('Maya', 'Room 3 Weekly Update',
+                     'Room 3 planted bean seeds this week.', 'q2', 'r3',
+                     num_offset=1)
+    room4 = _opening('Maya', 'Room 4 Weekly Update',
+                     'Room 4 painted with watercolors this week.', 'q3', 'r4',
+                     num_offset=2)
+    parsed = {'_classroom_openings': [room2, room3, room4]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 2
+    assert 'explored shadows' in html
+    assert 'planted bean seeds' in html
+    assert 'painted with watercolors' in html
+
+
+def test_identity_ignores_ordinals_times_and_first_names(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    jack_1 = _opening(
+        'Jack', '2S Weekly Update',
+        "Dismissal is 3:10 p.m. on the southwest side of 63rd Street.",
+        'q1', 'j1')
+    jack_2 = _opening(
+        'Jack', '2S Weekly Update',
+        "2S class parents Ukeme and Sandra wrote to introduce themselves, "
+        "and Veronica says you may hear about it all weekend.",
+        'q2', 'j2', num_offset=1)
+    parsed = {'_classroom_openings': [jack_1, jack_2]}
+    html = co.freeze_for_send(parsed, _Receipts(), 'u1', 'https://dailynest.io',
+                              now='2026-09-12T15:00:00+00:00')['html']
+    assert html.count('data-dn-classroom-opening="1"') == 1
+
+
+def test_single_opening_html_stays_byte_identical_shape(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    opening = dict(_candidate(), source_email_id='m1',
+                   source_mailbox='parent@example.com')
+    parsed = {'_classroom_openings': [opening]}
+    html = co.render_html(parsed, _Receipts(), 'u1', 'https://dailynest.io')
+    key = co.source_key('u1', opening)
+    expected = (
+        co.receipt_marker(key)
+        + '<div data-dn-classroom-opening="1" style="margin:24px 0 26px;'
+          'padding:18px 20px;background:#FDF8F3;border-left:3px solid #E8726A;'
+          'font-family:Nunito,Arial,sans-serif;color:#2A2A33;">'
+        + '<div style="font-size:12px;font-weight:800;color:#E8726A;'
+          'letter-spacing:1.5px;text-transform:uppercase;margin-bottom:7px;">'
+          'From Maya’s classroom</div>'
+        + '<div style="font-family:Fraunces,Georgia,serif;font-size:20px;'
+          'line-height:1.35;">Maya\u2019s class explored shadows and made '
+          'sun prints this week.</div>'
+        + '<div style="margin-top:10px;font-size:12px;">'
+          '<a href="https://photos.example.org/room-2" style="color:#4A7AE5;'
+          'text-decoration:none;font-weight:700;">See the classroom '
+          'photos</a> &middot; '
+          f'<a href="{html_escape(signed_email_url("https://dailynest.io", "u1", "m1"))}" '
+          'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
+          'See the teacher’s email</a></div></div>')
+    assert html == expected
 
 
 def test_raw_two_day_gather_includes_already_processed_friday_source(monkeypatch):

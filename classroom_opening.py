@@ -137,6 +137,163 @@ def _source_time(source):
     return None
 
 
+_ROOM_RE = re.compile(r'\b(?:room|rm|class)\s*(\d{1,3})\b')
+_CLASS_CODE_RE = re.compile(r'\b(\d{1,2})([a-z])\b')
+_K_RE = re.compile(r'\b(pre-?k|kindergarten|k)\s*(?:room|class)\b'
+                   r'|\b(?:room|class)\s*(pre-?k|kindergarten|k)\b'
+                   r'|\b(pre-?k|kindergarten)\b')
+_COLOR_ROOM_RE = re.compile(
+    r'\b(red|blue|green|gold|yellow|purple|orange|pink|white|brown)\s*room\b')
+_ORDINAL_SUFFIX_RE = re.compile(r'\d(st|nd|rd|th)\b')
+_TIME_RE = re.compile(r'\b\d{1,2}:\d{2}\b')
+
+
+def _classroom_identity(row):
+    """Frozenset of conservative identity tokens drawn only from the
+    paragraph and source_subject the row already carries -- never
+    invented. Ordinals (1st/2nd/63rd) and clock times (3:10) are
+    excluded so they never masquerade as a room or class code."""
+    text = ' '.join((str(row.get('paragraph') or ''),
+                     str(row.get('source_subject') or ''))).lower()
+    # Mask ordinals and clock times so the room/class-code regexes can't
+    # accidentally match their trailing digit+letter or digit:digit shapes.
+    masked = _ORDINAL_SUFFIX_RE.sub('X', text)
+    masked = _TIME_RE.sub('X', masked)
+    tokens = set()
+    for m in _ROOM_RE.finditer(masked):
+        tokens.add(f'room:{m.group(1)}')
+    for m in _CLASS_CODE_RE.finditer(masked):
+        tokens.add(f'code:{m.group(1)}{m.group(2)}')
+    for m in _K_RE.finditer(masked):
+        grade = next((g for g in m.groups() if g), '')
+        grade = grade.replace('-', '')
+        tokens.add(f'grade:{grade}')
+    for m in _COLOR_ROOM_RE.finditer(masked):
+        tokens.add(f'color:{m.group(1)}')
+    return frozenset(tokens)
+
+
+def _identities_conflict(row_a, row_b):
+    ident_a, ident_b = _classroom_identity(row_a), _classroom_identity(row_b)
+    if ident_a and ident_b and ident_a.isdisjoint(ident_b):
+        return True
+    from row_hygiene import org_prefixes_conflict
+    return org_prefixes_conflict(
+        str(row_a.get('source_subject') or ''),
+        str(row_b.get('source_subject') or ''))
+
+
+def _child_key(row):
+    child = str((row or {}).get('child') or '').strip()
+    return child if child else 'Unknown'
+
+
+def _group_for_display(fresh):
+    """Group flat (row, key) openings into presentation boxes: one box
+    per child by default, a second box only when an opening conflicts
+    with every opening already in the first box for that child. A third
+    conflicting opening folds into the second box rather than opening a
+    third. Never merges different children."""
+    order = []
+    by_child = {}
+    for row, key in fresh:
+        child = _child_key(row)
+        if child not in by_child:
+            order.append(child)
+            by_child[child] = []
+        by_child[child].append((row, key))
+
+    groups = []
+    for child in order:
+        items = by_child[child]
+        child_groups = [[items[0]]]
+        for row, key in items[1:]:
+            if len(child_groups) == 1:
+                if all(_identities_conflict(row, existing_row)
+                       for existing_row, _ in child_groups[0]):
+                    child_groups.append([(row, key)])
+                else:
+                    child_groups[0].append((row, key))
+            else:
+                if all(_identities_conflict(row, existing_row)
+                       for existing_row, _ in child_groups[0]):
+                    child_groups[1].append((row, key))
+                else:
+                    child_groups[0].append((row, key))
+        groups.extend(child_groups)
+    return groups
+
+
+def _render_group(group, user_id, base_url):
+    child = 'Unknown'
+    for row, _ in group:
+        candidate = str(row.get('child') or '').strip()
+        if candidate and candidate != 'Unknown':
+            child = candidate
+            break
+    heading = (f'From {child}’s classroom' if child != 'Unknown'
+               else 'From the classroom')
+
+    seen_paragraphs = set()
+    paragraph_htmls, paragraph_texts = [], []
+    photo_urls, source_urls = [], []
+    marker_html = ''
+    for row, key in group:
+        marker_html += receipt_marker(key)
+        paragraph = str(row.get('paragraph') or '').strip()
+        norm = _norm(paragraph)
+        if not paragraph or norm in seen_paragraphs:
+            continue
+        seen_paragraphs.add(norm)
+        paragraph_htmls.append(paragraph)
+        paragraph_texts.append(paragraph)
+        for url in row.get('photo_urls') or []:
+            if url not in photo_urls:
+                photo_urls.append(url)
+        source_id = str(row.get('source_email_id') or '').strip()
+        if source_id and user_id:
+            try:
+                from digest_sender import signed_email_url
+                url = signed_email_url(base_url, user_id, source_id)
+            except Exception:
+                url = ''
+            if url and url not in source_urls:
+                source_urls.append(url)
+
+    links = []
+    for url in photo_urls:
+        links.append(('See the classroom photos', url))
+    for url in source_urls:
+        links.append(('See the teacher’s email', url))
+    link_html = ' &middot; '.join(
+        f'<a href="{html.escape(url, quote=True)}" style="color:#4A7AE5;'
+        f'text-decoration:none;font-weight:700;">{html.escape(label)}</a>'
+        for label, url in links)
+
+    paragraph_divs = ''.join(
+        (f'<div style="font-family:Fraunces,Georgia,serif;font-size:20px;'
+         f'line-height:1.35;{"margin-top:10px;" if idx else ""}">'
+         f'{html.escape(paragraph)}</div>')
+        for idx, paragraph in enumerate(paragraph_htmls))
+
+    block_html = (
+        marker_html
+        + '<div data-dn-classroom-opening="1" style="margin:24px 0 26px;'
+          'padding:18px 20px;background:#FDF8F3;border-left:3px solid #E8726A;'
+          'font-family:Nunito,Arial,sans-serif;color:#2A2A33;">'
+        + f'<div style="font-size:12px;font-weight:800;color:#E8726A;'
+          f'letter-spacing:1.5px;text-transform:uppercase;margin-bottom:7px;">'
+          f'{html.escape(heading)}</div>'
+        + paragraph_divs
+        + (f'<div style="margin-top:10px;font-size:12px;">{link_html}</div>'
+           if link_html else '') + '</div>')
+
+    text_links = ' | '.join(f'{label}: {url}' for label, url in links)
+    block_text = (heading + '\n' + '\n\n'.join(paragraph_texts)
+                  + (f'\n{text_links}' if text_links else ''))
+    return block_html, block_text
+
+
 def _choose(parsed, db, user_id, now=None):
     rows = [row for row in (parsed or {}).get('_classroom_openings', [])
             if isinstance(row, dict) and row.get('source_email_id')]
@@ -164,44 +321,12 @@ def freeze_for_send(parsed, db, user_id, base_url, now=None):
     chosen = _choose(parsed, db, user_id, now=now)
     if not chosen:
         return {'html': '', 'text': ''}
+    groups = _group_for_display(chosen)
     blocks, texts = [], []
-    for row, key in chosen:
-        paragraph = str(row.get('paragraph') or '').strip()
-        child = str(row.get('child') or 'Unknown').strip()
-        heading = (f'From {child}’s classroom' if child != 'Unknown'
-                   else 'From the classroom')
-        source_id = str(row.get('source_email_id') or '').strip()
-        source_url = ''
-        if source_id and user_id:
-            try:
-                from digest_sender import signed_email_url
-                source_url = signed_email_url(base_url, user_id, source_id)
-            except Exception:
-                source_url = ''
-        links = []
-        if row.get('photo_urls'):
-            links.append(('See the classroom photos', row['photo_urls'][0]))
-        if source_url:
-            links.append(('See the teacher’s email', source_url))
-        link_html = ' &middot; '.join(
-            f'<a href="{html.escape(url, quote=True)}" style="color:#4A7AE5;'
-            f'text-decoration:none;font-weight:700;">{html.escape(label)}</a>'
-            for label, url in links)
-        blocks.append(
-            receipt_marker(key)
-            + '<div data-dn-classroom-opening="1" style="margin:24px 0 26px;'
-              'padding:18px 20px;background:#FDF8F3;border-left:3px solid #E8726A;'
-              'font-family:Nunito,Arial,sans-serif;color:#2A2A33;">'
-            + f'<div style="font-size:12px;font-weight:800;color:#E8726A;'
-              f'letter-spacing:1.5px;text-transform:uppercase;margin-bottom:7px;">'
-              f'{html.escape(heading)}</div>'
-            + f'<div style="font-family:Fraunces,Georgia,serif;font-size:20px;'
-              f'line-height:1.35;">{html.escape(paragraph)}</div>'
-            + (f'<div style="margin-top:10px;font-size:12px;">{link_html}</div>'
-               if link_html else '') + '</div>')
-        text_links = ' | '.join(f'{label}: {url}' for label, url in links)
-        texts.append(heading + '\n' + paragraph
-                     + (f'\n{text_links}' if text_links else ''))
+    for group in groups:
+        block_html, block_text = _render_group(group, user_id, base_url)
+        blocks.append(block_html)
+        texts.append(block_text)
     return {'html': ''.join(blocks), 'text': '\n\n'.join(texts)}
 
 
