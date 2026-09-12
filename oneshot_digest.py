@@ -1720,24 +1720,32 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did; if there is no learning recap, one brief honest logistics sentence",
+    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about what this class learned, made, read, practiced, or reached a social milestone in, or consequential parent context not already fully conveyed by the normal event and action rows",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: for every current teacher or classroom update, emit one
-   classroom_openings entry. This is a special top-of-letter recap, while every
-   ask, event, and logistical fact still remains in the normal lists below.
-   Prefer what the children learned, made, discussed, or practiced. If the
-   source contains logistics only, say that plainly and briefly. Do not infer a
-   child, activity, URL, or detail. Copy one supporting quote and only photo or
-   gallery URLs printed in that exact email. Do not emit school-wide bulletins,
-   activity-program mail, remembered state, or an update with no exact source.
-   A learning-only classroom update is legitimate even with no event or ask.
-   A gallery link belongs only in this opening. A request to send, bring, or
-   upload photos remains a normal action. Keep dismissal, clothing, contact,
-   and other daily class instructions in the normal rows too, without inventing
-   dates or claiming a conditional request is unfinished.\n''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for a
+   useful, source-backed classroom insight: something the children concretely
+   learned, made, read, practiced, or reached as a social milestone, or
+   consequential parent context not already fully conveyed by the normal event
+   and action rows. Omit a pure thank-you or weekend wishes, meal plan or
+   newsletter-posted notice, class-parent introduction, or link-only ping.
+   Never write meta-commentary such as "no learning recap," "logistics-only,"
+   or "email does not contain." Keep important logistics as normal event or
+   action rows with every condition, date, and source fact intact; they do not
+   require an opening. If an inaccessible but important portal message says a
+   required form, test result, or urgent notice awaits, keep a specific follow-up
+   action and state the uncertainty rather than dropping every "open" task.
+   Do not turn ads or optional generic program offers into commitments or errands
+   merely because they name a school or child. Preserve enrolled activities,
+   real requests, deadlines, baby care, school closures, and learning-only
+   insights. Do not infer a child, activity, URL, or detail. Copy one supporting
+   quote and only photo or gallery URLs printed in that exact email. Do not emit
+   school-wide bulletins, activity-program mail, remembered state, or an update
+   with no exact source. A learning-only classroom update is legitimate even
+   with no event or ask. A gallery link belongs only in this opening. A request
+   to send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -1805,12 +1813,13 @@ Rules:{classroom_rule}
    A school-wide or synagogue-wide event is Unknown, not Family. Never guess
    from the sender, a camp, or "this family usually." Adult services, High
    Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
-4. Ignore marketing, promotions, newsletters with nothing actionable,
-   receipts/order confirmations, social-media notifications, adult
+4. Ignore marketing, promotions, newsletter filler, receipts/order
+   confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/municipal content (elections,
    town water/trash/road closures) unless it names a kid or these kids'
-   own school. Newsletter recap prose — no date, no homework, no ask
+   own school. Retain kid-relevant events, important logistics, or learning
+   insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
    (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
@@ -1833,10 +1842,9 @@ Rules:{classroom_rule}
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
-   emails mention it. Prefer the most recent, most complete version.
-   Same-day picnic from two school emails (Welcome Picnic + Link Family
-   picnic) is one event, and one newsletter naming the same picnic twice
-   is still ONE picnic. RSVP is a to-do, not a second calendar row.
+   emails mention it. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
+   Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
+   Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -1920,7 +1928,11 @@ its body -- it proves the link; never paraphrase.
             'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
             'it is still true,\n    still for THESE kids, and still a real '
             'upcoming date. A May-enrolled September class stays.',
-            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            '11. OPEN TO-DOS are candidates, not automatic rows. Preserve all '
+            'still-relevant obligations, deadlines, required forms, and medical '
+            'follow-ups. Omit one only when evidence shows it is a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional. '
             'FUTURE\n    STORED ITEMS that are still true, still for THESE '
             'kids, and still a real\n    upcoming date are important and MUST '
             'appear too. Put them in Worth knowing\n    unless urgency or '
@@ -4718,9 +4730,17 @@ def build_remember_block(db, user_id, user_email, today_iso,
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
     if open_actions:
         lines.append(
-            'OPEN TO-DOS (still-true homework — include in action_items). '
+            'OPEN TO-DOS (candidates for action_items). Preserve all '
+            'still-relevant obligations, deadlines, required forms, and '
+            'medical follow-ups. Omit only when evidence shows a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional. '
             'Keep each SOURCE object on that exact row:' if controls_v2 else
-            'OPEN TO-DOS (still-true homework — include in action_items):')
+            'OPEN TO-DOS (candidates for action_items). Preserve all '
+            'still-relevant obligations, deadlines, required forms, and '
+            'medical follow-ups. Omit only when evidence shows a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional:')
         for a in open_actions[:REMEMBER_OPEN_CAP]:
             task = (a.get('task') or '').strip()
             if not task:

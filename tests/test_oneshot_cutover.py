@@ -174,7 +174,9 @@ def test_remember_block_has_preferences_future_items_dismissed():
     assert 'childcare hiring are private' in block
     assert 'DISMISSED' in block and 'Nanny interview' in block
     assert 'OPEN TO-DOS' in block and 'Sign camp gratuity form' in block
-    assert 'still-true homework' in block
+    assert 'candidates for action_items' in block
+    assert 'still-relevant obligations, deadlines, required forms, and medical follow-ups' in block
+    assert 'Sparse context is not proof that an item is completed or optional' in block
     assert 'FUTURE STORED ITEMS' in block
     assert "Lucie's gymnastics start" in block  # 19 days out, inside 60-day remember
     assert 'Camp last day' in block
