@@ -577,6 +577,15 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] source-link cleanup error (non-fatal): {e}")
             out['source_link_cleanup'] = {'error': str(e)}
+
+        # 4am pager: status + cancel while a helper is still looking, even
+        # if no later letter fails. GET/cancel only. Never a model call.
+        try:
+            import letter_outage_pager as _lop
+            out['letter_outage'] = _lop.sweep_active_incidents()
+        except Exception as e:
+            print(f"[Watchdog] letter-outage sweep error (non-fatal): {e}")
+            out['letter_outage'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -46835,8 +46844,9 @@ _KNOWN_FLAGS = (
     #     a second family, start a Cursor agent so the fix can land
     #     before the next send wave (founder 2026-09-12, after 4am
     #     emails and a dead 7am). Kill switch, unset = ON. Operational
-    #     with CURSOR_API_KEY (status + cancel). SUNSET: keep as
-    #     the never-page kill switch.
+    #     with CURSOR_API_KEY (status + cancel). The watchdog ticks
+    #     status and cancel while a helper is looking, even if no
+    #     later letter fails. SUNSET: keep as the never-page kill switch.
     ('LETTER_OUTAGE_PAGER_ENABLED', 'killsw', None),
     #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or
     #     imply the day is clear. Allison Grant 2026-08-29: inbox subject

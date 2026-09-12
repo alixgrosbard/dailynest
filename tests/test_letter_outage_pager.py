@@ -25,7 +25,6 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pager, 'fetch_agent_run',
         lambda *a, **k: {'missing': True, 'agent_id': (a[0] if a else '')})
-    monkeypatch.setattr(pager, 'find_named_outage_agent', lambda: None)
 
 
 def _at(hour_utc, minute=0):
@@ -305,10 +304,11 @@ def test_daily_cap_blocks_a_third_category_after_first_finishes(monkeypatch):
         return 'https://cursor.com/agents/bc-test'
 
     def finished(*a, **k):
+        aid = a[0] if a else 'bc-test'
         return {
             'missing': False,
-            'agent_id': 'bc-test',
-            'url': 'https://cursor.com/agents/bc-test',
+            'agent_id': aid,
+            'url': 'https://cursor.com/agents/' + str(aid),
             'run_id': 'run-1',
             'run_status': 'FINISHED',
         }
@@ -560,8 +560,8 @@ def test_lost_create_attaches_when_status_finds_the_agent(monkeypatch):
         pager, 'fetch_agent_run',
         lambda *a, **k: {
             'missing': False,
-            'agent_id': 'bc-found',
-            'url': 'https://cursor.com/agents/bc-found',
+            'agent_id': a[0] if a else 'bc-found',
+            'url': 'https://cursor.com/agents/' + (a[0] if a else 'bc-found'),
             'run_id': 'run-9',
             'run_status': 'RUNNING',
         })
@@ -576,7 +576,8 @@ def test_lost_create_attaches_when_status_finds_the_agent(monkeypatch):
         'Source bind uniqueness raised', now=_at(8, 10))
     assert third['email'] is False
     assert third['status'] == 'running'
-    assert third['agent_url'] == 'https://cursor.com/agents/bc-found'
+    expected = pager.client_agent_id('2026-09-12', 'source_bind')
+    assert third['agent_url'] == f'https://cursor.com/agents/{expected}'
 
 
 def test_cancel_payload(monkeypatch):
@@ -639,4 +640,231 @@ def test_stuck_email_does_not_say_the_letters_are_fixed():
     assert 'never got a link' in body
     assert 'Jack' not in body
     assert 'raw error' not in body
+
+
+def test_name_matcher_is_gone():
+    assert not hasattr(pager, 'find_named_outage_agent')
+
+
+def test_watchdog_sweep_calls_letter_outage_sweep():
+    import inspect
+    from web_server import run_watchdog_sweep
+    src = inspect.getsource(run_watchdog_sweep)
+    assert 'sweep_active_incidents' in src
+
+
+def test_sweep_stops_helper_without_another_failed_letter(monkeypatch):
+    cancelled = []
+    emails = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setenv('LETTER_OUTAGE_MAX_MINUTES', '15')
+    monkeypatch.setattr(
+        pager, 'start_agent',
+        lambda *a, **k: {
+            'url': 'https://cursor.com/agents/bc-live',
+            'agent_id': 'bc-live',
+            'run_id': 'run-1',
+        })
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0],
+            'url': 'https://cursor.com/agents/' + a[0],
+            'run_id': 'run-1',
+            'run_status': 'RUNNING',
+        })
+    monkeypatch.setattr(
+        pager, 'cancel_run',
+        lambda *a, **k: cancelled.append(a) or True)
+    monkeypatch.setattr(
+        pager, '_notify_stuck', lambda d: emails.append(d) or True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    out = pager.sweep_active_incidents(now=_at(8, 20))
+    assert cancelled == [('bc-live', 'run-1')]
+    assert out['cancelled'] == 1
+    assert out['emails'] == 1
+    assert emails[0]['copy'] == 'stuck'
+    assert emails[0]['status'] == 'stalled'
+
+
+def test_sweep_finished_helper_does_not_email_when_letters_stopped(monkeypatch):
+    emails = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(
+        pager, 'start_agent',
+        lambda *a, **k: {
+            'url': 'https://cursor.com/agents/bc-done',
+            'agent_id': 'bc-done',
+            'run_id': 'run-1',
+        })
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0],
+            'url': 'https://cursor.com/agents/' + a[0],
+            'run_id': 'run-1',
+            'run_status': 'FINISHED',
+        })
+    monkeypatch.setattr(
+        pager, '_notify_stuck', lambda d: emails.append(d) or True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    out = pager.sweep_active_incidents(now=_at(8, 10))
+    assert emails == []
+    assert out['emails'] == 0
+
+
+def test_sweep_uncertain_after_grace_emails_stuck(monkeypatch):
+    emails = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: None)
+    monkeypatch.setattr(
+        pager, '_notify_stuck', lambda d: emails.append(d) or True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    out = pager.sweep_active_incidents(now=_at(8, 5))
+    assert out['emails'] == 1
+    assert emails[0]['copy'] == 'stuck'
+    assert emails[0]['status'] == 'uncertain'
+
+
+def test_uncertain_status_blocks_other_category(monkeypatch):
+    calls = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(
+        pager, 'start_agent',
+        lambda *a, **k: calls.append(1) or None)
+    monkeypatch.setattr(pager, 'fetch_agent_run', lambda *a, **k: None)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Writer returned empty JSON', now=_at(8, 5))
+    other = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_at(8, 6))
+    assert len(calls) == 1
+    assert other['paged'] is False
+
+
+def test_confirmed_missing_lets_other_category_start(monkeypatch):
+    calls = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+
+    def fake_start(category, *a, **k):
+        calls.append(category)
+        if category == 'source_bind':
+            return None
+        return {
+            'url': 'https://cursor.com/agents/bc-2',
+            'agent_id': 'bc-2',
+            'run_id': 'r2',
+        }
+
+    monkeypatch.setattr(pager, 'start_agent', fake_start)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    pager.sweep_active_incidents(now=_at(8, 5))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Writer returned empty JSON', now=_at(8, 6))
+    other = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_at(8, 7))
+    assert calls == ['source_bind', 'schema']
+    assert other['paged'] is True
+
+
+def test_wrong_agent_id_is_not_attached(monkeypatch):
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: None)
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': 'bc-someone-else',
+            'url': 'https://cursor.com/agents/bc-someone-else',
+            'run_id': 'run-9',
+            'run_status': 'RUNNING',
+        })
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    third = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Source bind uniqueness raised', now=_at(8, 10))
+    assert third['status'] != 'running'
+    assert 'bc-someone-else' not in (third.get('agent_url') or '')
+    other = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_at(8, 11))
+    blocked = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for eve@example.com',
+        'Writer returned empty JSON', now=_at(8, 12))
+    assert other['paged'] is False
+    assert blocked['paged'] is False
+
+
+def test_failed_cancel_still_blocks_other_category(monkeypatch):
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setenv('LETTER_OUTAGE_MAX_MINUTES', '15')
+    monkeypatch.setattr(
+        pager, 'start_agent',
+        lambda *a, **k: {
+            'url': 'https://cursor.com/agents/bc-live',
+            'agent_id': 'bc-live',
+            'run_id': 'run-1',
+        })
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0],
+            'url': 'https://cursor.com/agents/' + a[0],
+            'run_id': 'run-1',
+            'run_status': 'RUNNING',
+        })
+    monkeypatch.setattr(pager, 'cancel_run', lambda *a, **k: False)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    pager.sweep_active_incidents(now=_at(8, 20))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Writer returned empty JSON', now=_at(8, 21))
+    other = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_at(8, 22))
+    assert other['paged'] is False
 

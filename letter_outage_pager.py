@@ -13,16 +13,19 @@ start per Eastern day across every category, and a second category
 waits while another incident's run is still CREATING/RUNNING.
 
 Cursor has no create-time spend cap. The supported stop is
-POST /v1/agents/{id}/runs/{runId}/cancel. We call it on the next
-fail-closed if that run has been going longer than
-LETTER_OUTAGE_MAX_MINUTES (default 45, clamp 15-90). There is no
-background poll and no extra model call.
+POST /v1/agents/{id}/runs/{runId}/cancel after
+LETTER_OUTAGE_MAX_MINUTES (default 45, clamp 15-90). The watchdog
+ticks that GET/cancel while an incident is still active, even if no
+later letter fails. Ordinary HTTP. No model call. No second launch.
 
 A claimed launch with no URL is not "fixed." After a two-minute
-grace we GET the agent (client-supplied id, then the named list).
-If it is still missing, or the run ERROR/EXPIRED/CANCELLED, or it
-FINISHED and letters are still dying, we email the founder once and
-do not launch again for that category that day.
+grace we GET the persisted client agent id only — never a helper
+with the same display name. If that id 404s, or the run
+ERROR/EXPIRED/CANCELLED, or it FINISHED and letters are still dying,
+we email the founder once and do not launch again for that
+category that day. An uncertain or failed-to-cancel helper stays
+in the way of a second incident until we have confirmed it is not
+running.
 
 The founder mail says an agent started looking, not that the letters
 are already fixed. It never mails a parent. The agent prompt carries
@@ -326,6 +329,7 @@ def _blank_row():
         'last_checked_at': None,
         'escalated': False,
         'cancelled': False,
+        'confirmed_missing': False,
     }
 
 
@@ -382,13 +386,21 @@ def _parse_launch(result):
 
 
 def _incident_active(row):
-    if not row:
+    """True until we have confirmed the helper is not running.
+
+    Uncertain and a failed cancel stay active so a second incident cannot
+    start while we might still be paying for the first.
+    """
+    if not row or not row.get('claimed'):
         return False
-    if row.get('status') in ACTIVE_STATUSES:
-        return True
-    return bool(row.get('claimed') and not row.get('escalated')
-                and row.get('status') not in (
-                    'failed', 'stalled', 'cancelled', 'finished', 'uncertain'))
+    if row.get('confirmed_missing'):
+        return False
+    status = row.get('status')
+    if status in ('finished', 'cancelled', 'failed'):
+        return False
+    if status == 'stalled' and row.get('cancelled'):
+        return False
+    return True
 
 
 def _any_other_active(state, category):
@@ -462,40 +474,6 @@ def fetch_agent_run(agent_id):
         return None
 
 
-def find_named_outage_agent():
-    """Newest agents named like ours. Used when create returned no id."""
-    headers = _auth_headers()
-    if not headers:
-        return None
-    try:
-        resp = requests.get(
-            CURSOR_AGENTS_URL, headers=headers,
-            params={'limit': 10}, timeout=8)
-        resp.raise_for_status()
-        data = resp.json() if resp.content else {}
-        items = data.get('items') if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            return None
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get('name') or '') != AGENT_NAME:
-                continue
-            aid = item.get('id')
-            if not aid:
-                continue
-            return {
-                'missing': False,
-                'agent_id': aid,
-                'url': item.get('url') or f'https://cursor.com/agents/{aid}',
-                'run_id': item.get('latestRunId') or item.get('latest_run_id'),
-                'run_status': None,
-            }
-    except Exception as exc:
-        print(f'[letter-outage] agent list failed: {exc}')
-    return None
-
-
 def cancel_run(agent_id, run_id):
     """POST the documented cancel. Not a guessed timeout. Never raises."""
     headers = _auth_headers()
@@ -519,7 +497,7 @@ def cancel_run(agent_id, run_id):
 
 
 def reconcile_incident(row, now=None):
-    """Update one claimed incident from Cursor. Event-driven, not a poll."""
+    """Update one claimed incident from Cursor. Never matches by display name."""
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -529,12 +507,22 @@ def reconcile_incident(row, now=None):
     aid = str(row.get('agent_id') or '').strip()
     if can_status_and_stop() and aid:
         found = fetch_agent_run(aid)
-    if ((found is None or (found and found.get('missing')))
-            and can_status_and_stop() and not row.get('agent_url')):
-        named = find_named_outage_agent()
-        if named:
-            found = fetch_agent_run(named.get('agent_id')) or named
+    # A body for a different agent is not ours. Do not attach it, and
+    # do not treat the mismatch as a 404 for this id.
+    if (found and not found.get('missing')
+            and found.get('agent_id') and aid
+            and found.get('agent_id') != aid):
+        found = None
+    if found and found.get('missing'):
+        if age >= RECONCILE_GRACE_SECONDS:
+            row['confirmed_missing'] = True
+            row['status'] = 'uncertain'
+        else:
+            row['status'] = 'claimed'
+        row['last_checked_at'] = _iso(now)
+        return row
     if found and not found.get('missing'):
+        row['confirmed_missing'] = False
         row['agent_id'] = found.get('agent_id') or row.get('agent_id')
         row['agent_url'] = found.get('url') or row.get('agent_url')
         row['run_id'] = found.get('run_id') or row.get('run_id')
@@ -562,6 +550,7 @@ def reconcile_incident(row, now=None):
             row['last_run_status'] = 'CANCELLED'
         else:
             row['status'] = 'stalled'
+            row['cancelled'] = False
     row['last_checked_at'] = _iso(now)
     return row
 
@@ -713,8 +702,12 @@ def _quiet_result(row, families):
     }
 
 
-def _followup_after_reconcile(row, families, now=None):
-    """One escalate for stuck/failed/unrepaired. Never a second launch."""
+def _followup_after_reconcile(row, families, now=None, had_new_failure=False):
+    """One escalate for stuck/failed/unrepaired. Never a second launch.
+
+    had_new_failure: another family just failed. A watchdog tick with
+    no new failure does not treat a finished helper as unrepaired.
+    """
     now = now or datetime.now(timezone.utc)
     status = row.get('status')
     age = _age_seconds(row, now)
@@ -724,8 +717,14 @@ def _followup_after_reconcile(row, families, now=None):
         return _quiet_result(row, families)
     if status == 'claimed' and age < RECONCILE_GRACE_SECONDS:
         return _quiet_result(row, families)
-    if (status in ('uncertain', 'failed', 'stalled', 'cancelled', 'finished')
+    if status == 'finished' and not had_new_failure:
+        return _quiet_result(row, families)
+    if (status in ('uncertain', 'failed', 'stalled', 'cancelled')
+            or (status == 'finished' and had_new_failure)
             or (not row.get('agent_url')
+                and not row.get('confirmed_missing')
+                and age >= RECONCILE_GRACE_SECONDS)
+            or (row.get('confirmed_missing')
                 and age >= RECONCILE_GRACE_SECONDS)):
         row['escalated'] = True
         if not status or status == 'claimed':
@@ -895,10 +894,11 @@ def note_failclosed(subject, body, now=None, household_id=None):
             for key in (
                     'agent_id', 'agent_url', 'run_id', 'status',
                     'last_run_status', 'last_checked_at', 'paged',
-                    'cancelled', 'escalated'):
+                    'cancelled', 'escalated', 'confirmed_missing'):
                 if key in updated:
                     row[key] = updated[key]
-            result = _followup_after_reconcile(row, families, now=now)
+            result = _followup_after_reconcile(
+                row, families, now=now, had_new_failure=True)
             _dump_state(path, state)
         finally:
             try:
@@ -943,3 +943,95 @@ def note_failclosed(subject, body, now=None, household_id=None):
     result['agent_url'] = got.get('url')
     result['status'] = 'launched'
     return result
+
+
+_ROW_KEYS = (
+    'agent_id', 'agent_url', 'run_id', 'status',
+    'last_run_status', 'last_checked_at', 'paged',
+    'cancelled', 'escalated', 'confirmed_missing',
+)
+
+
+def _notify_stuck(decision):
+    try:
+        from oneshot_digest import _helper_stuck_failclosed_email
+        from notifications import send_alert_email
+        subject, body = _helper_stuck_failclosed_email(decision, '')
+        send_alert_email(subject, body)
+        return True
+    except Exception as exc:
+        print(f'[letter-outage] stuck email failed: {exc}')
+        return False
+
+
+def sweep_active_incidents(now=None):
+    """Watchdog tick: status + cancel while an incident is still active.
+
+    Ordinary GET/POST. No model call. No second launch. A helper that
+    never sees another failed letter still gets stopped at 45 minutes.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if not pager_enabled():
+        return {'checked': 0, 'emails': 0, 'skipped': 'off'}
+    day = _today_et(now)
+    path = state_path()
+    lock = _with_lock(path)
+    try:
+        state = _load_state(path, day)
+        categories = [
+            name for name, row in (state.get('sigs') or {}).items()
+            if _incident_active(row) or (
+                row.get('claimed') and not row.get('escalated'))
+        ]
+    finally:
+        try:
+            lock.close()
+        except Exception:
+            pass
+    checked = 0
+    emails = 0
+    cancelled = 0
+    for category in categories:
+        lock = _with_lock(path)
+        try:
+            state = _load_state(path, day)
+            row = _row(state, category)
+            snapshot = dict(row)
+            families = len(row.get('families') or [])
+        finally:
+            try:
+                lock.close()
+            except Exception:
+                pass
+        if not snapshot.get('claimed'):
+            continue
+        checked += 1
+        updated = reconcile_incident(snapshot, now=now)
+        lock = _with_lock(path)
+        try:
+            state = _load_state(path, day)
+            row = _row(state, category)
+            for key in _ROW_KEYS:
+                if key in updated:
+                    row[key] = updated[key]
+            decision = _followup_after_reconcile(
+                row, families, now=now, had_new_failure=False)
+            if row.get('cancelled'):
+                cancelled += 1
+            send = bool(decision.get('email'))
+            _dump_state(path, state)
+        finally:
+            try:
+                lock.close()
+            except Exception:
+                pass
+        if send and _notify_stuck(decision):
+            emails += 1
+    return {
+        'checked': checked,
+        'emails': emails,
+        'cancelled': cancelled,
+        'day': day,
+    }
