@@ -734,3 +734,71 @@ def test_archive_snapshot_cache_is_bounded_and_old_handles_refetch(monkeypatch):
         sb._hold_archive_snapshot({'source_ref': str(index)})
     assert len(sb._ARCHIVE_SNAPSHOTS) == sb._ARCHIVE_SNAPSHOT_CAP
     assert first not in sb._ARCHIVE_SNAPSHOTS
+
+
+@pytest.mark.parametrize('groups', [
+    [{'events': [{'title': 'Picture Day'}],
+      'action_items': [{'task': 'Bring a hat'}]}],
+    [None, {'source_ref': 'bad', 'events': [{'title': 'Picture Day'}, None],
+            'action_items': [{'task': 'Bring a hat'}]}],
+    {'events': {'title': 'Picture Day'},
+     'action_items': {'task': 'Bring a hat'}},
+])
+def test_malformed_groups_preserve_editorial_rows_without_proof(monkeypatch, groups):
+    bad = {'events': [{'title': 'Original top-level row'}],
+           'source_groups': groups, 'summary': 'Original summary'}
+    original = json.loads(json.dumps(bad))
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kw: pytest.fail('unexpected correction'))
+    parsed, used, used_data = od._normalize_and_bind_sources(
+        bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    assert [row['title'] for row in parsed['events']] == [
+        'Original top-level row', 'Picture Day']
+    assert parsed['action_items'][0]['task'] == 'Bring a hat'
+    assert used_data['summary'] == 'Original summary'
+    assert len(used_data['events']) == 2
+    assert bad == original
+    assert used is response
+    for row in parsed['events'] + parsed['action_items']:
+        assert od.verified_source_update(row) is None
+        assert not row.get('_source_binding_ref')
+
+
+@pytest.mark.parametrize('failure', [TimeoutError, ConnectionError, RuntimeError])
+def test_source_correction_provider_failure_keeps_original_letter(monkeypatch, failure):
+    bad = {'events': [{'title': 'Picture Day', 'source_kind': 'email'}],
+           'action_items': [], 'summary': 'Original summary'}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    def fail(*_args, **_kwargs):
+        raise failure('private provider details')
+    monkeypatch.setattr(od, '_messages_create', fail)
+    parsed, used, used_data = od._normalize_and_bind_sources(
+        bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    assert parsed['events'][0]['title'] == 'Picture Day'
+    assert used_data == bad
+    assert used is response
+    assert od.verified_source_update(parsed['events'][0]) is None
+
+
+@pytest.mark.parametrize('correction', [
+    {'events': [], 'action_items': [], 'summary': 'Changed'},
+    {'source_groups': [{'events': [{'title': 'Changed'}]}]},
+    {'events': [{'title': 'Picture Day', 'source_kind': 'email'}],
+     'action_items': [], 'summary': 'Changed'},
+])
+def test_rejected_correction_keeps_original_raw_data(monkeypatch, correction):
+    bad = {'events': [{'title': 'Picture Day', 'source_kind': 'email'}],
+           'action_items': [], 'summary': 'Original summary'}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    retry = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(correction))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_args, **_kw: retry)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kw: None)
+    parsed, used, used_data = od._normalize_and_bind_sources(
+        bad, [], _emails(), {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    assert parsed['events'][0]['title'] == 'Picture Day'
+    assert used_data == bad
+    assert used is response
