@@ -10260,6 +10260,15 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
+def _row_belongs_to_published_school(row, calendar_key):
+    """Writer row vs published calendar: same school, not a studio twin."""
+    try:
+        import school_calendar as _sc
+        return _sc._row_names_this_school(row, calendar_key)
+    except Exception:
+        return False
+
+
 def _one_brain_calendar_scope(row):
     """A Family closure belongs to its school, even when titles match."""
     if not (row.get('_school_calendar') or row.get('school_calendar_key')):
@@ -10438,9 +10447,27 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             for row in rows:
                 scopes.setdefault(_one_brain_calendar_scope(row), []).append(row)
             kept, folded = [], []
-            for scoped_rows in scopes.values():
+            unscoped = list(scopes.pop(None, []))
+            used_unscoped = set()
+            for scope, scoped_rows in scopes.items():
+                extras = []
+                cal_key = scope[0] if isinstance(scope, tuple) else None
+                for row in unscoped:
+                    if id(row) in used_unscoped:
+                        continue
+                    if cal_key and not _row_belongs_to_published_school(
+                            row, cal_key):
+                        continue
+                    extras.append(row)
                 survivors, twins = _rh.fold_duplicates(
-                    scoped_rows, kind, kid_names, org_names)
+                    list(scoped_rows) + extras, kind, kid_names, org_names)
+                used_unscoped.update(id(row) for row in extras)
+                kept.extend(survivors)
+                folded.extend(twins)
+            leftover = [row for row in unscoped if id(row) not in used_unscoped]
+            if leftover:
+                survivors, twins = _rh.fold_duplicates(
+                    leftover, kind, kid_names, org_names)
                 kept.extend(survivors)
                 folded.extend(twins)
             if len(scopes) > 1:
