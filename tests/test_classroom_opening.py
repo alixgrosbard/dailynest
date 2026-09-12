@@ -169,6 +169,70 @@ def test_duplicate_candidate_key_renders_once_and_future_source_is_rejected(monk
                               now='2026-09-11T15:00:00+00:00')['html'] == ''
 
 
+def test_three_updates_for_same_child_render_in_one_box_without_losing_sources(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    openings = [
+        dict(_candidate(), paragraph='First exact writer paragraph.',
+             source_email_id='m1', source_mailbox='parent@example.com',
+             photo_urls=['https://photos.example.org/first']),
+        dict(_candidate(), paragraph='Second exact writer paragraph.',
+             child=' maya ',
+             source_email_id='m2', source_mailbox='parent@example.com',
+             photo_urls=['https://photos.example.org/second']),
+        dict(_candidate(), paragraph='Third exact writer paragraph.',
+             child='MAYA',
+             source_email_id='m3', source_mailbox='parent@example.com',
+             photo_urls=[]),
+    ]
+
+    frozen = co.freeze_for_send(
+        {'_classroom_openings': openings}, _Receipts(), 'u1',
+        'https://dailynest.io', now='2026-09-11T15:00:00+00:00')
+
+    assert frozen['html'].count('data-dn-classroom-opening="1"') == 1
+    assert frozen['html'].count('From Maya’s classroom') == 1
+    assert frozen['text'].count('From Maya’s classroom') == 1
+    positions = [frozen['html'].index(row['paragraph']) for row in openings]
+    assert positions == sorted(positions)
+    for row in openings:
+        assert row['paragraph'] in frozen['text']
+        key = co.source_key('u1', row)
+        assert co.receipt_marker(key) in frozen['html']
+        assert f'/email/{row["source_email_id"]}' in frozen['html']
+    assert 'https://photos.example.org/first' in frozen['html']
+    assert 'https://photos.example.org/second' in frozen['html']
+    assert 'https://photos.example.org/first' in frozen['text']
+    assert 'https://photos.example.org/second' in frozen['text']
+
+
+def test_children_and_unknown_render_in_independent_boxes_after_receipt_filter(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    maya_seen = dict(_candidate(), paragraph='Already delivered Maya update.',
+                     source_email_id='maya-seen', source_mailbox='parent@example.com')
+    maya_fresh = dict(_candidate(), paragraph='Fresh Maya update.',
+                      source_email_id='maya-fresh', source_mailbox='parent@example.com')
+    leo = dict(_candidate(child='Leo'), paragraph='Fresh Leo update.',
+               source_email_id='leo-fresh', source_mailbox='parent@example.com')
+    unknown = dict(_candidate(child='Unknown'), paragraph='Unattributed class update.',
+                   source_email_id='unknown-fresh', source_mailbox='parent@example.com')
+
+    frozen = co.freeze_for_send(
+        {'_classroom_openings': [maya_seen, maya_fresh, leo, unknown]},
+        _Receipts([co.source_key('u1', maya_seen)]), 'u1',
+        'https://dailynest.io', now='2026-09-11T15:00:00+00:00')
+
+    assert frozen['html'].count('data-dn-classroom-opening="1"') == 3
+    assert 'Already delivered Maya update.' not in frozen['html']
+    assert 'Fresh Maya update.' in frozen['html']
+    assert 'Fresh Leo update.' in frozen['html']
+    assert 'Unattributed class update.' in frozen['html']
+    assert frozen['html'].count('From Maya’s classroom') == 1
+    assert frozen['html'].count('From Leo’s classroom') == 1
+    assert frozen['html'].count('From the classroom') == 1
+
+
 def test_photo_url_must_be_exact_token_in_source(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     row = _candidate()
