@@ -47793,6 +47793,11 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   SUNDAY_PLANNING (2026-09-11, unset = ON for Digest 2.0) — adds a
+    #     source-backed planning panel above unchanged regular rows on the
+    #     family's Sunday. SUNDAY_PLANNING_ACCOUNTS may narrow the fleet.
+    #     Set 0 for rollback. SUNSET: delete after two stable fleet Sundays.
+    ('SUNDAY_PLANNING', 'killsw', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

@@ -30,8 +30,9 @@ import os
 import threading
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import attachment_text
 import stored_clock
@@ -41,6 +42,10 @@ import stored_clock
 # input — comfortably inside the model's context, generous enough that a
 # normal week is never truncated.
 MAX_EMAILS = 120
+SUNDAY_HANDLED_SOURCE_CAP = 30
+SUNDAY_HANDLED_SOURCE_QUERY = (
+    '{RSVP registration "form submitted" "submission received" confirmed '
+    'confirmation pending waitlist waitlisted declined canceled cancelled revoked}')
 MAX_BODY_CHARS = 2500
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
@@ -966,18 +971,47 @@ def cap_brief_emails(emails, children, chunk_size, caller='',
     kid_names = {(c.get('name') or '').strip().lower()
                  for c in (children or []) if (c.get('name') or '').strip()}
     kid_names = {k for k in kid_names if len(k) >= 3}
+    primary_idx = [idx for idx, em in enumerate(emails)
+                   if not (isinstance(em, dict)
+                           and em.get('_sunday_handled_supplement'))]
+    supplement_idx = [idx for idx, em in enumerate(emails)
+                      if isinstance(em, dict)
+                      and em.get('_sunday_handled_supplement')]
+    token_sources = ([emails[idx] for idx in primary_idx]
+                     if supplement_idx else emails)
     try:
-        tokens = {t for t in (inferred_school_tokens(children, emails) or ())
+        tokens = {t for t in (
+            inferred_school_tokens(children, token_sources) or ())
                   if t and len(t) >= 4}
     except Exception:
         tokens = set()
-    scored = []
-    for idx, em in enumerate(emails):
-        if not isinstance(em, dict):
-            continue
-        scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
-    scored.sort()
-    keep_idx = sorted(i for _s, i in scored[:limit])
+
+    def _rank(indices):
+        ranked = []
+        for idx in indices:
+            em = emails[idx]
+            if not isinstance(em, dict):
+                continue
+            ranked.append((-_kid_relevance_score(em, kid_names, tokens), idx))
+        ranked.sort()
+        return ranked
+
+    # A Sunday receipt supplement may add evidence, but never displaces the
+    # regular writer selection. Fill any remaining capacity with supplements.
+    if supplement_idx:
+        keep_primary = [idx for _score, idx in _rank(primary_idx)[:limit]]
+        remaining = max(0, limit - len(keep_primary))
+        keep_supplement = [
+            idx for _score, idx in _rank(supplement_idx)[:remaining]]
+        keep_idx = sorted(keep_primary + keep_supplement)
+    else:
+        scored = []
+        for idx, em in enumerate(emails):
+            if not isinstance(em, dict):
+                continue
+            scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
+        scored.sort()
+        keep_idx = sorted(i for _s, i in scored[:limit])
     kept = [emails[i] for i in keep_idx]
     print(f'[oneshot] brief capped caller={caller} emails={len(emails)} '
           f'kept={len(kept)} chunks={-(-len(kept) // max(1, chunk_size))} '
@@ -1547,6 +1581,29 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         if source_controls else
         '"source_email_nums": [int]')
     series_fields = ''
+    sunday_planning_fields = ''
+    sunday_planning_on = False
+    if one_brain:
+        try:
+            from sunday_planning import writer_enabled_for
+            sunday_planning_on = writer_enabled_for(email, today_iso)
+        except Exception:
+            sunday_planning_on = False
+    if sunday_planning_on:
+        sunday_planning_fields = (
+            ', "sunday_planning": {"category": '
+            '"different|ready|coordinate|easier", "text": "one concise '
+            'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
+            '"YYYY-MM-DD", "confidence": "high", '
+            '"evidence_quote": "exact source words"} or null')
+        schema_extra += ''',
+  "already_handled": [
+    {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
+      "confidence": "high for confirmed; high|medium|low for a negative status",
+      "identity_quote": "exact source words naming the precise event, program, or form",
+      "evidence_quote": "one complete exact source sentence or line containing identity_quote and its status",
+      "source_subject": str, "source_email_num": 1}
+  ]'''
     if one_brain and briefing_upgrades:
         series_fields = ((", \"item_id\": \"exact SHARED STATE ID or empty\""
                           if not controls_v2 else '') +
@@ -1699,12 +1756,12 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields},
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}}}
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
+      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra}
 }}
 
@@ -1870,6 +1927,57 @@ its body -- it proves the link; never paraphrase.
             'timing makes them Must know. A May-enrolled September class '
             'stays.',
             'cross-day continuity')
+
+        if sunday_planning_on:
+            out = _required_one_brain_prompt_replace(
+                out,
+                'receipts/order confirmations, social-media notifications,',
+                'ordinary purchase and payment-only receipts, social-media '
+                'notifications,',
+                'Sunday handled receipts')
+            out += '''
+
+SUNDAY PLANNING: Optionally attach sunday_planning to an event or action only
+when the same source explicitly states a useful plan for the coming Monday
+through Sunday and confidence is high. Set confidence=high; omit the optional
+record for medium, low, uncertain, incomplete, stale, or contradictory support.
+Use only these categories: different for a stated disruption; ready for
+explicit supplies, forms, or preparation; coordinate when the source states
+that an adult must attend or names a real childcare or pickup gap; easier for
+a real deadline this week that comes before a later event. text may be a short
+helpful instruction, but every claim in it must be supported by the exact
+contiguous evidence_quote. needed_by must be no later than this row's explicit
+date or deadline, must be between today and next Sunday, and as_of must be today's
+date. The source must prove the right child, event or task, and date, with no
+known contradiction. Never infer travel, an overlap, a conflict, attendance,
+supplies, or a task. This version
+does not report overlaps between emails. Skip a note when support is missing.
+Do not fill categories for completeness. Never emit an Ask your kid about
+category or prompt. Emit at most four sunday_planning notes total, choosing
+the few most useful for the parent.
+
+ALREADY HANDLED: Independently of event and action rows, include a top-level
+already_handled record for an explicit successful RSVP, registration, or form
+submission received in the source window. A completed ask need not be
+resurrected as an action merely to show its receipt. Set confidence=high and
+status=confirmed only for an explicit, unconditional success; omit medium,
+low, uncertain, incomplete, stale, or contradictory claims. Also report a
+source-explicit pending, waitlist, declined,
+canceled, or revoked status so a newer reversal can suppress an older success;
+these statuses never render. An invitation, reminder, payment-only receipt,
+waitlist, RSVP no, or request to finish is not a successful confirmation.
+evidence_quote must be one complete exact source sentence or line that contains
+the exact identity_quote and the explicit status. identity_quote must precisely
+name the event, program, or form and the right child and occurrence when
+material. Never pair one child's
+or item's success words with another identity. Never use a model URL or a
+model-supplied date. Do not imply attendance happened or that payment, packing,
+transportation, or any other preparation is complete. Preserve the regular
+event itself and its recurrence even when its RSVP or registration is handled.
+Emit at most three confirmed receipts. Report every source-explicit pending,
+waitlist, declined, canceled, or revoked status even when its matching success
+is not in this chunk and regardless of confidence, so another chunk's older
+success cannot survive.'''
 
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
@@ -3241,6 +3349,13 @@ def _normalize_parsed(data, children, one_brain=False):
                     if str(field_evidence.get(field) or '').strip()}
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
+            try:
+                from sunday_planning import normalize_note
+                note = normalize_note(e.get('sunday_planning'))
+                if note:
+                    row['sunday_planning'] = note
+            except Exception:
+                pass
         events.append(row)
 
     action_items = []
@@ -3291,6 +3406,13 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            try:
+                from sunday_planning import normalize_note
+                note = normalize_note(a.get('sunday_planning'))
+                if note:
+                    row['sunday_planning'] = note
+            except Exception:
+                pass
         action_items.append(row)
 
     parsed = {
@@ -3307,6 +3429,15 @@ def _normalize_parsed(data, children, one_brain=False):
             if isinstance(row, dict)],
     }
     if one_brain:
+        try:
+            from sunday_planning import normalize_receipt
+            parsed['already_handled'] = [
+                receipt for receipt in (
+                    normalize_receipt(raw)
+                    for raw in (data.get('already_handled') or []))
+                if receipt]
+        except Exception:
+            parsed['already_handled'] = []
         parsed['_one_brain_two_layer'] = True
         ignored_mail = []
         for raw in data.get('ignored_email_nums') or []:
@@ -3579,8 +3710,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             return (saved['parsed'], None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
+    writer_source = source
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember,
+        user, children, writer_source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
     used_lean = False
     prompted_source = source
@@ -3617,6 +3749,24 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     parsed, resp, data = _normalize_and_bind_sources(
         data, children, prompted_source, user, user_id, client, model,
         prompt, resp, caller, one_brain, remember)
+    if one_brain:
+        try:
+            from sunday_planning import (
+                validate_parsed_notes, validate_parsed_receipts)
+            parsed = validate_parsed_notes(
+                parsed, writer_source, today_iso, body_filter=trim_body,
+                timezone_name=(user or {}).get('timezone'))
+            parsed = validate_parsed_receipts(
+                parsed, writer_source, today_iso, body_filter=trim_body,
+                children=children,
+                timezone_name=(user or {}).get('timezone'))
+        except Exception as e:
+            print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+            for key in ('events', 'action_items'):
+                for row in parsed.get(key) or []:
+                    if isinstance(row, dict):
+                        row.pop('sunday_planning', None)
+            parsed['already_handled'] = []
     try:
         from classroom_opening import resolve_candidates
         parsed['_classroom_openings'] = resolve_candidates(
@@ -3647,6 +3797,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'lean_writer_input',
+            'cap': len(writer_source)}
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-daily', checkpoint_inputs,
@@ -3667,6 +3820,7 @@ def _window_email_from_details(mid, details):
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
         'date': details.get('date', ''),
@@ -3698,7 +3852,8 @@ def _window_email_from_details(mid, details):
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
-                         checkpoint_context=None, gmail_client=None, now=None):
+                         checkpoint_context=None, gmail_client=None, now=None,
+                         allow_social=False, max_scanned=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -3729,9 +3884,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
         from smart_scanner import SmartScanner
-        query = SmartScanner._build_scan_query(after_ts)
+        query = (f'after:{after_ts}' if allow_social
+                 else SmartScanner._build_scan_query(after_ts))
     except Exception:
-        query = f'after:{after_ts} -category:social'
+        query = (f'after:{after_ts}' if allow_social
+                 else f'after:{after_ts} -category:social')
     if before_days is not None:
         before_ts = int((window_now - timedelta(days=int(before_days))).timestamp())
         query += f' before:{before_ts}'
@@ -3743,6 +3900,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         'before_days': (int(before_days) if before_days is not None else None),
         'extra_query': str(extra_query or '').strip(),
         'cap': int(cap), 'exclude_mode': exclude_email is not None,
+        'allow_social': bool(allow_social),
         'manifest_version': 1,
     }
     manifest = (checkpoint_context.load(
@@ -3763,6 +3921,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     excluded = 0
     processed = 0
     source_errors = []
+    scanned = 0
 
     # Google API transports are not thread-safe. Production workers therefore
     # get one client per thread; injected fakes may be shared by tests.
@@ -3802,6 +3961,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                     status_stage, source_inputs, {'status': 'pending'})
             try:
                 details = detail_gmail._get_email_details(mid)
+                if allow_social and details is None:
+                    raise RuntimeError(
+                        'supplement source details unavailable for ' + mid)
                 if checkpoint_context is not None and details is None:
                     raise RuntimeError(f'Gmail source fetch incomplete for {mid}')
                 if (checkpoint_context is not None
@@ -3834,7 +3996,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         return _window_email_from_details(mid, details)
 
     def _process_known():
-        nonlocal processed, excluded
+        nonlocal processed, excluded, scanned
         if processed >= len(messages) or len(emails) >= cap:
             return
         if checkpoint_context is None:
@@ -3842,6 +4004,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # default-off checkpoint switch is disabled.
             batch = list(enumerate(messages[processed:], start=processed))
             processed = len(messages)
+            scanned += len(batch)
             for _index, message in batch:
                 if len(emails) >= cap:
                     break
@@ -3860,6 +4023,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             batch = list(enumerate(
                 messages[processed:wave_end], start=processed))
             processed = wave_end
+            scanned += len(batch)
             resolved = {}
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 futures = {
@@ -3909,6 +4073,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 {'messages': messages, 'next_page_token': page_token,
                  'complete': complete, 'query': query}, schema_version=1)
         _process_known()
+        if (max_scanned is not None and scanned >= int(max_scanned)
+                and page_token and len(emails) < cap):
+            raise RuntimeError('email candidate scan cap reached')
         if exclude_email is None and len(messages) >= cap:
             complete = True
 
@@ -3927,9 +4094,63 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     return emails[:cap]
 
 
+def _supplement_sunday_handled_sources(user_id, user_email, today_iso, regular):
+    """Add a bounded seven-day confirmation candidate slice to one writer.
+
+    The normal source list remains first and is never evicted. The same writer
+    still decides relevance; this adds no classifier or review call.
+    """
+    regular = list(regular or [])
+    coverage = {'status': 'complete', 'reason': 'candidate_query',
+                'cap': SUNDAY_HANDLED_SOURCE_CAP}
+    try:
+        fetched = _fetch_window_emails(
+            user_id, 7, cap=SUNDAY_HANDLED_SOURCE_CAP + 1,
+            extra_query=SUNDAY_HANDLED_SOURCE_QUERY, allow_social=True,
+            max_scanned=200,
+            exclude_email=lambda email: _is_roundup_email(
+                email, user_email or ''))
+    except Exception as exc:
+        print(f'[sunday-planning] handled-source gather failed (non-fatal): '
+              f'{type(exc).__name__}')
+        return regular, {'status': 'unverified', 'reason': 'gather_failed',
+                         'cap': SUNDAY_HANDLED_SOURCE_CAP}
+    if len(fetched) > SUNDAY_HANDLED_SOURCE_CAP:
+        fetched = fetched[:SUNDAY_HANDLED_SOURCE_CAP]
+        coverage = {'status': 'unverified', 'reason': 'supplement_cap',
+                    'cap': SUNDAY_HANDLED_SOURCE_CAP}
+    seen = {str(item.get('gmail_id') or item.get('id') or '').strip()
+            for item in regular if isinstance(item, dict)}
+    for item in fetched:
+        gid = str(item.get('gmail_id') or item.get('id') or '').strip()
+        if gid and gid in seen:
+            continue
+        item = dict(item)
+        item['_sunday_handled_supplement'] = True
+        regular.append(item)
+        if gid:
+            seen.add(gid)
+    return regular, coverage
+
+
 # --------------------------------------------------------------------------
 # The one call
 # --------------------------------------------------------------------------
+
+
+def _family_today_iso(user, as_of=None, now_utc=None):
+    """Return the delivery date in the family's timezone."""
+    if as_of:
+        return str(as_of)[:10]
+    zone_name = str((user or {}).get('timezone') or 'America/New_York')
+    try:
+        zone = ZoneInfo(zone_name)
+    except Exception:
+        zone = ZoneInfo('America/New_York')
+    instant = now_utc or datetime.now(timezone.utc)
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(zone).strftime('%Y-%m-%d')
 
 def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 variant_override=None):
@@ -3997,6 +4218,24 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        if one_brain:
+            try:
+                from sunday_planning import (
+                    validate_parsed_notes, validate_parsed_receipts)
+                parsed = validate_parsed_notes(
+                    parsed, emails, today_iso, body_filter=trim_body,
+                    timezone_name=(user or {}).get('timezone'))
+                parsed = validate_parsed_receipts(
+                    parsed, emails, today_iso, body_filter=trim_body,
+                    children=children,
+                    timezone_name=(user or {}).get('timezone'))
+            except Exception as e:
+                print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+                for key in ('events', 'action_items'):
+                    for row in parsed.get(key) or []:
+                        if isinstance(row, dict):
+                            row.pop('sunday_planning', None)
+                parsed['already_handled'] = []
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -10298,6 +10537,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     except Exception as _cp_e:
         print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
 
+    try:
+        from sunday_planning import finalize_receipts
+        parsed = finalize_receipts(parsed)
+    except Exception as _receipt_e:
+        print(f'[sunday-planning] receipt finalization skipped (non-fatal): '
+              f'{_receipt_e}')
+        parsed['already_handled'] = []
+
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
@@ -11137,7 +11384,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         user_email = user.get('email') or ''
         one_brain = _one_brain_enabled_for_run(
             user_email, caller_prefix, strict_shadow=strict_shadow)
-        today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        today_iso = _family_today_iso(user, as_of=as_of)
 
         if parsed is not None and parsed.get('error'):
             return parsed
@@ -11274,7 +11521,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     else _fetch_window_emails(
                         user_id, days, checkpoint_context=checkpoint_context,
                         **kwargs))
-
+        handled_source_coverage = None
         if emails is None:
             if may1_first and not _lookback_already_claimed(
                     db, user_id, one_brain=one_brain):
@@ -11312,6 +11559,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        if one_brain and not emails_injected:
+            try:
+                from sunday_planning import writer_enabled_for
+                if writer_enabled_for(user_email, today_iso):
+                    emails, handled_source_coverage = (
+                        _supplement_sunday_handled_sources(
+                            user_id, user_email, today_iso, emails))
+                    emails = _writer_source_emails(
+                        emails, user_email, one_brain=True)
+                    emails = _stamp_calendar_facts(
+                        emails, today_iso, children)
+            except Exception as _handled_e:
+                print(f'[sunday-planning] handled-source supplement skipped '
+                      f'(non-fatal): {_handled_e}')
+                handled_source_coverage = {
+                    'status': 'unverified', 'reason': 'gather_failed',
+                    'cap': SUNDAY_HANDLED_SOURCE_CAP}
 
         open_actions, open_events = [], []
         try:
@@ -11421,6 +11685,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 pass
 
         school_ctx = _school_user_ctx(db, user_id)
+        if handled_source_coverage is not None:
+            parsed.setdefault(
+                '_already_handled_coverage', handled_source_coverage)
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
@@ -12617,6 +12884,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         ignored_email_ids = []
         ignored_source_ids = []
         state_updates = []
+        already_handled = []
+        handled_coverage = None
         classroom_openings = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
@@ -12626,6 +12895,17 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
             state_updates.extend(parsed.get('_state_updates') or [])
+            already_handled.extend(parsed.get('already_handled') or [])
+            candidate_coverage = parsed.get('_already_handled_coverage')
+            if isinstance(candidate_coverage, dict):
+                def _coverage_rank(value):
+                    if value.get('status') != 'unverified':
+                        return 0
+                    return 1 if value.get('safe_since') else 2
+                if (handled_coverage is None
+                        or _coverage_rank(candidate_coverage)
+                        > _coverage_rank(handled_coverage)):
+                    handled_coverage = dict(candidate_coverage)
             classroom_openings.extend(parsed.get('_classroom_openings') or [])
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
@@ -12649,12 +12929,15 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'output_tokens': output_tokens,
             },
             '_state_updates': state_updates,
+            'already_handled': already_handled,
             '_classroom_openings': classroom_openings,
         }
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
             combined['_ignored_source_ids'] = ignored_source_ids
+        if handled_coverage is not None:
+            combined['_already_handled_coverage'] = handled_coverage
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
@@ -13127,6 +13410,24 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         data, children, emails, user, user_id, client, model, prompt, resp,
         caller, one_brain, remember_block if remember_block is not None
         else _LOOKBACK_REMEMBER)
+    if one_brain:
+        try:
+            from sunday_planning import (
+                validate_parsed_notes, validate_parsed_receipts)
+            parsed = validate_parsed_notes(
+                parsed, emails, today_iso, body_filter=trim_body,
+                timezone_name=(user or {}).get('timezone'))
+            parsed = validate_parsed_receipts(
+                parsed, emails, today_iso, body_filter=trim_body,
+                children=children,
+                timezone_name=(user or {}).get('timezone'))
+        except Exception as e:
+            print(f'[sunday-planning] validation skipped (non-fatal): {e}')
+            for key in ('events', 'action_items'):
+                for row in parsed.get(key) or []:
+                    if isinstance(row, dict):
+                        row.pop('sunday_planning', None)
+            parsed['already_handled'] = []
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
         for value in parsed.get('_ignored_email_nums') or []:
@@ -13209,7 +13510,13 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if not emails:
         return None
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
+    supplement_before = sum(
+        1 for email in emails if isinstance(email, dict)
+        and email.get('_sunday_handled_supplement'))
     emails = cap_brief_emails(emails, children, n, caller=caller)
+    supplement_after = sum(
+        1 for email in emails if isinstance(email, dict)
+        and email.get('_sunday_handled_supplement'))
     chunked = len(emails) > n
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
@@ -13236,8 +13543,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             user_id, caller=caller, remember_block=rb,
             one_brain=one_brain, checkpoint_context=checkpoint_context)
 
+    chunk_starts = list(range(0, len(emails), n))
     chunks = run_brief_chunks(
-        list(range(0, len(emails), n)), _one, caller=caller,
+        chunk_starts, _one, caller=caller,
         require_all=require_all)
     if not chunks:
         return None
@@ -13249,6 +13557,14 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-gathered', checkpoint_inputs, {'parsed': parsed})
+    if supplement_after < supplement_before:
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'writer_input_cap',
+            'cap': supplement_after}
+    if len(chunks) < len(chunk_starts):
+        parsed['_already_handled_coverage'] = {
+            'status': 'unverified', 'reason': 'writer_chunk_partial',
+            'cap': len(chunks)}
     return parsed
 
 

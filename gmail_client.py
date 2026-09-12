@@ -316,6 +316,9 @@ class GmailClient:
             result = {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
+                # Gmail-owned receipt clock. The Date header below is sender
+                # controlled; freshness-sensitive consumers must use this.
+                'received_at': message.get('internalDate', ''),
                 'subject': subject,
                 'sender': sender,
                 'to': recipient,

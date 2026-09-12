@@ -145,6 +145,7 @@ def test_off_letter_is_byte_identical_and_has_no_block(monkeypatch):
 
 def test_sunday_founder_letter_opens_with_the_week(monkeypatch):
     monkeypatch.setenv('SUNDAY_WEEK_VIEW', '1')
+    monkeypatch.setenv('SUNDAY_PLANNING', '0')
     sender = _sender()
     sender._v2_local_now_cache = SUNDAY
     html = sender._generate_html_v2(_letter(), 3)
