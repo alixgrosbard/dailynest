@@ -539,7 +539,7 @@ def render_notes_html(groups, source_url, already_handled=None):
         parts.extend([
             '<div class="dn-section-heading" style="font-family:Nunito,Arial,'
             'sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:'
-            '2.4px;text-transform:uppercase;margin:26px 0 8px 0;">Plan the week</div>',
+            '2.4px;text-transform:uppercase;margin:26px 0 8px 0;">Plan for the week</div>',
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
             'style="width:100%;border-collapse:separate;background:#FDF8F3;'
             'border:1px solid #E4DCD0;border-radius:12px;">'])
@@ -583,7 +583,7 @@ def render_notes_text(groups, source_url, already_handled=None):
     already_handled = already_handled or []
     if not groups and not already_handled:
         return []
-    lines = ['PLAN THE WEEK', '']
+    lines = ['PLAN FOR THE WEEK', '']
     for label, entries in groups:
         lines.append(label.upper())
         for entry in entries:
