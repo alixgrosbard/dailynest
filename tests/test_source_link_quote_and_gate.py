@@ -119,6 +119,31 @@ def test_an_unsupported_row_loses_subject_and_sender_with_the_link(capsys):
             in capsys.readouterr().out)
 
 
+def test_gate_rejection_revokes_a_quote_proved_durable_update():
+    old = {'event_id': 'mystery-event',
+           'title': 'Junior Mystery Adventures Thursdays',
+           'start_time': '2026-09-11', 'child_name': 'Isabelle',
+           'source_email_id': 'old-mystery', 'source_subject': 'Old details'}
+    row = {'title': 'Junior Mystery Adventures Thursdays',
+           'date': '2026-09-11', 'child': 'Isabelle',
+           '_state_item_id': 'mystery-event',
+           'source_quote': 'Junior Mystery Adventures on Thursdays',
+           'gmail_id': '', 'source_email_id': ''}
+    parsed = {'events': [row], 'action_items': []}
+    od.attach_source_from_store(
+        parsed, [old], [], require_exact=True)
+    od.attach_source_from_emails(
+        parsed, [ENRICHMENT], require_subject_proof=True)
+    assert od.verified_source_update(row) is not None
+
+    row['title'] = "Maddie's Squishy Dumpling Birthday Party"
+    slr.enforce_link_support(parsed, [ENRICHMENT], act=True)
+
+    assert row['gmail_id'] == ''
+    assert row['source_email_id'] == ''
+    assert od.verified_source_update(row) is None
+
+
 def test_an_insufficient_row_keeps_everything():
     """No opinion is no action: the row is byte-identical."""
     row = {'title': 'Return library books on library day',

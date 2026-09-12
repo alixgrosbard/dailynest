@@ -971,23 +971,22 @@ def build_qa_report(date_str, reviewed, coverage_findings,
 
     # PROACTIVE RECALL one-liner: fleet-wide count of likely-missed emails
     # (classifier false negatives caught in our own capture_log) + camps with
-    # no mail on file. Rides along whenever an email goes out; a non-zero count
-    # is itself a reason to send so a recall gap never stays silent.
+    # no mail on file. It rides along when a founder-action email goes out and
+    # otherwise remains available in the returned QA summary.
     rs = recall_summary or {}
     recall_missed = int(rs.get("likely_missed", 0) or 0)
     recall_camps = int(rs.get("camps_no_mail", 0) or 0)
     recall_alert = bool(recall_missed or recall_camps)
 
-    # INBOX-DETECTED camps: a gap (detected camp whose mail is being dropped) is
-    # a reason to surface — it means a camp we KNOW the family is enrolled in is
-    # leaking. The detected COUNT alone is informational (rides along).
+    # INBOX-DETECTED camps: gaps remain tracked in the returned QA summary and
+    # ride along when a founder-action email goes out. The detected count is
+    # informational.
     dcs = detected_camps_summary or {}
     detected_count = int(dcs.get("detected", 0) or 0)
     detected_gaps = int(dcs.get("gaps", 0) or 0)
     # FIX 5 (2026-07-08): dated camp logistics hidden as marketing is a
-    # drop-layer alert on its own — those are packing lists / bus times the
-    # family needs. Surface the camp section (and un-suppress the 'all clear'
-    # short-circuit) whenever any were hidden in the window.
+    # tracked separately because those are packing lists / bus times the family
+    # needs. Surface the camp section whenever an actionable email goes out.
     dated_hidden_marketing = int(dcs.get("dated_hidden_marketing", 0) or 0)
     detected_alert = bool(detected_gaps) or dated_hidden_marketing > 0
 
@@ -1005,7 +1004,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     # the founder needs one plain signal: does tonight need her, or not.
     if n_action:
         verb = "needs" if n_action == 1 else "need"
-        subject = (f"Digest spot-check: {n_action} thing"
+        subject = (f"Action needed: Digest spot-check found {n_action} thing"
                    f"{'s' if n_action != 1 else ''} {verb} you "
                    f"({n_read} read)")
     else:
@@ -1024,6 +1023,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         verb = "needs" if n_action == 1 else "need"
         lines.append(f"{n_action} thing{'s' if n_action != 1 else ''} "
                      f"{verb} you:")
+        lines.append("What to do:")
         for item in founder_items:
             lines.append(f"  - {item['text']}")
     else:
@@ -1631,11 +1631,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] persist findings skipped (fail-open): {e}")
 
-    # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
-    # Send only when there's something real: a digest finding, a coverage gap,
-    # a failing system self-check, or an account that stopped getting digests
-    # (the stale list IS a finding — "heather hasn't gotten one since May 29").
-    # (kids-without-camp alone is not a problem.)
+    # Email only when the same narrow founder-action list that drives the
+    # subject and verdict is non-empty. Routine findings remain in the durable
+    # QA worklist and the returned summary without training the founder to
+    # ignore a daily "nothing needs you" email.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     # A self-check system that could not run AT ALL is itself a reason to
     # send. Without this, the outage stayed silent on an otherwise clean
@@ -1643,12 +1642,16 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     reg_error = None
     if _selfcheck_reporting_fix_enabled():
         reg_error = str((regression_summary or {}).get("error") or "").strip() or None
-    has_digest_findings = any(r["findings"] for r in reviewed)
-    recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
-    detected_gaps = int((detected_camps_summary or {}).get("gaps", 0) or 0)
-    should_send = bool(has_digest_findings or coverage or reg_failing
-                       or reg_error
-                       or stale_users or recall_missed or detected_gaps)
+    novel = []
+    known = []
+    for row in reviewed:
+        for finding in row.get("findings") or []:
+            bucket = novel if getattr(finding, "bucket", "known") == "novel" else known
+            bucket.append(finding)
+    founder_items = _founder_action_items(
+        reg_failing, novel, known, coverage, stale_users, repair_stats,
+        reg_error=reg_error)
+    should_send = bool(founder_items)
     sent = False
     if should_send:
         try:

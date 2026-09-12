@@ -965,6 +965,11 @@ def _is_school_calendar_source(source_subject: str = '', item=None) -> bool:
     gmail id, and until 2026-09-01 `_v2_source_url` turned that literal
     into a Gmail search for the words "published school calendar"
     (Rachel Senio's delivered letter). Such a row gets no See email."""
+    if isinstance(item, dict) and item.get('source_mailbox_user_id'):
+        from source_email_links import native_gmail_id
+        if native_gmail_id(item.get('source_email_id') or item.get('gmail_id')):
+            # Calendar enrichment does not change a server-bound email origin.
+            return False
     if (source_subject or '').strip().lower() == SCHOOL_CALENDAR_SUBJECT:
         return True
     if not isinstance(item, dict):
@@ -4801,6 +4806,22 @@ class DigestSender:
             print(f"[briefing-changes] render skipped (non-fatal): {exc}")
             return letter_html, letter_text
 
+    def _classroom_opening_parts(self, parsed_data):
+        if not ((parsed_data or {}).get('_one_brain_two_layer')
+                or self._is_oneshot_render()):
+            return {'html': '', 'text': ''}
+        frozen = getattr(self, '_classroom_opening_frozen', None)
+        if frozen is not None:
+            return frozen
+        try:
+            from classroom_opening import freeze_for_send
+            return freeze_for_send(
+                parsed_data, self.db, self.user_id, self.base_url,
+                now=self._v2_now_local())
+        except Exception as exc:
+            print(f'[classroom-opening] render skipped: {exc}')
+            return {'html': '', 'text': ''}
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -4818,6 +4839,11 @@ class DigestSender:
         except Exception as _bc_err:
             self._briefing_changes_baseline = None
             print(f"[briefing-changes] baseline skipped (non-fatal): {_bc_err}")
+
+        # Freeze before the first recipient. Its successful history write must
+        # not make a co-parent's personalized re-render lose this opening.
+        self._classroom_opening_frozen = None
+        self._classroom_opening_frozen = self._classroom_opening_parts(parsed_data)
 
         # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
         # a JSON-safe copy of the rows it was handed, taken BEFORE the
@@ -4974,7 +5000,8 @@ class DigestSender:
                 self, '_v2_rendered_count_available', False))
             rendered_rows = int(getattr(
                 self, '_v2_rendered_op_row_count', 0) or 0)
-            if not count_available or rendered_rows == 0:
+            _has_classroom_opening = 'data-dn-classroom-opening="1"' in (base_html or '')
+            if not count_available or (rendered_rows == 0 and not _has_classroom_opening):
                 print(f'[empty-letter] zero-row Digest blocked for user '
                       f'{self.user_id}; count_available={count_available}')
                 raise RuntimeError(
@@ -4989,6 +5016,8 @@ class DigestSender:
         # falls through and the ordinary digest goes out.
         try:
             if (not (parsed_data or {}).get('_letter_ledger_live')
+                    and not (getattr(self, '_classroom_opening_frozen', None)
+                             or {}).get('html')
                     and self._maybe_send_quiet_start(to_emails)):
                 # B1 amendment A: this branch is a real send that returns
                 # ABOVE the manifest block below, so record an explicit
@@ -6765,6 +6794,9 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
+        if opening_text:
+            lines.extend([opening_text, ''])
         sections = self._one_brain_chronological_sections(parsed_data)
         lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
@@ -6955,6 +6987,10 @@ class DigestSender:
                 _intro_is_body_truth = True
         except Exception as _bt_e:
             print(f"[body-truth] text-part intro skipped (non-fatal): {_bt_e}")
+        _classroom_text = self._classroom_opening_parts(parsed_data).get('text', '')
+        if _classroom_text:
+            _text_intro = ''
+            _intro_is_body_truth = True
         lines = [
             "DAILYNEST",
             today,
@@ -6978,6 +7014,8 @@ class DigestSender:
                 _text_intro,
                 "",
             ])
+        if _classroom_text:
+            lines.extend([_classroom_text, ''])
         try:
             for _line in (self._school_calendar_assurance_lines(
                     stamp_if_live=False) or []):
@@ -11740,30 +11778,60 @@ class DigestSender:
 
     def _v2_source_url(self, gmail_id: str, source_subject: str = '',
                        item: dict = None) -> str:
-        """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
-        search by subject so the See email button still exists. Empty
-        only when both are missing (caller falls back to the dashboard).
-
-        A published-school-calendar row (`_is_school_calendar_source`)
-        is not an email: it gets the calendar's own `source_url` when
-        the row carries one, else no link at all -- never a Gmail search
-        for "published school calendar"."""
-        gid = (gmail_id or '').strip()
-        if gid and self.user_id:
-            try:
-                return signed_email_url(self.base_url, self.user_id, gid)
-            except Exception:
-                pass
+        """Open an exact source; saved items follow their current provenance."""
+        from source_email_links import (
+            authorized_mailbox, native_gmail_id, owned_source_row, rendered_item_identity,
+            signed_item_email_url,
+        )
         subj = (source_subject or '').strip()
         if _is_school_calendar_source(subj, item):
             cal = (str(item.get('source_url') or '').strip()
                    if isinstance(item, dict) else '')
-            return cal if cal.startswith('http') else ''
-        if subj:
-            from urllib.parse import quote
-            search_query = quote(f'subject:({subj})')
-            return f'https://mail.google.com/mail/u/0/#search/{search_query}'
-        return ''
+            return cal if cal.startswith(('https://', 'http://')) else ''
+        canonical_id = (str(item.get('source_email_id') or '').strip()
+                        if isinstance(item, dict) else '')
+        gid = canonical_id or (gmail_id or '').strip()
+        forwarded = False
+        if gid.startswith('fwd-') and self.db and self.user_id:
+            try:
+                retained = self.db.get_submitted_source(self.user_id, gid)
+                forwarded = (isinstance(retained, dict)
+                             and retained.get('user_id') == self.user_id
+                             and retained.get('source_id') == gid
+                             and retained.get('source_kind') == 'forwarded_email')
+            except Exception:
+                pass
+        if not (native_gmail_id(gid) or forwarded) or not self.user_id:
+            return ''
+        identity = rendered_item_identity(item)
+        if identity and self.db:
+            try:
+                stored = owned_source_row(self.db, self.user_id, *identity)
+                # A writer-supplied ID must not grant access to a different
+                # item merely because the ID happened to exist.
+                if not stored or stored.get('source_email_id') != gid:
+                    return ''
+                if not forwarded and not stored.get('source_mailbox_user_id'):
+                    # Preserve the old exact capability until historical
+                    # mailbox ownership is proved. Do not mint a new item
+                    # link that would silently select an unknown account.
+                    return signed_email_url(self.base_url, self.user_id, gid)
+                if (not forwarded and not authorized_mailbox(
+                        self.db, self.user_id, stored['source_mailbox_user_id'])):
+                    return ''
+                return signed_item_email_url(
+                    self.base_url, self.user_id, *identity, gid)
+            except Exception:
+                return ''
+        mailbox = (str(item.get('source_mailbox_user_id') or '').strip()
+                   if isinstance(item, dict) else '') or self.user_id
+        if not forwarded and mailbox != self.user_id:
+            try:
+                if not self.db or not authorized_mailbox(self.db, self.user_id, mailbox):
+                    return ''
+            except Exception:
+                return ''
+        return signed_email_url(self.base_url, self.user_id if forwarded else mailbox, gid)
 
     # ============ ON DECK render helpers ============
 
@@ -17370,7 +17438,7 @@ class DigestSender:
             reason_key = it.get('_routing_source') or ''
             reason = REASON_TEXT.get(reason_key, 'We adjusted this.')
             gmail_id = it.get('gmail_id') or it.get('source_email_id') or ''
-            source_url = self._v2_source_url(gmail_id) if gmail_id else ''
+            source_url = self._v2_source_url(gmail_id, item=it) if gmail_id else ''
             source_link = (
                 f' &middot; <a href="{source_url}" '
                 f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
@@ -23591,7 +23659,7 @@ class DigestSender:
             if not narrative:
                 continue
             gmail_id = cl.get('gmail_id', '')
-            source_url = self._v2_source_url(gmail_id)
+            source_url = self._v2_source_url(gmail_id, item=cl)
 
             # Link hierarchy: "Read the full update" is the PRIMARY visual
             # link (heavier weight, underlined, blue). "Photos" is the
@@ -24024,7 +24092,7 @@ class DigestSender:
 
             # See email — needs gmail_id.
             gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
-            source_url = self._v2_source_url(gmail_id)
+            source_url = self._v2_source_url(gmail_id, item=sc)
             _sc_source_url = source_url or ''
             if source_url:
                 tracked_src = signed_track_url(
@@ -25846,7 +25914,7 @@ class DigestSender:
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
-        if date_value and not terminal_status:
+        if not terminal_status:
             try:
                 calendar_start = date_value
                 if kind == 'event' and schedule_display:
@@ -25864,6 +25932,19 @@ class DigestSender:
                     links.append(('+ Calendar', cal_url))
             except Exception:
                 pass
+
+        if not terminal_status and not links:
+            links.append(('+ Calendar', None))
+
+        source_url = self._v2_source_url(
+            str(item.get('gmail_id') or item.get('source_email_id') or ''),
+            str(item.get('source_subject') or ''), item=item)
+        if source_url:
+            links.append((self._v2_source_link_label(item), source_url))
+        else:
+            # A missing source is visible, never disguised as a working
+            # link to the dashboard or an unrelated message.
+            links.append((self._v2_source_link_label(item), None))
 
         ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
@@ -25891,8 +25972,9 @@ class DigestSender:
                     links.append(('Hide', hide_url))
             except Exception:
                 pass
-        elif getattr(self, '_oneshot_read_only', False):
-            links.append(('Hide', f'{self.base_url}/dashboard'))
+
+        if not terminal_status and not any(label == 'Hide' for label, _ in links):
+            links.append(('Hide', None))
 
         correction_id = (None if terminal_status else
                          self._one_brain_stored_correction_id(item, kind))
@@ -25906,21 +25988,27 @@ class DigestSender:
                 pass
 
         done_url = str(item.get('_done_url') or '').strip()
-        if (kind == 'action' and not terminal_status and done_url
+        if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''), item=item)
-        if source_url:
-            links.append((self._v2_source_link_label(item), source_url))
-        if not links and not terminal_status:
+        if not terminal_status and not any(href for _, href in links):
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
-        links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
-            f'<a href="{_esc(href)}" class="dn-quiet-link">'
-            f'{_esc(label)}</a>' for label, href in links)
+        unavailable_reason = {
+            '+ Calendar': 'Calendar unavailable',
+            self._v2_source_link_label(item): (
+                'Published calendar unavailable'
+                if _is_school_calendar_source('', item)
+                else 'Original email unavailable'),
+            'Hide': 'Hide unavailable: not saved',
+        }
+        links_html = ' · '.join(
+            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
+             f'{_esc(label)}</a>' if href else
+             f'<span aria-disabled="true" style="color:gray" '
+             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+             f'{_esc(label)}</span>') for label, href in links)
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
@@ -25968,7 +26056,7 @@ class DigestSender:
             '<table class="dn-row" data-dn-one-brain-row="1"'
             + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
-            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
+            f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
                f'{_esc(date_label)}</div>' if date_label else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
@@ -26185,7 +26273,8 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{explanation_html}{sections}{hidden_html}'
+            f'</div>{self._classroom_opening_parts(parsed_data).get("html", "")}'
+            f'{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
@@ -27727,6 +27816,11 @@ class DigestSender:
                     f'ahead, {_esc(_first)}.</em></h1>'
                 )
 
+        classroom_opening_html = self._classroom_opening_parts(
+            parsed_data).get('html', '')
+        if classroom_opening_html:
+            narrative_html = ''
+
         # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). One record, after BOTH
         # branches above have settled, of the opening paragraph this render
         # composed. The recap branch blanks narrative_html deliberately (the
@@ -28260,6 +28354,7 @@ class DigestSender:
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
+            f'{classroom_opening_html}\n'
             # Diagnostic honesty (2026-07-28): a single plain body line, no card
             # and no CTA, that explains WHY a thin/empty digest is thin — only
             # when we can state a true specific reason (no kids registered).

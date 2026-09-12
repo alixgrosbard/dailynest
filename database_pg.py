@@ -48,6 +48,8 @@ from database import (
     _names_exactly_one_registered_kid,
     _refuse_honoree_mismatch_updates,
     _pending_events_date_sql,
+    _pending_events_occurrence_sql,
+    _pending_events_child_sql,
     _pending_events_title_sql,
     _kid_scope_set,
     _valid_source_series_key,
@@ -155,6 +157,26 @@ class PostgresDatabase:
             raise
         finally:
             self._pool.putconn(conn)
+
+    def save_submitted_source(self, user_id, source_id, submitting_user_id,
+                              subject, sender, body, truncated=False):
+        from submitted_sources import save_submitted_source
+        return save_submitted_source(self, user_id, source_id, submitting_user_id,
+                                     subject, sender, body, truncated)
+
+    def get_submitted_source(self, user_id, source_id):
+        from submitted_sources import get_submitted_source
+        return get_submitted_source(self, user_id, source_id)
+
+    def save_native_source(self, user_id, source_id, mailbox_user_id, subject,
+                           sender, body, raw_html='', truncated=False):
+        from native_sources import save_native_source
+        return save_native_source(self, user_id, source_id, mailbox_user_id,
+                                  subject, sender, body, raw_html, truncated)
+
+    def get_native_source(self, user_id, source_id, mailbox_user_id):
+        from native_sources import get_native_source
+        return get_native_source(self, user_id, source_id, mailbox_user_id)
 
     @staticmethod
     def _dict_cursor(conn):
@@ -451,6 +473,13 @@ class PostgresDatabase:
                     "DELETE FROM referrals WHERE referrer_user_id = %s OR referred_user_id = %s",
                     (user_id, user_id)
                 )
+
+            if 'submitted_sources' in existing:
+                cursor.execute('DELETE FROM submitted_sources WHERE submitting_user_id = %s',
+                               (user_id,))
+            if 'native_email_sources' in existing:
+                cursor.execute('DELETE FROM native_email_sources WHERE mailbox_user_id = %s',
+                               (user_id,))
 
             # Mirrors database.py: sms_pending_confirms has two user columns
             # (whoever texted vs. the household's resolved state-owner).
@@ -1718,6 +1747,7 @@ class PostgresDatabase:
                           date_span_ok: int = None,
                           source_series_key: str = None,
                           series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None,
                           school_calendar_key: str = None,
                           school_calendar_audience: str = None) -> str:
         """Add a calendar event pending user confirmation. Deliberately
@@ -1774,7 +1804,7 @@ class PostgresDatabase:
                     cur.execute(
                         "SELECT subject, sender FROM processed_emails "
                         "WHERE email_id = %s AND user_id = %s LIMIT 1",
-                        (source_email_id, user_id)
+                        (source_email_id, source_mailbox_user_id or user_id)
                     )
                     row = cur.fetchone()
                 if row:
@@ -1977,16 +2007,13 @@ class PostgresDatabase:
 
         with self._connection() as conn:
             cursor = conn.cursor()
-            # INSERT OR IGNORE -> ON CONFLICT DO NOTHING against the
-            # idx_pending_events_dedup EXPRESSION index — the conflict
-            # target must list the SAME expressions the index is built
-            # on, verified directly against real Postgres (not assumed)
-            # before writing this. _pending_events_date_sql/_title_sql are
-            # the same pure SQL-fragment builders database.py's index
-            # definition uses, called here with '%s' instead of '?'.
-            date_expr = _pending_events_date_sql('%s')
+            # Both the normal email index and the school-scoped partial index
+            # may reject a duplicate. Recover through the matching scope below;
+            # email identity includes child/clock, published dates use school/day.
+            date_expr = _pending_events_occurrence_sql('%s')
             title_expr = _pending_events_title_sql('%s')
-            date_col_expr = _pending_events_date_sql('start_time')
+            date_col_expr = _pending_events_occurrence_sql('start_time')
+            child_col_expr = _pending_events_child_sql('child_name')
             title_col_expr = _pending_events_title_sql('title')
             _door = (door_kid_source or '').strip() or None
             _date_res = (date_resolved or '').strip() or None
@@ -1999,9 +2026,9 @@ class PostgresDatabase:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at, school_calendar_key,
-                    school_calendar_audience)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id,
+                    school_calendar_key, school_calendar_audience)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -2012,7 +2039,8 @@ class PostgresDatabase:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at, school_calendar_key, school_calendar_audience)
+                 _series_dismissed_at, source_mailbox_user_id, school_calendar_key,
+                 school_calendar_audience)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -2030,7 +2058,7 @@ class PostgresDatabase:
                     cursor.execute(
                         "SELECT event_id FROM pending_events WHERE user_id=%s "
                         "AND school_calendar_key=%s AND "
-                        f"{date_col_expr}=%s AND {title_col_expr}={title_expr} "
+                        f"{_pending_events_date_sql('start_time')}=%s AND {title_col_expr}={title_expr} "
                         "AND coalesce(school_calendar_audience,'')=coalesce(%s,'') LIMIT 1",
                         (user_id, school_calendar_key, date_part, title, school_calendar_audience))
                     existing = cursor.fetchone()
@@ -2039,10 +2067,11 @@ class PostgresDatabase:
                     "SELECT event_id FROM pending_events "
                     "WHERE user_id = %s AND school_calendar_key IS NULL "
                     f"  AND {date_col_expr} = {date_expr} "
+                    f"  AND {child_col_expr} = {_pending_events_child_sql('%s')} "
                     f"  AND {title_col_expr} = {title_expr} "
                     "LIMIT 1"
                 )
-                cursor.execute(recovery_sql, (user_id, start_time, title))
+                cursor.execute(recovery_sql, (user_id, start_time, child_name, title))
                 existing = cursor.fetchone()
                 print(
                     f"[add_pending_event] dedup recovery: user={user_id} "
@@ -2051,6 +2080,10 @@ class PostgresDatabase:
                 if existing and existing[0]:
                     return existing[0]
             return event_id
+
+    def persist_digest_control_row(self, user_id, kind, row, proposed_id):
+        from digest_control_rows import persist_control_row
+        return persist_control_row(self, user_id, kind, row, proposed_id, postgres=True)
 
     def upsert_discovered_kid(self, user_id: str, name: str,
                               inferred_school: str = None,
@@ -2729,7 +2762,8 @@ class PostgresDatabase:
                         date_resolved: str = None,
                         date_span_ok: int = None,
                         source_series_key: str = None,
-                        series_key_evidence: str = None) -> str:
+                        series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None) -> str:
         """Persist an action item. Four-stage dedup pipeline (exact-email,
         exact-twin, amount-signature, fuzzy word-overlap) then INSERT — all
         pure Python/SQL-read logic over already-translated helpers, no new
@@ -2961,8 +2995,8 @@ class PostgresDatabase:
                     priority, thread_id, event_group_id, parent_actionable,
                     attribution_evidence,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
@@ -2970,7 +3004,7 @@ class PostgresDatabase:
                   else (0 if str(parent_actionable).strip() == '0' else None)),
                  attribution_evidence,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, source_mailbox_user_id)
             )
             if _series_stop_id:
                 cursor.execute("""INSERT INTO parent_decision_targets
@@ -4044,26 +4078,19 @@ class PostgresDatabase:
                 )
                 if _send_admin_alert is not None:
                     try:
-                        from oneshot_digest import failclosed_alerts_enabled
-                        _alert_ok = failclosed_alerts_enabled()
-                    except Exception:
-                        _alert_ok = True
-                    if not _alert_ok:
-                        print(
-                            f"[Watchdog] timeout alert muted for "
-                            f"{email or user_id} (job {job_id})"
+                        _send_admin_alert(
+                            ("Action needed: DailyNest briefing timed out "
+                             f"for {email or user_id}"),
+                            ("Automatic timeout recovery is finished. "
+                             f"Job {job_id} ({trigger_source}), the retry "
+                             f"of {parent_job_id}, stayed running for more "
+                             f"than {threshold} minutes.\n\nWhat to do: "
+                             "Open /admin/digest-jobs, confirm no briefing "
+                             "was sent, inspect the latest job, and rerun "
+                             "only after fixing the failure."),
                         )
-                    else:
-                        try:
-                            _send_admin_alert(
-                                f"Digest timed out for {email or user_id} (retry also stuck)",
-                                (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
-                                 f"and ALSO got stuck in 'running' for over {threshold} minutes. "
-                                 f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
-                                 f"Investigate a hung briefing-API call, Gmail auth issues, or DB locks."),
-                            )
-                        except Exception as e:
-                            print(f"[Watchdog] Alert send failed: {e}")
+                    except Exception as e:
+                        print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
 
@@ -4157,7 +4184,31 @@ class PostgresDatabase:
                  digest_state, resend_message_id, subject)
             )
             row = cursor.fetchone()
+            if user_id:
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (%s, %s)
+                       ON CONFLICT (user_id, source_key) DO NOTHING""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return row[0] if row else None
+
+    def get_classroom_opening_receipts(self, user_id: str, keys) -> set:
+        """Return the requested classroom source keys already delivered."""
+        import re
+        valid = sorted({str(key) for key in (keys or [])
+                        if re.fullmatch(r'[a-f0-9]{64}', str(key))})
+        if not user_id or not valid:
+            return set()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT source_key FROM classroom_opening_receipts
+                   WHERE user_id = %s AND source_key = ANY(%s)""",
+                (user_id, valid),
+            )
+            return {row[0] for row in cursor.fetchall()}
 
     def set_digest_history_sent_at(self, history_id, sent_at: str) -> bool:
         """Re-date one digest_history row — see the SQLite twin. Same

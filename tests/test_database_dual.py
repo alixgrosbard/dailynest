@@ -117,6 +117,57 @@ def _make_user(db_, **overrides):
     return db_.create_user(**kwargs)
 
 
+def test_submitted_source_roundtrip_scope_and_immutable_identity(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, other = _make_user(db), _make_user(db)
+    args = (owner, 'fwd-original', owner, 'Actual subject', 'Actual sender', 'Actual body')
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.get_submitted_source(other, 'fwd-original') is None
+    retained = db.get_submitted_source(owner, 'fwd-original')
+    assert retained['source_kind'] == 'forwarded_email'
+    assert retained['body'] == 'Actual body'
+    with pytest.raises(ValueError, match='different content'):
+        db.save_submitted_source(*args[:-1], 'Different body')
+    assert db.get_submitted_source(owner, 'fwd-original') == retained
+    assert db.delete_user(owner)
+    assert db.get_submitted_source(owner, 'fwd-original') is None
+
+
+def test_submitted_source_partner_deletion_removes_retained_content(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, partner = _make_user(db), _make_user(db)
+    db.update_user(partner, household_id=db.get_user(owner)['household_id'], role='partner')
+    db.save_submitted_source(owner,'fwd-partner',partner,'Subject','Sender','Body')
+    assert db.get_submitted_source(owner,'fwd-partner')['submitting_user_id'] == partner
+    assert db.delete_user(partner)
+    assert db.get_submitted_source(owner,'fwd-partner') is None
+
+
+def test_item_source_mailbox_is_explicit_without_legacy_backfill(db):
+    owner = _make_user(db)
+    db.add_pending_event('mail-event','Mail event','2099-10-10',user_id=owner,
+                         source_email_id='native-mail',source_mailbox_user_id=owner)
+    db.add_action_item('mail-action','Mail task',owner,source_email_id='native-mail',
+                       source_mailbox_user_id=owner)
+    assert db.get_pending_event('mail-event')['source_mailbox_user_id'] == owner
+    assert db.get_action_item('mail-action')['source_mailbox_user_id'] == owner
+    db.add_pending_event('legacy-event','Another old event','2099-10-11',user_id=owner,
+                         source_email_id='old-mail')
+    assert db.get_pending_event('legacy-event')['source_mailbox_user_id'] is None
+
+
+def test_event_metadata_comes_from_explicit_source_mailbox(db):
+    owner, mailbox = _make_user(db), _make_user(db)
+    db.mark_email_processed('shared-id','Wrong owner subject','wrong@example.com',user_id=owner)
+    db.mark_email_processed('shared-id','Actual mailbox subject','school@example.com',user_id=mailbox)
+    db.add_pending_event('mail-event','Event','2099-10-10',user_id=owner,
+                         source_email_id='shared-id',source_mailbox_user_id=mailbox)
+    row = db.get_pending_event('mail-event')
+    assert row['source_subject'] == 'Actual mailbox subject'
+    assert row['source_sender'] == 'school@example.com'
+
+
 def _fetch_one_dict(db_, table, where_col, where_val):
     """Backend-agnostic single-row fetch, for the one test that needs to
     inspect a row database.py/database_pg.py don't already return as a dict
@@ -883,6 +934,40 @@ def test_add_pending_event_dedups_same_date_similar_title(db):
             (user_id,),
         )
         assert cursor.fetchone()[0] == 1
+
+
+def test_digest_control_identity_preserves_children_and_full_occurrence(db):
+    user_id = _make_user(db)
+    base = {'title': 'Soccer practice', 'date': '2026-09-17',
+            'time': '4:00 PM', 'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'event', base, 'control-one')
+    repeat = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    sibling = db.persist_digest_control_row(
+        user_id, 'event', dict(base, child='Lucie'), 'control-two')
+    later = db.persist_digest_control_row(
+        user_id, 'event', dict(base, time='5:00 PM'), 'control-three')
+    assert first['event_id'] == repeat['event_id'] == 'control-one'
+    assert {first['event_id'], sibling['event_id'], later['event_id']} == {
+        'control-one', 'control-two', 'control-three'}
+    assert db.dismiss_event(user_id, first['event_id'])
+    repeated = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    assert repeated['dismissed_at']
+    assert not db.get_pending_event(sibling['event_id'])['dismissed_at']
+
+
+def test_digest_action_control_identity_does_not_use_fuzzy_matching(db):
+    user_id = _make_user(db)
+    db.add_action_item('old-action', 'Return medical permission form for camp', user_id,
+                       deadline='2026-09-17', child_name='Jack')
+    base = {'task': 'Return medical permission form', 'deadline': '2026-09-17',
+            'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'action', base, 'new-action')
+    assert first['item_id'] == 'new-action'
+    db.mark_action_done(first['item_id'])
+    repeat = db.persist_digest_control_row(user_id, 'action', base, 'unused')
+    assert repeat['item_id'] == first['item_id']
+    assert repeat['done']
+    assert not db.get_action_item('old-action')['done']
 
 
 def test_add_pending_event_different_dates_not_deduped(db):

@@ -180,6 +180,9 @@ def test_forward_shadow_runs_when_gated_on(monkeypatch):
                         'body': 'Picnic is June 20.'}
 
     class _FakeDB:
+        def save_submitted_source(self, **kwargs):
+            return kwargs["source_id"]
+
         def add_pending_event(self, *a, **k):
             return None
 
@@ -214,6 +217,9 @@ def test_forward_shadow_skipped_for_non_allowlisted(monkeypatch):
                         'body': 'Picnic is June 20.'}
 
     class _FakeDB:
+        def save_submitted_source(self, **kwargs):
+            return kwargs["source_id"]
+
         def add_pending_event(self, *a, **k):
             return None
 

@@ -214,8 +214,10 @@ class TestMissedAlert:
         assert out['alerts_sent'] == 1
         assert len(cap.calls) == 1
         subject, body = cap.calls[0]
-        assert 'missed' in subject.lower()
+        assert subject == (
+            'Action needed: 1 household missed today\'s briefing')
         assert 'missed@example.com' in body
+        assert 'What to do:' in body
         assert _marker_count(temp_db, uid) == 1
 
     def test_dedup_holds_on_second_sweep(self, temp_db):
@@ -583,6 +585,31 @@ class TestFlagAndFailSoft:
 
 
 class TestSweepWiring:
+    def test_recovery_runs_before_missed_alerts(self, temp_dir, monkeypatch):
+        """A recovery dispatch gets a chance to create its running job first."""
+        import os as _os
+        from database import Database
+        db_path = _os.path.join(temp_dir, 'sweep-order.db')
+        _orig_init = Database.__init__
+
+        def _patched(self, **kwargs):
+            _orig_init(self, db_path=db_path)
+
+        monkeypatch.setattr(Database, '__init__', _patched)
+        import web_server
+        import digest_recovery
+        calls = []
+        monkeypatch.setattr(
+            digest_recovery, 'recovery_tick',
+            lambda db: calls.append('recovery') or {'enabled': True})
+        monkeypatch.setattr(
+            mdw, 'check_missed_digests',
+            lambda db: calls.append('missed') or {'enabled': True})
+
+        web_server.run_watchdog_sweep()
+
+        assert calls.index('recovery') < calls.index('missed')
+
     def test_run_watchdog_sweep_includes_missed_digest_check(self, temp_dir, monkeypatch):
         """The EXISTING sweep (cron target /admin/watchdog/sweep) carries the
         check's JSON, and a check blow-up stays non-fatal to the sweep."""

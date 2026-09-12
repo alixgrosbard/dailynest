@@ -1818,7 +1818,7 @@ def _parse_pipeline_for_trial(user, emails, children, db):
 def run_new_user_dual_trial(db, user, emails=None, children=None,
                             oneshot_result=None, pipeline_parsed=None,
                             persist_grade=True, notify=True, spawn_scan=True,
-                            client=None, as_of=None):
+                            client=None, as_of=None, live_source_loader=None):
     """Render 1.0 and 2.0 on the same first-digest mail, then pick.
 
     Inject oneshot_result / pipeline_parsed to stay offline in tests.
@@ -1836,11 +1836,13 @@ def run_new_user_dual_trial(db, user, emails=None, children=None,
     emails = pipeline_emails
     if oneshot_result is None:
         use_may1 = oneshot_digest.first_letter_may1_enabled()
+        source_kwargs = ({'live_source_loader': live_source_loader}
+                         if live_source_loader is not None else {})
         oneshot_result = oneshot_digest.run_oneshot_digest(
             db, uid, days=2, client=client,
             emails=None if use_may1 else pipeline_emails,
             persist=False, check=True, as_of=as_of,
-            may1_first=use_may1)
+            may1_first=use_may1, **source_kwargs)
     if pipeline_parsed is None:
         try:
             pipeline_parsed = _parse_pipeline_for_trial(

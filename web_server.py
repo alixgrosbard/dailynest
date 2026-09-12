@@ -482,21 +482,6 @@ def run_watchdog_sweep() -> dict:
             )
             out['retries_spawned'] += 1
 
-        # Missed-digest check (B3, 2026-07-29): each sweep, look for active
-        # households whose expected send (their own timezone) is >30 min past
-        # with no success row in digest_jobs today, and alert NOTIFY_EMAIL —
-        # at most once per household per day (digest_quality_events
-        # kind='digest_missed_alert' is the dedup marker). Gated by the
-        # MISSED_DIGEST_ALERT_ENABLED env var (read at call time; default OFF
-        # = shadow: JSON only, no email). Fail-soft: its own try/except so it
-        # can never block the retry sweep above, and it never raises.
-        try:
-            import missed_digest_watchdog as _mdw
-            out['missed_digest_check'] = _mdw.check_missed_digests(db)
-        except Exception as e:
-            print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
-            out['missed_digest_check'] = {'error': str(e)}
-
         # Recovery pass (2026-08-26). The retry sweep above only ever
         # looks at rows still marked 'running', so a letter whose retry
         # was ALSO killed leaves nothing behind for it to find — that is
@@ -512,6 +497,16 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
+
+        # Alert only after recovery has had a chance to claim and start a
+        # replacement job. The missed check sees that running job and stays
+        # quiet; it emails only when no automatic path took responsibility.
+        try:
+            import missed_digest_watchdog as _mdw
+            out['missed_digest_check'] = _mdw.check_missed_digests(db)
+        except Exception as e:
+            print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
+            out['missed_digest_check'] = {'error': str(e)}
 
         # Expire the paused-drip backlog (founder 2026-09-07). One-shot on
         # DRIP_BACKLOG_EXPIRE_NOW; does nothing at all without a fresh
@@ -13349,6 +13344,12 @@ def track_click_route():
     # redirect so the user's click works.
     from digest_sender import verify_track_token
     if user_id and verify_track_token(user_id, item_kind, item_id, affordance, token):
+        if affordance == 'see_email':
+            safe_next = _current_item_email_destination(
+                user_id, item_kind, item_id, legacy_url=safe_next)
+            if not safe_next:
+                return _email_unavailable(
+                    'The original email for this item is unavailable.', 404)
         try:
             db = Database()
             ua = (request.headers.get('User-Agent') or '')[:300]
@@ -14299,8 +14300,127 @@ def _render_survey_thanks(user: dict, answer: str) -> str:
     return _survey_layout(inner)
 
 
+def _email_unavailable(reason, status=503, sign_in=False):
+    # Never send a failed source lookup to an unrelated inbox, and never
+    # include provider exceptions, mailbox identities, or source contents.
+    return render_template_string("""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Email unavailable - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:560px;margin:60px auto;padding:24px;">
+<h1>Email unavailable</h1><p>{{ reason }}</p>
+{% if sign_in %}<a href="/auth/login">Sign in to DailyNest</a>
+{% else %}<a href="/dashboard">Open DailyNest</a>{% endif %}
+</main></body></html>""", reason=reason, sign_in=sign_in), status
+
+
+def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
+    """Resolve only the signed user's exact saved item, never a subject match."""
+    from source_email_links import (authorized_mailbox, native_gmail_id,
+                                    owned_source_row, signed_item_email_url)
+    from digest_sender import signed_email_url
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row:
+            return ''
+        source = str(row.get('source_email_id') or '').strip()
+        mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if source.startswith('fwd-'):
+            # Forward submissions belong to the state owner, not a Gmail
+            # mailbox. The viewer checks the exact retained source record.
+            return signed_email_url(request.host_url.rstrip('/'), user_id, source)
+        # NULL mailbox provenance is unknown, particularly for old merged
+        # household rows. Never silently substitute the primary inbox.
+        if not native_gmail_id(source):
+            return ''
+        if not mailbox:
+            # Only preserve an existing valid exact legacy capability. Never
+            # create a mailbox binding for historical rows lacking provenance.
+            from urllib.parse import parse_qs, unquote, urlsplit
+            from digest_sender import verify_email_token
+            parsed = urlsplit(legacy_url)
+            fields = parse_qs(parsed.query)
+            original = unquote(parsed.path.removeprefix('/email/'))
+            owner = fields.get('u', [''])[0]
+            sig = fields.get('t', [''])[0]
+            host = parsed.hostname or ''
+            local_host = urlsplit(request.host_url).hostname
+            if ((not host or host == local_host or host == 'dailynest.io'
+                 or host.endswith('.dailynest.io'))
+                    and parsed.path.startswith('/email/') and native_gmail_id(original)
+                    and owner == user_id
+                    and verify_email_token(owner, original, sig)):
+                return legacy_url
+            return ''
+        if not authorized_mailbox(db, user_id, mailbox):
+            return ''
+        return signed_item_email_url(request.host_url.rstrip('/'), user_id,
+                                     kind, item_id, source)
+    except Exception:
+        return ''
+
+
+@app.route('/email/item/<kind>/<item_id>')
+def view_item_email(kind, item_id):
+    from source_email_links import (verify_item_email_token, owned_source_row,
+                                    authorized_mailbox, native_gmail_id)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_email_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This email link could not be verified.', 401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        current = str((row or {}).get('source_email_id') or '').strip()
+        mailbox = str((row or {}).get('source_mailbox_user_id') or '').strip()
+        if native_gmail_id(current):
+            if not mailbox or not authorized_mailbox(db, user_id, mailbox):
+                return _email_unavailable('The original email for this item is unavailable.', 404)
+            # Only this verified item capability may supply a different state
+            # owner from the mailbox. Neither value is accepted from query data.
+            return view_email(current, _archive_owner_id=user_id,
+                              _archive_mailbox_id=mailbox)
+    except Exception:
+        return _email_unavailable('The original email for this item is unavailable.', 404)
+    destination = _current_item_email_destination(user_id, kind, item_id)
+    if not destination:
+        return _email_unavailable('The original email for this item is unavailable.', 404)
+    return redirect(destination, code=302)
+
+
+def _saved_native_source_page(owner_id, mailbox_id, message_id):
+    try:
+        saved = Database().get_native_source(owner_id, message_id, mailbox_id)
+    except Exception:
+        return None
+    if not saved:
+        return None
+    # Display text escaped by Jinja. The snapshot can contain normalized
+    # attachment text, but it is not a copy of the original attachment files.
+    return render_template_string('''<!DOCTYPE html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saved original email - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:760px;margin:40px auto;padding:24px;">
+<a href="/dashboard">DailyNest</a><h1>{{ saved.subject }}</h1>
+<p>From: {{ saved.sender }}</p><p>Saved original email. The inbox copy is currently unavailable.</p>
+{% if saved.truncated %}<p>This saved copy was shortened when received.</p>{% endif %}
+<p>Original attachment files are not included in this saved copy.</p>
+{% if saved.raw_html %}
+<iframe title="Saved email content" srcdoc="{{ saved.raw_html }}"
+ sandbox="allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:70vh;border:0;"></iframe>
+{% else %}
+<div style="white-space:pre-wrap;overflow-wrap:anywhere;">{{ saved.body }}</div>
+{% endif %}
+</main></body></html>''', saved=saved)
+
+
 @app.route('/email/<message_id>')
-def view_email(message_id):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14313,20 +14433,72 @@ def view_email(message_id):
     used to view other messages for that user, and can't be forged for
     other users.
     """
+
     # Resolve which user owns this view request
     resolved_user_id = None
     token_user = (request.args.get('u') or '').strip()
     token_sig = (request.args.get('t') or '').strip()
-    if token_user and token_sig:
+    if _archive_owner_id and _archive_mailbox_id:
+        # Internal call from a verified item route. Query parameters here
+        # belong to that item capability, not a direct-email capability.
+        resolved_user_id = _archive_mailbox_id
+    elif token_user and token_sig:
         from digest_sender import verify_email_token
         if verify_email_token(token_user, message_id, token_sig):
             resolved_user_id = token_user
-    if not resolved_user_id and 'user_id' in session:
+    if _archive_owner_id and _archive_mailbox_id:
+        pass
+    elif token_user or token_sig:
+        if not resolved_user_id:
+            return _email_unavailable(
+                "This email link could not be verified. Sign in and open "
+                "the item from your DailyNest dashboard.", 401, sign_in=True)
+    elif 'user_id' in session:
         resolved_user_id = session['user_id']
+
+    if not resolved_user_id:
+        return _email_unavailable(
+            "Sign in to open the original email from your DailyNest dashboard.",
+            401, sign_in=True)
+
+    if message_id.startswith('fwd-'):
+        try:
+            source = Database().get_submitted_source(resolved_user_id, message_id)
+        except Exception:
+            return _email_unavailable('The original forwarded email is temporarily unavailable.')
+        if (not isinstance(source, dict) or source.get('user_id') != resolved_user_id
+                or source.get('source_id') != message_id
+                or source.get('source_kind') != 'forwarded_email'):
+            return _email_unavailable('The original forwarded email is unavailable.', 404)
+        # Ingestion stores normalized text, not trusted HTML. Jinja escapes
+        # headers and body; scripts and markup in the submission stay text.
+        return render_template_string('''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Original email - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:760px;margin:40px auto;padding:24px;">
+<a href="/dashboard">DailyNest</a><h1>{{ forwarded_source.subject }}</h1>
+<p>From: {{ forwarded_source.sender }}</p>
+{% if forwarded_source.truncated %}<p>This saved copy was shortened when it was received.</p>{% endif %}
+<div style="white-space:pre-wrap;overflow-wrap:anywhere;">{{ forwarded_source.body }}</div>
+</main></body></html>''', forwarded_source=source)
+
+    from source_email_links import native_gmail_id
+    if not native_gmail_id(message_id):
+        return _email_unavailable('The original email for this item is unavailable.', 404)
 
     if resolved_user_id:
         try:
             creds = get_user_credentials(resolved_user_id)
+            if not creds:
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
+                return _email_unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
             if creds:
                 from googleapiclient.discovery import build as gbuild
                 service = gbuild('gmail', 'v1', credentials=creds)
@@ -14399,7 +14571,7 @@ def view_email(message_id):
     </div>
     {% if has_html %}
     <div style="padding: 12px 20px 0; font-size: 13px; color: #8E8E93;">
-        Some images may not display. <a href="https://mail.google.com/mail/u/0/#all/{{ message_id }}" target="_blank" style="color: #4A7AE5; font-weight: 500;">Open in Gmail</a> for the full version.
+        Some images may not display in this email preview.
     </div>
     <div class="body-frame">
         {# content_escaped is HTML-escaped in Python; |safe tells Jinja not to
@@ -14429,13 +14601,17 @@ def view_email(message_id):
                     content_escaped=html.escape(content) if body_html else '',
                     content_raw=body_text)
         except Exception as e:
-            print(f"[Email View] Error fetching message {message_id}: {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
+            status = getattr(getattr(e, 'resp', None), 'status', None)
+            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
 
-    # Fallback: redirect to Gmail search
-    # Fallback: just redirect to Gmail inbox (can't reliably deep-link to a specific message)
-    return redirect('https://mail.google.com/mail/u/0/#inbox')
+    return _email_unavailable(
+        "We could not open the original email. It may have been removed, "
+        "or your inbox may be temporarily unavailable. Please try again later.")
 
 
 @app.route('/admin/audit-evidence')
@@ -47343,6 +47519,18 @@ _KNOWN_FLAGS = (
     #   link ships only when the email it points to contains the row's
     #   distinctive words (the 1.0 guarantee, restored as a check).
     ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
+    #   DIGEST_CONTROLS_V2 -- KILL SWITCH, unset = ON. Preserves exact
+    #   stored source/control identity through MEMORY and uses exact durable
+    #   row persistence. Set 0 to restore the pre-PR prompt and persistence
+    #   path; SOURCE_LINK_PROOF remains independent. SUNSET after historical
+    #   source repair and two clean weeks of delivered-link/control evidence.
+    ('DIGEST_CONTROLS_V2', 'killsw', None),
+    # Default OFF until the saved-original privacy disclosure and capture
+    # activation are explicitly approved. Reads remain available for copies
+    # already saved, subject to current account/household authorization.
+    # SUNSET: remove after approved privacy rollout and two verified weeks
+    # of saved-source reopening, never by silently changing the default.
+    ('NATIVE_SOURCE_RETENTION_ENABLED', 'bool', None),
     #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
     #   one renderer choke point: stale to-dos, fragment titles and
     #   duplicate twins go to the Hidden page (recoverable); a kid's
@@ -47499,6 +47687,11 @@ _KNOWN_FLAGS = (
     # widen deliberately, then retire when this is the only 2.0 path. The
     # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
+    # Source-proven teacher/class updates open the next Digest 2.0 once,
+    # while every ask and date remains in the normal rows. Default OFF.
+    # SUNSET: retire after two clean school weeks with no replay, wrong-child
+    # attribution, or missing normal row, then make this the 2.0 default.
+    ('CLASSROOM_OPENINGS_ENABLED', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env

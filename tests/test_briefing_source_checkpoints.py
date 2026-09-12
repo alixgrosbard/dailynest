@@ -521,7 +521,8 @@ def test_live_oneshot_receives_lease_bound_context(monkeypatch):
     monkeypatch.setattr(main, "_already_sent_recently", lambda *args, **kwargs: False)
     monkeypatch.setattr(oneshot_digest, "first_letter_may1_enabled", lambda: False)
     monkeypatch.setattr(oneshot_digest, "maybe_spawn_cutover_deep_scan", lambda *args: None)
-    monkeypatch.setattr(oneshot_digest, "maybe_alert_failclosed", lambda *args: None)
+    monkeypatch.setattr(
+        oneshot_digest, "maybe_alert_failclosed", lambda *args, **kwargs: None)
 
     def run(*args, **kwargs):
         captured.update(kwargs)
