@@ -5250,29 +5250,30 @@ def _actionable_failclosed_email(subject, body):
 
 
 def _agent_started_failclosed_email(decision, body):
-    """One founder note: the same bug is fleet-wide and an agent is on it."""
+    """One founder note: the same bug is fleet-wide and an agent started."""
     families = int((decision or {}).get('families') or 2)
     agent_url = (decision or {}).get('agent_url') or ''
-    clear_subject = (
-        "An agent is fixing this morning's letters")
-    where = f"\n\nAgent: {agent_url}" if agent_url else ''
+    clear_subject = "An agent started looking at this morning's letters"
+    where = f'\n\nAgent: {agent_url}' if agent_url else ''
     clear_body = (
         f"What happened: the same bug just blocked {families} families. "
         "No briefings went out from those attempts.\n\n"
-        "What is happening: an agent started and should keep the letters "
-        "going before the next send wave. You do not need to tap anything "
-        "unless it asks.\n\n"
-        f"Technical detail:\n{body}{where}"
+        "What is happening: an agent started looking. That is not the "
+        "same as the letters being fixed. Check in if nothing has landed "
+        "before the send wave."
+        f"{where}"
     )
     return clear_subject, clear_body
 
 
-def maybe_alert_failclosed(subject, body, automatic_recovery=False):
+def maybe_alert_failclosed(subject, body, automatic_recovery=False,
+                         household_id=None):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
 
-    Non-transient failures still email. The same bug on a second family
-    starts a Cursor agent and then goes quiet so she is not mailed once
-    per household. Returns True only when an email was handed to Resend.
+    Non-transient failures still email. The same bug on a second
+    household starts a Cursor agent and then goes quiet so she is not
+    mailed once per household. Returns True only when an email was
+    handed to Resend.
     """
     body = scrub_failclosed_error(body)
     if automatic_recovery and _transient_failclosed_error(body):
@@ -5281,7 +5282,8 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False):
         return False
     try:
         from letter_outage_pager import note_failclosed
-        decision = note_failclosed(subject=subject, body=body)
+        decision = note_failclosed(
+            subject=subject, body=body, household_id=household_id)
     except Exception as e:
         print(f'[oneshot] outage pager skipped: {e}')
         decision = {'email': True, 'copy': 'action'}

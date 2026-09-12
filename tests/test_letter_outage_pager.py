@@ -18,7 +18,7 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.delenv('CURSOR_API_KEY', raising=False)
     monkeypatch.delenv('CURSOR_OUTAGE_WEBHOOK_URL', raising=False)
     monkeypatch.delenv('CURSOR_OUTAGE_WEBHOOK_KEY', raising=False)
-    monkeypatch.delenv('LETTER_OUTAGE_PAGER_ENABLED', raising=False)
+    monkeypatch.delenv('LETTER_OUTAGE_MAX_AGENTS', raising=False)
 
 
 def _at(hour_utc, minute=0):
@@ -33,6 +33,21 @@ def test_signature_strips_people_and_ids():
     assert a == b
     assert 'amy' not in a
     assert 'example.com' not in a
+
+
+def test_prompt_does_not_carry_names_or_urls():
+    body = (
+        "UniquenessError: Jack's field trip "
+        "https://mail.google.com/mail/u/0/#inbox/abc "
+        "for lucie@school.edu")
+    prompt = pager._agent_prompt(
+        pager.error_category(body), 3, now=_at(8),
+        error_cls=pager.error_class(body))
+    assert 'Jack' not in prompt
+    assert 'lucie' not in prompt
+    assert 'mail.google.com' not in prompt
+    assert 'Category: source_bind' in prompt
+    assert 'UniquenessError' in prompt
 
 
 def test_same_family_retry_does_not_mail_again():
@@ -65,8 +80,9 @@ def test_first_family_emails_and_does_not_start_agent(monkeypatch):
 def test_second_family_starts_agent_once(monkeypatch):
     calls = []
 
-    def fake_start(signature, families, now=None):
-        calls.append((signature, families))
+    def fake_start(category, families, now=None, idempotency_key=None,
+                   error_cls=''):
+        calls.append((category, families, idempotency_key))
         return 'https://cursor.com/agents/bc-test'
 
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
@@ -184,14 +200,18 @@ def test_cursor_api_payload(monkeypatch):
 
     monkeypatch.setenv('CURSOR_API_KEY', 'secret-key')
     monkeypatch.setattr(pager.requests, 'post', fake_post)
-    url = pager.start_agent('source bind uniqueness raised', 4, now=_at(8))
+    url = pager.start_agent('source_bind', 4, now=_at(8),
+                            idempotency_key='dn-letter-outage-test')
     assert url == 'https://cursor.com/agents/bc-1'
     assert seen['url'] == pager.CURSOR_AGENTS_URL
     assert seen['headers']['Authorization'] == 'Bearer secret-key'
+    assert seen['headers']['Idempotency-Key'] == 'dn-letter-outage-test'
     assert seen['timeout'] == 8
     prompt = seen['json']['prompt']['text']
     assert '4 families' in prompt
+    assert 'Category: source_bind' in prompt
     assert 'amy@' not in prompt
+    assert 'Error signature' not in prompt
     assert seen['json']['autoCreatePR'] is True
     assert seen['json']['repos'][0]['startingRef'] == 'main'
 
@@ -222,8 +242,84 @@ def test_maybe_alert_pages_then_goes_quiet(monkeypatch):
         'Source bind uniqueness raised') is False
     assert len(sent) == 2
     assert sent[0][0].startswith('Action needed:')
-    assert sent[1][0] == "An agent is fixing this morning's letters"
+    assert sent[1][0] == "An agent started looking at this morning's letters"
     assert 'https://cursor.com/agents/bc-test' in sent[1][1]
+
+
+def test_lost_response_does_not_launch_again(monkeypatch):
+    calls = []
+
+    def fake_start(*a, **k):
+        calls.append(1)
+        return None
+
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(pager, 'start_agent', fake_start)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8))
+    second = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8, 5))
+    third = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8, 10))
+    assert second['email'] is True
+    assert second['paged'] is False
+    assert third['email'] is False
+    assert len(calls) == 1
+
+
+def test_daily_cap_blocks_a_third_category(monkeypatch):
+    calls = []
+
+    def fake_start(*a, **k):
+        calls.append(1)
+        return 'https://cursor.com/agents/bc-test'
+
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setenv('LETTER_OUTAGE_MAX_AGENTS', '2')
+    monkeypatch.setattr(pager, 'start_agent', fake_start)
+    bugs = [
+        ('Source bind uniqueness raised', 'a', 'b'),
+        ('Writer returned empty JSON', 'c', 'd'),
+        ('Totally other failure', 'e', 'f'),
+    ]
+    for body, one, two in bugs:
+        pager.note_failclosed(
+            f'DailyNest: 2.0 digest failed closed for {one}@example.com',
+            body, now=_at(8))
+        pager.note_failclosed(
+            f'DailyNest: 2.0 digest failed closed for {two}@example.com',
+            body, now=_at(8, 1))
+    assert len(calls) == 2
+
+
+def test_coparents_in_one_household_do_not_launch(monkeypatch):
+    started = []
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: started.append(1))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8), household_id='hh-1')
+    out = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dad@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8, 5), household_id='hh-1')
+    assert out['families'] == 1
+    assert out['email'] is False
+    assert started == []
+
+
+def test_variable_details_still_one_source_bind_incident():
+    assert pager.error_category(
+        'Source bind uniqueness raised on row 12') == 'source_bind'
+    assert pager.error_category(
+        'Source bind uniqueness raised on row 99') == 'source_bind'
 
 
 def test_flag_is_registered():

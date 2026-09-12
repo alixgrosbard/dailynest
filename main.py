@@ -1249,7 +1249,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         oneshot_digest.maybe_alert_failclosed(
             f"DailyNest: 2.0 digest failed closed for {user_email}",
             f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}",
-            automatic_recovery=automatic_recovery)
+            automatic_recovery=automatic_recovery,
+            household_id=(user or {}).get('household_id') or user_id)
         try:
             db.complete_digest_job(
                 job_id, status='failed',
