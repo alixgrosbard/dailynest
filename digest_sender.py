@@ -965,6 +965,11 @@ def _is_school_calendar_source(source_subject: str = '', item=None) -> bool:
     gmail id, and until 2026-09-01 `_v2_source_url` turned that literal
     into a Gmail search for the words "published school calendar"
     (Rachel Senio's delivered letter). Such a row gets no See email."""
+    if isinstance(item, dict) and item.get('source_mailbox_user_id'):
+        from source_email_links import native_gmail_id
+        if native_gmail_id(item.get('source_email_id') or item.get('gmail_id')):
+            # Calendar enrichment does not change a server-bound email origin.
+            return False
     if (source_subject or '').strip().lower() == SCHOOL_CALENDAR_SUBJECT:
         return True
     if not isinstance(item, dict):
@@ -11737,30 +11742,60 @@ class DigestSender:
 
     def _v2_source_url(self, gmail_id: str, source_subject: str = '',
                        item: dict = None) -> str:
-        """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
-        search by subject so the See email button still exists. Empty
-        only when both are missing (caller falls back to the dashboard).
-
-        A published-school-calendar row (`_is_school_calendar_source`)
-        is not an email: it gets the calendar's own `source_url` when
-        the row carries one, else no link at all -- never a Gmail search
-        for "published school calendar"."""
-        gid = (gmail_id or '').strip()
-        if gid and self.user_id:
-            try:
-                return signed_email_url(self.base_url, self.user_id, gid)
-            except Exception:
-                pass
+        """Open an exact source; saved items follow their current provenance."""
+        from source_email_links import (
+            authorized_mailbox, native_gmail_id, owned_source_row, rendered_item_identity,
+            signed_item_email_url,
+        )
         subj = (source_subject or '').strip()
         if _is_school_calendar_source(subj, item):
             cal = (str(item.get('source_url') or '').strip()
                    if isinstance(item, dict) else '')
-            return cal if cal.startswith('http') else ''
-        if subj:
-            from urllib.parse import quote
-            search_query = quote(f'subject:({subj})')
-            return f'https://mail.google.com/mail/u/0/#search/{search_query}'
-        return ''
+            return cal if cal.startswith(('https://', 'http://')) else ''
+        canonical_id = (str(item.get('source_email_id') or '').strip()
+                        if isinstance(item, dict) else '')
+        gid = canonical_id or (gmail_id or '').strip()
+        forwarded = False
+        if gid.startswith('fwd-') and self.db and self.user_id:
+            try:
+                retained = self.db.get_submitted_source(self.user_id, gid)
+                forwarded = (isinstance(retained, dict)
+                             and retained.get('user_id') == self.user_id
+                             and retained.get('source_id') == gid
+                             and retained.get('source_kind') == 'forwarded_email')
+            except Exception:
+                pass
+        if not (native_gmail_id(gid) or forwarded) or not self.user_id:
+            return ''
+        identity = rendered_item_identity(item)
+        if identity and self.db:
+            try:
+                stored = owned_source_row(self.db, self.user_id, *identity)
+                # A writer-supplied ID must not grant access to a different
+                # item merely because the ID happened to exist.
+                if not stored or stored.get('source_email_id') != gid:
+                    return ''
+                if not forwarded and not stored.get('source_mailbox_user_id'):
+                    # Preserve the old exact capability until historical
+                    # mailbox ownership is proved. Do not mint a new item
+                    # link that would silently select an unknown account.
+                    return signed_email_url(self.base_url, self.user_id, gid)
+                if (not forwarded and not authorized_mailbox(
+                        self.db, self.user_id, stored['source_mailbox_user_id'])):
+                    return ''
+                return signed_item_email_url(
+                    self.base_url, self.user_id, *identity, gid)
+            except Exception:
+                return ''
+        mailbox = (str(item.get('source_mailbox_user_id') or '').strip()
+                   if isinstance(item, dict) else '') or self.user_id
+        if not forwarded and mailbox != self.user_id:
+            try:
+                if not self.db or not authorized_mailbox(self.db, self.user_id, mailbox):
+                    return ''
+            except Exception:
+                return ''
+        return signed_email_url(self.base_url, self.user_id if forwarded else mailbox, gid)
 
     # ============ ON DECK render helpers ============
 
@@ -17367,7 +17402,7 @@ class DigestSender:
             reason_key = it.get('_routing_source') or ''
             reason = REASON_TEXT.get(reason_key, 'We adjusted this.')
             gmail_id = it.get('gmail_id') or it.get('source_email_id') or ''
-            source_url = self._v2_source_url(gmail_id) if gmail_id else ''
+            source_url = self._v2_source_url(gmail_id, item=it) if gmail_id else ''
             source_link = (
                 f' &middot; <a href="{source_url}" '
                 f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
@@ -23588,7 +23623,7 @@ class DigestSender:
             if not narrative:
                 continue
             gmail_id = cl.get('gmail_id', '')
-            source_url = self._v2_source_url(gmail_id)
+            source_url = self._v2_source_url(gmail_id, item=cl)
 
             # Link hierarchy: "Read the full update" is the PRIMARY visual
             # link (heavier weight, underlined, blue). "Photos" is the
@@ -24021,7 +24056,7 @@ class DigestSender:
 
             # See email — needs gmail_id.
             gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
-            source_url = self._v2_source_url(gmail_id)
+            source_url = self._v2_source_url(gmail_id, item=sc)
             _sc_source_url = source_url or ''
             if source_url:
                 tracked_src = signed_track_url(
@@ -25843,7 +25878,7 @@ class DigestSender:
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
-        if date_value and not terminal_status:
+        if not terminal_status:
             try:
                 calendar_start = date_value
                 if kind == 'event' and schedule_display:
@@ -25861,6 +25896,19 @@ class DigestSender:
                     links.append(('+ Calendar', cal_url))
             except Exception:
                 pass
+
+        if not terminal_status and not links:
+            links.append(('+ Calendar', None))
+
+        source_url = self._v2_source_url(
+            str(item.get('gmail_id') or item.get('source_email_id') or ''),
+            str(item.get('source_subject') or ''), item=item)
+        if source_url:
+            links.append((self._v2_source_link_label(item), source_url))
+        else:
+            # A missing source is visible, never disguised as a working
+            # link to the dashboard or an unrelated message.
+            links.append((self._v2_source_link_label(item), None))
 
         ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
@@ -25888,8 +25936,9 @@ class DigestSender:
                     links.append(('Hide', hide_url))
             except Exception:
                 pass
-        elif getattr(self, '_oneshot_read_only', False):
-            links.append(('Hide', f'{self.base_url}/dashboard'))
+
+        if not terminal_status and not any(label == 'Hide' for label, _ in links):
+            links.append(('Hide', None))
 
         correction_id = (None if terminal_status else
                          self._one_brain_stored_correction_id(item, kind))
@@ -25903,21 +25952,27 @@ class DigestSender:
                 pass
 
         done_url = str(item.get('_done_url') or '').strip()
-        if (kind == 'action' and not terminal_status and done_url
+        if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''), item=item)
-        if source_url:
-            links.append((self._v2_source_link_label(item), source_url))
-        if not links and not terminal_status:
+        if not terminal_status and not any(href for _, href in links):
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
-        links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
-            f'<a href="{_esc(href)}" class="dn-quiet-link">'
-            f'{_esc(label)}</a>' for label, href in links)
+        unavailable_reason = {
+            '+ Calendar': 'Calendar unavailable',
+            self._v2_source_link_label(item): (
+                'Published calendar unavailable'
+                if _is_school_calendar_source('', item)
+                else 'Original email unavailable'),
+            'Hide': 'Hide unavailable: not saved',
+        }
+        links_html = ' · '.join(
+            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
+             f'{_esc(label)}</a>' if href else
+             f'<span aria-disabled="true" style="color:gray" '
+             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+             f'{_esc(label)}</span>') for label, href in links)
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
@@ -25965,7 +26020,7 @@ class DigestSender:
             '<table class="dn-row" data-dn-one-brain-row="1"'
             + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
-            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
+            f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
                f'{_esc(date_label)}</div>' if date_label else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'

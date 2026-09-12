@@ -171,3 +171,42 @@ def test_lean_emails_keeps_calendar_pdf_dates():
 def test_kill_switch_default_is_on(monkeypatch):
     monkeypatch.delenv('ONESHOT_LEAN_FALLBACK', raising=False)
     assert oneshot_digest.lean_fallback_enabled()
+
+
+def test_classroom_opening_and_bound_item_survive_same_brief(monkeypatch):
+    """A newsletter opening must coexist with the item's exact mailbox citation."""
+    from oneshot_source_binding import build_registry
+
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_CONTROLS_V2', '1')
+    email = {
+        'gmail_id': 'school-original', 'source_mailbox_user_id': 'mailbox-parent',
+        'mailbox': 'parent@x.com', 'sender': 'teacher@example.org',
+        'subject': 'Room 4 News', 'date': '2026-08-24',
+        'body': ('Students built bridges and tested how much weight they held. '
+                 'Picture Day is September 18, 2026.'),
+    }
+    ref = build_registry([email], 'parent@x.com', mailbox_user_id='u1').entries[0].source_ref
+    payload = {
+        'summary': 'ok', 'events': [], 'action_items': [],
+        'source_groups': [{
+            'source_ref': ref,
+            'events': [{'title': 'Picture Day', 'date': '2026-09-18', 'child': 'Sam',
+                        'source_evidence': {'identity': 'Picture Day',
+                                            'date': 'September 18, 2026'}}],
+            'action_items': [],
+        }],
+        'classroom_openings': [{
+            'paragraph': 'The class built bridges and tested their strength.',
+            'child': 'Sam', 'source_subject': 'Room 4 News', 'source_email_num': 1,
+            'source_quote': 'built bridges and tested how much weight',
+            'photo_urls': [],
+        }],
+    }
+    parsed, *_ = oneshot_digest._brief_daily(
+        {'email': 'parent@x.com', 'display_name': 'Pat'}, [{'name': 'Sam'}],
+        [email], '2026-08-24', _FakeClient([json.dumps(payload)]),
+        'grok-4.6', 'u1', '', 'test.brief', one_brain=True)
+    assert parsed['events'][0]['source_email_id'] == 'school-original'
+    assert parsed['events'][0]['source_mailbox_user_id'] == 'mailbox-parent'
+    assert parsed['_classroom_openings'][0]['source_email_id'] == 'school-original'

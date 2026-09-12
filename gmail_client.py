@@ -293,6 +293,9 @@ class GmailClient:
                 'to': recipient,
                 'date': date,
                 'body': body,
+                # Unaugmented Gmail body for optional, encrypted selected-row
+                # retention. Never shown to the writer or persisted directly.
+                '_source_archive_body': email_body,
                 # Raw HTML for the enrolled-newsletter link-follow seam
                 # (smart_scanner). Empty for text-only messages.
                 'raw_html': raw_html,

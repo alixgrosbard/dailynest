@@ -96,6 +96,27 @@ class _FullStubDB:
     """Broad DB stand-in for a full _generate_html_v2 render: get_* returns an
     empty list, everything else returns None. The render is fail-open on the DB
     methods it can't reach, which is exactly what we want for a shape lint."""
+    def __init__(self, corpus=None):
+        # Durable source capabilities require the exact saved row and owner.
+        # A rendering corpus is not proof that an arbitrary stored ID exists.
+        self.source_rows = {}
+        for bucket, kind in (('events', 'event'), ('action_items', 'action'),
+                             ('items_to_bring', 'action'), ('schedule_changes', 'event')):
+            for row in (corpus or {}).get(bucket, []):
+                item_id = (row.get('_action_id') or row.get('item_id') if kind == 'action'
+                           else row.get('event_id') or row.get('_event_id') or row.get('id'))
+                if item_id:
+                    self.source_rows[(kind, item_id)] = {
+                        'id': item_id, 'user_id': 'u-test',
+                        'source_email_id': row.get('source_email_id') or row.get('gmail_id'),
+                    }
+
+    def get_action_item(self, item_id):
+        return self.source_rows.get(('action', item_id))
+
+    def get_pending_event(self, item_id):
+        return self.source_rows.get(('event', item_id))
+
     def __getattr__(self, name):
         if name.startswith('get_'):
             return lambda *a, **k: []
@@ -119,8 +140,8 @@ def _now():
     return _CLOCK if _CLOCK is not None else datetime.now()
 
 
-def _sender(variant='prod'):
-    s = DigestSender(None, 'https://dailynest.io', _FullStubDB(), user_id='u-test')
+def _sender(variant='prod', corpus=None):
+    s = DigestSender(None, 'https://dailynest.io', _FullStubDB(corpus), user_id='u-test')
     s._render_variant = variant
     # The On-your-list undated section is founder/env-gated in prod; force it on
     # so the heavy shape actually exercises the count-bearing eyebrow (R2).
@@ -669,7 +690,7 @@ def _row_visible(block):
 
 def _render(corpus, variant='new'):
     """Render the corpus through the production seam for the given variant."""
-    s = _sender(variant)
+    s = _sender(variant, corpus)
     return s._generate_html_v2(corpus, 25)
 
 

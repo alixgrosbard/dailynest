@@ -365,6 +365,15 @@ def _pending_events_date_sql(col: str) -> str:
     return f"substr(coalesce({col}, ''), 1, 10)"
 
 
+def _pending_events_occurrence_sql(col: str) -> str:
+    """A control belongs to the full occurrence, including its clock."""
+    return f"trim(replace(coalesce({col}, ''), 'T', ' '))"
+
+
+def _pending_events_child_sql(col: str) -> str:
+    return f"lower(trim(coalesce({col}, '')))"
+
+
 def _pending_events_title_sql(col: str) -> str:
     """SQL expression for the title part of the dedup tuple. Lowercases,
     strips single + double quotes, collapses one pair of doubled spaces.
@@ -1438,6 +1447,16 @@ class Database:
                 )
             """)
 
+            from submitted_sources import ensure_schema as ensure_submitted_source_schema
+            ensure_submitted_source_schema(cursor)
+            from native_sources import ensure_schema as ensure_native_source_schema
+            ensure_native_source_schema(cursor)
+            for source_table in ('pending_events', 'action_items'):
+                source_columns = {r[1] for r in cursor.execute(
+                    f'PRAGMA table_info({source_table})').fetchall()}
+                if 'source_mailbox_user_id' not in source_columns:
+                    cursor.execute(f'ALTER TABLE {source_table} ADD COLUMN source_mailbox_user_id TEXT')
+
             # Table for digest history
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS digest_history (
@@ -2471,24 +2490,22 @@ class Database:
                 cursor.execute("SELECT school_calendar_audience FROM pending_events LIMIT 1")
             except Exception:
                 cursor.execute("ALTER TABLE pending_events ADD COLUMN school_calendar_audience TEXT")
-            old_index = cursor.execute(
-                "SELECT sql FROM sqlite_master WHERE type='index' "
-                "AND name='idx_pending_events_dedup'").fetchone()
-            if old_index and 'school_calendar_key' not in (old_index[0] or ''):
-                cursor.execute("DROP INDEX idx_pending_events_dedup")
-
-            # Pending events fuzzy-dedup index. The (user_id, date,
-            # normalized_title) tuple is what add_pending_event already
-            # checks before inserting; making it a UNIQUE INDEX turns the
-            # check-then-insert into an atomic "INSERT OR IGNORE" so two
-            # concurrent digests can't both insert the same row.
-            # Expressions come from the shared helpers above so the
-            # recovery SELECT in add_pending_event uses the same SQL.
+            # Controls must distinguish siblings and separate times of day.
+            # Refine the old date/title index without deleting any rows.
+            # The recovery SELECT uses these same identity expressions.
             try:
+                current_index = cursor.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='index' "
+                    "AND name='idx_pending_events_dedup'").fetchone()
+                if current_index and (
+                        'child_name' not in (current_index[0] or '')
+                        or 'school_calendar_key' not in (current_index[0] or '')):
+                    cursor.execute('DROP INDEX idx_pending_events_dedup')
                 cursor.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
                     "ON pending_events(user_id, "
-                    f"  {_pending_events_date_sql('start_time')}, "
+                    f"  {_pending_events_occurrence_sql('start_time')}, "
+                    f"  {_pending_events_child_sql('child_name')}, "
                     f"  {_pending_events_title_sql('title')}) "
                     "WHERE school_calendar_key IS NULL"
                 )
@@ -5630,6 +5647,8 @@ class Database:
         'pending_events',
         'action_items',
         'processed_emails',
+        'submitted_sources',
+        'native_email_sources',
         'child_history',
         'scan_jobs',
         'content_categories',
@@ -5815,6 +5834,13 @@ class Database:
                     continue
                 cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
 
+            if 'submitted_sources' in existing:
+                cursor.execute('DELETE FROM submitted_sources WHERE submitting_user_id = ?',
+                               (user_id,))
+            if 'native_email_sources' in existing:
+                cursor.execute('DELETE FROM native_email_sources WHERE mailbox_user_id = ?',
+                               (user_id,))
+
             # Referrals uses referrer_user_id + referred_user_id, not user_id
             if 'referrals' in existing:
                 cursor.execute(
@@ -5967,6 +5993,18 @@ class Database:
                     "(user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)) "
                     "OR (owner_uid IS NOT NULL AND owner_uid NOT IN (SELECT id FROM users))"
                 ),
+                'action': 'delete',
+            })
+        if 'submitted_sources' in existing:
+            specs.append({
+                'table': 'submitted_sources',
+                'where': 'submitting_user_id NOT IN (SELECT id FROM users)',
+                'action': 'delete',
+            })
+        if 'native_email_sources' in existing:
+            specs.append({
+                'table': 'native_email_sources',
+                'where': 'mailbox_user_id NOT IN (SELECT id FROM users)',
                 'action': 'delete',
             })
         if 'admin_actions' in existing:
@@ -6589,6 +6627,26 @@ class Database:
         return out
 
     # ============ TOKEN MANAGEMENT ============
+
+    def save_submitted_source(self, user_id, source_id, submitting_user_id,
+                              subject, sender, body, truncated=False):
+        from submitted_sources import save_submitted_source
+        return save_submitted_source(self, user_id, source_id, submitting_user_id,
+                                     subject, sender, body, truncated)
+
+    def get_submitted_source(self, user_id, source_id):
+        from submitted_sources import get_submitted_source
+        return get_submitted_source(self, user_id, source_id)
+
+    def save_native_source(self, user_id, source_id, mailbox_user_id, subject,
+                           sender, body, raw_html='', truncated=False):
+        from native_sources import save_native_source
+        return save_native_source(self, user_id, source_id, mailbox_user_id,
+                                  subject, sender, body, raw_html, truncated)
+
+    def get_native_source(self, user_id, source_id, mailbox_user_id):
+        from native_sources import get_native_source
+        return get_native_source(self, user_id, source_id, mailbox_user_id)
 
     def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
                           token_expiry: datetime = None, scopes: str = None):
@@ -8688,6 +8746,7 @@ class Database:
                           date_span_ok: int = None,
                           source_series_key: str = None,
                           series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None,
                           school_calendar_key: str = None,
                           school_calendar_audience: str = None) -> str:
         """
@@ -8795,7 +8854,7 @@ class Database:
                     cur.execute(
                         "SELECT subject, sender FROM processed_emails "
                         "WHERE email_id = ? AND user_id = ? LIMIT 1",
-                        (source_email_id, user_id)
+                        (source_email_id, source_mailbox_user_id or user_id)
                     )
                     row = cur.fetchone()
                 if row:
@@ -9114,9 +9173,9 @@ class Database:
                     thread_id, event_group_id, date_authority,
                     attribution_evidence, date_stripped,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at, school_calendar_key,
-                    school_calendar_audience)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id,
+                    school_calendar_key, school_calendar_audience)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
@@ -9125,7 +9184,8 @@ class Database:
                  thread_id, event_group_id, date_authority,
                  attribution_evidence, 1 if date_stripped else 0,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at, school_calendar_key, school_calendar_audience)
+                 _series_dismissed_at, source_mailbox_user_id, school_calendar_key,
+                 school_calendar_audience)
             )
             _inserted = cursor.rowcount > 0
             if _inserted and _series_stop_id:
@@ -9161,13 +9221,15 @@ class Database:
                 recovery_sql = (
                     "SELECT event_id FROM pending_events "
                     "WHERE user_id = ? AND school_calendar_key IS NULL "
-                    f"  AND {_pending_events_date_sql('start_time')} "
-                    f"      = {_pending_events_date_sql('?')} "
+                    f"  AND {_pending_events_occurrence_sql('start_time')} "
+                    f"      = {_pending_events_occurrence_sql('?')} "
+                    f"  AND {_pending_events_child_sql('child_name')} "
+                    f"      = {_pending_events_child_sql('?')} "
                     f"  AND {_pending_events_title_sql('title')} "
                     f"      = {_pending_events_title_sql('?')} "
                     "LIMIT 1"
                 )
-                cursor.execute(recovery_sql, (user_id, start_time, title))
+                cursor.execute(recovery_sql, (user_id, start_time, child_name, title))
                 existing = cursor.fetchone()
                 print(
                     f"[add_pending_event] dedup recovery: user={user_id} "
@@ -9922,7 +9984,8 @@ class Database:
                         date_resolved: str = None,
                         date_span_ok: int = None,
                         source_series_key: str = None,
-                        series_key_evidence: str = None) -> str:
+                        series_key_evidence: str = None,
+                          source_mailbox_user_id: str = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -10269,8 +10332,8 @@ class Database:
                     priority, thread_id, event_group_id, parent_actionable,
                     attribution_evidence,
                     door_kid_source, date_resolved, date_span_ok,
-                    source_series_key, series_key_evidence, dismissed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_series_key, series_key_evidence, dismissed_at, source_mailbox_user_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
@@ -10278,7 +10341,7 @@ class Database:
                   else (0 if str(parent_actionable).strip() == '0' else None)),
                  attribution_evidence,
                  _door, _date_res, _span, source_series_key, series_key_evidence,
-                 _series_dismissed_at)
+                 _series_dismissed_at, source_mailbox_user_id)
             )
             if _series_stop_id:
                 cursor.execute("""INSERT OR IGNORE INTO parent_decision_targets
@@ -10293,6 +10356,10 @@ class Database:
                      _series_original_child,child_name))
             conn.commit()
             return item_id
+
+    def persist_digest_control_row(self, user_id, kind, row, proposed_id):
+        from digest_control_rows import persist_control_row
+        return persist_control_row(self, user_id, kind, row, proposed_id)
 
     def get_action_item(self, item_id: str) -> Optional[Dict]:
         """Get an action item by ID."""
