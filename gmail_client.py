@@ -440,17 +440,17 @@ class GmailClient:
                             })
                 recorded_urls = {part.get('source_url') for part in parts
                                  if part.get('source_url')}
-                for index, url in enumerate(html_link_inventory(raw_html)):
-                    if url in recorded_urls:
-                        continue
-                    parts.append({
-                        'kind': 'linked_page', 'locator': url,
-                        'title': url, 'body': '',
-                        'extraction_status': 'unsupported',
-                        'extractor_version': 'html-link-inventory-v1',
-                        'source_url': url,
-                        'metadata': {'reason': 'not fetched by approved extractor'},
-                    })
+                # An unapproved HTML URL is useful audit information, but it
+                # is not a source the writer can read.  Newsletters commonly
+                # have thousands of tracking pixels and icon links; making
+                # each one a journal record starves actual email intake.
+                unfetched_links = [url for url in html_link_inventory(raw_html)
+                                   if url not in recorded_urls]
+                if unfetched_links:
+                    result['source_link_inventory'] = {
+                        'unfetched_count': len(unfetched_links),
+                        'unfetched_urls': unfetched_links,
+                    }
                 result['source_body'] = email_body
                 result['source_parts'] = parts
             return result

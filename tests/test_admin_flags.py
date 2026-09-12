@@ -69,6 +69,22 @@ def test_kill_switch_off_value_reports_off(client, monkeypatch):
     assert d['flags']['SUBJECT_VOICE_ENABLED']['effective'] is False
 
 
+def test_sunday_planning_registry_matches_default_on_rollback_gate(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('SUNDAY_PLANNING', raising=False)
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING'] == {
+        'set': False, 'on': True, 'effective': True, 'default': 'on'}
+
+    monkeypatch.setenv('SUNDAY_PLANNING', '0')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is False
+
+
 def test_int_flag_reports_value(client, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     monkeypatch.setenv('JUDGE_MAX_PER_LIST', '50')

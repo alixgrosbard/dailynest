@@ -16,7 +16,7 @@
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
-{% block extra_head %}{% if preview_noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}{% if preview_r2 %}<style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% endblock %}
+{% block extra_head %}{% if preview_noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}{% if preview_r2 %}<style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}<link rel="stylesheet" href="{{ url_for('static', filename='homepage-hero-demo.css') }}">{% endif %}{% endblock %}
 
 {% block container_class %}landing-container{% endblock %}
 
@@ -770,9 +770,9 @@
 </div>
 
 <!-- HERO -->
-<section class="lp-hero">
+<section class="lp-hero{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %} current-homepage-hero{% endif %}">
     <div>
-        {%- if preview_r2 and hero_variant != 'mothers-day' %}
+        {%- if preview_r2 and hero_variant != 'mothers-day' and (hero_variant or headline_variant or not landing_v3) %}
         <div class="lp-hero-eyebrow">Stop being the only one who remembers</div>
         {%- endif %}
         {% if hero_variant == 'mothers-day' %}
@@ -792,14 +792,20 @@
         {#- 2026-08-27 founder: feeling in the H1, mechanism in the
            subhead. "Kid chaos" is parent language; picture day and
            permission slips still name the job. #}
+        {%- if not hero_variant and not headline_variant %}
+        <h1><span>All the kid chaos.</span><em>One daily summary.</em></h1>
+        {%- else %}
         <h1>All the kid chaos. <em>One daily summary.</em></h1>
+        {%- endif %}
         {%- else %}
         <h1>Everything for your kids. Finally in one place.</h1>
         {%- endif %}
         {#- Founder call 2026-07-16 (Option A): the subhead's closing triplet
             moved into the bold kicker below — shorter hero, the eight-word
             differentiator lands right above the button. #}
-        {%- if preview_r2 %}
+        {%- if preview_r2 and not hero_variant and not headline_variant %}
+        <p class="lede">DailyNest turns school, camp, and activity emails into one daily briefing with the dates, deadlines, and to-dos you need.</p>
+        {%- elif preview_r2 %}
         <p class="lede">Picture day, permission slips, the practice schedule change. Pulled out of school, camp, and activity emails, delivered in one briefing.</p>
         {%- else %}
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
@@ -809,9 +815,9 @@
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
         {%- if landing_v3 %}
-        <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
+        <div class="lp-hero-kicker">{% if preview_r2 and not hero_variant and not headline_variant %}Delivered by email. No new app.{% elif preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
         {%- endif %}
-        {%- if hero_variant != 'mothers-day' %}
+        {%- if hero_variant != 'mothers-day' and not (preview_r2 and landing_v3 and not hero_variant and not headline_variant) %}
         <p class="lp-hero-offer">{% include "_signup_offer_line.html" %}</p>
         {%- endif %}
         {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
@@ -832,11 +838,13 @@
                 <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#8a8a94" stroke-width="1.4" fill="none"/>
                 <path d="M7 10l2 2 4-4" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>Takes about a minute. No new app.</span>
+            <span>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Read-only Gmail access.{% else %}Takes about a minute. No new app.{% endif %}</span>
         </div>
     </div>
 
-    {%- if signup_v2_on %}
+    {%- if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}
+    {% include "_homepage_hero_demo.html" %}
+    {%- elif signup_v2_on %}
     {#- Softer signup (SIGNUP_V2): the phone moves. A real-looking inbox,
         the junk collapses and the four kid emails light up, then it
         crossfades into the SAME digest mock as the static hero below.
@@ -1046,7 +1054,7 @@
 <!-- TESTIMONIALS BAND -->
 <div class="lp-testimonial-band">
     {%- if preview_r2 %}
-    <div class="lp-testi-single">
+    <div class="lp-testi-single{% if landing_v3 and not hero_variant and not headline_variant %} current-homepage-testimonial{% endif %}">
         <div class="lp-testi-mark" aria-hidden="true">&ldquo;</div>
         <p>Other parenting apps needed me to type everything in. This is the first tool where I literally do nothing, and it still knows everything.</p>
         <footer>Lauren, mom of 2 &middot; Los Angeles</footer>
@@ -1105,20 +1113,33 @@
         <div class="lp-how-step">
             <div class="num">01</div>
             <h3>Connect Gmail</h3>
-            <p>One click. Read-only. We only scan school and activity senders.</p>
+            <p>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Connect the Gmail inbox that gets your kids&rsquo; updates.{% else %}One click. Read-only. We only scan school and activity senders.{% endif %}</p>
         </div>
         <div class="lp-how-step">
             <div class="num">02</div>
-            <h3>We read &amp; sort</h3>
-            <p>{% if preview_r2 %}Early dismissal, soccer practice schedule, school forms. Read for you, sorted in chronological order.{% else %}Camp deadlines, school forms, schedule changes. Read for you, ordered by what's urgent.{% endif %}</p>
+            <h3>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Dates and to-dos, sorted{% else %}We read &amp; sort{% endif %}</h3>
+            <p>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}School, camp, and activity updates, organized by day.{% elif preview_r2 %}Early dismissal, soccer practice schedule, school forms. Read for you, sorted in chronological order.{% else %}Camp deadlines, school forms, schedule changes. Read for you, ordered by what's urgent.{% endif %}</p>
         </div>
         <div class="lp-how-step">
             <div class="num">03</div>
-            <h3>Read with coffee</h3>
-            <p>{% if preview_r2 %}One briefing every day at the time you choose. Events, to-dos, add-to-calendar buttons, all in one place.{% else %}One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.{% endif %}</p>
+            <h3>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Your briefing, your time{% else %}Read with coffee{% endif %}</h3>
+            <p>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Get one daily email, with events you can add to your calendar.{% elif preview_r2 %}One briefing every day at the time you choose. Events, to-dos, add-to-calendar buttons, all in one place.{% else %}One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.{% endif %}</p>
         </div>
     </div>
 </section>
+{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}
+<section class="current-cut-section" aria-labelledby="current-cut-title">
+    <div class="current-cut-inner">
+        <div class="lp-section-eyebrow">What makes the cut</div>
+        <h2 class="lp-section-h2" id="current-cut-title">What goes in your briefing.</h2>
+        <div class="current-cut-rows">
+            <div class="current-cut-row"><span>01</span><h3>Events &amp; schedule changes</h3><p>Practices, performances, camp dates, pickup changes, and days off.</p></div>
+            <div class="current-cut-row"><span>02</span><h3>Forms, fees &amp; deadlines</h3><p>Permission slips, registration, payments, and replies.</p></div>
+            <div class="current-cut-row"><span>03</span><h3>What to bring &amp; know</h3><p>Packing lists, dress-up days, and updates from teachers, coaches, and camp.</p></div>
+        </div>
+    </div>
+</section>
+{% endif %}
 {#- CAPTURE SECTION ("However it arrives, it lands in the briefing")
     dropped from the LIVE homepage 2026-07-29 at the founder's direction:
     "Cut the However it arrives section entirely." Kept for the HOMEPAGE_R2=0
@@ -1190,7 +1211,7 @@
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">An end to <em>&ldquo;I thought you had it.&rdquo;</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Add your partner to the briefing so you both get the same updates. No separate account needed.{% elif preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
     </div>
     {%- else %}
     <div class="lp-feature-split">
@@ -1399,9 +1420,9 @@
 <!-- TEXT WITH DAILYNEST (preview): promoted above pricing per founder -->
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">Capture from anywhere</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">The night before, we text you.</h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And we know information comes at you from everywhere: the class WhatsApp, another parent's text, a flyer taped to the door. Text it over and it lands in tomorrow's digest.</p>
+        <div class="lp-section-eyebrow" style="color: var(--blue);">{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Beyond email{% else %}Capture from anywhere{% endif %}</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Capture from anywhere{% else %}The night before, we text you.{% endif %}</h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Text DailyNest the details from a group chat, a flyer, or another parent. They&rsquo;ll be included in your next briefing.{% else %}The night before something needs you, we text you. And we know information comes at you from everywhere: the class WhatsApp, another parent's text, a flyer taped to the door. Text it over and it lands in tomorrow's digest.{% endif %}</p>
     </div>
     <div class="dnx-stage">
 
@@ -1725,7 +1746,7 @@
 <hr class="lp-divider">
 
 <!-- CLOSER -->
-<div class="lp-closer">
+<div class="lp-closer{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %} current-homepage-closer{% endif %}">
     {% if hero_variant == 'mothers-day' %}
     <h2>30 days free for Mother's Day. Cancel in two clicks.</h2>
     <a href="{{ url_for('auth_login') }}?cohort=mothersday" class="cta">Get 30 days free</a>
@@ -1919,4 +1940,5 @@
     renderPrice();  // initialize
 })();
 </script>
+{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}<script src="{{ url_for('static', filename='homepage-hero-demo.js') }}"></script>{% endif %}
 {% endblock %}

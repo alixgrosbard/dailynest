@@ -33,12 +33,14 @@ def _fixture():
             'source_subject': subject, 'source_email_num': index,
             'sunday_planning': {
                 'category': category, 'text': text,
-                'needed_by': '2026-09-18', 'as_of': '2026-09-13',
+                'needed_by': day, 'as_of': '2026-09-13',
+                'confidence': 'high',
                 'evidence_quote': quote,
             },
         })
         emails.append({
             'gmail_id': f'fixture-{index}', 'subject': subject,
+            'received_at': '2026-09-12T16:00:00+00:00',
             'body': f'Illustrative email. {quote}.',
         })
     receipt_subject = 'Illustrative soccer RSVP confirmation'
@@ -53,11 +55,14 @@ def _fixture():
         'coming_up': [],
         'already_handled': [{
             'status': 'confirmed',
+            'confidence': 'high',
             'identity_quote': 'Alex: Riverside soccer RSVP',
             'evidence_quote': 'Alex: Riverside soccer RSVP was confirmed.',
             'source_subject': receipt_subject,
             'source_email_num': len(emails),
         }],
+        '_already_handled_coverage': {
+            'status': 'complete', 'reason': 'synthetic_fixture', 'cap': 30},
     }, emails)
 
 

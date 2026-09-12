@@ -1172,12 +1172,9 @@ def _fd_relabel_twin_copies(db, user_id, parsed_data, kind, src_item, src_pid,
                     it.get(idfield), str) else (it.get(idfield) or '')
                 if twin_pid and twin_pid != src_pid:
                     try:
-                        with db._connection() as conn:
-                            conn.execute(
-                                f'UPDATE {table} SET child_name = ? '
-                                f'WHERE {idcol} = ? AND user_id = ?',
-                                (to, twin_pid, user_id))
-                            conn.commit()
+                        # 2026-09-11: was an inline UPDATE against a raw
+                        # SQLite handle; now a real method on both backends.
+                        db.set_item_child_name(user_id, kind, twin_pid, to)
                     except Exception as _tw_e:
                         print(f'[first-digest-ai] twin DB relabel failed '
                               f'(non-fatal): {_tw_e}')
@@ -1296,15 +1293,9 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                 if row_title:
                     hidden_titles.add(row_title)
             else:
-                table, idcol = (('pending_events', 'event_id')
-                                if kind == 'event'
-                                else ('action_items', 'item_id'))
-                with db._connection() as conn:
-                    conn.execute(
-                        f'UPDATE {table} SET child_name = ? '
-                        f'WHERE {idcol} = ? AND user_id = ?',
-                        (to, pid, user_id))
-                    conn.commit()
+                # 2026-09-11: was an inline UPDATE against a raw SQLite
+                # handle; now a real method on both backends.
+                db.set_item_child_name(user_id, kind, pid, to)
                 # A FIX MUST STICK (Sat 2026-08-22 QA): the same real-world
                 # row can sit in TWO in-memory pools (a model 'events' copy
                 # and a store-loaded 'coming_up' copy). Relabeling only the

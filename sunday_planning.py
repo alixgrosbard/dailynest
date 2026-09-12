@@ -1,13 +1,12 @@
-"""Grounded Sunday planning notes and one-copy week grouping.
+"""Grounded Sunday planning notes for the top of the regular digest.
 
 The one-brain writer may attach a short planning note to a row. This module
 only checks that the note is current and quotes the row's proven source. It
 never invents, classifies, or persists a new task.
 
-SUNDAY_PLANNING is default OFF, founder-only, and chained to SUNDAY_WEEK_VIEW.
-SUNDAY_PLANNING_ACCOUNTS may narrow the founder allowlist. SUNSET: after two
-clean founder Sundays, widen deliberately; delete both gates only when this is
-the standard Sunday shape.
+SUNDAY_PLANNING is default ON for every valid Digest 2.0 account and can be
+set to 0 for fleet rollback. SUNDAY_PLANNING_ACCOUNTS may narrow the fleet.
+SUNSET: delete the flag after the fleet shape has been stable for two Sundays.
 """
 import html as _html
 import os
@@ -15,20 +14,21 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from stored_clock import clock_hhmm
-from week_view import WEEK_VIEW_ALLOWLIST, is_week_view_day, week_view_enabled_for
+from week_view import is_week_view_day
 
 
 MARKER = '<!--dn-sunday-planning-->'
 CATEGORIES = (
-    ('different', "What's different this week"),
+    ('different', "What's different"),
     ('ready', 'Get these ready'),
     ('coordinate', 'Worth coordinating'),
-    ('easier', 'Do this now to make later easier'),
+    ('easier', 'Make later easier'),
 )
 _CATEGORY_KEYS = frozenset(key for key, _label in CATEGORIES)
 _MAX_NOTE_CHARS = 180
 _MAX_QUOTE_CHARS = 500
+MAX_TOP_NOTES = 4
+MAX_HANDLED_RECEIPTS = 3
 _RECEIPT_STATUSES = frozenset({
     'confirmed', 'pending', 'waitlist', 'declined', 'canceled', 'revoked',
 })
@@ -58,6 +58,10 @@ _REQUEST_CONTEXT_RE = re.compile(
     r'\b(?:confirm(?:ed|ation)?|complet(?:e|ed)|submitted|received)\b|'
     r'\b(?:confirm(?:ed|ation)?|complet(?:e|ed)|submitted|received)\b.{0,50}'
     r'\b(?:submit|complete|finish|required|needed)\b', re.IGNORECASE)
+_QUALIFIED_SUCCESS_RE = re.compile(
+    r'\b(?:provisional|conditional|pending|waitlist(?:ed)?|subject\s+to|'
+    r'still\s+requires?|requires?\s+(?:payment|paying|completion|submission)|'
+    r'payment\s+(?:is\s+)?(?:due|required|outstanding))\b', re.IGNORECASE)
 _GENERIC_IDENTITY_WORDS = frozenset({
     'a', 'an', 'and', 'confirmation', 'event', 'form', 'for', 'is', 'of',
     'our', 'registration', 'rsvp', 'submission', 'the', 'this', 'to', 'your',
@@ -73,13 +77,14 @@ def _norm_email(value):
 
 
 def enabled_for(email, local_dt):
-    """The new shape requires its own switch and the old week-view switch."""
-    if not _truthy(os.environ.get('SUNDAY_PLANNING')):
+    """Default-on fleet gate, narrowed by account list and local Sunday."""
+    raw_flag = os.environ.get('SUNDAY_PLANNING')
+    if raw_flag is not None and not _truthy(raw_flag):
         return False
-    if not week_view_enabled_for(email) or not is_week_view_day(local_dt):
+    if not is_week_view_day(local_dt):
         return False
     addr = _norm_email(email)
-    if addr not in WEEK_VIEW_ALLOWLIST:
+    if not addr:
         return False
     raw = str(os.environ.get('SUNDAY_PLANNING_ACCOUNTS') or '').strip()
     if not raw:
@@ -106,10 +111,12 @@ def normalize_note(raw):
     needed_by = str(raw.get('needed_by') or '').strip()[:10]
     as_of = str(raw.get('as_of') or '').strip()[:10]
     quote = re.sub(r'\s+', ' ', str(raw.get('evidence_quote') or '')).strip()
+    confidence = str(raw.get('confidence') or '').strip().lower()
     has_url = bool(re.search(
         r'(?:https?://|www\.|\b(?:[a-z0-9-]+\.)+[a-z]{2,24}(?:[/?:#]\S*)?\b)',
         text, re.IGNORECASE))
-    if (category not in _CATEGORY_KEYS or not text or not quote
+    if (category not in _CATEGORY_KEYS or confidence != 'high'
+            or not text or not quote
             or len(text) > _MAX_NOTE_CHARS or len(quote) > _MAX_QUOTE_CHARS
             or 'ask your kid about' in text.lower() or has_url):
         return None
@@ -123,6 +130,7 @@ def normalize_note(raw):
         'text': text,
         'needed_by': needed_by,
         'as_of': as_of,
+        'confidence': 'high',
         'evidence_quote': quote,
     }
 
@@ -135,7 +143,10 @@ def normalize_receipt(raw):
     identity = re.sub(r'\s+', ' ', str(raw.get('identity_quote') or '')).strip()
     evidence = re.sub(r'\s+', ' ', str(raw.get('evidence_quote') or '')).strip()
     subject = re.sub(r'\s+', ' ', str(raw.get('source_subject') or '')).strip()
-    if (status not in _RECEIPT_STATUSES or not identity or not evidence
+    confidence = str(raw.get('confidence') or '').strip().lower()
+    if (status not in _RECEIPT_STATUSES
+            or (status == 'confirmed' and confidence != 'high')
+            or not identity or not evidence
             or not subject or len(identity) > _MAX_QUOTE_CHARS
             or len(evidence) > _MAX_QUOTE_CHARS
             or _URL_RE.search(identity) or _URL_RE.search(evidence)):
@@ -151,6 +162,7 @@ def normalize_receipt(raw):
         return None
     return {
         'status': status,
+        'confidence': confidence,
         'identity_quote': identity,
         'evidence_quote': evidence,
         'source_subject': subject,
@@ -214,9 +226,9 @@ def _source_clock(source, timezone_name=None):
         return None
     zone = None
     try:
-        zone = ZoneInfo(str(timezone_name or '')) if timezone_name else None
+        zone = ZoneInfo(str(timezone_name or 'America/New_York'))
     except Exception:
-        zone = None
+        zone = ZoneInfo('America/New_York')
     try:
         if raw.isdigit():
             parsed = datetime.fromtimestamp(int(raw) / 1000, tz=ZoneInfo('UTC'))
@@ -262,13 +274,20 @@ def _receipt_source(record, emails, body_filter=None):
         units = []
         for line in str(body or '').splitlines():
             units.extend(re.split(r'(?<=[.!?])\s+', line.strip()))
-        matched_unit = next((
-            _norm_quote(unit) for unit in units
+        matched_index = next((
+            index for index, unit in enumerate(units)
             if str(unit).strip() and _norm_quote(unit) == evidence), None)
+        matched_unit = (evidence if matched_index is not None else None)
+        qualification = ''
+        if matched_index is not None:
+            qualification = ' '.join(
+                str(unit).strip() for unit in units[
+                    max(0, matched_index - 1):matched_index + 2])[:700]
         if (matched_unit is not None and identity in evidence
                 and not (record.get('status') == 'confirmed'
                          and ('?' in matched_unit
-                              or _REQUEST_CONTEXT_RE.search(evidence)))):
+                              or _REQUEST_CONTEXT_RE.search(evidence)
+                              or _QUALIFIED_SUCCESS_RE.search(qualification)))):
             supported.append(source)
     return supported[0] if len(supported) == 1 else None
 
@@ -369,25 +388,23 @@ def collect_already_handled(parsed, today=None):
     """Return only successful, source-bound receipts for display."""
     parsed = parsed or {}
     coverage = parsed.get('_already_handled_coverage') or {}
-    if (coverage.get('status') == 'unverified'
-            and not coverage.get('safe_since')):
+    if coverage.get('status') != 'complete':
         return []
-    safe_since = str(coverage.get('safe_since') or '')
     if isinstance(today, datetime):
         today = today.date()
     first_day = today - timedelta(days=6) if isinstance(today, date) else None
-    return [record for record in parsed.get('already_handled') or []
-            if isinstance(record, dict) and record.get('status') == 'confirmed'
-            and (record.get('_source_gmail_id')
-                 or record.get('_source_subject'))
-            and (not safe_since
-                 or str(record.get('_source_received_at') or '') >= safe_since)
-            and (first_day is None
-                 or first_day.isoformat()
-                 <= str(record.get('_source_day') or '') <= today.isoformat())]
+    records = [record for record in parsed.get('already_handled') or []
+               if isinstance(record, dict) and record.get('status') == 'confirmed'
+               and (record.get('_source_gmail_id')
+                    or record.get('_source_subject'))
+               and (first_day is None
+                    or first_day.isoformat()
+                    <= str(record.get('_source_day') or '') <= today.isoformat())]
+    return records[:MAX_HANDLED_RECEIPTS]
 
 
-def validate_parsed_notes(parsed, emails, today_iso, body_filter=None):
+def validate_parsed_notes(parsed, emails, today_iso, body_filter=None,
+                          timezone_name=None):
     """Keep only current notes with an exact quote in one proven source.
 
     A rejected note is removed from its row. The row itself is never changed.
@@ -411,12 +428,20 @@ def validate_parsed_notes(parsed, emails, today_iso, body_filter=None):
                 try:
                     needed = datetime.strptime(
                         note['needed_by'], '%Y-%m-%d').date()
+                    row_day = _day(row.get(
+                        'date' if key == 'events' else 'deadline'))
                     valid_dates = (note['as_of'] == today.isoformat()
-                                   and today <= needed <= last_day)
+                                   and today <= needed <= last_day
+                                   and row_day is not None and needed <= row_day)
                 except (TypeError, ValueError):
                     valid_dates = False
             source = (_source_for(row, note, sources, body_filter=body_filter)
                       if note and valid_dates else None)
+            source_clock = _source_clock(source, timezone_name=timezone_name)
+            source_day = source_clock.date() if source_clock else None
+            if (source_day is None or today is None
+                    or not today - timedelta(days=6) <= source_day <= today):
+                source = None
             gid = str((source or {}).get('gmail_id')
                       or (source or {}).get('id') or '').strip()
             subject = str((source or {}).get('subject') or '').strip()
@@ -436,73 +461,27 @@ def _day(value):
         return None
 
 
-def _clock_rank(row):
-    for field in ('date', 'deadline', 'time', 'start_time'):
-        clock = clock_hhmm(row.get(field))
-        if clock:
-            hour, minute = clock.split(':')
-            return int(hour) * 60 + int(minute)
-    return 24 * 60
-
-
-def group_sections(parsed, today, visible):
-    """Regroup each original visible row exactly once for Sunday."""
-    if isinstance(today, datetime):
-        today = today.date()
-    next_days = [today + timedelta(days=offset) for offset in range(1, 8)]
-    by_day = {day: [] for day in next_days}
-    earlier, today_rows, later, undated_events, undated_actions = [], [], [], [], []
-    sequence = 0
-    for kind, key in (('event', 'events'), ('action', 'action_items')):
-        for row in (parsed or {}).get(key) or []:
-            if not isinstance(row, dict) or not visible(row):
-                continue
-            when = _day(row.get('date' if kind == 'event' else 'deadline'))
-            entry = (_clock_rank(row), sequence, kind, row)
-            sequence += 1
-            if when is None:
-                (undated_actions if kind == 'action' else undated_events).append(entry)
-            elif when < today:
-                earlier.append((when, *entry))
-            elif when == today:
-                today_rows.append(entry)
-            elif when in by_day:
-                by_day[when].append(entry)
-            else:
-                later.append((when, *entry))
-
-    def rows(entries):
-        return [(kind, row) for _clock, _seq, kind, row
-                in sorted(entries, key=lambda item: (item[0], item[1]))]
-
-    if sequence == 0:
-        return []
-    sections = []
-    if earlier:
-        sections.append(('Earlier', [(kind, row)
-                                     for _when, _clock, _seq, kind, row
-                                     in sorted(earlier, key=lambda item: (
-                                         item[0], item[1], item[2]))]))
-    if today_rows:
-        sections.append(('Today', rows(today_rows)))
-    for day_value in next_days:
-        sections.append((day_value.strftime('%A'), rows(by_day[day_value])))
-    if later:
-        sections.append(('Later', [(kind, row) for _when, _clock, _seq, kind, row
-                                   in sorted(later, key=lambda item: (
-                                       item[0], item[1], item[2]))]))
-    if undated_events:
-        sections.append(('Date to confirm', rows(undated_events)))
-    if undated_actions:
-        sections.append(('To do', rows(undated_actions)))
-    return sections
-
-
 def collect_notes(parsed, visible, today):
     """Collect only visible, non-terminal notes in category order."""
     if isinstance(today, datetime):
         today = today.date()
     by_category = {key: [] for key, _label in CATEGORIES}
+    dated_identities = {}
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for row in (parsed or {}).get(key) or []:
+            if not isinstance(row, dict) or not visible(row):
+                continue
+            title_key = 'title' if kind == 'event' else 'task'
+            identity = (
+                kind,
+                ' '.join(re.findall(r'[a-z0-9]+', str(
+                    row.get(title_key) or '').casefold())),
+                ' '.join(re.findall(r'[a-z0-9]+', str(
+                    row.get('child') or '').casefold())),
+            )
+            when = _day(row.get('date' if kind == 'event' else 'deadline'))
+            if identity[1] and when is not None:
+                dated_identities.setdefault(identity, set()).add(when)
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in (parsed or {}).get(key) or []:
             if not isinstance(row, dict) or not visible(row):
@@ -517,8 +496,20 @@ def collect_notes(parsed, visible, today):
             try:
                 needed = datetime.strptime(
                     str(note.get('needed_by') or '')[:10], '%Y-%m-%d').date()
+                row_day = _day(row.get(
+                    'date' if kind == 'event' else 'deadline'))
+                title_key = 'title' if kind == 'event' else 'task'
+                identity = (
+                    kind,
+                    ' '.join(re.findall(r'[a-z0-9]+', str(
+                        row.get(title_key) or '').casefold())),
+                    ' '.join(re.findall(r'[a-z0-9]+', str(
+                        row.get('child') or '').casefold())),
+                )
                 if (note.get('as_of') != today.isoformat()
-                        or not today <= needed <= today + timedelta(days=7)):
+                        or not today <= needed <= today + timedelta(days=7)
+                        or row_day is None or needed > row_day
+                        or len(dated_identities.get(identity, ())) > 1):
                     continue
             except (TypeError, ValueError):
                 continue
@@ -526,35 +517,63 @@ def collect_notes(parsed, visible, today):
                 continue
             by_category[note['category']].append({'kind': kind, 'row': row,
                                                   'note': note})
-    return [(label, by_category[key]) for key, label in CATEGORIES
-            if by_category[key]]
+    remaining = MAX_TOP_NOTES
+    groups = []
+    for key, label in CATEGORIES:
+        entries = by_category[key][:remaining]
+        if entries:
+            groups.append((label, entries))
+            remaining -= len(entries)
+        if remaining == 0:
+            break
+    return groups
 
 
 def render_notes_html(groups, source_url, already_handled=None):
     already_handled = already_handled or []
     if not groups and not already_handled:
         return ''
-    parts = [
-        MARKER,
-        '<div class="dn-section-heading" style="font-family:Nunito,Arial,'
-        'sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:'
-        '2.4px;text-transform:uppercase;margin:26px 0 6px 0;">Plan the week</div>',
-    ]
+    parts = [MARKER]
+    if groups:
+        parts.extend([
+            '<div class="dn-section-heading" style="font-family:Nunito,Arial,'
+            'sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:'
+            '2.4px;text-transform:uppercase;margin:26px 0 8px 0;">Plan the week</div>',
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            'style="width:100%;border-collapse:separate;background:#FDF8F3;'
+            'border:1px solid #E4DCD0;border-radius:12px;">'])
+    row_number = 0
     for label, entries in groups:
-        parts.append(
-            '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
-            'font-weight:800;color:#1A1A1F;margin:12px 0 4px 0;">'
-            + _html.escape(label) + '</div>')
         for entry in entries:
             note = entry['note']
+            row = entry['row']
+            title = str(row.get(
+                'title' if entry['kind'] == 'event' else 'task') or '').strip()
+            passage = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
+                             note['text'])
             link = source_url(note)
-            link_html = (f' <a href="{_html.escape(link, quote=True)}" '
-                         'style="color:#8A8A94;font-size:11px;'
-                         'text-decoration:underline;">See email</a>' if link else '')
+            link_html = (f'<div style="margin-top:6px;"><a href="'
+                         f'{_html.escape(link, quote=True)}" style="color:#4A7AE5;'
+                         'font-family:Nunito,Arial,sans-serif;font-size:11px;'
+                         'font-weight:700;text-decoration:underline;">See email</a>'
+                         '</div>' if link else '')
+            border = ('border-top:1px solid #E4DCD0;' if row_number else '')
             parts.append(
-                '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
-                'line-height:1.45;color:#2A2A33;margin:0 0 6px 0;">'
-                + _html.escape(note['text']) + link_html + '</div>')
+                f'<tr><td class="dn-plan-label" width="116" valign="top" style="{border}padding:16px '
+                '8px 16px 16px;font-family:Nunito,Arial,sans-serif;font-size:10px;'
+                'line-height:1.35;font-weight:800;color:#D55A53;letter-spacing:'
+                '1.2px;text-transform:uppercase;">'
+                + _html.escape(label) + '</td><td class="dn-plan-copy" valign="top" style="'
+                f'{border}padding:14px 16px 16px 8px;">'
+                '<div style="font-family:Nunito,Arial,sans-serif;font-size:15px;'
+                'line-height:1.35;font-weight:800;color:#1A1A1F;">'
+                + _html.escape(title) + '</div><div style="margin-top:3px;'
+                'font-family:Nunito,Arial,sans-serif;font-size:13px;line-height:'
+                '1.45;font-weight:500;color:#4A4A52;">'
+                + _html.escape(passage) + '</div>' + link_html + '</td></tr>')
+            row_number += 1
+    if groups:
+        parts.append('</table>')
     parts.append(render_already_handled_html(already_handled, source_url))
     return ''.join(parts)
 
@@ -568,7 +587,11 @@ def render_notes_text(groups, source_url, already_handled=None):
         lines.append(label.upper())
         for entry in entries:
             note = entry['note']
-            lines.append(note['text'])
+            row = entry['row']
+            lines.append(str(row.get(
+                'title' if entry['kind'] == 'event' else 'task') or '').strip())
+            lines.append('  ' + re.sub(
+                r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1', note['text']))
             link = source_url(note)
             if link:
                 lines.append('  See email: ' + link)
@@ -580,22 +603,41 @@ def render_notes_text(groups, source_url, already_handled=None):
 def render_already_handled_html(records, source_url):
     if not records:
         return ''
-    parts = [
-        '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
-        'font-weight:800;color:#1A1A1F;margin:12px 0 4px 0;">'
-        'Already handled</div>',
-    ]
+    parts = []
     for record in records:
-        passage = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
-                         record['evidence_quote'])
+        title = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
+                       record['identity_quote'])
+        try:
+            confirmed = datetime.strptime(
+                record['_source_day'], '%Y-%m-%d').strftime('%b %-d')
+        except (TypeError, ValueError):
+            confirmed = ''
+        meta = ('Confirmed ' + confirmed).strip()
         link = source_url(record)
-        link_html = (f' <a href="{_html.escape(link, quote=True)}" '
-                     'style="color:#8A8A94;font-size:11px;'
-                     'text-decoration:underline;">See email</a>' if link else '')
+        link_html = (f'<div style="margin-top:5px;"><a href="'
+                     f'{_html.escape(link, quote=True)}" style="color:#3565C7;'
+                     'font-family:Nunito,Arial,sans-serif;font-size:11px;'
+                     'font-weight:700;text-decoration:underline;">See email</a>'
+                     '</div>' if link else '')
         parts.append(
-            '<div style="font-family:Nunito,Arial,sans-serif;font-size:14px;'
-            'line-height:1.45;color:#2A2A33;margin:0 0 6px 0;">'
-            + _html.escape(passage) + link_html + '</div>')
+            '<table role="presentation" width="100%" cellpadding="0" '
+            'cellspacing="0" style="width:100%;margin-top:12px;background:'
+            '#E8EFDF;border:1px solid #D5E0C9;border-radius:12px;"><tr>'
+            '<td width="43" valign="top" style="padding:16px 0 16px 16px;">'
+            '<span style="display:inline-block;width:27px;height:27px;'
+            'border-radius:50%;background:#506342;color:#FFFFFF;text-align:'
+            'center;font-family:Nunito,Arial,sans-serif;font-size:17px;'
+            'line-height:27px;font-weight:800;">&#10003;</span></td>'
+            '<td valign="top" style="padding:15px 16px 16px 0;">'
+            '<div style="font-family:Nunito,Arial,sans-serif;font-size:9px;'
+            'line-height:1.3;font-weight:800;color:#657A55;letter-spacing:'
+            '1.25px;text-transform:uppercase;">Already handled</div>'
+            '<div style="margin-top:3px;font-family:Nunito,Arial,sans-serif;'
+            'font-size:15px;line-height:1.35;font-weight:800;color:#26321F;">'
+            + _html.escape(title) + '</div><div style="margin-top:2px;'
+            'font-family:Nunito,Arial,sans-serif;font-size:12px;line-height:'
+            '1.45;font-weight:600;color:#506342;">' + _html.escape(meta)
+            + '</div>' + link_html + '</td></tr></table>')
     return ''.join(parts)
 
 
@@ -604,9 +646,11 @@ def render_already_handled_text(records, source_url):
         return []
     lines = ['ALREADY HANDLED']
     for record in records:
-        passage = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
-                         record['evidence_quote'])
-        lines.append(passage)
+        title = re.sub(r'(?:\*\*|__)(.*?)(?:\*\*|__)', r'\1',
+                       record['identity_quote'])
+        lines.append(title)
+        if record.get('_source_day'):
+            lines.append('  Confirmed ' + record['_source_day'])
         link = source_url(record)
         if link:
             lines.append('  See email: ' + link)

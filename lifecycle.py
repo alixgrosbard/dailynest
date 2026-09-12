@@ -731,7 +731,12 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
         built = build_trial_no_card_email(
             _first_name(user), label, terms['amount'],
             terms['period'], label)
-        episode = (user.get('trial_ends_at') or 'once')[:10]
+        # str() first: trial_ends_at is TEXT on SQLite (already a string, so
+        # str() is a no-op) but a datetime on the Postgres twin, and slicing
+        # a datetime directly raises. str(datetime(...))[:10] renders the
+        # same 'YYYY-MM-DD' as the stored text, so the episode id is
+        # unchanged either way (2026-09-09, Postgres migration).
+        episode = str(user.get('trial_ends_at') or 'once')[:10]
         outcome = _send_lifecycle(
             db, user, 'trial', 'trial_14_no_card',
             episode_id=episode, trigger='trial_end_minus_7d',
@@ -937,7 +942,13 @@ def _disconnected(user: dict) -> bool:
 
 
 def _grandfathered(user: dict) -> bool:
-    return bool(user.get('grandfathered'))
+    try:
+        import complimentary
+        if complimentary.is_complimentary((user or {}).get('email')):
+            return True
+    except Exception:                                  # noqa: BLE001
+        pass
+    return bool((user or {}).get('grandfathered'))
 
 
 def _trial_ends_soon(user: dict, now: datetime) -> bool:

@@ -32,6 +32,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import attachment_text
 import stored_clock
@@ -1562,10 +1563,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             ', "sunday_planning": {"category": '
             '"different|ready|coordinate|easier", "text": "one concise '
             'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
-            '"YYYY-MM-DD", "evidence_quote": "exact source words"} or null')
+            '"YYYY-MM-DD", "confidence": "high", '
+            '"evidence_quote": "exact source words"} or null')
         schema_extra += ''',
   "already_handled": [
     {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
+      "confidence": "high for confirmed; high|medium|low for a negative status",
       "identity_quote": "exact source words naming the precise event, program, or form",
       "evidence_quote": "one complete exact source sentence or line containing identity_quote and its status",
       "source_subject": str, "source_email_num": 1}
@@ -1632,6 +1635,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     today_line, calendar_block = _calendar_context(today_iso)
     cal_rule = _calendar_writer_rule()
 
+    try:
+        from classroom_opening import enabled as _classroom_opening_enabled
+        _classroom_on = _classroom_opening_enabled()
+    except Exception:
+        _classroom_on = False
+    classroom_schema = '''\n  ,"classroom_openings": [
+    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did; if there is no learning recap, one brief honest logistics sentence",
+      "child": "one registered child or Unknown", "source_subject": str,
+      "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
+      "photo_urls": ["exact https URL printed in that same email"]}
+  ]''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: for every current teacher or classroom update, emit one
+   classroom_openings entry. This is a special top-of-letter recap, while every
+   ask, event, and logistical fact still remains in the normal lists below.
+   Prefer what the children learned, made, discussed, or practiced. If the
+   source contains logistics only, say that plainly and briefly. Do not infer a
+   child, activity, URL, or detail. Copy one supporting quote and only photo or
+   gallery URLs printed in that exact email. Do not emit school-wide bulletins,
+   activity-program mail, remembered state, or an update with no exact source.
+   A learning-only classroom update is legitimate even with no event or ask.
+   A gallery link belongs only in this opening. A request to send, bring, or
+   upload photos remains a normal action. Keep dismissal, clothing, contact,
+   and other daily class instructions in the normal rows too, without inventing
+   dates or claiming a conditional request is unfinished.\n''' if _classroom_on else ''
+
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
 {kids_block}
@@ -1655,10 +1683,10 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
-  ]{schema_extra}
+  ]{classroom_schema}{schema_extra}
 }}
 
-Rules:
+Rules:{classroom_rule}
 1. Calendar first: today, tomorrow, later. Dated homework (reply, RSVP,
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
@@ -1830,25 +1858,32 @@ from. "source_subject" is that email's subject line. "source_quote" is \
                 'Sunday handled receipts')
             out += '''
 
-SUNDAY PLANNING: Optionally attach sunday_planning to an event or action when
-the same source states a useful plan for the coming Monday through Sunday.
+SUNDAY PLANNING: Optionally attach sunday_planning to an event or action only
+when the same source explicitly states a useful plan for the coming Monday
+through Sunday and confidence is high. Set confidence=high; omit the optional
+record for medium, low, uncertain, incomplete, stale, or contradictory support.
 Use only these categories: different for a stated disruption; ready for
 explicit supplies, forms, or preparation; coordinate when the source states
 that an adult must attend or names a real childcare or pickup gap; easier for
-a real deadline this week that comes before a later event. The text is a
-concise instruction grounded in the row's source. needed_by must be between
-today and next Sunday. as_of must be today's date. evidence_quote must copy
-the exact contiguous source words that support the note. Never infer travel,
-an overlap, a conflict, attendance, supplies, or a task. This first version
+a real deadline this week that comes before a later event. text may be a short
+helpful instruction, but every claim in it must be supported by the exact
+contiguous evidence_quote. needed_by must be no later than this row's explicit
+date or deadline, must be between today and next Sunday, and as_of must be today's
+date. The source must prove the right child, event or task, and date, with no
+known contradiction. Never infer travel, an overlap, a conflict, attendance,
+supplies, or a task. This version
 does not report overlaps between emails. Skip a note when support is missing.
 Do not fill categories for completeness. Never emit an Ask your kid about
-category or prompt.
+category or prompt. Emit at most four sunday_planning notes total, choosing
+the few most useful for the parent.
 
 ALREADY HANDLED: Independently of event and action rows, include a top-level
 already_handled record for an explicit successful RSVP, registration, or form
 submission received in the source window. A completed ask need not be
-resurrected as an action merely to show its receipt. status=confirmed only for
-an explicit success. Also report a source-explicit pending, waitlist, declined,
+resurrected as an action merely to show its receipt. Set confidence=high and
+status=confirmed only for an explicit, unconditional success; omit medium,
+low, uncertain, incomplete, stale, or contradictory claims. Also report a
+source-explicit pending, waitlist, declined,
 canceled, or revoked status so a newer reversal can suppress an older success;
 these statuses never render. An invitation, reminder, payment-only receipt,
 waitlist, RSVP no, or request to finish is not a successful confirmation.
@@ -1859,7 +1894,11 @@ material. Never pair one child's
 or item's success words with another identity. Never use a model URL or a
 model-supplied date. Do not imply attendance happened or that payment, packing,
 transportation, or any other preparation is complete. Preserve the regular
-event itself and its recurrence even when its RSVP or registration is handled.'''
+event itself and its recurrence even when its RSVP or registration is handled.
+Emit at most three confirmed receipts. Report every source-explicit pending,
+waitlist, declined, canceled, or revoked status even when its matching success
+is not in this chunk and regardless of confidence, so another chunk's older
+success cannot survive.'''
 
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
@@ -2848,20 +2887,61 @@ def _school_user_ctx(db, user_id):
         return None
 
 
-def recover_published_school_days(parsed, children, today_iso, user_ctx=None):
+def recover_published_school_days(parsed, children, today_iso, user_ctx=None,
+                                  db=None, user_id=None, user_email=None):
     """Put published closed days in the letter from the school name.
 
     The brief is bad at finding a calendar in email. The kids already
     have the school on file. Fail-open if the lookup misses. A generic
     preset (Eisenhower) needs `user_ctx` or it adds nothing.
+
+    With `db` / `user_id` (2026-09-09) the family's STORED year rides in
+    too — a calendar the lookup found, a district's year, an admin-set
+    ICS — as rows, not only as a Remember line the writer may drop.
+    Gated on the same `enabled_for` every stored-calendar consumer reads.
     """
     try:
         import school_calendar as _sc
-        return _sc.merge_published_school_days(
+        parsed = _sc.merge_published_school_days(
             parsed, children, today_iso, user_ctx=user_ctx)
     except Exception as e:
         print('[oneshot] published school days skipped (non-fatal): %s' % e)
-        return parsed or {}
+        parsed = parsed or {}
+    if db is not None and user_id:
+        try:
+            import school_calendar as _sc
+            if _sc.enabled_for(user_email):
+                parsed = _sc.merge_stored_school_days(
+                    db, user_id, parsed, children, today_iso)
+        except Exception as e:
+            print('[oneshot] stored school days skipped (non-fatal): %s' % e)
+    return parsed or {}
+
+
+def look_for_school_calendars(db, user_id, user_email, children, today_iso,
+                              persist=True, strict_shadow=False):
+    """A live build LOOKS for a published year its schools lack.
+
+    Runs after the preset seed and before the gather, so a first letter's
+    Remember block and its rows both carry what it finds. A shadow or a
+    dual-trial build (persist=False) never spends network or model calls
+    on it. Never raises.
+    """
+    if not persist or strict_shadow:
+        return None
+    try:
+        import school_calendar as _sc
+        summary = _sc.ensure_calendars_for_user(
+            db, user_id, user_email, children, as_of=today_iso)
+        if summary and summary.get('looked'):
+            print('[oneshot] school-calendar lookup uid=%s looked=%s stored=%s '
+                  'budget_hit=%s' % (user_id, summary.get('looked'),
+                                     summary.get('stored'),
+                                     summary.get('budget_hit')))
+        return summary
+    except Exception as e:
+        print(f'[oneshot] school-calendar lookup skipped (non-fatal): {e}')
+        return None
 
 
 def recover_calendar_alerts(parsed, emails, children, today_iso=None):
@@ -3236,6 +3316,9 @@ def _normalize_parsed(data, children, one_brain=False):
         'coming_up': [],
         '_state_updates': [dict(u) for u in (data.get('state_updates') or [])
                            if isinstance(u, dict)],
+        '_classroom_opening_candidates': [
+            dict(row) for row in (data.get('classroom_openings') or [])
+            if isinstance(row, dict)],
     }
     if one_brain:
         try:
@@ -3400,6 +3483,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         user, children, writer_source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
     used_lean = False
+    writer_source = [dict(em, body=trim_body(em.get('body', '')))
+                     for em in source]
     try:
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
@@ -3415,7 +3500,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'retrying once with a lean window '
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
-        writer_source = _lean_emails(source)
+        writer_source = [dict(em, body=trim_body(em.get('body', '')))
+                         for em in _lean_emails(source)]
         prompt = build_oneshot_prompt(
             user, children, writer_source, today_iso,
             remember_block=remember, one_brain_override=one_brain)
@@ -3432,7 +3518,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, writer_source, today_iso, body_filter=trim_body)
+                parsed, writer_source, today_iso, body_filter=trim_body,
+                timezone_name=(user or {}).get('timezone'))
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -3444,6 +3531,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                     if isinstance(row, dict):
                         row.pop('sunday_planning', None)
             parsed['already_handled'] = []
+    try:
+        from classroom_opening import resolve_candidates
+        parsed['_classroom_openings'] = resolve_candidates(
+            parsed.pop('_classroom_opening_candidates', []), writer_source,
+            [c.get('name') for c in children if c.get('name')])
+    except Exception as exc:
+        parsed.pop('_classroom_opening_candidates', None)
+        parsed['_classroom_openings'] = []
+        print(f'[classroom-opening] source resolution skipped: {exc}')
     for update in parsed.get('_state_updates') or []:
         source_ids = []
         for value in update.pop('source_email_nums', []) or []:
@@ -3495,7 +3591,7 @@ def _window_email_from_details(mid, details):
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
-                         allow_social=False):
+                         allow_social=False, max_scanned=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -3546,6 +3642,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if exclude_email is not None:
         emails = []
         excluded = 0
+        scanned = 0
         page_token = None
         while len(emails) < cap:
             resp = gmail.service.users().messages().list(
@@ -3553,6 +3650,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 pageToken=page_token,
             ).execute()
             for message in (resp.get('messages') or []):
+                scanned += 1
                 email = _email_from_id(message['id'])
                 if not email:
                     continue
@@ -3563,6 +3661,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 if len(emails) >= cap:
                     break
             page_token = resp.get('nextPageToken')
+            if (max_scanned is not None and scanned >= int(max_scanned)
+                    and page_token and len(emails) < cap):
+                raise RuntimeError('email candidate scan cap reached')
             if not page_token:
                 break
         if excluded:
@@ -3593,12 +3694,13 @@ def _supplement_sunday_handled_sources(user_id, user_email, today_iso, regular):
     still decides relevance; this adds no classifier or review call.
     """
     regular = list(regular or [])
-    coverage = {'status': 'bounded', 'reason': 'candidate_query',
+    coverage = {'status': 'complete', 'reason': 'candidate_query',
                 'cap': SUNDAY_HANDLED_SOURCE_CAP}
     try:
         fetched = _fetch_window_emails(
             user_id, 7, cap=SUNDAY_HANDLED_SOURCE_CAP + 1,
             extra_query=SUNDAY_HANDLED_SOURCE_QUERY, allow_social=True,
+            max_scanned=200,
             exclude_email=lambda email: _is_roundup_email(
                 email, user_email or ''))
     except Exception as exc:
@@ -3610,23 +3712,6 @@ def _supplement_sunday_handled_sources(user_id, user_email, today_iso, regular):
         fetched = fetched[:SUNDAY_HANDLED_SOURCE_CAP]
         coverage = {'status': 'unverified', 'reason': 'supplement_cap',
                     'cap': SUNDAY_HANDLED_SOURCE_CAP}
-        received = []
-        for item in fetched:
-            raw = str((item or {}).get('received_at') or '').strip()
-            try:
-                if raw.isdigit():
-                    clock = datetime.fromtimestamp(
-                        int(raw) / 1000, tz=timezone.utc)
-                else:
-                    clock = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-                    if clock.tzinfo is None:
-                        continue
-                    clock = clock.astimezone(timezone.utc)
-                received.append(clock)
-            except (TypeError, ValueError, OverflowError, OSError):
-                continue
-        if received:
-            coverage['safe_since'] = min(received).isoformat()
     seen = {str(item.get('gmail_id') or item.get('id') or '').strip()
             for item in regular if isinstance(item, dict)}
     for item in fetched:
@@ -3644,6 +3729,21 @@ def _supplement_sunday_handled_sources(user_id, user_email, today_iso, regular):
 # --------------------------------------------------------------------------
 # The one call
 # --------------------------------------------------------------------------
+
+
+def _family_today_iso(user, as_of=None, now_utc=None):
+    """Return the delivery date in the family's timezone."""
+    if as_of:
+        return str(as_of)[:10]
+    zone_name = str((user or {}).get('timezone') or 'America/New_York')
+    try:
+        zone = ZoneInfo(zone_name)
+    except Exception:
+        zone = ZoneInfo('America/New_York')
+    instant = now_utc or datetime.now(timezone.utc)
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(zone).strftime('%Y-%m-%d')
 
 def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 variant_override=None):
@@ -3688,7 +3788,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 '_email_count': 0, '_model': model or _config_model(),
             }
             parsed = recover_published_school_days(
-                parsed, children, today_iso, user_ctx=school_ctx)
+                parsed, children, today_iso, user_ctx=school_ctx,
+                db=db, user_id=user_id, user_email=user.get('email'))
             if one_brain:
                 return finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
@@ -3715,7 +3816,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 from sunday_planning import (
                     validate_parsed_notes, validate_parsed_receipts)
                 parsed = validate_parsed_notes(
-                    parsed, emails, today_iso, body_filter=trim_body)
+                    parsed, emails, today_iso, body_filter=trim_body,
+                    timezone_name=(user or {}).get('timezone'))
                 parsed = validate_parsed_receipts(
                     parsed, emails, today_iso, body_filter=trim_body,
                     children=children,
@@ -3734,7 +3836,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = apply_shared_school_family_floor(parsed, children)
             parsed = apply_unsure_family_blank(parsed, children)
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user.get('email'))
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
             parsed = finalize_one_brain_letter(
@@ -4000,29 +4103,12 @@ def stored_window_parsed(db, user_id, days=7):
     stored (pending_events + action_items) for rows created in the window.
     Not a fresh extraction run — label the comparison accordingly."""
     since = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-    events, actions = [], []
-    try:
-        with db._connection() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT title, start_time, child_name FROM pending_events "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for title, start_time, child in cur.fetchall():
-                events.append({'title': title or '',
-                               'date': (start_time or '')[:10] or None,
-                               'child': child or ''})
-            cur.execute(
-                "SELECT task, deadline, child_name FROM action_items "
-                "WHERE user_id = ? AND created_at >= ? "
-                "AND dismissed_at IS NULL", (user_id, since))
-            for task, deadline, child in cur.fetchall():
-                actions.append({'task': task or '',
-                                'deadline': (deadline or '')[:10] or None,
-                                'child': child or ''})
-    except Exception as e:
-        print(f'[oneshot] stored-window read failed (non-fatal): {e}')
-    return {'summary': '', 'events': events, 'action_items': actions,
+    # 2026-09-09: was two raw SELECTs against a raw SQLite handle
+    # (SQLite-only placeholders); now database.py/database_pg.py's
+    # get_pipeline_stored_since, which already fails soft to empty lists.
+    stored = db.get_pipeline_stored_since(user_id, since)
+    return {'summary': '', 'events': stored['events'],
+            'action_items': stored['action_items'],
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
 
 
@@ -8773,6 +8859,42 @@ def _gate_source_links(parsed, emails=None):
     return parsed
 
 
+def _is_synthetic_school_calendar_row(item):
+    """Published calendar evidence has its own source, not an email match."""
+    return (isinstance(item, dict)
+            and (item.get('school_calendar_key') or
+                 (item.get('source') == 'school_calendar'
+                  and item.get('_school_calendar')))
+            and _placeholder_gmail_id(
+                item.get('gmail_id') or item.get('source_email_id')))
+
+
+def _school_calendar_persist_scope(item):
+    if not _is_synthetic_school_calendar_row(item):
+        return {}
+    key = item.get('_school_calendar_key') or item.get('school_calendar_key')
+    if not key:
+        return {}
+    audience = item.get('_school_calendar_children')
+    if not isinstance(audience, list):
+        try:
+            audience = json.loads(item.get('school_calendar_audience') or 'null')
+        except (TypeError, ValueError):
+            audience = None
+    if not isinstance(audience, list):
+        audience = [item.get('child') or item.get('child_name') or '']
+    return {'school_calendar_key': key,
+            'school_calendar_audience': json.dumps(sorted(set(audience)))}
+
+
+def _clear_calendar_affordance_ids(item):
+    if _school_calendar_persist_scope(item):
+        for key in ('id', 'event_id', '_event_id', '_state_item_id',
+                    '_state_id_accepted', 'dismissed_at'):
+            item.pop(key, None)
+    return item
+
+
 def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                               clear_email_num=False):
     """Stamp source_sender + gmail_id from the gathered window so the
@@ -8927,6 +9049,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     quoted = sum(1 for item in rows
                  if (item.get('source_quote') or '').strip())
     for item in rows:
+        if _is_synthetic_school_calendar_row(item):
+            continue
         if proof:
             em = _proven(item)
             if em:
@@ -8985,6 +9109,8 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
 
     def _stamp(item, rows, kind):
         if not isinstance(item, dict):
+            return
+        if _is_synthetic_school_calendar_row(item):
             return
         if (item.get('gmail_id') or '').strip() and (
                 item.get('source_subject') or '').strip():
@@ -9298,6 +9424,16 @@ def apply_unsure_family_blank(parsed, children):
             print('[oneshot] blanked %s catch-all Family row(s)' % n)
     except Exception as e:
         print('[oneshot] blank-unsure-family skipped (non-fatal): %s' % e)
+    # Calendar merges already proved the school and eligible grades from
+    # the roster. Email-only attribution has no evidence to reassign them.
+    registered = {c.get('name') for c in children or [] if isinstance(c, dict)}
+    for row in parsed.get('events') or []:
+        if not _is_synthetic_school_calendar_row(row):
+            continue
+        audience = row.get('_school_calendar_children')
+        if (row.get('_school_calendar_key') and isinstance(audience, list)
+                and audience and all(name in registered for name in audience)):
+            row['child'] = audience[0] if len(audience) == 1 else 'Family'
     return parsed
 
 
@@ -9331,6 +9467,24 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
+def _one_brain_calendar_scope(row):
+    """A Family closure belongs to its school, even when titles match."""
+    if not (row.get('_school_calendar') or row.get('school_calendar_key')):
+        return None
+    audience = row.get('_school_calendar_children')
+    if not isinstance(audience, list):
+        try:
+            audience = json.loads(row.get('school_calendar_audience') or '[]')
+        except (TypeError, ValueError):
+            audience = []
+    if not isinstance(audience, list):
+        audience = []
+    return (_norm_twin_field(row.get('_school_calendar_key')
+                             or row.get('school_calendar_key')
+                             or row.get('location') or row.get('source_url')),
+            tuple(sorted(audience)))
+
+
 def _one_brain_provable_twin_identity(row, kind):
     """Identity for rows provably repeated from one original message."""
     title_key = 'title' if kind == 'event' else 'task'
@@ -9341,8 +9495,9 @@ def _one_brain_provable_twin_identity(row, kind):
         title_key, date_key, 'time', 'child', 'location'))
     gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
     if gmail_id and not _placeholder_gmail_id(gmail_id):
-        return ('gmail', kind, gmail_id) + core
-    return ('exact', kind) + _one_brain_exact_identity(row, kind)
+        return ('gmail', kind, gmail_id) + core + (_one_brain_calendar_scope(row),)
+    return (('exact', kind) + _one_brain_exact_identity(row, kind)
+            + (_one_brain_calendar_scope(row),))
 
 
 # The generic labels, same set the kid-scope dedup already uses
@@ -9400,7 +9555,8 @@ def _one_brain_same_source_group(row, kind):
         source = ('subject', subject)
     return (kind, source, _norm(row.get(date_key))[:10],
             _one_brain_twin_audience(row.get('child')),
-            _norm(row.get('time')), _norm(row.get('location')))
+            _norm(row.get('time')), _norm(row.get('location')),
+            _one_brain_calendar_scope(row))
 
 
 def _one_brain_same_fact_key(row, kind):
@@ -9418,7 +9574,7 @@ def _one_brain_same_fact_key(row, kind):
         return None
     return (kind, title, _norm_twin_field(row.get(date_key))[:10],
             _one_brain_twin_audience(row.get('child')),
-            _norm_twin_field(row.get('time')))
+            _norm_twin_field(row.get('time')), _one_brain_calendar_scope(row))
 
 
 def _merge_one_brain_provable_twins(existing, duplicate):
@@ -9482,7 +9638,21 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         folded_total = 0
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
-            kept, folded = _rh.fold_duplicates(rows, kind, kid_names, org_names)
+            # Calendar facts can share Family, date, and wording while
+            # describing different schools. Keep every fold within its
+            # calendar; ordinary email rows retain their existing rules.
+            scopes = {}
+            for row in rows:
+                scopes.setdefault(_one_brain_calendar_scope(row), []).append(row)
+            kept, folded = [], []
+            for scoped_rows in scopes.values():
+                survivors, twins = _rh.fold_duplicates(
+                    scoped_rows, kind, kid_names, org_names)
+                kept.extend(survivors)
+                folded.extend(twins)
+            if len(scopes) > 1:
+                positions = {id(row): i for i, row in enumerate(rows)}
+                kept.sort(key=lambda row: positions[id(row)])
             for twin, survivor in folded:
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
@@ -9491,9 +9661,16 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             if folded:
                 parsed[key] = kept
                 folded_total += len(folded)
-        ev_kept, cross = _rh.fold_events_into_todos(
-            parsed.get('events') or [], parsed.get('action_items') or [],
-            kid_names, org_names)
+        ev_kept, cross = [], []
+        actions = parsed.get('action_items') or []
+        for event in parsed.get('events') or []:
+            scope = _one_brain_calendar_scope(event)
+            scoped_actions = [a for a in actions
+                              if _one_brain_calendar_scope(a) == scope]
+            survivors, twins = _rh.fold_events_into_todos(
+                [event], scoped_actions, kid_names, org_names)
+            ev_kept.extend(survivors)
+            cross.extend(twins)
         for ev, act in cross:
             for field in ('time', 'location', 'gmail_id', 'source_subject',
                           'source_sender'):
@@ -9694,7 +9871,8 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     parsed['action_items'] = filtered_actions
 
     filtered_events = []
-    for item in (parsed.get('events') or []):
+    for original in (parsed.get('events') or []):
+        item = _clear_calendar_affordance_ids(dict(original))
         title = (item.get('title') or '').strip()
         if not title:
             continue
@@ -9715,7 +9893,13 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 user_id=user_id,
                 source_series_key=item.get('source_series_key'),
                 series_key_evidence=item.get('series_key_evidence'),
+                **_school_calendar_persist_scope(item),
             )
+            if (_school_calendar_persist_scope(item) and
+                    _persisted_writer_row_if_exact(
+                        db, event_id, proposed_id, item, 'event') is None):
+                filtered_events.append(item)
+                continue
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
             if _row_is_hidden(item, 'event', hide_flags):
@@ -9746,6 +9930,8 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         except Exception as e:
             print(f'[oneshot] persist-event failed uid={user_id} '
                   f'title={title!r}: {e}')
+            if _school_calendar_persist_scope(item):
+                filtered_events.append(item)
     parsed['events'] = filtered_events
     parsed['_hidden_by_check'] = hidden_ids
     try:
@@ -9764,6 +9950,15 @@ def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
     """Return exact stored match metadata, or None when identity is unsafe."""
     if not returned_id:
         return None
+    calendar_scope = _school_calendar_persist_scope(writer_row) if kind == 'event' else {}
+    if calendar_scope:
+        try:
+            stored = db.get_pending_event(returned_id)
+        except Exception:
+            return None
+        if not isinstance(stored, dict) or any(
+                stored.get(key) != value for key, value in calendar_scope.items()):
+            return None
     if returned_id == proposed_id:
         try:
             stored = (db.get_action_item(returned_id) if kind == 'action'
@@ -9934,7 +10129,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     for original in parsed.get('events') or []:
         if not isinstance(original, dict):
             continue
-        item = dict(original)
+        item = _clear_calendar_affordance_ids(dict(original))
         title = str(item.get('title') or '').strip()
         if title:
             try:
@@ -9952,7 +10147,8 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_subject=item.get('source_subject') or '',
                     user_id=user_id,
                     source_series_key=item.get('source_series_key'),
-                    series_key_evidence=item.get('series_key_evidence'))
+                    series_key_evidence=item.get('series_key_evidence'),
+                    **_school_calendar_persist_scope(item))
                 # A proven series correction is applied by the database while
                 # inserting a future occurrence. Reflect that same durable
                 # child in the row returned to the renderer.
@@ -9989,14 +10185,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                                     _quote_in_source(end_quote, source_quote) and
                                     _quote_supports_schedule_value(
                                         'end_time', desired_end, end_quote)):
-                                with db._connection() as conn:
-                                    conn.execute(
-                                        'UPDATE pending_events SET end_time=? '
-                                        'WHERE event_id=? AND user_id=? AND '
-                                        'source_email_id=?',
-                                        (desired_end, event_id, user_id,
-                                         item.get('gmail_id') or ''))
-                                    conn.commit()
+                                # 2026-09-11: was an inline UPDATE against a
+                                # raw SQLite handle; now a real method on
+                                # both backends.
+                                db.update_pending_event_end_time_if_source(
+                                    user_id, event_id,
+                                    item.get('gmail_id') or '', desired_end)
                                 stored = db.get_pending_event(event_id) or stored
                         except Exception as exc:
                             print('[briefing-state] ordinary end correction '
@@ -10137,10 +10331,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     # the old clock or date.
     if schedule_changes_enabled:
         try:
-            with db._connection() as conn:
-                known_events = {row[0] for row in conn.execute(
-                    'SELECT DISTINCT event_id FROM briefing_schedule_changes '
-                    'WHERE user_id=?', (user_id,)).fetchall()}
+            # 2026-09-11: was a raw SELECT DISTINCT against a raw SQLite
+            # handle; now a real method on both backends.
+            known_events = db.get_schedule_change_event_ids(user_id)
             reconciled |= {
                 ('event', row.get('_state_item_id'))
                 for row in (parsed.get('events') or [])
@@ -10265,13 +10458,36 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         user_email = user.get('email') or ''
         one_brain = _one_brain_enabled_for_run(
             user_email, caller_prefix, strict_shadow=strict_shadow)
-        today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        today_iso = _family_today_iso(user, as_of=as_of)
+
+        if parsed is not None and parsed.get('error'):
+            return parsed
+
+        # The dual trial drafts without writes, then supplies its graded
+        # letter here for the live save. Do calendar preparation before
+        # either branch so that first live letter gets the published year.
+        calendar_live = False
+        try:
+            import school_calendar as _sc
+            calendar_live = (persist and not strict_shadow
+                             and _sc.enabled_for(user_email))
+            if calendar_live:
+                _sc.refresh_for_user(db, user_id)
+                _sc.seed_presets_for_user(db, user_id, children)
+        except Exception as e:
+            print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
+        look_for_school_calendars(
+            db, user_id, user_email, children, today_iso,
+            persist=persist, strict_shadow=strict_shadow)
 
         if parsed is not None:
-            if parsed.get('error'):
-                return parsed
             import copy
             parsed = copy.deepcopy(parsed)
+            if calendar_live:
+                parsed = recover_published_school_days(
+                    parsed, children, today_iso,
+                    user_ctx=_school_user_ctx(db, user_id),
+                    db=db, user_id=user_id, user_email=user_email)
             if one_brain:
                 model = _oneshot_model(model)
                 school_ctx = _school_user_ctx(db, user_id)
@@ -10361,14 +10577,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = _apply_oneshot_attribution_fixes(
                 parsed, children, emails or [], user_email=user_email)
             return parsed
-
-        try:
-            import school_calendar as _sc
-            if not strict_shadow and _sc.enabled_for(user_email):
-                _sc.refresh_for_user(db, user_id)
-                _sc.seed_presets_for_user(db, user_id, children)
-        except Exception as e:
-            print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
 
         emails_injected = emails is not None
         gathered_via_may1 = False
@@ -10540,7 +10748,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed.setdefault(
                 '_already_handled_coverage', handled_source_coverage)
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
 
         run_lookback = should_run_school_start_lookback(
             gathered_via_may1, parsed, children, emails, today_iso,
@@ -10568,7 +10777,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 narrow=True)
             if not one_brain:
                 parsed = recover_published_school_days(
-                    parsed, children, today_iso, user_ctx=school_ctx)
+                    parsed, children, today_iso, user_ctx=school_ctx,
+                    db=db, user_id=user_id, user_email=user_email)
 
         if one_brain:
             parsed, emails = ensure_one_brain_letter_has_row(
@@ -11688,6 +11898,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         state_updates = []
         already_handled = []
         handled_coverage = None
+        classroom_openings = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -11707,6 +11918,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                         or _coverage_rank(candidate_coverage)
                         > _coverage_rank(handled_coverage)):
                     handled_coverage = dict(candidate_coverage)
+            classroom_openings.extend(parsed.get('_classroom_openings') or [])
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
@@ -11730,6 +11942,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             },
             '_state_updates': state_updates,
             'already_handled': already_handled,
+            '_classroom_openings': classroom_openings,
         }
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
@@ -11740,11 +11953,13 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
 
+    classroom_openings = []
     for parsed in chunks or []:
         if not parsed or parsed.get('error'):
             continue
         if parsed.get('summary'):
             summaries.append(parsed['summary'])
+        classroom_openings.extend(parsed.get('_classroom_openings') or [])
         for e in parsed.get('events') or []:
             if _dup(e, 'event', seen_e):
                 continue
@@ -11763,6 +11978,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         'schedule_changes': [],
         'items_to_bring': [],
         'coming_up': [],
+        '_classroom_openings': classroom_openings,
     }
 
 
@@ -12189,7 +12405,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, emails, today_iso, body_filter=trim_body)
+                parsed, emails, today_iso, body_filter=trim_body,
+                timezone_name=(user or {}).get('timezone'))
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,
@@ -12245,6 +12462,16 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     parsed = attach_source_from_emails(
         parsed, emails, require_subject_proof=bool(one_brain),
         clear_email_num=True)
+    try:
+        from classroom_opening import resolve_candidates
+        parsed['_classroom_openings'] = resolve_candidates(
+            parsed.pop('_classroom_opening_candidates', []),
+            [dict(em, body=trim_body(em.get('body', ''))) for em in emails],
+            [c.get('name') for c in children if c.get('name')])
+    except Exception as exc:
+        parsed.pop('_classroom_opening_candidates', None)
+        parsed['_classroom_openings'] = []
+        print(f'[classroom-opening] chunk resolution skipped: {exc}')
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
@@ -12465,7 +12692,7 @@ def hold_if_still_empty(parsed, user_email=None):
     (the job is retried and the founder is alerted by the caller's
     existing fail-closed path); never fall through to a blank send."""
     parsed = parsed or {}
-    if letter_has_any_row(parsed):
+    if letter_has_any_row(parsed) or parsed.get('_classroom_opening_eligible'):
         return parsed
     parsed['_empty_hold'] = True
     parsed['error'] = EMPTY_LETTER_HOLD_ERROR
@@ -12481,7 +12708,14 @@ def ensure_one_brain_letter_has_row(
     """Search, recover stored truth, or fail before a zero-row letter ships."""
     parsed = parsed or {}
     emails = list(emails or [])
+    try:
+        from classroom_opening import freeze_for_send
+        parsed['_classroom_opening_eligible'] = bool(freeze_for_send(
+            parsed, db, user_id, 'https://dailynest.io').get('html'))
+    except Exception:
+        parsed['_classroom_opening_eligible'] = False
     if (not letter_has_any_row(parsed)
+            and not parsed.get('_classroom_opening_eligible')
             and not parsed.get('_empty_proven')
             and parsed.get('_empty_rescue') != 'error'):
         if client is None:
@@ -12496,9 +12730,11 @@ def ensure_one_brain_letter_has_row(
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)
-    if not letter_has_any_row(parsed):
+    if (not letter_has_any_row(parsed)
+            and not parsed.get('_classroom_opening_eligible')):
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
         parsed = fill_empty_letter_from_store(
             parsed, open_actions, open_events, children=children,
             today_iso=today_iso)
@@ -12716,6 +12952,14 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        try:
+            import school_calendar as _sc
+            if persist and _sc.enabled_for(user_email):
+                _sc.seed_presets_for_user(db, user_id, children)
+        except Exception as e:
+            print(f'[oneshot] deep-scan preset seed skipped (non-fatal): {e}')
+        look_for_school_calendars(
+            db, user_id, user_email, children, today_iso, persist=persist)
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
         gathered = _stamp_calendar_facts(gathered, today_iso, children)
@@ -12727,7 +12971,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
             parsed = recover_published_school_days(
-                parsed, children, today_iso, user_ctx=school_ctx)
+                parsed, children, today_iso, user_ctx=school_ctx,
+                db=db, user_id=user_id, user_email=user_email)
             return parsed
 
         if client is None:
@@ -12755,7 +13000,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
         parsed = recover_published_school_days(
-            parsed, children, today_iso, user_ctx=school_ctx)
+            parsed, children, today_iso, user_ctx=school_ctx,
+            db=db, user_id=user_id, user_email=user_email)
 
         hide_flags = []
         deep_check_client, deep_check_model = None, None

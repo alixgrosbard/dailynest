@@ -4349,13 +4349,11 @@ class DigestSender:
         # ordinary (empty) digest goes out in every other case, which is the
         # send we would have made anyway.
         if _quiet_start_requires_backfill_enabled():
+            # 2026-09-09: was a raw SELECT against a raw SQLite handle
+            # (SQLite-only placeholders); now a real method on both
+            # backends.
             try:
-                with self.db._connection() as _qs_conn:
-                    _done = _qs_conn.execute(
-                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                        "AND trigger_source = 'initial_scan' "
-                        "AND status = 'success' LIMIT 1",
-                        (self.user_id,)).fetchone()
+                _done = self.db.has_successful_initial_scan(self.user_id)
             except Exception as _qs_err:
                 print(f"[quiet-start] backfill check failed for user "
                       f"{self.user_id} ({_qs_err!r}); sending the ordinary "
@@ -4803,6 +4801,22 @@ class DigestSender:
             print(f"[briefing-changes] render skipped (non-fatal): {exc}")
             return letter_html, letter_text
 
+    def _classroom_opening_parts(self, parsed_data):
+        if not ((parsed_data or {}).get('_one_brain_two_layer')
+                or self._is_oneshot_render()):
+            return {'html': '', 'text': ''}
+        frozen = getattr(self, '_classroom_opening_frozen', None)
+        if frozen is not None:
+            return frozen
+        try:
+            from classroom_opening import freeze_for_send
+            return freeze_for_send(
+                parsed_data, self.db, self.user_id, self.base_url,
+                now=self._v2_now_local())
+        except Exception as exc:
+            print(f'[classroom-opening] render skipped: {exc}')
+            return {'html': '', 'text': ''}
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -4820,6 +4834,11 @@ class DigestSender:
         except Exception as _bc_err:
             self._briefing_changes_baseline = None
             print(f"[briefing-changes] baseline skipped (non-fatal): {_bc_err}")
+
+        # Freeze before the first recipient. Its successful history write must
+        # not make a co-parent's personalized re-render lose this opening.
+        self._classroom_opening_frozen = None
+        self._classroom_opening_frozen = self._classroom_opening_parts(parsed_data)
 
         # PARKED-LETTER ROW EDIT (2026-09-02): a build that will park keeps
         # a JSON-safe copy of the rows it was handed, taken BEFORE the
@@ -4976,7 +4995,8 @@ class DigestSender:
                 self, '_v2_rendered_count_available', False))
             rendered_rows = int(getattr(
                 self, '_v2_rendered_op_row_count', 0) or 0)
-            if not count_available or rendered_rows == 0:
+            _has_classroom_opening = 'data-dn-classroom-opening="1"' in (base_html or '')
+            if not count_available or (rendered_rows == 0 and not _has_classroom_opening):
                 print(f'[empty-letter] zero-row Digest blocked for user '
                       f'{self.user_id}; count_available={count_available}')
                 raise RuntimeError(
@@ -4991,6 +5011,8 @@ class DigestSender:
         # falls through and the ordinary digest goes out.
         try:
             if (not (parsed_data or {}).get('_letter_ledger_live')
+                    and not (getattr(self, '_classroom_opening_frozen', None)
+                             or {}).get('html')
                     and self._maybe_send_quiet_start(to_emails)):
                 # B1 amendment A: this branch is a real send that returns
                 # ABOVE the manifest block below, so record an explicit
@@ -6612,13 +6634,6 @@ class DigestSender:
     def _one_brain_chronological_sections(self, parsed_data: Dict):
         """Group every visible writer row by time, without interpreting it."""
         today = self._v2_now_local().date()
-        if self._one_brain_sunday_planning_active():
-            try:
-                from sunday_planning import group_sections
-                return group_sections(
-                    parsed_data, today, self._one_brain_row_is_visible)
-            except Exception as e:
-                print(f'[sunday-planning] grouping skipped (non-fatal): {e}')
         tomorrow = today + timedelta(days=1)
         grouped = {
             'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
@@ -6808,6 +6823,9 @@ class DigestSender:
                    if self._one_brain_sunday_planning_active()
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
+        opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
+        if opening_text:
+            lines.extend([opening_text, ''])
         sections = self._one_brain_chronological_sections(parsed_data)
         lines.extend(self._one_brain_sunday_planning_text(parsed_data))
         lines.extend(self._one_brain_week_view_text(parsed_data))
@@ -6823,9 +6841,6 @@ class DigestSender:
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
-            if not rows:
-                lines.extend(['No items found for this day', ''])
-                continue
             for kind, item in rows:
                 _item_n += 1
                 title = str(item.get(
@@ -7002,6 +7017,10 @@ class DigestSender:
                 _intro_is_body_truth = True
         except Exception as _bt_e:
             print(f"[body-truth] text-part intro skipped (non-fatal): {_bt_e}")
+        _classroom_text = self._classroom_opening_parts(parsed_data).get('text', '')
+        if _classroom_text:
+            _text_intro = ''
+            _intro_is_body_truth = True
         lines = [
             "DAILYNEST",
             today,
@@ -7025,6 +7044,8 @@ class DigestSender:
                 _text_intro,
                 "",
             ])
+        if _classroom_text:
+            lines.extend([_classroom_text, ''])
         try:
             for _line in (self._school_calendar_assurance_lines(
                     stamp_if_live=False) or []):
@@ -10557,23 +10578,10 @@ class DigestSender:
         Fail-open False (never assert a hide on error)."""
         if not key or not self.db or not self.user_id:
             return False
-        try:
-            import sqlite3 as _sq
-            with self.db._connection() as conn:
-                conn.row_factory = _sq.Row
-                cur = conn.cursor()
-                for tbl, idcol in (('pending_events', 'event_id'),
-                                   ('action_items', 'item_id')):
-                    cur.execute(
-                        f"SELECT hidden_at, user_unhidden_at FROM {tbl} "
-                        f"WHERE {idcol} = ? AND user_id = ?",
-                        (key, self.user_id))
-                    r = cur.fetchone()
-                    if r and r['hidden_at'] and not r['user_unhidden_at']:
-                        return True
-        except Exception:
-            return False
-        return False
+        # 2026-09-09: was inline SQL against a raw SQLite handle (a
+        # SQLite-only sqlite3.Row row factory); now a real method on both
+        # backends.
+        return self.db.is_item_hidden_and_not_recovered(self.user_id, key)
 
     def _contract_fallback_subject(self) -> str:
         """Deterministic, proper-noun-free subject for an enforce (d) swap."""
@@ -11618,20 +11626,10 @@ class DigestSender:
             return ''
 
         try:
-            import sqlite3 as _sqlite3
-            with self.db._connection() as conn:
-                conn.row_factory = _sqlite3.Row
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT id, display_label, became_active_at
-                       FROM learned_patterns
-                       WHERE user_id = ?
-                         AND state = 'active'
-                         AND activation_footer_sent_at IS NULL
-                       ORDER BY became_active_at ASC""",
-                    (self.user_id,),
-                )
-                pending = [dict(r) for r in cur.fetchall()]
+            # 2026-09-09: was inline SQL against a raw SQLite handle (a
+            # SQLite-only sqlite3.Row row factory); now a real method on
+            # both backends.
+            pending = self.db.get_pending_activation_footer_patterns(self.user_id)
         except Exception as e:
             print(f"[LUP footer] load failed: {e}")
             return ''
@@ -17061,6 +17059,8 @@ class DigestSender:
         # freshly-parsed events that didn't get an id attached upstream.
         event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
         if (not event_id and self.db and self.user_id
+                and not (event_dict.get('_school_calendar_key')
+                         or event_dict.get('school_calendar_key'))
                 and not getattr(self, '_oneshot_read_only', False)):
             try:
                 event_id = self.db.find_pending_event_id(
@@ -19121,7 +19121,6 @@ class DigestSender:
         try:
             if (self.user_id and self.db
                     and not getattr(self, '_strict_shadow_render', False)):
-                import sqlite3 as _sq_safety
                 _oneshot = self._is_oneshot_render()
                 existing_event_ids = {
                     (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
@@ -19145,170 +19144,123 @@ class DigestSender:
                     _hide_auth = _hide_authority_enabled()
                 except Exception:
                     _hide_auth = False
-                _hide_pred = (
-                    " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
-                    if _hide_auth else ""
+                _hidden_ev, _event_rows = self.db.get_today_safety_net_events(
+                    self.user_id, today_str, hide_authority=_hide_auth)
+                if _hide_auth and _hidden_ev:
+                    print(f"[today_safety] hide-authority: "
+                          f"{_hidden_ev} hidden row(s) NOT re-injected")
+
+                _injected = 0
+                # Respect intentional drops from STEP 2.5 stale-
+                # today filter. Without this, the safety net would
+                # treat any pending_events row not in
+                # this_week_events as "silently dropped upstream"
+                # and restore it — including rows STEP 2.5
+                # intentionally dropped because they're stale
+                # duplicates of past events. May 9 2026 fix.
+                # Honor BOTH the stale-today drops AND the canonical layer's
+                # collapsed/suppressed event ids — otherwise the safety net
+                # would re-inject (un-collapse / un-dismiss) a today row the
+                # canonical pass deliberately removed.
+                intentional_drops = (
+                    getattr(self, '_v2_intentionally_dropped_event_ids', set())
+                    | getattr(self, '_v2_canonical_dropped_event_ids', set())
                 )
-
-                with self.db._connection() as _safety_conn:
-                    _safety_conn.row_factory = _sq_safety.Row
-                    _safety_cur = _safety_conn.cursor()
-
-                    if _hide_auth:
-                        _safety_cur.execute(
-                            """SELECT count(*) FROM pending_events
-                               WHERE user_id = ?
-                                 AND substr(start_time, 1, 10) = ?
-                                 AND dismissed_at IS NULL
-                                 AND (memory_type IS NULL OR memory_type != 'schedule_change')
-                                 AND hidden_at IS NOT NULL
-                                 AND user_unhidden_at IS NULL""",
-                            (self.user_id, today_str),
-                        )
-                        _n_hidden_ev = (_safety_cur.fetchone() or [0])[0] or 0
-                        if _n_hidden_ev:
-                            print(f"[today_safety] hide-authority: "
-                                  f"{_n_hidden_ev} hidden row(s) NOT re-injected")
-
-                    _safety_cur.execute(
-                        """SELECT * FROM pending_events
-                           WHERE user_id = ?
-                             AND substr(start_time, 1, 10) = ?
-                             AND dismissed_at IS NULL
-                             AND (memory_type IS NULL OR memory_type != 'schedule_change')"""
-                        + _hide_pred,
-                        (self.user_id, today_str),
-                    )
-                    _injected = 0
-                    # Respect intentional drops from STEP 2.5 stale-
-                    # today filter. Without this, the safety net would
-                    # treat any pending_events row not in
-                    # this_week_events as "silently dropped upstream"
-                    # and restore it — including rows STEP 2.5
-                    # intentionally dropped because they're stale
-                    # duplicates of past events. May 9 2026 fix.
-                    # Honor BOTH the stale-today drops AND the canonical layer's
-                    # collapsed/suppressed event ids — otherwise the safety net
-                    # would re-inject (un-collapse / un-dismiss) a today row the
-                    # canonical pass deliberately removed.
-                    intentional_drops = (
-                        getattr(self, '_v2_intentionally_dropped_event_ids', set())
-                        | getattr(self, '_v2_canonical_dropped_event_ids', set())
-                    )
-                    for _row in _safety_cur.fetchall():
-                        _row = dict(_row)
-                        eid = _row.get('event_id') or ''
-                        if eid in existing_event_ids:
-                            continue
-                        if eid and eid in intentional_drops:
-                            # 2.0: yesterday's similar title must not delete
-                            # a store row dated today (Courtney: Aug 24
-                            # orientation ate Aug 25). Missing today is
-                            # worse than a possible duplicate. 1.0 keeps
-                            # the skip — that's the May 9 conference case.
-                            if not _oneshot:
-                                print(
-                                    f"[today_safety] skipping re-injection of "
-                                    f"{eid[:8]} — intentionally dropped "
-                                    f"(stale-today or canonical collapse)"
-                                )
-                                continue
+                for _row in _event_rows:
+                    _row = dict(_row)
+                    eid = _row.get('event_id') or ''
+                    if eid in existing_event_ids:
+                        continue
+                    if eid and eid in intentional_drops:
+                        # 2.0: yesterday's similar title must not delete
+                        # a store row dated today (Courtney: Aug 24
+                        # orientation ate Aug 25). Missing today is
+                        # worse than a possible duplicate. 1.0 keeps
+                        # the skip — that's the May 9 conference case.
+                        if not _oneshot:
                             print(
-                                f"[today_safety] 2.0 keeping store-dated-today "
-                                f"{eid[:8]} even after a yesterday twin"
+                                f"[today_safety] skipping re-injection of "
+                                f"{eid[:8]} — intentionally dropped "
+                                f"(stale-today or canonical collapse)"
                             )
-                        ev = dict(_row)
-                        ev['date'] = _row.get('start_time') or today_str
-                        # UNKNOWN_LABEL_BLANK_ENABLED: coercion site D. Verbatim
-                        # off_value preserves the legacy expression byte-for-byte.
-                        ev['child'] = self._v2_blank_child_value(
-                            _row.get('child_name'), _row.get('child_name') or 'Family')
-                        ev['gmail_id'] = _row.get('source_email_id') or ''
-                        ev['end_date'] = _row.get('end_time')
-                        if _has_passed_today(ev.get('date')):
                             continue
-                        this_week_events.append(ev)
+                        print(
+                            f"[today_safety] 2.0 keeping store-dated-today "
+                            f"{eid[:8]} even after a yesterday twin"
+                        )
+                    ev = dict(_row)
+                    ev['date'] = _row.get('start_time') or today_str
+                    # UNKNOWN_LABEL_BLANK_ENABLED: coercion site D. Verbatim
+                    # off_value preserves the legacy expression byte-for-byte.
+                    ev['child'] = self._v2_blank_child_value(
+                        _row.get('child_name'), _row.get('child_name') or 'Family')
+                    ev['gmail_id'] = _row.get('source_email_id') or ''
+                    ev['end_date'] = _row.get('end_time')
+                    if _has_passed_today(ev.get('date')):
+                        continue
+                    this_week_events.append(ev)
+                    _injected += 1
+                    print(
+                        f"[today_safety] re-injected EVENT "
+                        f"{eid[:8]} "
+                        f"kid={_row.get('child_name')!r} "
+                        f"title={(_row.get('title') or '')[:60]!r}"
+                    )
+
+                if not _oneshot:
+                    _hidden_act, _action_rows = self.db.get_today_safety_net_actions(
+                        self.user_id, today_str, hide_authority=_hide_auth)
+                    if _hide_auth and _hidden_act:
+                        print(f"[today_safety] hide-authority: "
+                              f"{_hidden_act} hidden row(s) NOT re-injected")
+
+                    _canon_dropped_actions = getattr(
+                        self, '_v2_canonical_dropped_action_ids', set())
+                    for _row in _action_rows:
+                        _row = dict(_row)
+                        aid = _row.get('item_id') or ''
+                        if aid in existing_action_ids:
+                            continue
+                        if aid and aid in _canon_dropped_actions:
+                            print(
+                                f"[today_safety] skipping re-injection of action "
+                                f"{aid[:8]} — dropped by canonical collapse"
+                            )
+                            continue
+                        a = {
+                            'task': _row.get('task') or '',
+                            'deadline': _row.get('deadline') or '',
+                            'urgency': _row.get('urgency') or 'low',
+                            # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
+                            # Verbatim off_value preserves the legacy expression
+                            # byte-for-byte.
+                            'child': self._v2_blank_child_value(
+                                _row.get('child_name'), _row.get('child_name') or 'Family'),
+                            'gmail_id': _row.get('source_email_id') or '',
+                            'source_subject_full': _row.get('source_subject') or '',
+                            '_action_id': aid,
+                            '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
+                            # Carry hide-state so the defense-in-depth render
+                            # screen in _v2_render_sorted_rows can drop a still-
+                            # hidden row that leaks past this query (harmless
+                            # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
+                            'hidden_at': _row.get('hidden_at'),
+                            'user_unhidden_at': _row.get('user_unhidden_at'),
+                        }
+                        if _has_passed_today(a.get('deadline')):
+                            continue
+                        actions.append(a)
                         _injected += 1
                         print(
-                            f"[today_safety] re-injected EVENT "
-                            f"{eid[:8]} "
+                            f"[today_safety] re-injected ACTION {aid[:8]} "
                             f"kid={_row.get('child_name')!r} "
-                            f"title={(_row.get('title') or '')[:60]!r}"
+                            f"task={(_row.get('task') or '')[:60]!r}"
                         )
-
-                    if not _oneshot:
-                        if _hide_auth:
-                            _safety_cur.execute(
-                                """SELECT count(*) FROM action_items
-                                   WHERE user_id = ?
-                                     AND substr(deadline, 1, 10) = ?
-                                     AND (done IS NULL OR done = 0)
-                                     AND dismissed_at IS NULL
-                                     AND hidden_at IS NOT NULL
-                                     AND user_unhidden_at IS NULL""",
-                                (self.user_id, today_str),
-                            )
-                            _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
-                            if _n_hidden_act:
-                                print(f"[today_safety] hide-authority: "
-                                      f"{_n_hidden_act} hidden row(s) NOT re-injected")
-
-                        _safety_cur.execute(
-                            """SELECT * FROM action_items
-                               WHERE user_id = ?
-                                 AND substr(deadline, 1, 10) = ?
-                                 AND (done IS NULL OR done = 0)
-                                 AND dismissed_at IS NULL"""
-                            + _hide_pred,
-                            (self.user_id, today_str),
-                        )
-                        _canon_dropped_actions = getattr(
-                            self, '_v2_canonical_dropped_action_ids', set())
-                        for _row in _safety_cur.fetchall():
-                            _row = dict(_row)
-                            aid = _row.get('item_id') or ''
-                            if aid in existing_action_ids:
-                                continue
-                            if aid and aid in _canon_dropped_actions:
-                                print(
-                                    f"[today_safety] skipping re-injection of action "
-                                    f"{aid[:8]} — dropped by canonical collapse"
-                                )
-                                continue
-                            a = {
-                                'task': _row.get('task') or '',
-                                'deadline': _row.get('deadline') or '',
-                                'urgency': _row.get('urgency') or 'low',
-                                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
-                                # Verbatim off_value preserves the legacy expression
-                                # byte-for-byte.
-                                'child': self._v2_blank_child_value(
-                                    _row.get('child_name'), _row.get('child_name') or 'Family'),
-                                'gmail_id': _row.get('source_email_id') or '',
-                                'source_subject_full': _row.get('source_subject') or '',
-                                '_action_id': aid,
-                                '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
-                                # Carry hide-state so the defense-in-depth render
-                                # screen in _v2_render_sorted_rows can drop a still-
-                                # hidden row that leaks past this query (harmless
-                                # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
-                                'hidden_at': _row.get('hidden_at'),
-                                'user_unhidden_at': _row.get('user_unhidden_at'),
-                            }
-                            if _has_passed_today(a.get('deadline')):
-                                continue
-                            actions.append(a)
-                            _injected += 1
-                            print(
-                                f"[today_safety] re-injected ACTION {aid[:8]} "
-                                f"kid={_row.get('child_name')!r} "
-                                f"task={(_row.get('task') or '')[:60]!r}"
-                            )
-                    if _injected:
-                        print(
-                            f"[today_safety] {_injected} today item(s) re-injected for user {self.user_id} "
-                            f"(date={today_str}). Check upstream filter pipeline for the dropper."
-                        )
+                if _injected:
+                    print(
+                        f"[today_safety] {_injected} today item(s) re-injected for user {self.user_id} "
+                        f"(date={today_str}). Check upstream filter pipeline for the dropper."
+                    )
         except Exception as e:
             print(f"[today_safety] re-injection failed: {e}")
 
@@ -20111,28 +20063,21 @@ class DigestSender:
         # cohort signal looks weaker than expected in prod telemetry.
         out: dict = {}
         try:
-            import sqlite3 as _sqlite3
-            with self.db._connection() as conn:
-                conn.row_factory = _sqlite3.Row
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT child_name, source_sender
-                       FROM pending_events
-                       WHERE user_id = ?
-                         AND COALESCE(source_sender, '') != ''
-                         AND COALESCE(child_name, '') != ''
-                         AND created_at >= date('now', ?)""",
-                    (self.user_id, f'-{COHORT_LOOKBACK_DAYS} days')
-                )
-                for row in cur.fetchall():
-                    kid_raw = (row['child_name'] or '').strip().lower()
-                    if not kid_raw or kid_raw in ('family', 'unknown', 'both'):
-                        continue
-                    kid_first = kid_raw.split()[0]
-                    sender_key = _normalize_sender(row['source_sender'])
-                    if not sender_key:
-                        continue
-                    out.setdefault(kid_first, set()).add(sender_key)
+            # 2026-09-09: was inline SQL against a raw SQLite handle (a
+            # SQLite-only sqlite3.Row row factory + date('now', ?), which
+            # has no Postgres equivalent by that name); now a real method
+            # on both backends.
+            pairs = self.db.get_pending_events_sender_cohort_raw(
+                self.user_id, COHORT_LOOKBACK_DAYS)
+            for child_name, source_sender in pairs:
+                kid_raw = (child_name or '').strip().lower()
+                if not kid_raw or kid_raw in ('family', 'unknown', 'both'):
+                    continue
+                kid_first = kid_raw.split()[0]
+                sender_key = _normalize_sender(source_sender)
+                if not sender_key:
+                    continue
+                out.setdefault(kid_first, set()).add(sender_key)
         except Exception as e:
             print(
                 f"[cohort] kid-cohort lookup failed (passthrough): "
@@ -22164,20 +22109,11 @@ class DigestSender:
             today_local = self._v2_now_local()
             today_str_anchor = today_local.strftime('%Y-%m-%d')
             cutoff_str = (today_local - _td_anchor(days=days)).strftime('%Y-%m-%d')
-            import sqlite3 as _sq_anchor
-            with self.db._connection() as conn:
-                conn.row_factory = _sq_anchor.Row
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT title, child_name, start_time, source_email_id
-                       FROM pending_events
-                       WHERE user_id = ?
-                         AND substr(start_time, 1, 10) >= ?
-                         AND substr(start_time, 1, 10) < ?
-                         AND dismissed_at IS NULL""",
-                    (self.user_id, cutoff_str, today_str_anchor),
-                )
-                return [dict(r) for r in cur.fetchall()]
+            # 2026-09-09: was inline SQL against a raw SQLite handle (a
+            # SQLite-only sqlite3.Row row factory); now a real method on
+            # both backends.
+            return self.db.get_past_event_anchors(
+                self.user_id, cutoff_str, today_str_anchor)
         except Exception as e:
             print(f"[v2 stale-today] anchor load failed (non-fatal): {e}")
             return []
@@ -26170,11 +26106,6 @@ class DigestSender:
                 self._v2_one_brain_row(
                     item, kind, todo=(title == 'To do'))
                 for kind, item in rows)
-            if not rows:
-                rendered = (
-                    '<div style="font-family:Nunito,Arial,sans-serif;'
-                    'font-size:14px;color:#8A8A94;margin:0 0 8px 0;">'
-                    'No items found for this day</div>')
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
@@ -26270,14 +26201,31 @@ class DigestSender:
             'What did you still have to look up after reading today’s briefing? '
             'Reply and tell us.' if self._briefing_upgrades_enabled()
             else 'See something wrong? Reply and tell us.')
+        sunday_planning_active = self._one_brain_sunday_planning_active()
+        sunday_head_fonts = (
+            '<link rel="preconnect" href="https://fonts.googleapis.com">'
+            '<link href="https://fonts.googleapis.com/css2?family=Fraunces:'
+            'ital,wght@0,400;0,500;0,700;1,400&family=Nunito:wght@400;500;'
+            '600;700;800&display=swap" rel="stylesheet">'
+            if sunday_planning_active else '')
+        sunday_mobile_css = (
+            '.dn-plan-label,.dn-plan-copy{display:block!important;'
+            'width:auto!important}'
+            '.dn-plan-label{padding:14px 16px 3px!important}'
+            '.dn-plan-copy{padding:0 16px 16px!important;'
+            'border-top:0!important}'
+            if sunday_planning_active else '')
         one_brain_html = (
             '<!doctype html><html lang="en"><head>'
             '<meta charset="UTF-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1">'
-            '<title>DailyNest</title><style>'
+            '<title>DailyNest</title>'
+            f'{sunday_head_fonts}<style>'
             '@media only screen and (max-width:600px){'
             '.dn-container{width:100%!important}.dn-pad{padding:0 8px!important}'
-            '.dn-headline{font-size:24px!important} }'
+            '.dn-headline{font-size:24px!important}'
+            f'{sunday_mobile_css}'
+            ' }'
             '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
@@ -26315,7 +26263,7 @@ class DigestSender:
             '<h1 class="dn-headline" style="font-family:Fraunces,Georgia,serif;'
             'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
             'margin:0 0 14px 0;letter-spacing:-0.5px;">'
-            f'{"Your week ahead." if self._one_brain_sunday_planning_active() else "Your daily briefing."}</h1>'
+            f'{"Your week ahead." if sunday_planning_active else "Your daily briefing."}</h1>'
             '<div style="margin:18px 0 0 0;line-height:0;font-size:0;">'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
@@ -26323,7 +26271,8 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{explanation_html}{sections}{hidden_html}'
+            f'</div>{self._classroom_opening_parts(parsed_data).get("html", "")}'
+            f'{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
@@ -27865,6 +27814,11 @@ class DigestSender:
                     f'ahead, {_esc(_first)}.</em></h1>'
                 )
 
+        classroom_opening_html = self._classroom_opening_parts(
+            parsed_data).get('html', '')
+        if classroom_opening_html:
+            narrative_html = ''
+
         # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). One record, after BOTH
         # branches above have settled, of the opening paragraph this render
         # composed. The recap branch blanks narrative_html deliberately (the
@@ -28398,6 +28352,7 @@ class DigestSender:
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
+            f'{classroom_opening_html}\n'
             # Diagnostic honesty (2026-07-28): a single plain body line, no card
             # and no CTA, that explains WHY a thin/empty digest is thin — only
             # when we can state a true specific reason (no kids registered).

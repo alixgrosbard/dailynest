@@ -25763,7 +25763,9 @@ def admin_school_calendar_discover():
            optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
     Email ICS/webcal first (source=email_link). An ICS with no closure
     kinds is reported but not stored as active. Calendar PDFs and
-    published-dates HTML pages are previewed, never auto-applied.
+    published-dates HTML pages are previewed, never auto-applied, unless
+    &apply_pages=1 rides with &execute=1 (the live lookup's rule: stored
+    only when school_calendar.page_dates_trustworthy passes).
     """
     denied = _admin_key_or_404()
     if denied:
@@ -25772,6 +25774,7 @@ def admin_school_calendar_discover():
     school = (request.args.get('school') or '').strip()
     domain = (request.args.get('domain') or '').strip()
     execute = request.args.get('execute', '') == '1'
+    apply_pages = request.args.get('apply_pages', '') == '1'
     if not school and not domain:
         return {'error': 'missing school or domain'}, 400
     user_id = None
@@ -25787,7 +25790,8 @@ def admin_school_calendar_discover():
         days = 90
     result = _sc.discover_school(
         Database(), school or domain, domain=domain or None,
-        user_id=user_id, days=days, execute=execute)
+        user_id=user_id, days=days, execute=execute,
+        apply_pages=apply_pages)
     if not execute:
         result['dry'] = True
         result['note'] = (
@@ -47492,6 +47496,11 @@ _KNOWN_FLAGS = (
     # widen deliberately, then retire when this is the only 2.0 path. The
     # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
+    # Source-proven teacher/class updates open the next Digest 2.0 once,
+    # while every ask and date remains in the normal rows. Default OFF.
+    # SUNSET: retire after two clean school weeks with no replay, wrong-child
+    # attribution, or missing normal row, then make this the 2.0 default.
+    ('CLASSROOM_OPENINGS_ENABLED', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
@@ -47502,6 +47511,16 @@ _KNOWN_FLAGS = (
     #     overlap (telemetry only). SUNSET: ON 2 clean weeks with no false
     #     positive the founder objects to, then fold the prompt rule in
     #     and delete the flag.
+    #   2026-09-09: SPINE and FLEET became KILL SWITCHES (unset = ON) and
+    #     SCHOOL_CALENDAR_LOOKUP joined them — founder, after Emily
+    #     Arsenault's first letter had almost no school dates: "make sure
+    #     it always looks for the school calendar." A live build now looks
+    #     for a published year for every registered school with none on
+    #     file (email links, site probe, published pages; a page whose
+    #     model-read dates pass school_calendar.page_dates_trustworthy is
+    #     stored active and the founder gets one note), and the stored
+    #     year rides the letter as rows, not only as a Remember line. Set
+    #     any of the three to 0 to fall back. See tests/test_school_calendar_always_looks.py.
     #   SCHOOL_CALENDAR_SPINE — published closures in Remember (60d) /
     #     Coming Up (30d notice). School-scoped shared rows. Admin:
     #     /admin/school-calendar/coverage, /set, /set-dates, /discover,
@@ -47535,8 +47554,9 @@ _KNOWN_FLAGS = (
     #     unconditional, delete the flag and FOUNDER_ALLOWLIST) after 2
     #     clean weeks with no wrongly-published closure.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
-    ('SCHOOL_CALENDAR_SPINE', 'bool', None),
-    ('SCHOOL_CALENDAR_FLEET', 'bool', 'SCHOOL_CALENDAR_SPINE'),
+    ('SCHOOL_CALENDAR_SPINE', 'killsw', None),
+    ('SCHOOL_CALENDAR_FLEET', 'killsw', 'SCHOOL_CALENDAR_SPINE'),
+    ('SCHOOL_CALENDAR_LOOKUP', 'killsw', 'SCHOOL_CALENDAR_SPINE'),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
@@ -47582,14 +47602,11 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
-    #   SUNDAY_PLANNING (2026-09-09, default OFF, founder-only,
-    #     chained to SUNDAY_WEEK_VIEW) — replaces the duplicate week summary
-    #     with one chronological Sunday shape and optional source-backed
-    #     planning notes from the same one-brain writer. The account env may
-    #     only narrow the founder allowlist. OFF = byte-identical. SUNSET:
-    #     widen after two clean founder Sundays; delete both gates only when
-    #     this is the standard Sunday 2.0 letter.
-    ('SUNDAY_PLANNING', 'bool', 'SUNDAY_WEEK_VIEW'),
+    #   SUNDAY_PLANNING (2026-09-11, unset = ON for Digest 2.0) — adds a
+    #     source-backed planning panel above unchanged regular rows on the
+    #     family's Sunday. SUNDAY_PLANNING_ACCOUNTS may narrow the fleet.
+    #     Set 0 for rollback. SUNSET: delete after two stable fleet Sundays.
+    ('SUNDAY_PLANNING', 'killsw', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

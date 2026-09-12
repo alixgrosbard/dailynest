@@ -57,6 +57,17 @@ os.environ.setdefault('SCHEDULER_DISABLED', '1')
 # Production never sets it.
 os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
 
+# The published-school-calendar lookup (school_calendar.ensure_calendars_for_user,
+# unset = ON for every family since 2026-09-09) runs inside every live
+# letter build. Its default fetchers reach the real internet (school sites,
+# district PDFs, 15s timeout each, up to 14 fetches per school) and the
+# real model, so with it armed the admin/freeze/engine tests spent minutes
+# per family on CI and the suite ran past its 45-minute clock. Off here by
+# default; tests of the lookup itself delete this variable and hand in fake
+# fetchers (tests/test_school_calendar_always_looks.py). Production never
+# sets it.
+os.environ.setdefault('SCHOOL_CALENDAR_LOOKUP', '0')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 

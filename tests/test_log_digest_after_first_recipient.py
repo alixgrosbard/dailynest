@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 import pytest
 
@@ -82,6 +83,91 @@ def test_first_recipient_success_is_logged_before_later_recipients(
     hist = db.get_user_digest_history(uid, 10)
     assert len(hist) == 1
     assert hist[0].get('resend_message_id') == 're_blair_first'
+
+
+def test_classroom_opening_is_frozen_for_coparent_and_consumed_on_success(
+        sender, monkeypatch):
+    import email_service
+    from classroom_opening import source_key
+    s, db, uid = sender
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    s._oneshot_path = True
+    db.add_recipient(uid, 'matt@example.com', name='Matt', relationship='parent')
+    parsed = _parsed()
+    opening = {
+        'paragraph': 'The class built bridges and tested their strength.',
+        'child': 'Jack', 'source_subject': 'Room 4 News',
+        'source_email_id': 'class-1', 'source_mailbox': 'blair@example.com',
+        'source_quote': 'built bridges and tested how much weight',
+        'source_received_at': datetime.now(timezone.utc).isoformat(),
+        'photo_urls': [],
+    }
+    parsed['_classroom_openings'] = [opening]
+    sent = []
+    monkeypatch.setattr(email_service, 'send_email', lambda **kw: (
+        sent.append(kw['html_body']) or {'id': 're-ok'}))
+    assert s.generate_and_send(
+        ['blair@example.com', 'matt@example.com'], parsed, 1) is True
+    assert len(sent) == 2
+    assert all('The class built bridges' in body for body in sent)
+    assert db.get_classroom_opening_receipts(
+        uid, [source_key(uid, opening)]) == {source_key(uid, opening)}
+
+
+def test_failed_send_does_not_consume_classroom_opening(sender, monkeypatch):
+    import email_service
+    from classroom_opening import source_key
+    s, db, uid = sender
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    s._oneshot_path = True
+    parsed = _parsed()
+    opening = {
+        'paragraph': 'The class built bridges and tested their strength.',
+        'child': 'Jack', 'source_subject': 'Room 4 News',
+        'source_email_id': 'class-fail', 'source_mailbox': 'blair@example.com',
+        'source_quote': 'built bridges and tested how much weight',
+        'source_received_at': datetime.now(timezone.utc).isoformat(),
+        'photo_urls': [],
+    }
+    parsed['_classroom_openings'] = [opening]
+    def fail(**kw):
+        raise RuntimeError('send failed')
+    monkeypatch.setattr(email_service, 'send_email', fail)
+    with pytest.raises(RuntimeError, match='Failed to send digest'):
+        s.generate_and_send(['blair@example.com'], parsed, 1)
+    assert db.get_classroom_opening_receipts(uid, [source_key(uid, opening)]) == set()
+
+
+def test_fresh_classroom_only_letter_sends_without_quiet_start_or_rows(
+        sender, monkeypatch):
+    import email_service
+    from classroom_opening import source_key
+    s, db, uid = sender
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    s._oneshot_path = True
+    s._maybe_send_quiet_start = lambda _to: (_ for _ in ()).throw(
+        AssertionError('quiet start must not run'))
+    opening = {
+        'paragraph': 'The class built bridges and tested their strength.',
+        'child': 'Jack', 'source_subject': 'Room 4 News',
+        'source_email_id': 'class-only', 'source_mailbox': 'blair@example.com',
+        'source_quote': 'built bridges and tested how much weight',
+        'source_received_at': datetime.now(timezone.utc).isoformat(),
+        'photo_urls': [],
+    }
+    parsed = {
+        'summary': '', 'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+        '_one_brain_two_layer': True, '_classroom_openings': [opening],
+    }
+    sent = []
+    monkeypatch.setattr(email_service, 'send_email', lambda **kw: (
+        sent.append(kw['html_body']) or {'id': 're-class-only'}))
+    assert s.generate_and_send(['blair@example.com'], parsed, 1) is True
+    assert len(sent) == 1
+    assert 'The class built bridges' in sent[0]
+    assert db.get_classroom_opening_receipts(
+        uid, [source_key(uid, opening)]) == {source_key(uid, opening)}
 
 
 def test_early_log_keeps_manifest_row_linked(sender, monkeypatch):

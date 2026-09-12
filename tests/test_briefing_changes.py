@@ -180,11 +180,33 @@ def test_stale_source_cannot_announce_a_regression():
 
 
 class _Db:
+    """Minimal stand-in for database.Database, exposing just the one real
+    method `load_last_delivered_snapshot` now calls (2026-09-11: it used
+    to run this SELECT inline against `db._connection()`; the query moved
+    to `database.py.get_last_delivered_digest_snapshot` so the same SQL
+    is shared by both backends -- mirrored here so this fixture still
+    proves the query's behavior)."""
+
     def __init__(self, conn):
         self.conn = conn
 
     def _connection(self):
         return self.conn
+
+    def get_last_delivered_digest_snapshot(self, user_id):
+        row = self.conn.execute(
+            """SELECT h.digest_content, h.sent_at FROM digest_history h
+               WHERE h.user_id = ? AND h.resend_message_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM email_events e
+                   WHERE e.event_type = 'email.delivered'
+                     AND (e.user_id IS NULL OR e.user_id = h.user_id)
+                     AND (e.digest_history_id IS NULL OR
+                          CAST(e.digest_history_id AS TEXT) = CAST(h.id AS TEXT))
+                     AND e.resend_message_id = h.resend_message_id)
+               ORDER BY h.sent_at DESC, h.id DESC LIMIT 1""",
+            (user_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
 
 def test_only_latest_exactly_delivered_history_can_be_baseline(tmp_path):

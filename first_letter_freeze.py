@@ -525,15 +525,10 @@ def letters_sent(db, user_id):
     caller treats unknown as NOT a first-letters family (fail toward
     today's behavior; the deep read fails the other way on purpose,
     because its harm direction is the opposite)."""
-    try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
-                (user_id,)).fetchone()
-        return int(row[0]) if row else 0
-    except Exception as e:  # noqa: BLE001
-        print(f"[freeze] letters_sent read failed for {user_id}: {e}")
-        return None
+    # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
+    # placeholders); now database.py/database_pg.py's count_digest_history,
+    # which already returns None on a read error the same way this did.
+    return db.count_digest_history(user_id)
 
 
 def within_first_letters(db, user_id) -> bool:
@@ -601,18 +596,19 @@ def _freeze_jobs_today(db, user, now):
     import digest_recovery
     try:
         day_start = digest_recovery.local_day_start_utc(user, now)
-        with db._connection() as conn:
-            # A pre-build the duplicate guard SKIPPED never built anything
-            # and must not spend one of the two attempts — on 2026-09-02
-            # ten 7am families burned both attempts on skips inside an
-            # hour and lost their early build for the day.
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = 'freeze_build' "
-                "AND created_at >= ? "
-                "AND COALESCE(status, '') != 'skipped_duplicate'",
-                (user.get('id'), day_start)).fetchone()
-        return int(row[0]) if row else 0
+        # A pre-build the duplicate guard SKIPPED never built anything and
+        # must not spend one of the two attempts — on 2026-09-02 ten 7am
+        # families burned both attempts on skips inside an hour and lost
+        # their early build for the day. 2026-09-09: was a raw SELECT
+        # against a raw SQLite handle (SQLite-only placeholders); now
+        # count_digest_jobs_since's exclude_status parameter.
+        count = db.count_digest_jobs_since(
+            user.get('id'), 'freeze_build', day_start,
+            exclude_status='skipped_duplicate')
+        if count is None:
+            print(f"[freeze] jobs-today unreadable for {user.get('email')}")
+            return 99
+        return count
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] jobs-today read failed for "
               f"{user.get('email')}: {e}")
@@ -747,14 +743,12 @@ def _prebuild_candidates(db):
         ids.append(uid)
         seen.add(uid)
     try:
-        with db._connection() as conn:
-            rows = conn.execute(
-                "SELECT id FROM users WHERE is_active = 1 "
-                "AND (household_id IS NULL OR household_id = '')"
-            ).fetchall()
-        for r in rows:
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends (plain equality filter, no dialect
+        # gotchas).
+        legacy_ids = db.legacy_active_user_ids_without_household()
+        for uid in legacy_ids:
             try:
-                uid = r[0]
                 if uid in seen:
                     continue
                 user = db.get_user(uid)
@@ -784,40 +778,31 @@ def _candidates(db):
     ids = []
     seen = set()
     try:
-        with db._connection() as conn:
-            if freeze_enabled():
-                rows = conn.execute(
-                    "SELECT u.id FROM users u "
-                    "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
-                    "AND u.created_at >= datetime('now', '-30 days') "
-                    "AND (SELECT COUNT(*) FROM digest_history h "
-                    "     WHERE h.user_id = u.id) < ?",
-                    (freeze_count(),)).fetchall()
-                for r in rows:
-                    if r[0] not in seen:
-                        seen.add(r[0])
-                        ids.append(r[0])
-                if cohort_hours():
-                    extra = conn.execute(
-                        "SELECT u.id FROM users u "
-                        "WHERE u.is_active = 1 "
-                        "AND u.onboarding_complete = 1"
-                    ).fetchall()
-                    for r in extra:
-                        if r[0] not in seen:
-                            seen.add(r[0])
-                            ids.append(r[0])
-            for email in automatic_advance_scope():
-                try:
-                    user = db.get_user_by_email_ci(email) or {}
-                except Exception:
-                    user = {}
-                user_id = user.get('id')
-                if (user_id and user_id not in seen
-                        and user.get('is_active', 1)
-                        and automatic_advance_enabled_for(user, db=db)):
-                    seen.add(user_id)
-                    ids.append(user_id)
+        # 2026-09-09: was two raw SELECTs against a raw SQLite handle (one
+        # using SQLite's datetime('now', ...), which has no Postgres
+        # equivalent by that name); now real methods on both backends.
+        if freeze_enabled():
+            for uid in db.first_letters_candidate_user_ids(
+                    freeze_count(), recent_days=30):
+                if uid not in seen:
+                    seen.add(uid)
+                    ids.append(uid)
+            if cohort_hours():
+                for uid in db.active_onboarded_user_ids():
+                    if uid not in seen:
+                        seen.add(uid)
+                        ids.append(uid)
+        for email in automatic_advance_scope():
+            try:
+                user = db.get_user_by_email_ci(email) or {}
+            except Exception:
+                user = {}
+            user_id = user.get('id')
+            if (user_id and user_id not in seen
+                    and user.get('is_active', 1)
+                    and automatic_advance_enabled_for(user, db=db)):
+                seen.add(user_id)
+                ids.append(user_id)
         return ids
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] candidate query failed: {e}")
@@ -1148,13 +1133,9 @@ def _freeze_build_running(db, user_id) -> bool:
     if user_id in _in_flight:
         return True
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = 'freeze_build' AND status = 'running' "
-                "LIMIT 1",
-                (user_id,)).fetchone()
-        return row is not None
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        return db.has_running_freeze_build_job(user_id)
     except Exception:
         return True
 
