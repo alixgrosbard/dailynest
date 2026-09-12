@@ -1,7 +1,7 @@
 """Same bug on a second family starts one agent, then goes quiet."""
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,6 +29,11 @@ def _isolate(tmp_path, monkeypatch):
 
 def _at(hour_utc, minute=0):
     return datetime(2026, 9, 12, hour_utc, minute, tzinfo=timezone.utc)
+
+
+def _et(day, hour, minute=0):
+    return datetime(2026, 9, day, hour, minute, tzinfo=pager.ET).astimezone(
+        timezone.utc)
 
 
 def test_signature_strips_people_and_ids():
@@ -880,4 +885,104 @@ def test_failed_cancel_still_blocks_other_category(monkeypatch):
         'DailyNest: 2.0 digest failed closed for dan@example.com',
         'Writer returned empty JSON', now=_at(8, 22))
     assert other['paged'] is False
+
+
+def _running_launch(monkeypatch):
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setattr(
+        pager, 'start_agent',
+        lambda *a, **k: {
+            'url': 'https://cursor.com/agents/bc-live',
+            'agent_id': 'bc-live',
+            'run_id': 'run-1',
+        })
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0],
+            'url': 'https://cursor.com/agents/' + a[0],
+            'run_id': 'run-1',
+            'run_status': 'RUNNING',
+        })
+
+
+def test_late_night_helper_is_watched_after_midnight(monkeypatch):
+    cancelled = []
+    _running_launch(monkeypatch)
+    monkeypatch.setattr(
+        pager, 'cancel_run',
+        lambda *a, **k: cancelled.append(a) or True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_et(12, 23, 50))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised',
+        now=_et(12, 23, 51))
+    nxt = _et(13, 0, 10)
+    out = pager.sweep_active_incidents(now=nxt)
+    assert out['checked'] == 1
+    assert cancelled == []
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Writer returned empty JSON', now=_et(13, 0, 11))
+    other = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_et(13, 0, 12))
+    assert other['paged'] is False
+    later = pager.sweep_active_incidents(
+        now=_et(12, 23, 51) + timedelta(minutes=50))
+    assert later['cancelled'] == 1
+    assert cancelled == [('bc-live', 'run-1')]
+
+
+def test_kill_switch_off_still_cancels_a_running_helper(monkeypatch):
+    cancelled = []
+    started = []
+
+    def fake_start(*a, **k):
+        started.append(1)
+        return {
+            'url': 'https://cursor.com/agents/bc-live',
+            'agent_id': 'bc-live',
+            'run_id': 'run-1',
+        }
+
+    monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
+    monkeypatch.setenv('LETTER_OUTAGE_MAX_MINUTES', '15')
+    monkeypatch.setattr(pager, 'start_agent', fake_start)
+    monkeypatch.setattr(
+        pager, 'fetch_agent_run',
+        lambda *a, **k: {
+            'missing': False,
+            'agent_id': a[0],
+            'url': 'https://cursor.com/agents/' + a[0],
+            'run_id': 'run-1',
+            'run_status': 'RUNNING',
+        })
+    monkeypatch.setattr(
+        pager, 'cancel_run',
+        lambda *a, **k: cancelled.append(a) or True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised', now=_at(8))
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for ben@example.com',
+        'Source bind uniqueness raised', now=_at(8, 1))
+    assert started == [1]
+    monkeypatch.setenv('LETTER_OUTAGE_PAGER_ENABLED', '0')
+    out = pager.sweep_active_incidents(now=_at(8, 20))
+    assert out.get('skipped') != 'off'
+    assert cancelled == [('bc-live', 'run-1')]
+    pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for cam@example.com',
+        'Writer returned empty JSON', now=_at(8, 21))
+    blocked = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for dan@example.com',
+        'Writer returned empty JSON', now=_at(8, 22))
+    assert started == [1]
+    assert blocked['paged'] is False
 

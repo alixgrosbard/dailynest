@@ -46843,10 +46843,11 @@ _KNOWN_FLAGS = (
     #   LETTER_OUTAGE_PAGER_ENABLED — when the same fail-closed bug hits
     #     a second family, start a Cursor agent so the fix can land
     #     before the next send wave (founder 2026-09-12, after 4am
-    #     emails and a dead 7am). Kill switch, unset = ON. Operational
-    #     with CURSOR_API_KEY (status + cancel). The watchdog ticks
-    #     status and cancel while a helper is looking, even if no
-    #     later letter fails. SUNSET: keep as the never-page kill switch.
+    #     emails and a dead 7am). Kill switch for NEW pages, unset = ON.
+    #     Operational with CURSOR_API_KEY (status + cancel). The
+    #     watchdog ticks status and cancel while a helper is looking,
+    #     even if this switch is off or no later letter fails. SUNSET:
+    #     keep as the never-page kill switch.
     ('LETTER_OUTAGE_PAGER_ENABLED', 'killsw', None),
     #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or
     #     imply the day is clear. Allison Grant 2026-08-29: inbox subject

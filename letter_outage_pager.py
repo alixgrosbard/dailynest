@@ -31,11 +31,13 @@ The founder mail says an agent started looking, not that the letters
 are already fixed. It never mails a parent. The agent prompt carries
 an allowlisted category and a household count, never raw error text.
 
-LETTER_OUTAGE_PAGER_ENABLED is a kill switch (unset = ON). Needs
-CURSOR_API_KEY to be operational (status + stop). A webhook URL plus
-key can still start a helper but cannot status or cancel it.
+LETTER_OUTAGE_PAGER_ENABLED is a kill switch for NEW pages (unset = ON).
+It does not stop status or cancel for a helper that is already looking.
+Needs CURSOR_API_KEY to be operational (status + stop). A webhook URL
+plus key can still start a helper but cannot status or cancel it.
 Saving those in Render restarts the box — do that outside a send
-window.
+window. An Eastern date change keeps helpers that are still looking
+and only resets the day's launch count.
 
 SUNSET: keep the kill switch. Retire the Cursor API branch only if a
 standing automation owns the wake-up.
@@ -279,14 +281,25 @@ def _empty_state(day):
     return {'day': day, 'sigs': {}, 'launches': 0}
 
 
+def _rollover_state(data, day):
+    """New Eastern day: keep helpers still looking. Reset the launch cap."""
+    kept = {}
+    for name, row in (data.get('sigs') or {}).items():
+        if isinstance(row, dict) and _incident_active(row):
+            kept[name] = row
+    return {'day': day, 'sigs': kept, 'launches': 0}
+
+
 def _load_state(path, day):
     try:
         with open(path, 'r', encoding='utf-8') as fh:
             data = json.load(fh)
-        if isinstance(data, dict) and data.get('day') == day:
+        if isinstance(data, dict):
             data.setdefault('sigs', {})
             data.setdefault('launches', 0)
-            return data
+            if data.get('day') == day:
+                return data
+            return _rollover_state(data, day)
     except (OSError, ValueError, TypeError):
         pass
     return _empty_state(day)
@@ -971,12 +984,11 @@ def sweep_active_incidents(now=None):
 
     Ordinary GET/POST. No model call. No second launch. A helper that
     never sees another failed letter still gets stopped at 45 minutes.
+    Turning off new pages does not skip this tick.
     """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    if not pager_enabled():
-        return {'checked': 0, 'emails': 0, 'skipped': 'off'}
     day = _today_et(now)
     path = state_path()
     lock = _with_lock(path)
