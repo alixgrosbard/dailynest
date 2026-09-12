@@ -165,43 +165,62 @@ def freeze_for_send(parsed, db, user_id, base_url, now=None):
     if not chosen:
         return {'html': '', 'text': ''}
     blocks, texts = [], []
+    groups = []
+    group_indexes = {}
     for row, key in chosen:
-        paragraph = str(row.get('paragraph') or '').strip()
-        child = str(row.get('child') or 'Unknown').strip()
+        child = str(row.get('child') or 'Unknown').strip() or 'Unknown'
+        group_key = _norm(child)
+        if group_key not in group_indexes:
+            group_indexes[group_key] = len(groups)
+            groups.append((child, []))
+        groups[group_indexes[group_key]][1].append((row, key))
+    for child, group in groups:
         heading = (f'From {child}’s classroom' if child != 'Unknown'
                    else 'From the classroom')
-        source_id = str(row.get('source_email_id') or '').strip()
-        source_url = ''
-        if source_id and user_id:
-            try:
-                from digest_sender import signed_email_url
-                source_url = signed_email_url(base_url, user_id, source_id)
-            except Exception:
-                source_url = ''
-        links = []
-        if row.get('photo_urls'):
-            links.append(('See the classroom photos', row['photo_urls'][0]))
-        if source_url:
-            links.append(('See the teacher’s email', source_url))
-        link_html = ' &middot; '.join(
-            f'<a href="{html.escape(url, quote=True)}" style="color:#4A7AE5;'
-            f'text-decoration:none;font-weight:700;">{html.escape(label)}</a>'
-            for label, url in links)
+        entries, text_entries = [], []
+        for index, (row, key) in enumerate(group):
+            paragraph = str(row.get('paragraph') or '').strip()
+            source_id = str(row.get('source_email_id') or '').strip()
+            source_url = ''
+            if source_id and user_id:
+                try:
+                    from digest_sender import signed_email_url
+                    source_url = signed_email_url(base_url, user_id, source_id)
+                except Exception:
+                    source_url = ''
+            links = []
+            if row.get('photo_urls'):
+                links.append(('See the classroom photos', row['photo_urls'][0]))
+            if source_url:
+                links.append(('See the teacher’s email', source_url))
+            link_html = ' &middot; '.join(
+                f'<a href="{html.escape(url, quote=True)}" style="color:#4A7AE5;'
+                f'text-decoration:none;font-weight:700;">{html.escape(label)}</a>'
+                for label, url in links)
+            paragraph_html = (
+                f'<div style="font-family:Fraunces,Georgia,serif;font-size:20px;'
+                f'line-height:1.35;">{html.escape(paragraph)}</div>'
+                + (f'<div style="margin-top:10px;font-size:12px;">{link_html}</div>'
+                   if link_html else ''))
+            if len(group) == 1:
+                entries.append(paragraph_html)
+            else:
+                spacing = ('border-top:1px solid #E4DCD0;padding-top:14px;'
+                           'margin-top:14px;' if index else '')
+                entries.append(receipt_marker(key)
+                               + f'<div style="{spacing}">{paragraph_html}</div>')
+            text_links = ' | '.join(f'{label}: {url}' for label, url in links)
+            text_entries.append(paragraph + (f'\n{text_links}' if text_links else ''))
+        prefix = receipt_marker(group[0][1]) if len(group) == 1 else ''
         blocks.append(
-            receipt_marker(key)
-            + '<div data-dn-classroom-opening="1" style="margin:24px 0 26px;'
+            prefix + '<div data-dn-classroom-opening="1" style="margin:24px 0 26px;'
               'padding:18px 20px;background:#FDF8F3;border-left:3px solid #E8726A;'
               'font-family:Nunito,Arial,sans-serif;color:#2A2A33;">'
             + f'<div style="font-size:12px;font-weight:800;color:#E8726A;'
               f'letter-spacing:1.5px;text-transform:uppercase;margin-bottom:7px;">'
               f'{html.escape(heading)}</div>'
-            + f'<div style="font-family:Fraunces,Georgia,serif;font-size:20px;'
-              f'line-height:1.35;">{html.escape(paragraph)}</div>'
-            + (f'<div style="margin-top:10px;font-size:12px;">{link_html}</div>'
-               if link_html else '') + '</div>')
-        text_links = ' | '.join(f'{label}: {url}' for label, url in links)
-        texts.append(heading + '\n' + paragraph
-                     + (f'\n{text_links}' if text_links else ''))
+            + ''.join(entries) + '</div>')
+        texts.append(heading + '\n' + '\n\n'.join(text_entries))
     return {'html': ''.join(blocks), 'text': '\n\n'.join(texts)}
 
 
