@@ -35,6 +35,20 @@ def test_signature_strips_people_and_ids():
     assert 'example.com' not in a
 
 
+def test_same_family_retry_does_not_mail_again():
+    first = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8))
+    retry = pager.note_failclosed(
+        'DailyNest: 2.0 digest failed closed for amy@example.com',
+        'Source bind uniqueness raised',
+        now=_at(8, 12))
+    assert first['email'] is True
+    assert retry['email'] is False
+    assert retry['families'] == 1
+
+
 def test_first_family_emails_and_does_not_start_agent(monkeypatch):
     started = []
     monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: started.append(1))

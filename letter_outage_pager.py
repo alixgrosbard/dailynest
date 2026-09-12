@@ -302,7 +302,8 @@ def note_failclosed(subject, body, now=None):
             'paged': False,
             'agent_url': None,
         })
-        if family not in row['families']:
+        is_new_family = family not in row['families']
+        if is_new_family:
             row['families'].append(family)
         families = len(row['families'])
         already_paged = bool(row.get('paged'))
@@ -319,6 +320,15 @@ def note_failclosed(subject, body, now=None):
             }
 
         if families < CLUSTER_MIN:
+            if not is_new_family:
+                _dump_state(path, state)
+                return {
+                    'email': False,
+                    'copy': 'action',
+                    'families': families,
+                    'paged': False,
+                    'agent_url': None,
+                }
             row['alerted'] = alerted + 1
             _dump_state(path, state)
             return {
