@@ -132,10 +132,10 @@ class TestStaleSampling:
             today_iso="2026-06-11", now_utc=NOW)
         assert summary["reviewed"] == 1
         assert summary["skipped_stale"] == 1
-        # heather appears ONLY in the stale section, never as a finding.
-        assert "No digest sent recently" in sent["body"]
-        assert "heather.carraway" in sent["body"]
-        assert "May 29" in sent["body"]
+        # The stale account is tracked in the summary but is routine, so it
+        # does not generate a founder email.
+        assert summary["sent"] is False
+        assert sent == {}
 
     def test_user_with_no_digest_ever_listed_as_never(self):
         db = _FakeDB(
@@ -149,14 +149,18 @@ class TestStaleSampling:
         assert "never" in sent["body"].lower()
 
     def test_finding_lines_carry_the_digest_sent_date(self):
-        db = _FakeDB(
-            users=_users("becky@e.com"),
-            digests={"u1": [{"digest_content": OVERSIZED_HTML,
-                             "sent_at": YESTERDAY}]})
-        sent = {}
-        run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
-                      today_iso="2026-06-11", now_utc=NOW)
-        assert "(digest of Jun 10)" in sent["body"]
+        reviewed = [{
+            "user": "becky@e.com",
+            "item_count": 1,
+            "sent_label": "Jun 10",
+            "findings": [Finding("clip_size", "deterministic", "high",
+                                 "Digest is long", user="becky@e.com")],
+        }]
+        _, body = build_qa_report(
+            "2026-06-11", reviewed, coverage_findings=[],
+            kids_without_camp_count=0,
+            token_usage={"input_tokens": 0, "output_tokens": 0})
+        assert "(digest of Jun 10)" in body
 
     def test_header_counts_sampled_vs_skipped_stale(self):
         db = _FakeDB(
@@ -173,9 +177,7 @@ class TestStaleSampling:
         assert "Read 1 digest" in body
         assert "Skipped 2" in body
 
-    def test_stale_accounts_alone_trigger_a_send(self):
-        # "heather hasn't gotten a digest since May 29?!" is itself the
-        # signal — it must reach the founder even with zero content findings.
+    def test_ordinary_stale_accounts_are_tracked_without_email(self):
         db = _FakeDB(
             users=_users("ok@e.com", "heather@e.com"),
             digests={
@@ -187,15 +189,9 @@ class TestStaleSampling:
         summary = run_digest_qa(
             db, None, lambda s, b: sent.update(subject=s, body=b),
             today_iso="2026-06-11", now_utc=NOW)
-        assert summary["sent"] is True
-        # 2026-07-31: subject wording changed from "N accounts with no recent
-        # digest" to the needs-you split. heather has a real last_sent date
-        # (STALE, not never-sent), so this stays routine - "nothing needs
-        # you" - and heather still surfaces in the Details stale-accounts
-        # list, which is what this test actually pins: the send still
-        # happens on stale-alone with zero content findings.
-        assert "nothing needs you" in sent["subject"].lower()
-        assert "heather" in sent["body"]
+        assert summary["sent"] is False
+        assert summary["skipped_stale"] == 1
+        assert sent == {}
 
     def test_no_stale_section_when_everyone_is_recent(self):
         db = _FakeDB(
@@ -203,9 +199,11 @@ class TestStaleSampling:
             digests={"u1": [{"digest_content": OVERSIZED_HTML,
                              "sent_at": RECENT}]})
         sent = {}
-        run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
-                      today_iso="2026-06-11", now_utc=NOW)
-        assert "No digest sent recently" not in sent["body"]
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-11", now_utc=NOW)
+        assert summary["sent"] is False
+        assert sent == {}
 
     def test_all_recent_and_clean_stays_silent(self):
         db = _FakeDB(

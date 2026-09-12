@@ -90,6 +90,8 @@ class TestRegFailingIsAFounderItem:
         # One system-self-check failure group is ONE founder action item
         # (it's one signal - "something's down" - not one per failing check).
         assert "1 thing needs you" in subject
+        assert subject.startswith("Action needed: Digest spot-check")
+        assert "What to do:" in body
         verdict = body.split("DETAILS", 1)[0]
         assert "3 system checks" in verdict
         assert "broken" in verdict.lower()
