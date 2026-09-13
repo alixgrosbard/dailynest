@@ -10342,11 +10342,11 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
-def _row_belongs_to_published_school(row, calendar_key):
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
     """Writer row vs published calendar: same school, not a studio twin."""
     try:
         import school_calendar as _sc
-        return _sc._row_names_this_school(row, calendar_key)
+        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
     except Exception:
         return False
 
@@ -10385,7 +10385,8 @@ def _one_brain_published_closure_twin(row, calendar_row):
                 or sc.classify(candidate.get('title'))) != 'no_school':
             return False
     scope = _one_brain_calendar_scope(calendar_row)
-    if not scope or not scope[0] or not _row_belongs_to_published_school(row, scope[0]):
+    if not scope or not scope[0] or not _row_belongs_to_published_school(
+            row, scope[0], calendar_row.get('location')):
         return False
     row_scope = _one_brain_calendar_scope(row)
     if row_scope is not None and row_scope != scope:
@@ -10547,7 +10548,9 @@ def _one_brain_merge_twin(survivor, twin):
                      or _rh.row_clock({'date': value}))
             if clock:
                 ends.add(clock)
-            else:
+            elif not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                # A calendar's inclusive end date says nothing about the
+                # clock; it must not block a writer's known noon dismissal.
                 unreadable_end = True
             if re.match(r'^\d{4}-\d{2}-\d{2}', value):
                 end_dates.add(value[:10])
@@ -10615,6 +10618,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
     error leaves the letter exactly as it was."""
     try:
         import row_hygiene as _rh
+        import school_calendar as _sc
     except Exception as e:  # noqa: BLE001
         print(f"[one-brain] paraphrase fold unavailable (non-fatal): {e}")
         return parsed
@@ -10633,6 +10637,17 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         folded_total = 0
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
+            if kind == 'event':
+                # Keep the dated writer rows when they cover every day of a
+                # published span. Partial coverage never removes the span.
+                for calendar_row in list(rows):
+                    if (_one_brain_calendar_scope(calendar_row) is not None
+                            and not calendar_row.get('gmail_id')
+                            and not calendar_row.get('source_email_id')
+                            and _sc._published_span_covering_rows(rows, calendar_row)):
+                        rows.remove(calendar_row)
+                        folded_total += 1
+                parsed[key] = rows
             # Calendar facts can share Family, date, and wording while
             # describing different schools. Keep every fold within its
             # calendar; ordinary email rows retain their existing rules.
@@ -10648,10 +10663,14 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                 for row in unscoped:
                     if id(row) in used_unscoped:
                         continue
-                    if cal_key and not _row_belongs_to_published_school(
-                            row, cal_key):
+                    matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
+                        if (not cal_key or _row_belongs_to_published_school(
+                            row, cal_key, calendar_row.get('location')))
+                        and (kind != 'event' or _sc._published_date_span(row)
+                             == _sc._published_date_span(calendar_row))]
+                    if not matching_calendar_rows:
                         continue
-                    closure = next((calendar_row for calendar_row in scoped_rows
+                    closure = next((calendar_row for calendar_row in matching_calendar_rows
                                     if kind == 'event' and _one_brain_published_closure_twin(
                                         row, calendar_row)), None)
                     if closure is not None:
@@ -10663,7 +10682,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                     # wordings outside the group even when they are twins.
                     if not any(_rh.are_duplicates(
                             row, calendar_row, kind, kid_names, org_names)
-                            for calendar_row in scoped_rows):
+                            for calendar_row in matching_calendar_rows):
                         continue
                     extras.append(row)
                 survivors, twins = _rh.fold_duplicates(
