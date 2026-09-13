@@ -42045,6 +42045,34 @@ def admin_parked_review():
         + _plr.render_html(report) + '</body></html>')
 
 
+@app.route('/admin/freeze/refold', methods=['POST'])
+def admin_freeze_refold():
+    """Preview a saved-row duplicate repair; execute=1 replaces only held bytes."""
+    import hmac
+    import parked_letter_edit as ple
+    key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or not hmac.compare_digest(str(key), expected):
+        return {'error': 'not found'}, 404
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return {'error': 'a JSON body is required'}, 400
+    try:
+        hold_id = int(body.get('hold_id'))
+        if hold_id < 1:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return {'error': 'a positive hold_id is required'}, 400
+    try:
+        return ple.refold(Database(), hold_id,
+            execute=str(body.get('execute', '')) == '1',
+            expected_html_sha256=body.get('expected_html_sha256'))
+    except ValueError as exc:
+        return {'error': str(exc)}, 400
+    except RuntimeError as exc:
+        return {'error': str(exc)}, 409
+
+
 @app.route('/admin/freeze/build')
 def admin_freeze_build():
     """Build ONE family's letter now and PARK it, so the bytes a person
