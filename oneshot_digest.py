@@ -10363,10 +10363,61 @@ def _one_brain_calendar_scope(row):
             audience = []
     if not isinstance(audience, list):
         audience = []
-    return (_norm_twin_field(row.get('_school_calendar_key')
-                             or row.get('school_calendar_key')
-                             or row.get('location') or row.get('source_url')),
+    from school_calendar import _calendar_comparison_school_key
+    school = (row.get('_school_calendar_key') or row.get('school_calendar_key')
+              or row.get('location'))
+    # Canonical and legacy keys share a comparison scope. Leave the original
+    # stored keys and event IDs intact so parent controls keep their identity.
+    return (_calendar_comparison_school_key(school, row.get('location'))
+            if school else _norm_twin_field(row.get('source_url')),
             tuple(sorted(audience)))
+
+
+def _one_brain_published_closure_twin(row, calendar_row):
+    """An exact named occasion with different closure labels is one day off."""
+    import school_calendar as sc
+    import row_hygiene as rh
+
+    if rh.is_curated(row):
+        return False
+    for candidate in (row, calendar_row):
+        if (candidate.get('_school_calendar_kind')
+                or sc.classify(candidate.get('title'))) != 'no_school':
+            return False
+    scope = _one_brain_calendar_scope(calendar_row)
+    if not scope or not scope[0] or not _row_belongs_to_published_school(row, scope[0]):
+        return False
+    row_scope = _one_brain_calendar_scope(row)
+    if row_scope is not None and row_scope != scope:
+        return False
+    if _one_brain_twin_audience(row.get('child')) != _one_brain_twin_audience(calendar_row.get('child')):
+        return False
+    day = _norm_twin_field(calendar_row.get('date'))[:10]
+    if not day or _norm_twin_field(row.get('date'))[:10] != day:
+        return False
+    if (_norm_twin_field(row.get('end_date'))[:10] or day) != (
+            _norm_twin_field(calendar_row.get('end_date'))[:10] or day):
+        return False
+    clock, other_clock = rh.row_clock(row), rh.row_clock(calendar_row)
+    if clock and other_clock and clock != other_clock:
+        return False
+    if rh.status_conflict(row.get('title'), calendar_row.get('title')):
+        return False
+
+    def occasion(candidate):
+        title = str(candidate.get('title') or '').casefold()
+        prefix, sep, rest = title.partition(':')
+        if sep and sc._row_names_this_school({'location': prefix}, scope[0]):
+            title = rest
+        # Keep every occasion, grade, service and other detail word. Only
+        # explicit closure wording is interchangeable; generic closures have
+        # no occasion and cannot match through this path.
+        title = re.sub(r'\b(?:no school|schools? closed|no classes|holiday|closed)\b',
+                       ' ', title)
+        return tuple(re.findall(r'[a-z0-9]+', title))
+
+    wanted = occasion(calendar_row)
+    return len(wanted) >= 2 and wanted == occasion(row)
 
 
 def _one_brain_provable_twin_identity(row, kind):
@@ -10482,7 +10533,67 @@ def _one_brain_merge_twin(survivor, twin):
     (Kristin: "Marching Band Football Game at North Paulding High School"
     tagged Charlie next to "Harrison Bands: away game at North Paulding"
     tagged nobody)."""
-    _merge_one_brain_provable_twins(survivor, twin)
+    import row_hygiene as _rh
+
+    def _hours(row):
+        ends = set()
+        end_dates = set()
+        unreadable_end = False
+        for field in ('end_time', 'end_date'):
+            value = str(row.get(field) or '').strip()
+            if not value:
+                continue
+            clock = (_rh.row_clock({'time': value})
+                     or _rh.row_clock({'date': value}))
+            if clock:
+                ends.add(clock)
+            else:
+                unreadable_end = True
+            if re.match(r'^\d{4}-\d{2}-\d{2}', value):
+                end_dates.add(value[:10])
+        parts = re.split(r'\s*(?:\bto\b|[–—-])\s*',
+                         str(row.get('time') or ''), flags=re.I)
+        range_end = _rh.row_clock({'time': parts[1]}) if len(parts) == 2 else ''
+        if range_end:
+            ends.add(range_end)
+        return _rh.row_clock(row), ends, end_dates, range_end, unreadable_end
+
+    old_start, old_ends, old_end_dates, old_range, old_unknown = _hours(survivor)
+    new_start, new_ends, new_end_dates, new_range, new_unknown = _hours(twin)
+    conflicting_hours = (
+        bool(old_start and new_start and old_start != new_start)
+        or len(old_ends | new_ends) > 1
+        or len(old_end_dates | new_end_dates) > 1
+        or old_unknown or new_unknown)
+    old_description = str(survivor.get('description') or '').strip()
+    new_description = str(twin.get('description') or '').strip()
+    old_prefix = _rh.org_prefix(survivor.get('title') or survivor.get('task') or '')
+    new_prefix = _rh.org_prefix(twin.get('title') or twin.get('task') or '')
+    old_school, _ = _rh._school_prefix(old_prefix)
+    new_school, _ = _rh._school_prefix(new_prefix)
+    school_alias_twin = bool(old_school and old_school == new_school
+                             and old_prefix != new_prefix)
+    incoming = twin
+    if conflicting_hours:
+        # Filling a missing end field can still contradict the survivor's
+        # printed range. Preserve its schedule instead of combining them.
+        incoming = {key: value for key, value in twin.items()
+                    if key not in ('time', 'start_time', 'end_time', 'end_date')}
+    _merge_one_brain_provable_twins(survivor, incoming)
+    if (not conflicting_hours and old_start and old_start == new_start
+            and new_range and not old_range):
+        survivor['time'] = twin['time']
+    if school_alias_twin and old_description and new_description:
+        # A newly recognized school alias must not discard a shorter
+        # childcare or dismissal detail. Keep original words, once each.
+        old_key = ' '.join(old_description.casefold().split())
+        new_key = ' '.join(new_description.casefold().split())
+        if new_key in old_key:
+            survivor['description'] = old_description
+        elif old_key in new_key:
+            survivor['description'] = new_description
+        else:
+            survivor['description'] = old_description + '\n' + new_description
     if (_one_brain_twin_audience(survivor.get('child')) == 'family'
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')
@@ -10539,6 +10650,20 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         continue
                     if cal_key and not _row_belongs_to_published_school(
                             row, cal_key):
+                        continue
+                    closure = next((calendar_row for calendar_row in scoped_rows
+                                    if kind == 'event' and _one_brain_published_closure_twin(
+                                        row, calendar_row)), None)
+                    if closure is not None:
+                        folded.append((row, closure))
+                        used_unscoped.add(id(row))
+                        continue
+                    # A school name alone does not put an ordinary event in
+                    # this calendar's group. Doing so strands its other email
+                    # wordings outside the group even when they are twins.
+                    if not any(_rh.are_duplicates(
+                            row, calendar_row, kind, kid_names, org_names)
+                            for calendar_row in scoped_rows):
                         continue
                     extras.append(row)
                 survivors, twins = _rh.fold_duplicates(
