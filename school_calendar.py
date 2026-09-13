@@ -1968,6 +1968,21 @@ def _audience_covers_eligible(audience, eligible_names):
     return False
 
 
+def _calendar_comparison_school_key(calendar_key, school_name=None):
+    """Resolve a stored key using only its exact canonical or legacy name."""
+    key = school_key(calendar_key)
+    if school_name:
+        canonical = school_key(school_name)
+        legacy = school_key(school_name, fold=False)
+        if key == canonical or school_key(calendar_key, fold=False) == legacy:
+            # Parenthesized school numbers can disappear during name folding.
+            # Keep them in comparisons so PS 267 and PS 268 stay distinct.
+            if set(re.findall(r'\d+', legacy)) - set(re.findall(r'\d+', canonical)):
+                return legacy
+            return canonical
+    return key
+
+
 def _row_names_this_school(ev, calendar_key, published_title=None,
                            eligible_names=None, family_names=None):
     """True when this row is about the published calendar's school.
@@ -1978,17 +1993,16 @@ def _row_names_this_school(ev, calendar_key, published_title=None,
     """
     if not calendar_key:
         return True
-    want = school_key(calendar_key) or str(calendar_key).strip()
+    location = (ev.get('location') or '').strip()
+    want = _calendar_comparison_school_key(calendar_key, location) or str(calendar_key).strip()
     if not want:
         return True
     existing_key = (ev.get('_school_calendar_key')
                     or ev.get('school_calendar_key') or '')
     if existing_key:
-        return existing_key == calendar_key or school_key(existing_key) == want
-    location = (ev.get('location') or '').strip()
+        return _calendar_comparison_school_key(existing_key, location) == want
     if location:
-        loc_key = school_key(location)
-        return loc_key == want or loc_key == calendar_key
+        return _calendar_comparison_school_key(location, location) == want
     title = ev.get('title') or ''
     prefix = title.split(':', 1)[0].strip() if ':' in title else ''
     if prefix and (school_key(prefix) == want
@@ -2039,13 +2053,6 @@ def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
         if (ev.get('date') or '')[:10] != want:
             continue
         if calendar_key is not None:
-            existing_key = (ev.get('_school_calendar_key')
-                            or ev.get('school_calendar_key'))
-            if existing_key and existing_key != calendar_key:
-                continue
-            if (not existing_key and ev.get('_school_calendar') and ev.get('location')
-                    and school_key(ev['location']) != calendar_key):
-                continue
             if not _row_names_this_school(
                     ev, calendar_key, published_title=title,
                     eligible_names=eligible_names,
@@ -2215,7 +2222,9 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 family_names=[c.get('name') for c in children or [] if c.get('name')])
             if existing is not None:
                 _stamp_published_school_day(existing, kind)
-                existing['_school_calendar_key'] = key
+                existing['_school_calendar_key'] = (
+                    existing.get('_school_calendar_key')
+                    or existing.get('school_calendar_key') or key)
                 existing['_school_calendar_children'] = eligible
                 continue
             ev = {
@@ -3576,7 +3585,9 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             family_names=[c.get('name') for c in children or [] if c.get('name')])
         if existing is not None:
             _stamp_published_school_day(existing, kind)
-            existing['_school_calendar_key'] = key
+            existing['_school_calendar_key'] = (
+                existing.get('_school_calendar_key')
+                or existing.get('school_calendar_key') or key)
             existing['_school_calendar_children'] = eligible
             if (not existing.get('gmail_id') and not existing.get('source_email_id')
                     and str(existing.get('source_subject') or '').strip().lower()
