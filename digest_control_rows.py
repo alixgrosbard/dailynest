@@ -197,6 +197,12 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
                 same_day.append(candidate)
             same_context = (source and candidate.get('source_email_id') == source
                             and identity[1:] == wanted[1:])
+            source_free_identity = (
+                trusted_id and candidate[id_col] == trusted_id
+                and not source and not candidate.get('source_email_id')
+                and identity[1:] == wanted[1:])
+            if source_free_identity:
+                trusted_matches.append(candidate)
             if same_context:
                 if trusted_id and candidate[id_col] == trusted_id:
                     trusted_matches.append(candidate)

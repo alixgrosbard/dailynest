@@ -2457,13 +2457,8 @@ def _strip_title_markup(text):
     Do not cut on '">' — a real headline in front of the leak
     would be thrown away and only the button label would remain.
     """
-    import html as _html
-    t = _html.unescape(text or '')
-    t = re.sub(r'(?is)<script.*?</script>', ' ', t)
-    t = re.sub(r'(?is)<style.*?</style>', ' ', t)
-    t = re.sub(r'<[^>]+>', ' ', t)
-    t = re.sub(r'<[^>]*$', ' ', t)
-    t = re.sub(r'\s+', ' ', t).strip()
+    from title_utils import strip_title_html
+    t = strip_title_html(text)
     if re.search(r'(?i)font-family:|font-size:|\d+px;', t):
         t = re.sub(
             r'(?i)(?:[\d.]+px\s*;\s*)?(?:font-family|font-size|'
@@ -3302,6 +3297,7 @@ def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
+    from title_utils import strip_title_html
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
     events = []
@@ -3312,7 +3308,7 @@ def _normalize_parsed(data, children, one_brain=False):
         if not title:
             continue
         row = {
-            'title': (title if one_brain
+            'title': (strip_title_html(title) if one_brain
                       else _shorten_oneshot_line(title)),
             'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
@@ -9462,9 +9458,11 @@ def _gate_source_links(parsed, emails=None):
         unchecked = {
             'events': [row for row in (parsed or {}).get('events') or []
                        if not (row.get('_source_binding_ref')
+                               or row.get('_stored_original_unavailable')
                                or row.get('_stored_memory_identity'))],
             'action_items': [row for row in (parsed or {}).get('action_items') or []
                              if not (row.get('_source_binding_ref')
+                                     or row.get('_stored_original_unavailable')
                                      or row.get('_stored_memory_identity'))],
         }
         enforce_link_support(unchecked, emails, act=content_gate_enabled())
@@ -9808,6 +9806,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     for item in rows:
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
+                or item.get('_stored_original_unavailable')
                 or item.get('_stored_memory_identity')):
             continue
         if proof:
@@ -11589,9 +11588,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db.get_week_ahead_events(user_id, as_of=today_iso) or [])
                 except Exception:
                     open_events = []
-                parsed, _ = ensure_one_brain_letter_has_row(
-                    db, user_id, user_email, parsed, [], children, today_iso,
-                    client, model, user=user, emails_injected=False,
+                parsed, emails = ensure_one_brain_letter_has_row(
+                    db, user_id, user_email, parsed, emails or [], children, today_iso,
+                    client, model, user=user, emails_injected=emails is not None,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
                     school_ctx=school_ctx,
@@ -13960,9 +13959,13 @@ def ensure_one_brain_letter_has_row(
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
-        parsed = fill_empty_letter_from_store(
-            parsed, open_actions, open_events, children=children,
-            today_iso=today_iso)
+        from stored_letter_recovery import review_stored_candidates
+        parsed, emails = review_stored_candidates(
+            db, user_id, parsed, emails, open_actions, open_events,
+            children, today_iso, client, model, user=user,
+            injected=emails_injected, checkpoint_context=checkpoint_context)
+        if parsed.get('error'):
+            return parsed, emails
         parsed = hold_if_still_empty(parsed, user_email=user_email)
     return parsed, emails
 
