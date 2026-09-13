@@ -221,6 +221,16 @@ FACT_NOUNS = frozenset({
 # matters there would be the camp, not the form.
 SWAP_VETO_NOUNS = frozenset(
     (FACT_NOUNS | ACTIVITY_NOUNS) - {'form', 'forms', 'slip'})
+_PAYMENT_UNSETTLED_RE = re.compile(
+    r"\b(?:not|no|never|unpaid|pending|overdue|failed|failure|refund(?:ed|s)?|"
+    r"disput(?:e|ed)|declin(?:e|ed)|outstanding|awaiting|unconfirmed|remaining|"
+    r"partial(?:ly)?|unsettled|reversed|reversal|owed|owing)\b|\b[a-z]+n['’]t\b",
+    re.IGNORECASE)
+_PAYMENT_NUMBER_RE = re.compile(
+    r'\d+(?:[.,]\d+)*|[$€£]|\b(?:zero|one|two|three|four|five|six|seven|eight|'
+    r'nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|'
+    r'eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|'
+    r'hundred|thousand|million|dollars?|pounds?|euros?|usd|gbp|eur)\b', re.I)
 CROSS_KIND_OVERLAP = 0.8           # an event folding into its own to-do
 UNDATED_MIN_TOKENS = 3
 CROSS_KIND_MIN_TOKENS = 3
@@ -745,6 +755,33 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
             return False
     ta = significant_tokens(ta_raw, kid_names, orgs)
     tb = significant_tokens(tb_raw, kid_names, orgs)
+    if (kind == 'action'
+            and leading_verb(row_title(ra, kind)) == 'confirm'
+            and leading_verb(row_title(rb, kind)) == 'confirm'
+            and (('payment' in ta and 'paid' in tb)
+                 or ('paid' in ta and 'payment' in tb))):
+        # "Confirm payment" and "Confirm it was paid" ask the same
+        # question. This is only a comparison spelling, never source proof
+        # or a rewrite of a Pay command or payment-status assertion.
+        named_a, named_b = kid_set(row_kid(ra)), kid_set(row_kid(rb))
+        if len(named_a) != 1 or named_a != named_b or not da or da != db_:
+            return False
+        blobs = [row_title(row, kind) + ' ' + str(row.get('description') or '')
+                 for row in (ra, rb)]
+        if any(_PAYMENT_UNSETTLED_RE.search(blob)
+               or set(_WORD_RE.findall(blob.lower())) & STATUS_WORDS
+               for blob in blobs):
+            return False
+        # Preserve amounts, currencies and numeric qualifiers, including a
+        # value provided on only one side. Nothing here guesses equivalence.
+        numbers = [set(_PAYMENT_NUMBER_RE.findall(blob.lower())) for blob in blobs]
+        if numbers[0] != numbers[1]:
+            return False
+        ta = frozenset('payment' if word == 'paid' else word for word in ta)
+        tb = frozenset('payment' if word == 'paid' else word for word in tb)
+        protected = {_stem(word) for word in SWAP_VETO_NOUNS}
+        if (ta ^ tb) & protected:
+            return False
     if min(len(ta), len(tb)) < 2:
         return False
     overlap = token_overlap(ta, tb)
