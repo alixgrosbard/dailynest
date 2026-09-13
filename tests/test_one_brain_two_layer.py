@@ -1693,7 +1693,7 @@ def test_advance_render_uses_the_delivery_day_not_the_build_evening():
     assert '>Tomorrow</div>' not in rendered['html']
 
 
-def test_one_brain_renderer_links_a_published_source_without_calling_it_email():
+def test_one_brain_calendar_source_keeps_honest_disabled_email_control():
     sender = _one_brain_sender()
     parsed = {
         '_one_brain_two_layer': True,
@@ -1709,9 +1709,15 @@ def test_one_brain_renderer_links_a_published_source_without_calling_it_email():
 
     html = sender._generate_html_v2(parsed, 0)
 
-    assert 'href="https://school.example/calendar"' in html
-    assert '>Avenues published calendar</a>' in html
-    assert 'See email' not in html
+    from bs4 import BeautifulSoup
+    row = BeautifulSoup(html, 'html.parser').select_one('[data-dn-one-brain-row]')
+    controls = row.select('a.dn-quiet-link, [aria-disabled="true"]')
+    assert [control.get_text() for control in controls] == ['+Calendar', 'See email', 'Hide']
+    assert controls[1].get('aria-disabled') == 'true'
+    assert controls[1].get('title') == 'Original email unavailable'
+    assert not controls[1].has_attr('href')
+    assert 'https://school.example/calendar' not in html
+    assert 'Avenues published calendar' not in html
     assert 'mail.google.com' not in html
 
 
