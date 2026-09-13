@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -86,6 +87,45 @@ def test_gcal_url_valid_string_end_still_used():
     url = _gcal_url(title='Book Fair', start='2026-06-21', end='2026-06-23',
                     all_day=True)
     assert 'dates=20260621%2F20260623' in url, url
+
+
+def test_gcal_url_preserves_iso_offset_instants():
+    url = _gcal_url(
+        title='Community picnic',
+        start='2026-10-04T11:00:00-04:00',
+        end='2026-10-04T15:00:00-04:00',
+        all_day=False,
+    )
+
+    assert parse_qs(urlparse(url).query)['dates'] == [
+        '20261004T150000Z/20261004T190000Z'
+    ]
+
+
+def test_gcal_url_preserves_distinct_iso_offsets_across_clock_change():
+    url = _gcal_url(
+        title='Overnight event',
+        start='2026-11-01T01:30:00-04:00',
+        end='2026-11-01T01:30:00-05:00',
+        all_day=False,
+    )
+
+    assert parse_qs(urlparse(url).query)['dates'] == [
+        '20261101T053000Z/20261101T063000Z'
+    ]
+
+
+def test_gcal_url_malformed_end_keeps_valid_iso_start_and_one_hour_fallback():
+    url = _gcal_url(
+        title='Community picnic',
+        start='2026-10-04T11:00:00-04:00',
+        end='2026-10-04Tnot-a-time',
+        all_day=False,
+    )
+
+    assert parse_qs(urlparse(url).query)['dates'] == [
+        '20261004T150000Z/20261004T160000Z'
+    ]
 
 
 def test_event_row_without_id_keeps_inline_calendar_link():
