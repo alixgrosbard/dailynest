@@ -30,9 +30,9 @@ def _row(**changes):
 
 
 @pytest.mark.parametrize('kind,todo,expected', [
-    ('event', False, ['+ Calendar', 'See email', 'Hide']),
-    ('action', False, ['+ Calendar', 'See email', 'Hide']),
-    ('action', True, ['+ Calendar', 'See email', 'Hide', 'Did it']),
+    ('event', False, ['+Calendar', 'See email', 'Hide']),
+    ('action', False, ['+Calendar', 'See email', 'Hide']),
+    ('action', True, ['+Calendar', 'See email', 'Hide', 'Did it']),
 ])
 def test_row_controls_match_section_and_order(sender, kind, todo, expected):
     links = _links(sender._v2_one_brain_row(_row(), kind, todo=todo))
@@ -45,8 +45,8 @@ def test_row_controls_match_section_and_order(sender, kind, todo, expected):
 def test_undated_todo_opens_calendar_without_inventing_a_date(sender):
     links = dict(_links(sender._v2_one_brain_row(
         _row(deadline=''), 'action', todo=True)))
-    assert '+ Calendar' in links
-    calendar = urlparse(links['+ Calendar'])
+    assert '+Calendar' in links
+    calendar = urlparse(links['+Calendar'])
     assert calendar.netloc == 'calendar.google.com'
     params = parse_qs(calendar.query)
     assert params['action'] == ['TEMPLATE']
@@ -59,9 +59,8 @@ def test_calendar_source_ignores_stale_email_aliases(sender):
                source_subject='published school calendar',
                source_url='https://school.example/calendar')
     links = dict(_links(sender._v2_one_brain_row(row, 'event')))
-    assert links['See calendar'] == 'https://school.example/calendar'
     assert 'See email' not in links
-    assert '/email/' not in links['See calendar']
+    assert 'https://school.example/calendar' not in str(links)
 
 
 def test_preview_does_not_offer_dashboard_as_working_hide(sender):
@@ -106,9 +105,9 @@ def test_calendar_source_without_url_preserves_honest_disabled_slot(sender):
     rendered = sender._v2_one_brain_row(
         _row(source='school_calendar', source_subject='published school calendar',
              source_url=''), 'event')
-    assert re.search(r'<span[^>]*aria-disabled="true"[^>]*>See calendar</span>', rendered)
-    assert 'Published calendar unavailable' in rendered
-    assert 'See email' not in rendered
+    assert re.search(r'<span[^>]*aria-disabled="true"[^>]*>See email</span>', rendered)
+    assert 'Original email unavailable' in rendered
+    assert 'See calendar' not in rendered
 
 
 def test_unavailable_controls_do_not_count_as_working_actions(sender):
@@ -131,16 +130,17 @@ def test_disabled_controls_remain_muted_without_embedded_styles(sender):
         assert not control.has_attr('href')
 
 
-def test_all_unavailable_active_row_has_honest_dashboard_escape(sender, monkeypatch):
+def test_all_unavailable_active_row_keeps_only_three_disabled_controls(sender, monkeypatch):
     import digest_sender
     def unavailable_calendar(*args, **kwargs):
         raise ValueError('Calendar creation failed')
     monkeypatch.setattr(digest_sender, '_gcal_url', unavailable_calendar)
     rendered = sender._v2_one_brain_row(
         _row(_ledger_id='', gmail_id='', source_email_id='', source_subject=''), 'event')
-    assert _links(rendered) == [('Open Dashboard', 'https://dailynest.io/dashboard')]
-    assert '<!--dn-acts:1-->' in rendered
-    assert '+ Calendar</span>' in rendered
+    assert _links(rendered) == []
+    assert '<!--dn-acts:0-->' in rendered
+    assert 'Open Dashboard' not in rendered
+    assert '+Calendar</span>' in rendered
     assert 'See email</span>' in rendered
     assert 'Hide</span>' in rendered
 
@@ -153,5 +153,31 @@ def test_terminal_row_does_not_invent_actions_when_source_is_unavailable(sender,
     assert _links(rendered) == []
     assert '<!--dn-acts:0-->' in rendered
     assert 'See email</span>' in rendered
-    assert 'Hide</span>' not in rendered
+    assert 'Hide</span>' in rendered
+    assert '+Calendar</span>' in rendered
     assert 'Open Dashboard' not in rendered
+
+
+@pytest.mark.parametrize('upgrades', [False, True])
+@pytest.mark.parametrize('schedule_changes', [False, True])
+@pytest.mark.parametrize('source', ['email', 'school_calendar'])
+@pytest.mark.parametrize('state', ['', 'completed', 'canceled'])
+def test_event_control_contract_ignores_flags_source_and_state(
+        sender, monkeypatch, upgrades, schedule_changes, source, state):
+    from bs4 import BeautifulSoup
+    monkeypatch.setattr(sender, '_briefing_upgrades_enabled', lambda: upgrades)
+    monkeypatch.setattr(sender, '_briefing_schedule_changes_enabled', lambda: schedule_changes)
+    monkeypatch.setattr(sender, '_one_brain_stored_correction_id', lambda *args: 'stored-1')
+    rendered = sender._v2_one_brain_row(_row(
+        source=source, source_label='View school calendar',
+        source_url='https://school.example/calendar', _state_status=state), 'event')
+    controls = BeautifulSoup(rendered, 'html.parser').select(
+        'a.dn-quiet-link, [aria-disabled="true"]')
+    assert [control.get_text() for control in controls] == ['+Calendar', 'See email', 'Hide']
+    assert 'Correct this' not in rendered
+    assert 'https://school.example/calendar' not in rendered
+    if source == 'school_calendar':
+        assert controls[1].get('aria-disabled') == 'true'
+    if upgrades and state:
+        assert controls[0].get('aria-disabled') == 'true'
+        assert controls[2].get('aria-disabled') == 'true'

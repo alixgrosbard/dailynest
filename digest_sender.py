@@ -9814,12 +9814,7 @@ class DigestSender:
         )
 
     def _v2_source_link_label(self, item) -> str:
-        """'See calendar' for a published-school-calendar row that carries
-        its own URL; 'See email' for everything else."""
-        if _is_school_calendar_source('', item):
-            label = (str((item or {}).get('source_label') or '').strip()
-                     if isinstance(item, dict) else '')
-            return label or 'See calendar'
+        """Use the agreed source control label for every digest row."""
         return 'See email'
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
@@ -11856,9 +11851,9 @@ class DigestSender:
         )
         subj = (source_subject or '').strip()
         if _is_school_calendar_source(subj, item):
-            cal = (str(item.get('source_url') or '').strip()
-                   if isinstance(item, dict) else '')
-            return cal if cal.startswith(('https://', 'http://')) else ''
+            # A published calendar is not an email. Keep the source slot
+            # unavailable instead of relabeling its URL or using stale IDs.
+            return ''
         canonical_id = (str(item.get('source_email_id') or '').strip()
                         if isinstance(item, dict) else '')
         gid = canonical_id or (gmail_id or '').strip()
@@ -26000,12 +25995,12 @@ class DigestSender:
                     child_name=(child if child.lower() not in
                                 ('', 'family', 'unknown', 'both') else None))
                 if cal_url:
-                    links.append(('+ Calendar', cal_url))
+                    links.append(('+Calendar', cal_url))
             except Exception:
                 pass
 
-        if not terminal_status and not links:
-            links.append(('+ Calendar', None))
+        if not links:
+            links.append(('+Calendar', None))
 
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
@@ -26044,35 +26039,20 @@ class DigestSender:
             except Exception:
                 pass
 
-        if not terminal_status and not any(label == 'Hide' for label, _ in links):
+        if not any(label == 'Hide' for label, _ in links):
             links.append(('Hide', None))
-
-        correction_id = (None if terminal_status else
-                         self._one_brain_stored_correction_id(item, kind))
-        if correction_id:
-            try:
-                fix_url = signed_fix_url(
-                    self.base_url, self.user_id, kind, correction_id)
-                if fix_url:
-                    links.append(('Correct this', fix_url))
-            except Exception:
-                pass
 
         done_url = str(item.get('_done_url') or '').strip()
         if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        if not terminal_status and not any(href for _, href in links):
-            links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
-
         unavailable_reason = {
-            '+ Calendar': 'Calendar unavailable',
-            self._v2_source_link_label(item): (
-                'Published calendar unavailable'
-                if _is_school_calendar_source('', item)
-                else 'Original email unavailable'),
-            'Hide': 'Hide unavailable: not saved',
+            '+Calendar': ('Calendar unavailable: event canceled or completed'
+                          if terminal_status else 'Calendar unavailable'),
+            'See email': 'Original email unavailable',
+            'Hide': ('Hide unavailable: item canceled or completed'
+                     if terminal_status else 'Hide unavailable: not saved'),
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'

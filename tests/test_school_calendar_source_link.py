@@ -7,7 +7,7 @@ and no gmail id, and `digest_sender._v2_source_url` turned that literal
 into `mail.google.com/...#search/subject:(published school calendar)`.
 Confirmed in Rachel Senio's delivered letter, night of 2026-09-01.
 Such a row renders its description line and no See email link; a row
-that carries the calendar's own URL gets a "See calendar" link instead.
+that carries a calendar URL must not disguise that URL as an email.
 """
 import os
 import shutil
@@ -73,11 +73,10 @@ def test_source_url_never_searches_gmail_for_the_literal(sender):
     assert sender._v2_source_url('', '', item={'source': 'school_calendar'}) == ''
 
 
-def test_source_url_prefers_the_calendars_own_link(sender):
+def test_source_url_does_not_disguise_calendar_as_email(sender):
     row = _calendar_row(source_url='https://school.example.org/calendar')
-    assert sender._v2_source_url('', row['source_subject'], item=row) == \
-        'https://school.example.org/calendar'
-    assert sender._v2_source_link_label(row) == 'See calendar'
+    assert sender._v2_source_url('', row['source_subject'], item=row) == ''
+    assert sender._v2_source_link_label(row) == 'See email'
     # A non-http value is not a link.
     row = _calendar_row(source_url='javascript:alert(1)')
     assert sender._v2_source_url('', row['source_subject'], item=row) == ''
@@ -101,11 +100,11 @@ def test_a_calendar_row_renders_no_see_email(sender, variant):
 
 
 @pytest.mark.parametrize('variant', ['prod', 'new'])
-def test_a_calendar_row_with_a_url_renders_see_calendar(sender, variant):
+def test_a_calendar_row_with_a_url_never_mislabels_calendar_as_email(sender, variant):
     sender._render_variant = variant
     html = sender._v2_render_event_row(
         _calendar_row(source_url='https://school.example.org/calendar'))
     assert 'mail.google.com' not in html
     assert 'See email' not in html
-    assert 'See calendar' in html
-    assert 'school.example.org' in html
+    assert 'See calendar' not in html
+    assert 'school.example.org' not in html

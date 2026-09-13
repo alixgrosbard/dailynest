@@ -311,7 +311,8 @@ def test_normal_writer_run_maps_real_source_and_accepts_cancellation(
         temp_db, uid, out, now=__import__('datetime').datetime(
             2026, 9, 9, 7, 0))
     assert 'Canceled' in html
-    assert '+ Calendar' not in html
+    assert '+Calendar</a>' not in html
+    assert '+Calendar</span>' in html
     from briefing_changes import extract_snapshot
     snapshot = extract_snapshot(html)
     assert snapshot['items'][0]['values']['status'] == 'canceled'

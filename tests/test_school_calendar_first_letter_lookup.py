@@ -179,7 +179,7 @@ def test_calendar_source_is_not_replaced_by_other_schools_matching_email(family)
     sender = DigestSender(gmail_client=None, database=db, user_id=uid,
                           base_url='https://dailynest.example')
     assert sender._v2_source_url(row.get('gmail_id', ''),
-                                  row['source_subject'], item=row) == URL
+                                  row['source_subject'], item=row) == ''
 
 
 def test_email_row_stamped_as_calendar_keeps_its_real_source():
@@ -280,7 +280,9 @@ def test_failed_calendar_write_cannot_reuse_inherited_or_fallback_id(
                           base_url='https://dailynest.example')
     html = sender._v2_render_event_row(event)
     assert unrelated_id not in html
-    assert URL in html
+    assert URL not in html
+    assert 'See calendar' not in html
+    assert '/email/' not in html
 
 
 def test_scope_migration_preserves_old_rows_and_dedup_behavior(family):
