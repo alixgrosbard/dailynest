@@ -344,10 +344,12 @@ def test_terminal_state_rows_render_current_but_nonactionable(tmp_path,
 
     assert "Practice" in rendered and "Canceled" in rendered
     assert "Return form" in rendered and "Completed" in rendered
-    assert "+ Calendar" not in rendered
+    assert "+Calendar</a>" not in rendered
     assert "Correct this" not in rendered
     assert "Did it" not in rendered
-    assert ">Hide<" not in rendered
+    assert ">Hide</a>" not in rendered
+    assert "+Calendar</span>" in rendered
+    assert ">Hide</span>" in rendered
     assert [item[1]["_state_status"]
             for item in sender._v2_rendered_op_items] == [
                 "canceled", "completed"]
@@ -521,7 +523,7 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path,
     assert "Date is now Sat, Sep 12. It was Thu, Sep 10." not in rendered
 
 
-def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
+def test_one_brain_stored_event_and_action_keep_agreed_controls(tmp_path,
                                                                       monkeypatch):
     import uuid
     from urllib.parse import parse_qs, urlparse
@@ -550,14 +552,12 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
         "source_email_id": "mail-2",
     }, "action", todo=True)
 
-    for kind, item_id, rendered in (
-        ("event", "e1", event_html), ("action", "a1", action_html)):
-        assert ">Correct this</a>" in rendered
-        match = re.search(r'href="([^"]+/fix-item/[^\"]+)"[^>]*>Correct this</a>', rendered)
-        assert match
-        url = html.unescape(match.group(1))
-        query = parse_qs(urlparse(url).query)
-        assert verify_fix_token(user_id, kind, item_id, query["t"][0])
+    for rendered in (event_html, action_html):
+        assert "Correct this" not in rendered
+        assert "/fix-item/" not in rendered
+        assert "+Calendar" in rendered
+        assert "See email" in rendered
+        assert "Hide" in rendered
 
     assert "3:15 PM" in event_html
     assert "dates=20260910T151500" in html.unescape(event_html)

@@ -309,7 +309,7 @@ def test_regroup_keeps_the_existing_row_markup_and_controls(monkeypatch):
     planned = _sender()
     html = planned._generate_html_v2(parsed, 6)
     assert sorted(planned._v2_rendered_op_rows) == sorted(ordinary_rows)
-    assert '+ Calendar' in html
+    assert '+Calendar' in html
     assert 'See email' in html
     assert 'Hide' in html
     assert 'Did it' in html

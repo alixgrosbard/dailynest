@@ -212,9 +212,9 @@ def test_new_variant_event_row_uses_hide_and_serif_title():
 
 
 def test_new_variant_event_row_has_calendar_primary_link():
-    # + Calendar is the blue 14px/700 primary on the acts line (her item__acts).
+    # +Calendar is the blue 14px/700 primary on the acts line (her item__acts).
     html = _sender('new')._v2_render_event_row(dict(EVENT))
-    assert '+ Calendar' in html
+    assert '+Calendar' in html
     assert 'font-size:14px;font-weight:700;color:#4A7AE5' in html
 
 
@@ -624,12 +624,12 @@ def test_density_first_five_rows_full_rows_six_plus_compressed():
 
 def test_density_compressed_rows_keep_full_affordances():
     # FOUNDER 2026-07-12 (flagged twice on real digests): affordances are
-    # function, not decoration. Compressed rows keep + Calendar / Hide /
+    # function, not decoration. Compressed rows keep +Calendar / Hide /
     # See email; compression touches only meta + padding. All 7 rows carry
     # the calendar link.
     s = _sender('new')
     html = s._v2_render_sorted_rows([], _dated_events(7), compress_after=5)
-    assert html.count('+ Calendar') == 7
+    assert html.count('+Calendar') == 7
     # ...while the visual compression still applies to rows 6-7.
     assert html.count('padding:14px 0') == 2
 
