@@ -94,7 +94,9 @@ def test_a_calendar_row_renders_no_see_email(sender, variant):
     sender._render_variant = variant
     html = sender._v2_render_event_row(_calendar_row())
     assert 'mail.google.com' not in html
-    assert 'See email' not in html
+    assert 'See email</a>' not in html
+    if variant == 'new':
+        assert 'See email</span>' in html
     assert 'published%20school%20calendar' not in html
     assert 'Labor Day' in html
 
@@ -105,6 +107,8 @@ def test_a_calendar_row_with_a_url_never_mislabels_calendar_as_email(sender, var
     html = sender._v2_render_event_row(
         _calendar_row(source_url='https://school.example.org/calendar'))
     assert 'mail.google.com' not in html
-    assert 'See email' not in html
+    assert 'See email</a>' not in html
+    if variant == 'new':
+        assert 'See email</span>' in html
     assert 'See calendar' not in html
     assert 'school.example.org' not in html

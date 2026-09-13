@@ -181,3 +181,32 @@ def test_event_control_contract_ignores_flags_source_and_state(
     if upgrades and state:
         assert controls[0].get('aria-disabled') == 'true'
         assert controls[2].get('aria-disabled') == 'true'
+
+
+@pytest.mark.parametrize('source', ['email', 'missing', 'school_calendar'])
+@pytest.mark.parametrize('compressed,hard_fit', [(False, False), (True, False), (True, True)])
+def test_new_layout_fallback_keeps_three_event_controls(sender, source, compressed, hard_fit):
+    from bs4 import BeautifulSoup
+    sender._render_variant = 'new'
+    sender._v2_row_compressed = compressed
+    sender._v2_hard_fit_mode = hard_fit
+    row = _row()
+    if source != 'email':
+        row.update(gmail_id='', source_email_id='', source_subject='')
+    if source == 'school_calendar':
+        row.update(source='school_calendar', source_url='https://school.example/calendar')
+    rendered = sender._v2_render_event_row(row)
+    soup = BeautifulSoup(rendered, 'html.parser')
+    controls = [tag for tag in soup.select('a, [aria-disabled="true"]')
+                if tag.get_text() in ('+Calendar', 'See email', 'Hide')]
+    assert [tag.get_text() for tag in controls] == ['+Calendar', 'See email', 'Hide']
+    assert '+ Calendar' not in rendered
+    assert 'See calendar' not in rendered
+    assert 'Correct this' not in rendered
+    assert 'school.example/calendar' not in rendered
+    assert controls[2].get('aria-disabled') == 'true'
+    if source == 'email':
+        assert urlparse(html.unescape(controls[1]['href'])).path == '/email/picnic-message'
+    else:
+        assert controls[1].get('aria-disabled') == 'true'
+        assert not controls[1].has_attr('href')
