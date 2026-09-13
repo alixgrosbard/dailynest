@@ -1648,6 +1648,20 @@ def verify_survey_token(user_id: str, token: str, path: str = '/survey/recap-cad
     return hmac.compare_digest(expected, token)
 
 
+def _parse_gcal_datetime(value: str):
+    """Parse ISO datetimes plus the two legacy split-field storage shapes."""
+    raw = value.strip()
+    try:
+        return datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+            try:
+                return datetime.strptime(raw, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f'unsupported calendar datetime: {raw!r}')
+
+
 def _gcal_url(title: str, start: str, end: str = None, description: str = None,
               all_day: bool = True, child_name: str = None) -> str:
     """Build a Google Calendar 'new event' URL with pre-filled fields.
@@ -1712,11 +1726,9 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
             params['dates'] = f"{s}/{e}"
         else:
             # Timed event
-            dt_start = datetime.fromisoformat(
-                start.strip().replace('Z', '+00:00'))
+            dt_start = _parse_gcal_datetime(start)
             try:
-                dt_end = (datetime.fromisoformat(
-                    end.strip().replace('Z', '+00:00'))
+                dt_end = (_parse_gcal_datetime(end)
                     if end and ':' in end else None)
             except (TypeError, ValueError):
                 dt_end = None

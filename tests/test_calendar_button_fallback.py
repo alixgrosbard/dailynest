@@ -115,6 +115,19 @@ def test_gcal_url_preserves_distinct_iso_offsets_across_clock_change():
     ]
 
 
+def test_gcal_url_keeps_legacy_single_digit_space_hours():
+    url = _gcal_url(
+        title='Community picnic',
+        start='2026-10-04 9:00',
+        end='2026-10-04 13:30',
+        all_day=False,
+    )
+
+    assert parse_qs(urlparse(url).query)['dates'] == [
+        '20261004T090000/20261004T133000'
+    ]
+
+
 def test_gcal_url_malformed_end_keeps_valid_iso_start_and_one_hour_fallback():
     url = _gcal_url(
         title='Community picnic',
