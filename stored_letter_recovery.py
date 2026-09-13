@@ -13,8 +13,10 @@ def _original(db, user_id, mailbox, source_id, emails, injected, checkpoint):
         if not isinstance(source, dict) or source.get('user_id') != user_id:
             raise ValueError('Stored forwarded original unavailable')
         return dict(source, gmail_id=source_id)
-    if not native_gmail_id(source_id):
+    if source_id.startswith('sms-'):
         return None
+    if not native_gmail_id(source_id):
+        raise ValueError('Stored email source identity unsupported')
     # A NULL historical mailbox may be investigated only in the owner's inbox.
     # A stored ID/subject alone is never used to grant a different account.
     mailbox = mailbox or user_id
@@ -161,7 +163,8 @@ def review_stored_candidates(db, user_id, parsed, emails, actions, events,
             kwargs = dict(remember_block=_memory(batch),
                           caller='oneshot_digest.stored_recovery',
                           one_brain=True, checkpoint_context=checkpoint_context)
-            result = (od._brief_gathered(*args, require_all=True, **kwargs)
+            result = (od._brief_gathered(*args, require_all=True,
+                                        defer_finalization=True, **kwargs)
                       if batch_emails else od._brief_chunk(*args, **kwargs))
             if not isinstance(result, dict) or result.get('error'):
                 raise ValueError('Stored candidate writer incomplete')
@@ -180,10 +183,15 @@ def review_stored_candidates(db, user_id, parsed, emails, actions, events,
                             (kind, row.get('_stored_control_id')) in missing_ids):
                         row['_stored_original_unavailable'] = True
             recovered.append(result)
-        union = od._union_parsed(recovered, one_brain=True, children=children,
-                                 today_iso=today_iso)
-        parsed = od._merge_school_lookback(parsed, union, one_brain=True,
-                                         children=children, today_iso=today_iso)
+        assembled = od._union_parsed(
+            [parsed, *recovered], one_brain=True, children=children,
+            today_iso=today_iso, finalize=False)
+        for key, value in parsed.items():
+            if str(key).startswith('_'):
+                assembled.setdefault(key, value)
+        # Both callers finalize after ensure returns. Keep all validated batch
+        # evidence intact until that single final assembly, including reversals.
+        parsed = assembled
         parsed['_stored_recovery'] = 'reviewed'
         parsed['_stored_recovery_coverage'] = {
             'candidates_reviewed': len(candidates),

@@ -13027,7 +13027,8 @@ def select_lookback_emails(emails, as_of=None,
     return recent + older
 
 
-def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
+def _union_parsed(chunks, one_brain=False, children=None, today_iso=None,
+                  finalize=True):
     """Greedy union by kind + fuzzy title + date. First chunk wins."""
     events, actions = [], []
     summaries = []
@@ -13103,8 +13104,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_ignored_source_ids'] = ignored_source_ids
         if handled_coverage is not None:
             combined['_already_handled_coverage'] = handled_coverage
-        return finalize_one_brain_letter(
-            combined, children or [], today_iso=today_iso)
+        return (finalize_one_brain_letter(
+            combined, children or [], today_iso=today_iso) if finalize else combined)
 
     classroom_openings = []
     for parsed in chunks or []:
@@ -13661,7 +13662,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
                     chunk_size=None, require_all=False,
-                    checkpoint_context=None):
+                    checkpoint_context=None, defer_finalization=False):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
@@ -13686,7 +13687,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
-               'require_all': bool(require_all)})
+               'require_all': bool(require_all),
+               **({'defer_finalization': True} if defer_finalization else {})})
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
@@ -13750,7 +13752,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         chunks,
         one_brain=one_brain,
         children=children,
-        today_iso=today_iso)
+        today_iso=today_iso, finalize=not defer_finalization)
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-gathered', checkpoint_inputs, {'parsed': parsed})

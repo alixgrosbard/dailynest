@@ -509,3 +509,120 @@ def test_source_free_control_proof_cannot_cross_identity(temp_db, monkeypatch, c
     persisted = od.persist_one_brain_letter(temp_db, uid, parsed, 'https://example.test')
     assert persisted['action_items'][0]['_action_id'] != 'saved-form'
     assert temp_db.get_action_item('saved-form') == original_row
+
+
+def test_batched_writer_evidence_reaches_one_final_assembly_unfolded(monkeypatch):
+    """Per-batch folds must not discard control identities before assembly."""
+    from stored_letter_recovery import review_stored_candidates
+    from oneshot_source_binding import memory_sources_from_block
+    from sunday_planning import collect_already_handled
+    rows = [saved(id=f'item-{n}', task=('Bring form' if n < 2 else f'Obligation {n:02d}'),
+                  child_name='Maya', source_email_id=f'original-{n}') for n in range(35)]
+    emails = [original(gmail_id=f'original-{n}', body=f'Original contents {n:02d}') for n in range(35)]
+    identity = "Maya's soccer registration"
+    emails[0].update(body=identity + ' was successfully completed.',
+                     received_at='2026-09-10T12:00:00-04:00')
+    emails[34].update(body=identity + ' is pending.',
+                      received_at='2026-09-12T12:00:00-04:00')
+    calls = []
+    def respond(client, **kwargs):
+        memory = memory_sources_from_block(kwargs['messages'][0]['content'])
+        indices = [n for n in range(35) if f'item-{n}' in memory]
+        calls.append(indices)
+        actions = [{'task': rows[n]['task'], 'child': 'Maya',
+                    'source_kind': 'memory', 'item_id': f'item-{n}',
+                    'source_email_id': f'original-{n}'} for n in indices]
+        receipt_index = 0 if 0 in indices else 34
+        status = 'confirmed' if receipt_index == 0 else 'pending'
+        result = {'action_items': actions, 'already_handled': [{
+            'identity_quote': identity, 'evidence_quote': emails[receipt_index]['body'],
+            'status': status, 'confidence': 'high', 'source_subject': 'Invitation',
+            'source_email_num': indices.index(receipt_index) + 1}]}
+        return SimpleNamespace(content=[SimpleNamespace(type='text', text=json.dumps(result))], usage=None)
+    monkeypatch.setattr(od, '_messages_create', respond)
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), emails, rows, [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', user={'email': 'parent@example.test'}, injected=True)
+    assert calls == [list(range(32)), [32, 33, 34]]
+    assert len(out['action_items']) == 35  # no intermediate factual twin fold
+    assert {r['_stored_control_id'] for r in out['action_items']} == {f'item-{n}' for n in range(35)}
+    assert [r['status'] for r in out['already_handled']] == ['confirmed', 'pending']
+    final = od.finalize_one_brain_letter(out, [{'name': 'Maya'}], today_iso='2026-09-13')
+    assert len(final['action_items']) == 34
+    assert [r['status'] for r in final['already_handled']] == ['pending']
+    assert collect_already_handled(final) == []
+    assert {r['_stored_control_id'] for r in final['action_items']} == {
+        'item-0', *(f'item-{n}' for n in range(2, 35))}
+
+
+@pytest.mark.parametrize('source_id,unavailable', [
+    ('<original@example.test>', True), ('email12', True), ('unknown', True),
+    ('sms-SM0123456789', False), ('', False),
+])
+def test_unsupported_source_ids_are_not_reported_as_source_free(monkeypatch, source_id, unavailable):
+    from stored_letter_recovery import review_stored_candidates
+    prompts = []
+    writer(monkeypatch, {'action_items': [{'task': 'Bring the form', 'child': 'Maya',
+        'source_kind': 'memory', 'item_id': 'action-1',
+        'source_email_id': source_id}]}, prompts)
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), [], [saved(task='Bring form', child_name='Maya',
+                                            source_email_id=source_id)], [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', injected=True)
+    assert out['_stored_recovery_coverage']['originals_unavailable'] == int(unavailable)
+    assert bool(out['action_items'][0].get('_stored_original_unavailable')) == unavailable
+
+
+def test_three_batches_reconcile_receipt_groups_only_at_final_assembly(monkeypatch):
+    from stored_letter_recovery import review_stored_candidates
+    from oneshot_source_binding import memory_sources_from_block
+    rows = [saved(id=f'item-{n}', task=f'Obligation {n:02d}', child_name='Maya',
+                  source_email_id=f'original-{n}') for n in range(65)]
+    emails = [original(gmail_id=f'original-{n}', body=f'Original contents {n:02d}') for n in range(65)]
+    receipts = {
+        0: ('Maya soccer', 'confirmed', 'Maya soccer registration was successfully completed.'),
+        32: ('Maya soccer weekend', 'pending', 'Maya soccer weekend is pending.'),
+        64: ('soccer weekend', 'revoked', 'soccer weekend was revoked.'),
+    }
+    for day, (index, (_, _, body)) in enumerate(receipts.items(), start=10):
+        emails[index].update(body=body, received_at=f'2026-09-{day}T12:00:00-04:00')
+    def respond(client, **kwargs):
+        memory = memory_sources_from_block(kwargs['messages'][0]['content'])
+        indices = [n for n in range(65) if f'item-{n}' in memory]
+        identity, status, body = receipts[indices[0]]
+        payload = {'action_items': [{
+            'task': rows[n]['task'], 'child': 'Maya', 'source_kind': 'memory',
+            'item_id': f'item-{n}', 'source_email_id': f'original-{n}'} for n in indices],
+            'already_handled': [{'identity_quote': identity, 'evidence_quote': body,
+                'status': status, 'confidence': 'high', 'source_subject': 'Invitation',
+                'source_email_num': 1}]}
+        return SimpleNamespace(content=[SimpleNamespace(type='text', text=json.dumps(payload))], usage=None)
+    monkeypatch.setattr(od, '_messages_create', respond)
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), emails, rows, [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', user={'email': 'parent@example.test'}, injected=True)
+    # This is the normal/graded caller's single final assembly. Re-finalizing
+    # earlier changes the grouping key from Maya soccer to Maya soccer weekend
+    # and silently loses the distinct pending record to the later revocation.
+    assert [(r['identity_quote'], r['status']) for r in out['already_handled']] == [
+        ('Maya soccer', 'confirmed'), ('Maya soccer weekend', 'pending'),
+        ('soccer weekend', 'revoked')]
+    final = od.finalize_one_brain_letter(out, [{'name': 'Maya'}], today_iso='2026-09-13')
+    assert [(r['identity_quote'], r['status']) for r in final['already_handled']] == [
+        ('Maya soccer weekend', 'pending'), ('soccer weekend', 'revoked')]
+    assert {r['_stored_control_id'] for r in final['action_items']} == {f'item-{n}' for n in range(65)}
+
+
+def test_deferred_gathered_checkpoint_cannot_reuse_finalized_result(monkeypatch):
+    prompts = []
+    writer(monkeypatch, {'events': [], 'action_items': [
+        {'task': 'Bring form', 'child': 'Maya'},
+        {'task': 'Bring form', 'child': 'Maya'}]}, prompts)
+    checkpoint = Checkpoint()
+    args = ({'email': 'parent@example.test'}, [{'name': 'Maya'}], [original()],
+            '2026-09-13', object(), 'test-model', 'owner')
+    finalized = od._brief_gathered(*args, one_brain=True, checkpoint_context=checkpoint)
+    deferred = od._brief_gathered(*args, one_brain=True, checkpoint_context=checkpoint,
+                                  defer_finalization=True)
+    assert len(finalized['action_items']) == 1
+    assert len(deferred['action_items']) == 2
