@@ -569,6 +569,56 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
     assert "Correct this" not in wrong_clock
 
 
+def test_one_brain_calendar_uses_split_start_and_iso_end(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "calendar-range.db"))
+    user_id = db.create_user("parent@example.com", "google-parent")
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+
+    rendered = sender._v2_one_brain_row({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_date": "2026-10-04T15:00:00-04:00",
+    }, "event")
+
+    match = re.search(r'href="([^"]+)"[^>]*>\+ Calendar</a>', rendered)
+    assert match
+    calendar_url = html.unescape(match.group(1))
+    assert parse_qs(urlparse(calendar_url).query)["dates"] == [
+        "20261004T150000Z/20261004T190000Z"
+    ]
+
+
+def test_one_brain_calendar_uses_explicit_end_time_field(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "calendar-end-time.db"))
+    user_id = db.create_user("parent@example.com", "google-parent")
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+
+    rendered = sender._v2_one_brain_row({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_time": "2026-10-04T15:00:00-04:00",
+    }, "event")
+
+    match = re.search(r'href="([^"]+)"[^>]*>\+ Calendar</a>', rendered)
+    assert match
+    calendar_url = html.unescape(match.group(1))
+    assert parse_qs(urlparse(calendar_url).query)["dates"] == [
+        "20261004T150000Z/20261004T190000Z"
+    ]
+
+
 def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path,
                                                                           monkeypatch):
     import uuid

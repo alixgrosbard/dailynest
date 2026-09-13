@@ -9,7 +9,7 @@ import html
 import os
 import re
 import uuid
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from urllib.parse import quote as url_quote
@@ -1648,6 +1648,20 @@ def verify_survey_token(user_id: str, token: str, path: str = '/survey/recap-cad
     return hmac.compare_digest(expected, token)
 
 
+def _parse_gcal_datetime(value: str):
+    """Parse ISO datetimes plus the two legacy split-field storage shapes."""
+    raw = value.strip()
+    try:
+        return datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+            try:
+                return datetime.strptime(raw, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f'unsupported calendar datetime: {raw!r}')
+
+
 def _gcal_url(title: str, start: str, end: str = None, description: str = None,
               all_day: bool = True, child_name: str = None) -> str:
     """Build a Google Calendar 'new event' URL with pre-filled fields.
@@ -1712,13 +1726,35 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
             params['dates'] = f"{s}/{e}"
         else:
             # Timed event
-            dt_start = datetime.strptime(start.strip()[:16], '%Y-%m-%d %H:%M')
-            s = dt_start.strftime('%Y%m%dT%H%M%S')
-            if end and ':' in end:
-                dt_end = datetime.strptime(end.strip()[:16], '%Y-%m-%d %H:%M')
-            else:
+            dt_start = _parse_gcal_datetime(start)
+            try:
+                dt_end = (_parse_gcal_datetime(end)
+                    if end and ':' in end else None)
+            except (TypeError, ValueError):
+                dt_end = None
+            if dt_end is None:
                 dt_end = dt_start + timedelta(hours=1)
-            e = dt_end.strftime('%Y%m%dT%H%M%S')
+
+            start_aware = dt_start.utcoffset() is not None
+            end_aware = dt_end.utcoffset() is not None
+            if start_aware and not end_aware:
+                dt_end = dt_end.replace(tzinfo=dt_start.tzinfo)
+                end_aware = True
+            elif end_aware and not start_aware:
+                # A split writer start has no offset, while a source-backed
+                # ISO end often does. Its explicit offset is the event zone;
+                # apply it to the split start before converting both instants.
+                dt_start = dt_start.replace(tzinfo=dt_end.tzinfo)
+                start_aware = True
+
+            if start_aware and end_aware:
+                s = dt_start.astimezone(timezone.utc).strftime(
+                    '%Y%m%dT%H%M%SZ')
+                e = dt_end.astimezone(timezone.utc).strftime(
+                    '%Y%m%dT%H%M%SZ')
+            else:
+                s = dt_start.strftime('%Y%m%dT%H%M%S')
+                e = dt_end.strftime('%Y%m%dT%H%M%S')
             params['dates'] = f"{s}/{e}"
     except Exception:
         # If we can't parse dates, still generate a link without them.
@@ -25993,7 +26029,8 @@ class DigestSender:
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
                 cal_url = _gcal_url(
-                    title=title, start=calendar_start, end=item.get('end_date'),
+                    title=title, start=calendar_start,
+                    end=item.get('end_time') or item.get('end_date'),
                     description=description or None,
                     all_day=(' ' not in calendar_start and
                              'T' not in calendar_start),
