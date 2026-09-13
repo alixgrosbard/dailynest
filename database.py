@@ -1105,6 +1105,46 @@ def _job_age_minutes(created_at, now=None):
         return None
 
 
+def _is_ready_scheduled_freeze_hold(reason, user_email, html, subject,
+                                    recipients, job_created_at) -> bool:
+    """Prove that a held first-letter snapshot has a sendable envelope."""
+    raw = str(reason or '')
+    if not raw.startswith('first_letter_freeze|'):
+        return False
+    try:
+        meta = json.loads(raw.split('|', 1)[1])
+        release_at = datetime.fromisoformat(
+            str(meta.get('release_at') or '').replace('Z', '+00:00'))
+        recipient_list = json.loads(recipients or '[]')
+        if isinstance(job_created_at, datetime):
+            job_created = job_created_at
+        else:
+            job_created = datetime.fromisoformat(str(job_created_at))
+    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if (not isinstance(meta, dict) or meta.get('founder_test')
+            or meta.get('overnight_hold') or release_at.tzinfo is None):
+        return False
+    if job_created.tzinfo is None:
+        job_created = job_created.replace(tzinfo=timezone.utc)
+    else:
+        job_created = job_created.astimezone(timezone.utc)
+    release_at = release_at.astimezone(timezone.utc)
+    if not job_created <= release_at <= job_created + timedelta(hours=24):
+        return False
+    normalized_email = str(user_email or '').strip().lower()
+    return bool(
+        normalized_email
+        and str(html or '').strip()
+        and str(subject or '').strip()
+        and isinstance(recipient_list, list)
+        and normalized_email in {
+            str(value or '').strip().lower()
+            for value in recipient_list if isinstance(value, str)
+        }
+    )
+
+
 def stale_job_minutes() -> int:
     """How long a running digest job may take before the watchdog calls
     it orphaned. STALE_DIGEST_JOB_MINUTES is the default; the env var
@@ -16046,7 +16086,7 @@ class Database:
            how long the pipeline actually takes.
 
         2. AUTO-RETRY ONCE: if no success row exists AND retry_count == 0,
-           mark this job 'failed' with a deploy-orphan error message
+           mark this job 'failed' with an age-based stale-job message
            (no admin alert), and return it in the retry list. The
            caller (web_server.run_watchdog_sweep) is responsible for
            spawning the retry job + thread.
@@ -16190,6 +16230,43 @@ class Database:
                         )
                     continue
 
+                # A completed scheduled artifact makes an older overlapping
+                # freeze build unnecessary. The timed releaser owns the send;
+                # rebuilding would spend money and could replace ready bytes.
+                if trigger_source == 'freeze_build':
+                    cursor.execute(
+                        """SELECT id, reasons, user_email, html, subject,
+                                  recipients
+                           FROM held_digests
+                           WHERE user_id = ? AND status = 'held'
+                             AND created_at >= ?
+                           ORDER BY created_at DESC, id DESC""",
+                        (user_id, created_at),
+                    )
+                    ready_hold = next((row for row in cursor.fetchall()
+                                       if _is_ready_scheduled_freeze_hold(
+                                           row[1], row[2], row[3], row[4],
+                                           row[5], created_at)), None)
+                    if ready_hold:
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'skipped', "
+                            "error = ?, completed_at = ? "
+                            "WHERE id = ? AND status = 'running' "
+                            "AND EXISTS (SELECT 1 FROM held_digests "
+                            "WHERE id = ? AND status = 'held')",
+                            (
+                                f'Auto-resolved: held_digests row '
+                                f'{ready_hold[0]} is ready for its scheduled '
+                                f'release; stale freeze build closed without retry',
+                                datetime.now(), job_id, ready_hold[0],
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(f"[Watchdog] Job {job_id} closed: scheduled "
+                                  f"freeze row {ready_hold[0]} is ready "
+                                  f"(user={email or user_id})")
+                        continue
+
                 # Step 1b (after the success check, so an already-sent
                 # job still resolves): a family's first two letters are
                 # never called orphaned before FIRST_LETTERS_JOB_MINUTES,
@@ -16263,7 +16340,7 @@ class Database:
                         "UPDATE digest_jobs SET status = 'failed', error = ?, "
                         "completed_at = ? WHERE id = ? AND status = 'running'",
                         (
-                            f'Killed during deploy after {threshold} minutes; auto-retry spawned',
+                            f'Stale after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),

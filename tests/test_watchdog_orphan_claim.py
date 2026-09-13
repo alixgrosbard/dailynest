@@ -198,11 +198,13 @@ def test_the_claim_is_conditional_in_both_backends():
         text = open(path, encoding='utf-8').read()
         body = text.split('def expire_stale_digest_jobs', 1)[1]
         body = body.split('\n    def ', 1)[0]
+        transitions = body.count('UPDATE digest_jobs SET status =')
         claims = (body.count("WHERE id = ? AND status = 'running'")
                   + body.count("WHERE id = %s AND status = 'running'"))
-        assert claims == 4, (
+        assert transitions > 0, f'{path}: watchdog has no state transitions'
+        assert claims == transitions, (
             f"{path}: every state transition in the watchdog must carry "
-            f"the atomic claim (found {claims})")
+            f"the atomic claim ({claims} claims for {transitions} transitions)")
         assert 'success_check_window_min' not in body, (
             f"{path}: the fixed success-check window is the defect")
         assert 'newer letter is already being written' in body, (

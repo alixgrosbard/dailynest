@@ -13704,17 +13704,49 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         rb = remember_block
         if chunked and i > 0 and remember_block:
             rb = _CHUNK_TAIL_REMEMBER
-        return _brief_chunk(
-            user, children, emails[i:i + n], today_iso, client, model,
-            user_id, caller=caller, remember_block=rb,
-            one_brain=one_brain, checkpoint_context=checkpoint_context)
+        source_chunk = emails[i:i + n]
+        try:
+            return _brief_chunk(
+                user, children, source_chunk, today_iso, client, model,
+                user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+        except Exception as exc:
+            recoverable = (
+                isinstance(exc, json.JSONDecodeError)
+                or type(exc).__name__ == 'APITimeoutError')
+            if not recoverable or len(source_chunk) < 2:
+                raise
+            midpoint = len(source_chunk) // 2
+            # One split only: this adds two chunk attempts, including their
+            # normal JSON nudge and source-check paths, never a retry tree.
+            print(f'[oneshot] {caller} writer chunk failed with '
+                  f'{type(exc).__name__}; retrying once as two complete '
+                  f'source-preserving halves')
+            left = _brief_chunk(
+                user, children, source_chunk[:midpoint], today_iso, client,
+                model, user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+            right_rb = _CHUNK_TAIL_REMEMBER if rb else rb
+            right = _brief_chunk(
+                user, children, source_chunk[midpoint:], today_iso, client,
+                model, user_id, caller=caller, remember_block=right_rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+            if left is None or right is None:
+                raise ValueError('split writer child returned no parsed data')
+            return [left, right]
 
     chunk_starts = list(range(0, len(emails), n))
-    chunks = run_brief_chunks(
+    chunk_results = run_brief_chunks(
         chunk_starts, _one, caller=caller,
         require_all=require_all)
-    if not chunks:
+    if not chunk_results:
         return None
+    chunks = []
+    for result in chunk_results:
+        if isinstance(result, list):
+            chunks.extend(result)
+        else:
+            chunks.append(result)
     parsed = _union_parsed(
         chunks,
         one_brain=one_brain,
@@ -13727,10 +13759,10 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_input_cap',
             'cap': supplement_after}
-    if len(chunks) < len(chunk_starts):
+    if len(chunk_results) < len(chunk_starts):
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_chunk_partial',
-            'cap': len(chunks)}
+            'cap': len(chunk_results)}
     return parsed
 
 
