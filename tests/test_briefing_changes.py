@@ -586,7 +586,7 @@ def test_one_brain_calendar_uses_split_start_and_iso_end(tmp_path, monkeypatch):
         "end_date": "2026-10-04T15:00:00-04:00",
     }, "event")
 
-    match = re.search(r'href="([^"]+)"[^>]*>\+ Calendar</a>', rendered)
+    match = re.search(r'href="([^"]+)"[^>]*>\+Calendar</a>', rendered)
     assert match
     calendar_url = html.unescape(match.group(1))
     assert parse_qs(urlparse(calendar_url).query)["dates"] == [
@@ -611,7 +611,7 @@ def test_one_brain_calendar_uses_explicit_end_time_field(tmp_path, monkeypatch):
         "end_time": "2026-10-04T15:00:00-04:00",
     }, "event")
 
-    match = re.search(r'href="([^"]+)"[^>]*>\+ Calendar</a>', rendered)
+    match = re.search(r'href="([^"]+)"[^>]*>\+Calendar</a>', rendered)
     assert match
     calendar_url = html.unescape(match.group(1))
     assert parse_qs(urlparse(calendar_url).query)["dates"] == [
