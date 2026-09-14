@@ -1,7 +1,9 @@
 import json
 import hashlib
+import importlib.util
 import os
 import re
+import sys
 from pathlib import Path
 
 from scripts.ledger_recovery_replay import (
@@ -59,6 +61,16 @@ def _fresh_fixture(tmp_path):
                                    (corpus / "message-001.json").read_bytes()).hexdigest()}]}
     (corpus / "fixture-manifest.json").write_text(json.dumps(manifest))
     return corpus
+
+
+def _use_real_gmail_client(monkeypatch):
+    import gmail_client
+    path = Path(__file__).parent.parent / "gmail_client.py"
+    spec = importlib.util.spec_from_file_location("replay_real_gmail_client", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(gmail_client, "GmailClient",
+                        module.GmailClient)
 
 
 def test_safe_output_path_rejects_corpus_overwrite(tmp_path):
@@ -119,6 +131,7 @@ def test_fresh_lane_uses_coordinator_and_restores_database_path_on_failure(tmp_p
     """The fresh lane must delegate to the real coordinator and clean its env."""
     import scripts.ledger_recovery_replay as harness
     import llm_client
+    _use_real_gmail_client(monkeypatch)
     called = {}
     monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
     monkeypatch.setattr(llm_client, "make_client", lambda **kwargs: object())
@@ -143,6 +156,7 @@ def test_fresh_lane_uses_coordinator_and_restores_database_path_on_failure(tmp_p
 def test_fresh_lane_runs_real_coordinator_and_exports_no_send_evidence(tmp_path, monkeypatch):
     import scripts.ledger_recovery_replay as harness
     import llm_client
+    _use_real_gmail_client(monkeypatch)
     corpus = _fresh_fixture(tmp_path)
     output = tmp_path / "out"
     monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
@@ -193,6 +207,7 @@ def test_fresh_resume_requires_matching_manifest_and_preserves_first_attempt(tmp
                                                                               monkeypatch):
     import scripts.ledger_recovery_replay as harness
     import llm_client
+    _use_real_gmail_client(monkeypatch)
     corpus = _fresh_fixture(tmp_path)
     output = tmp_path / "out"
     monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
