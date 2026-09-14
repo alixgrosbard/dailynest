@@ -78,8 +78,7 @@ class TestRegressionOutageSurvivesTheEndpoint:
         assert resp.status_code == 200
         assert len(sent) == 1, "the check system was down and nobody was told"
         subject, body = sent[0]
-        assert "needs you" in subject
-        assert "nothing needs you" not in subject.lower()
+        assert subject == "[DailyNest] Digest check: technical review needed"
         assert "could not run" in body.lower()
         assert "RuntimeError: notion api unreachable" in body
 

@@ -87,7 +87,7 @@ class TestOutageIsNeverSilence:
         # pre-fix email said "Everything looked right."
         subject, body = _report(_outage_summary())
         assert "nothing needs you" not in subject.lower()
-        assert "1 thing needs you" in subject
+        assert subject == "Digest check: technical review needed"
         verdict = body.split("DETAILS", 1)[0]
         assert "could not run" in verdict.lower()
         assert "Everything looked right" not in body
@@ -167,7 +167,7 @@ class TestBrokenVsFailing:
     def test_the_two_states_render_differently(self, fix_on):
         _, body = _report(self._mixed())
         assert "BROKEN, cannot run: dead since rename" in body
-        assert "failing (3): 3 bad rows" in body
+        assert "flagged possible issues (3): 3 bad rows" in body
 
     def test_headline_calls_out_how_many_cannot_run(self, fix_on):
         _, body = _report(self._mixed())

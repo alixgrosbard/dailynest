@@ -102,8 +102,8 @@ class TestRunDigestQA:
                                 "failing_titles": ["dupe events check"]})
         assert summary["sent"] is True
         assert len(calls) == 1
-        assert calls[0][0].startswith("Action needed: Digest spot-check")
-        assert "What to do:" in calls[0][1]
+        assert calls[0][0] == "Digest check: technical review needed"
+        assert "Needs review" in calls[0][1]
         assert "dupe events check" in calls[0][1]
 
     def test_paired_household_coverage_not_double_counted(self):
@@ -180,8 +180,8 @@ class TestGateStatsWiring:
         sent = {}
         run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
                       today_iso="2026-06-06", now_utc=NOW)
-        assert ("Quality pass rate: 3 of 4 digests sent clean yesterday; "
-                "2 held (strict), 1 released.") in sent["body"]
+        assert ("Pre-send checks: 3 of 4 sent digests had no automated alert "
+                "yesterday; 2 held, 1 released.") in sent["body"]
         assert db.asked_day == "2026-06-05"   # yesterday relative to NOW
 
     def test_db_without_stats_accessor_is_fine(self):
@@ -191,7 +191,7 @@ class TestGateStatsWiring:
         db = _make_db(digests={"u1": [], "u2": []})  # stale -> forces a send
         run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
                       today_iso="2026-06-06", now_utc=NOW)
-        assert "Quality pass rate" not in sent.get("body", "")
+        assert "Pre-send checks" not in sent.get("body", "")
 
 
 class TestRecallWiring:
