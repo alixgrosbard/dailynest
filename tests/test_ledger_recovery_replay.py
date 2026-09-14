@@ -74,14 +74,14 @@ def test_safe_output_path_rejects_corpus_overwrite(tmp_path):
         raise AssertionError("corpus fixture must never be an output target")
 
 
-def test_offline_replay_applies_frozen_operations_and_writes_evidence(tmp_path):
+def test_offline_replay_applies_frozen_operations_and_writes_evidence(tmp_path, monkeypatch):
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     config = ReplayConfig(corpus=corpus, output=tmp_path / "run",
                           repo=Path.cwd(), household_id="house-1")
     import scripts.ledger_recovery_replay as harness
-    harness.verify_fixture = lambda _: {"verified": True, "message_count": 1}
-    harness._run_manifest = lambda _: {"verified": True}
+    monkeypatch.setattr(harness, "verify_fixture", lambda _: {"verified": True, "message_count": 1})
+    monkeypatch.setattr(harness, "_run_manifest", lambda _: {"verified": True})
     operations = [{
         "source_ids": ["source-1"],
         "writer_model": "offline-frozen",
@@ -129,10 +129,7 @@ def test_fresh_lane_uses_coordinator_and_restores_database_path_on_failure(tmp_p
         raise RuntimeError("synthetic coordinator failure")
     import letter_ledger_shadow
     monkeypatch.setattr(letter_ledger_shadow, "run_application_shadow", coordinator)
-    config = ReplayConfig(tmp_path / "corpus", tmp_path / "out", repo=Path.cwd())
-    config.corpus.mkdir()
-    monkeypatch.setattr(harness, "verify_fixture", lambda _: {"verified": True})
-    monkeypatch.setattr(harness, "_run_manifest", lambda _: {"verified": True})
+    config = ReplayConfig(_fresh_fixture(tmp_path), tmp_path / "out", repo=Path.cwd())
     old = "before.sqlite"
     monkeypatch.setenv("DATABASE_PATH", old)
     try:
@@ -144,16 +141,13 @@ def test_fresh_lane_uses_coordinator_and_restores_database_path_on_failure(tmp_p
 
 
 def test_fresh_lane_runs_real_coordinator_and_exports_no_send_evidence(tmp_path, monkeypatch):
-    import importlib
     import scripts.ledger_recovery_replay as harness
-    import letter_ledger_shadow
     import llm_client
-    importlib.reload(harness)
-    importlib.reload(letter_ledger_shadow)
     corpus = _fresh_fixture(tmp_path)
     output = tmp_path / "out"
     monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
     monkeypatch.setattr(llm_client, "make_client", lambda **_: _FakeModel())
+    monkeypatch.setenv("CAMP_LINK_FETCH_ENABLED", "0")
     old = "production.sqlite"
     monkeypatch.setenv("DATABASE_PATH", old)
     result = harness.run_fresh(harness.ReplayConfig(corpus, output, repo=Path.cwd(),
@@ -161,7 +155,9 @@ def test_fresh_lane_runs_real_coordinator_and_exports_no_send_evidence(tmp_path,
                                     max_model_calls=2, batch_size=2),
                        day="2026-09-14")
     assert result["mode"] == "fresh-coordinator"
+    assert result["status"] == "complete"
     assert result["proof"] == {"email_sent": False, "customer_tables_written": False}
+    assert result["model_calls"] == 1
     assert result["sources_discovered"] == 1
     assert os.environ["DATABASE_PATH"] == old
     attempt = next((output / "attempts").iterdir())
@@ -169,16 +165,16 @@ def test_fresh_lane_runs_real_coordinator_and_exports_no_send_evidence(tmp_path,
     assert (attempt / "attempts.json").exists()
     assert (attempt / "graph.json").exists()
     assert (attempt / "writer-audit" / "01-response.txt").read_text()
+    snapshots = json.loads((attempt / "source-snapshots.json").read_text())
+    assert not any(row.get("kind") == "linked_page" for row in snapshots)
     assert (attempt / "report.json").exists()
     assert (output / "letter_ledger").exists()
     assert not (output / "sent").exists()
 
 
 def test_fresh_lane_refuses_tampered_manifest_before_model_call(tmp_path, monkeypatch):
-    import importlib
     import scripts.ledger_recovery_replay as harness
     import llm_client
-    importlib.reload(harness)
     corpus = _fresh_fixture(tmp_path)
     (corpus / "message-001.json").write_text("tampered")
     calls = []
@@ -195,10 +191,8 @@ def test_fresh_lane_refuses_tampered_manifest_before_model_call(tmp_path, monkey
 
 def test_fresh_resume_requires_matching_manifest_and_preserves_first_attempt(tmp_path,
                                                                               monkeypatch):
-    import importlib
     import scripts.ledger_recovery_replay as harness
     import llm_client
-    importlib.reload(harness)
     corpus = _fresh_fixture(tmp_path)
     output = tmp_path / "out"
     monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
