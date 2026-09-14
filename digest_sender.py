@@ -9,7 +9,7 @@ import html
 import os
 import re
 import uuid
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from urllib.parse import quote as url_quote
@@ -1648,6 +1648,20 @@ def verify_survey_token(user_id: str, token: str, path: str = '/survey/recap-cad
     return hmac.compare_digest(expected, token)
 
 
+def _parse_gcal_datetime(value: str):
+    """Parse ISO datetimes plus the two legacy split-field storage shapes."""
+    raw = value.strip()
+    try:
+        return datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+            try:
+                return datetime.strptime(raw, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f'unsupported calendar datetime: {raw!r}')
+
+
 def _gcal_url(title: str, start: str, end: str = None, description: str = None,
               all_day: bool = True, child_name: str = None) -> str:
     """Build a Google Calendar 'new event' URL with pre-filled fields.
@@ -1712,13 +1726,35 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
             params['dates'] = f"{s}/{e}"
         else:
             # Timed event
-            dt_start = datetime.strptime(start.strip()[:16], '%Y-%m-%d %H:%M')
-            s = dt_start.strftime('%Y%m%dT%H%M%S')
-            if end and ':' in end:
-                dt_end = datetime.strptime(end.strip()[:16], '%Y-%m-%d %H:%M')
-            else:
+            dt_start = _parse_gcal_datetime(start)
+            try:
+                dt_end = (_parse_gcal_datetime(end)
+                    if end and ':' in end else None)
+            except (TypeError, ValueError):
+                dt_end = None
+            if dt_end is None:
                 dt_end = dt_start + timedelta(hours=1)
-            e = dt_end.strftime('%Y%m%dT%H%M%S')
+
+            start_aware = dt_start.utcoffset() is not None
+            end_aware = dt_end.utcoffset() is not None
+            if start_aware and not end_aware:
+                dt_end = dt_end.replace(tzinfo=dt_start.tzinfo)
+                end_aware = True
+            elif end_aware and not start_aware:
+                # A split writer start has no offset, while a source-backed
+                # ISO end often does. Its explicit offset is the event zone;
+                # apply it to the split start before converting both instants.
+                dt_start = dt_start.replace(tzinfo=dt_end.tzinfo)
+                start_aware = True
+
+            if start_aware and end_aware:
+                s = dt_start.astimezone(timezone.utc).strftime(
+                    '%Y%m%dT%H%M%SZ')
+                e = dt_end.astimezone(timezone.utc).strftime(
+                    '%Y%m%dT%H%M%SZ')
+            else:
+                s = dt_start.strftime('%Y%m%dT%H%M%S')
+                e = dt_end.strftime('%Y%m%dT%H%M%S')
             params['dates'] = f"{s}/{e}"
     except Exception:
         # If we can't parse dates, still generate a link without them.
@@ -9814,12 +9850,7 @@ class DigestSender:
         )
 
     def _v2_source_link_label(self, item) -> str:
-        """'See calendar' for a published-school-calendar row that carries
-        its own URL; 'See email' for everything else."""
-        if _is_school_calendar_source('', item):
-            label = (str((item or {}).get('source_label') or '').strip()
-                     if isinstance(item, dict) else '')
-            return label or 'See calendar'
+        """Use the agreed source control label for every digest row."""
         return 'See email'
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
@@ -11856,9 +11887,9 @@ class DigestSender:
         )
         subj = (source_subject or '').strip()
         if _is_school_calendar_source(subj, item):
-            cal = (str(item.get('source_url') or '').strip()
-                   if isinstance(item, dict) else '')
-            return cal if cal.startswith(('https://', 'http://')) else ''
+            # A published calendar is not an email. Keep the source slot
+            # unavailable instead of relabeling its URL or using stale IDs.
+            return ''
         canonical_id = (str(item.get('source_email_id') or '').strip()
                         if isinstance(item, dict) else '')
         gid = canonical_id or (gmail_id or '').strip()
@@ -17260,17 +17291,11 @@ class DigestSender:
             )
         affordances_html = ''.join(affordance_parts)
 
-        # NEW VARIANT (founder design, brief item 2): the acts line splits —
-        # '+ Calendar' as the blue 14px/700 primary LEFT, and the muted
-        # 'Hide · See email' pair RIGHT, laid out as table cells so the split
-        # holds in Gmail. Edit + the "Who's got it" chip are CUT (decision #4).
-        # No Did-it pill on event rows (that keystone is to-do-only). Prod/old
-        # never enter here.
+        # Current layout keeps the agreed controls in order for fallback
+        # event rows too: +Calendar, See email, Hide. Unavailable actions
+        # remain visible and disabled without inventing a destination.
         affordance_wrap_margin_ev = 10
-        # DENSITY TIERS (item 3): rows 6+ in the Later section render compressed
-        # — the emit loop sets self._v2_row_compressed. Compressed event rows
-        # drop the meta line(s) and reduce the acts line to the single mute
-        # "See email" link (no + Calendar, no Hide). Only in the new variant.
+        # Compressed rows reduce metadata and padding, keeping all controls.
         _ev_compressed = (self._is_new_variant()
                           and getattr(self, '_v2_row_compressed', False))
         # FOUNDER 2026-07-12 (second flag on the same read): affordances are
@@ -17278,8 +17303,12 @@ class DigestSender:
         # (+ Calendar / Hide / See email); compression touches only the meta
         # block and padding.
         if self._is_new_variant():
-            _cal_link = ''
-            if cal_url and not getattr(self, '_v2_hard_fit_mode', False):
+            def _unavailable_event_control(label, reason):
+                return (f'<span aria-disabled="true" style="color:gray" '
+                        f'title="{_esc(reason)}">{_esc(label)}</span>')
+
+            _cal_link = _unavailable_event_control('+Calendar', 'Calendar unavailable')
+            if cal_url:
                 _tracked_cal2 = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
                     'add_to_calendar', cal_url, source='digest',
@@ -17287,11 +17316,10 @@ class DigestSender:
                 ) if event_id else cal_url
                 _cal_link = (
                     f'<a href="{_tracked_cal2}"{_dn_style_attr("cal14")}>'
-                    f'+ Calendar</a>')
+                    f'+Calendar</a>')
             _mute_links = []
             if (event_id and self._dismiss_enabled()
-                    and self._dismiss_eligible(event_dict)
-                    and not getattr(self, '_v2_hard_fit_mode', False)):
+                    and self._dismiss_eligible(event_dict)):
                 try:
                     _also = None
                     if is_cluster:
@@ -17319,25 +17347,19 @@ class DigestSender:
                             self._v2_new_quiet_link(_tracked_hide_ev, 'Hide'))
                 except Exception as e:
                     print(f"[new variant] event Hide link failed for {event_id}: {e}")
-            elif (getattr(self, '_oneshot_read_only', False)
-                    and not getattr(self, '_v2_hard_fit_mode', False)):
-                # Shadow preview: 7am buttons are + Calendar / Hide / See
-                # email. Hide must not mutate the real account.
-                _mute_links.append(self._v2_new_quiet_link('#', 'Hide'))
+            if not _mute_links:
+                _mute_links.append(_unavailable_event_control(
+                    'Hide', 'Hide unavailable: not saved'))
             if source_url:
                 _tracked_src_ev = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
                     'see_email', source_url, source='digest',
                 ) if event_id else source_url
+                _source_link_ev = self._v2_new_quiet_link(_tracked_src_ev, 'See email')
             else:
-                _tracked_src_ev = (
-                    f'{(self.base_url or "https://dailynest.io").rstrip("/")}'
-                    f'/dashboard')
-            if source_url or not _is_school_calendar_source('', event_dict):
-                _mute_links.append(
-                    self._v2_new_quiet_link(
-                        _tracked_src_ev,
-                        self._v2_source_link_label(event_dict)))
+                _source_link_ev = _unavailable_event_control(
+                    'See email', 'Original email unavailable')
+            _mute_links.insert(0, _source_link_ev)
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = self._v2_split_affordance_row(
@@ -25993,19 +26015,20 @@ class DigestSender:
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
                 cal_url = _gcal_url(
-                    title=title, start=calendar_start, end=item.get('end_date'),
+                    title=title, start=calendar_start,
+                    end=item.get('end_time') or item.get('end_date'),
                     description=description or None,
                     all_day=(' ' not in calendar_start and
                              'T' not in calendar_start),
                     child_name=(child if child.lower() not in
                                 ('', 'family', 'unknown', 'both') else None))
                 if cal_url:
-                    links.append(('+ Calendar', cal_url))
+                    links.append(('+Calendar', cal_url))
             except Exception:
                 pass
 
-        if not terminal_status and not links:
-            links.append(('+ Calendar', None))
+        if not links:
+            links.append(('+Calendar', None))
 
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
@@ -26044,35 +26067,20 @@ class DigestSender:
             except Exception:
                 pass
 
-        if not terminal_status and not any(label == 'Hide' for label, _ in links):
+        if not any(label == 'Hide' for label, _ in links):
             links.append(('Hide', None))
-
-        correction_id = (None if terminal_status else
-                         self._one_brain_stored_correction_id(item, kind))
-        if correction_id:
-            try:
-                fix_url = signed_fix_url(
-                    self.base_url, self.user_id, kind, correction_id)
-                if fix_url:
-                    links.append(('Correct this', fix_url))
-            except Exception:
-                pass
 
         done_url = str(item.get('_done_url') or '').strip()
         if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
 
-        if not terminal_status and not any(href for _, href in links):
-            links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
-
         unavailable_reason = {
-            '+ Calendar': 'Calendar unavailable',
-            self._v2_source_link_label(item): (
-                'Published calendar unavailable'
-                if _is_school_calendar_source('', item)
-                else 'Original email unavailable'),
-            'Hide': 'Hide unavailable: not saved',
+            '+Calendar': ('Calendar unavailable: event canceled or completed'
+                          if terminal_status else 'Calendar unavailable'),
+            'See email': 'Original email unavailable',
+            'Hide': ('Hide unavailable: item canceled or completed'
+                     if terminal_status else 'Hide unavailable: not saved'),
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'

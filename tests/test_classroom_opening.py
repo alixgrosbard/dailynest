@@ -155,6 +155,73 @@ def test_flag_off_does_not_change_writer_prompt(monkeypatch):
     assert 'Rules:\n\n1. Calendar first:' not in prompt
 
 
+def _classroom_prompt(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.com'}, [{'name': 'Maya'}],
+        [_email('m1', 'Classroom update', 'A source-backed update')],
+        '2026-09-11')
+    return ' '.join(prompt.split())
+
+
+def test_classroom_prompt_makes_openings_optional_and_useful(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'optional source-backed classroom insight' in prompt
+    assert 'learned, made, read, practiced, or reached a social milestone' in prompt
+    assert 'not already fully conveyed by the normal event and action rows' in prompt
+    assert 'for every current teacher or classroom update, emit one' not in prompt
+
+
+def test_classroom_prompt_omits_empty_and_meta_openings(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    for excluded in ('thank-you or weekend wishes',
+                     'meal plan or newsletter-posted notice',
+                     'class-parent introduction', 'link-only ping'):
+        assert excluded in prompt
+    assert 'Never write meta-commentary' in prompt
+    for forbidden in ('no learning recap', 'logistics-only',
+                      'email does not contain'):
+        assert forbidden in prompt
+
+
+def test_classroom_prompt_keeps_real_actions_and_portal_followups(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'Keep important logistics as normal event or action rows' in prompt
+    assert 'required form, test result, or urgent notice' in prompt
+    assert 'specific follow-up action and state the uncertainty' in prompt
+    assert 'Do not turn ads or optional generic program offers' in prompt
+    assert 'enrolled activities, real requests, deadlines, baby care' in prompt
+    assert 'school closures' in prompt
+    assert 'kid-relevant events, important logistics, or learning insights' in prompt
+    assert 'even when they have no action' in prompt
+
+
+def test_one_brain_treats_stored_open_todos_as_candidates_not_forced_rows(
+        monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.com'}, [{'name': 'Maya'}],
+        [_email('m1', 'Classroom update', 'A source-backed update')],
+        '2026-09-11', one_brain_override=True,
+        remember_block='OPEN TO-DOS (candidates for action_items):\n'
+                       '- Read generic newsletter\n- Submit required health form\n')
+    flat = ' '.join(prompt.split())
+    assert 'OPEN TO-DOS are candidates, not automatic rows' in flat
+    assert 'still-relevant obligations, deadlines, required forms, and medical follow-ups' in flat
+    assert 'generic promotion, empty read-notice, duplicate, or already handled' in flat
+    assert 'Sparse context is not proof that an item is completed or optional' in flat
+    assert 'OPEN TO-DOS that are still true MUST appear' not in flat
+
+
+def test_prompt_deduplicates_only_source_proven_schedule_changes(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'Reconcile an explicit schedule change only when the source proves' in prompt
+    assert 'Preserve distinct events, children, and institutions' in prompt
+    assert 'Conflicting times without clear supersession' in prompt
+    assert 'state the uncertainty' in prompt
+    assert 'Keep each date and time with its named activity' in prompt
+
+
 def test_duplicate_candidate_key_renders_once_and_future_source_is_rejected(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     opening = dict(_candidate(), source_email_id='m1',

@@ -1326,6 +1326,145 @@ def test_expire_stale_digest_jobs_auto_retry_once(db):
     job = db.get_digest_job(job_id)
     assert job['status'] == 'failed'
     assert 'auto-retry spawned' in job['error']
+    assert 'Killed during deploy' not in job['error']
+
+
+def _create_ready_freeze_hold(db, user_id, created_at, reasons=None,
+                              html='<p>ready</p>'):
+    reasons = reasons or (
+        'first_letter_freeze|'
+        + json.dumps({'release_at': (
+            created_at + timedelta(hours=4)).isoformat()})
+    )
+    hold_id = db.create_held_digest(
+        user_id, 'parent@example.com', reasons, html,
+        subject='Ready letter', text_body='Ready letter',
+        recipients=json.dumps(['parent@example.com']),
+    )
+    _set_held_digest_fields(db, hold_id, created_at=created_at)
+    return hold_id
+
+
+def _count_digest_history(db, user_id):
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f'SELECT COUNT(*) FROM digest_history WHERE user_id = {placeholder}',
+            (user_id,),
+        )
+        return cursor.fetchone()[0]
+
+
+def test_expire_stale_freeze_build_skips_retry_when_its_hold_is_ready(db):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    hold_id = _create_ready_freeze_hold(
+        db, user_id, created + timedelta(minutes=45))
+
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'skipped'
+    assert f'held_digests row {hold_id}' in job['error']
+    assert 'ready for its scheduled release' in job['error']
+    assert _count_digest_history(db, user_id) == 2
+
+
+@pytest.mark.parametrize('invalid_hold', [
+    'older',
+    'ordinary',
+    'malformed',
+    'empty_envelope',
+    'wrong_recipient',
+    'naive_release_at',
+    'future_day',
+])
+def test_expire_stale_freeze_build_ignores_unrelated_holds(db, invalid_hold):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    if invalid_hold == 'older':
+        hold_created = created - timedelta(minutes=1)
+        reasons = None
+    elif invalid_hold == 'ordinary':
+        hold_created = created + timedelta(minutes=45)
+        reasons = json.dumps(['manual_review'])
+    elif invalid_hold in ('malformed', 'empty_envelope'):
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|not-json'
+                   if invalid_hold == 'malformed' else None)
+    elif invalid_hold == 'naive_release_at':
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|'
+                   + json.dumps({'release_at': (
+                       created + timedelta(hours=4)).replace(
+                           tzinfo=None).isoformat()}))
+    elif invalid_hold == 'future_day':
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|'
+                   + json.dumps({'release_at': (
+                       created + timedelta(hours=48)).isoformat()}))
+    else:
+        hold_created = created + timedelta(minutes=45)
+        reasons = None
+    html = '' if invalid_hold == 'empty_envelope' else '<p>ready</p>'
+    hold_id = _create_ready_freeze_hold(
+        db, user_id, hold_created, reasons=reasons, html=html)
+    if invalid_hold == 'wrong_recipient':
+        _set_held_digest_fields(
+            db, hold_id, recipients=json.dumps(['other@example.com']))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job_id
+    assert db.get_digest_job(job_id)['status'] == 'failed'
+
+
+def test_expire_stale_freeze_build_ready_hold_claim_is_one_shot(db):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    _create_ready_freeze_hold(db, user_id, created + timedelta(minutes=45))
+
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+    first = db.get_digest_job(job_id)
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+    second = db.get_digest_job(job_id)
+
+    assert first['status'] == second['status'] == 'skipped'
+    assert first['completed_at'] == second['completed_at']
+
+
+def test_ready_freeze_resolution_keeps_hold_status_in_atomic_claim():
+    import inspect
+    from database_pg import PostgresDatabase
+
+    for implementation in (Database, PostgresDatabase):
+        source = inspect.getsource(implementation.expire_stale_digest_jobs)
+        assert 'EXISTS (SELECT 1 FROM held_digests' in source
+        assert "WHERE id = ? AND status = 'held'" in source or (
+            "WHERE id = %s AND status = 'held'" in source)
 
 
 def test_expire_stale_digest_jobs_skips_retry_when_newer_job_running(db):

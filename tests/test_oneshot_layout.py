@@ -339,10 +339,20 @@ def test_remember_event_without_gmail_id_still_has_see_email():
             'action_items': [],
         }
         html = s._generate_html_v2(parsed, 0)
-        assert '+ Calendar' in html
-        assert 'See email' in html
-        assert '>Hide<' in html
-        assert '<!--dn-acts:3-->' in html
+        from bs4 import BeautifulSoup
+        from urllib.parse import urlparse, parse_qs
+        soup = BeautifulSoup(html, 'html.parser')
+        controls = [tag for tag in soup.select('a, [aria-disabled="true"]')
+                    if tag.get_text() in ('+Calendar', 'See email', 'Hide')]
+        assert [tag.get_text() for tag in controls] == ['+Calendar', 'See email', 'Hide']
+        calendar = urlparse(controls[0]['href'])
+        assert calendar.netloc == 'calendar.google.com'
+        assert parse_qs(calendar.query)['action'] == ['TEMPLATE']
+        for control in controls[1:]:
+            assert control.get('aria-disabled') == 'true'
+            assert not control.has_attr('href')
+        assert controls[1]['title'] == 'Original email unavailable'
+        assert '<!--dn-acts:1-->' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

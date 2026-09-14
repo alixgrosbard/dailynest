@@ -139,6 +139,42 @@ def test_band_gloves_event_folds_into_its_pick_up_todo():
     assert parsed['action_items'][0]['location'] == 'Spirit Shack'
 
 
+def test_writer_and_published_yom_kippur_are_one_row():
+    """Saturday 2026-09-12 luckie HTML: same ECFS closure twice."""
+    writer = _ev(
+        'Ethical Culture Fieldston School: Yom Kippur — school closed',
+        '2026-09-21', 'Jack',
+        location='Ethical Culture Fieldston School')
+    published = _ev(
+        'Yom Kippur - school closed', '2026-09-21', 'Jack',
+        location='Ethical Culture Fieldston School',
+        _school_calendar=True,
+        school_calendar_key='ethical-culture-fieldston-school',
+        _school_calendar_key='ethical-culture-fieldston-school',
+        _school_calendar_children=['Jack'])
+    parsed = {'events': [writer, published], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(
+        parsed, [{'name': 'Jack', 'school': 'Ethical Culture Fieldston School'}])
+    yom = [e for e in parsed['events']
+           if 'Yom Kippur' in (e.get('title') or '')]
+    assert len(yom) == 1
+
+
+def test_dance_workshop_yom_kippur_stays_beside_school_closure():
+    """Saturday 2026-09-12 Taryn HTML: studio closed ≠ school closed."""
+    dance = _ev('Dance Workshop: closed for Yom Kippur', '2026-09-21',
+                'Scarlett', location='Dance Workshop')
+    school = _ev('PS 267: no school (Yom Kippur)', '2026-09-21', '',
+                 location='PS 267',
+                 _school_calendar=True,
+                 school_calendar_key='ps-267',
+                 _school_calendar_key='ps-267')
+    parsed = {'events': [dance, school], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(
+        parsed, [{'name': 'Scarlett', 'school': 'PS 267'}])
+    assert len(parsed['events']) == 2
+
+
 def test_signing_up_for_the_asvab_is_not_attending_it():
     ev = _ev('Harrison High School: ASVAB career assessment', '2026-09-14', '', '8:30 AM')
     act = _todo('Sign up for the ASVAB at Harrison High School', '2026-09-14')

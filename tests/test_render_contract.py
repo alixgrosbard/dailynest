@@ -548,7 +548,28 @@ def test_lint_returns_empty_for_none_html():
 # in both. + Calendar (I1) is the calendar affordance in both.
 _HIDE_LABELS = ('Hide', 'Dismiss')          # I2: hide-with-reason equivalent
 _SEE_EMAIL_LABEL = 'See email'              # I2: source-email link
-_CALENDAR_LABEL = '+ Calendar'              # I1: add-to-calendar affordance
+_CALENDAR_LABEL = '+Calendar'               # current event label
+
+
+def _has_working_calendar_control(block):
+    from bs4 import BeautifulSoup
+    from digest_sender import verify_track_token
+    for anchor in BeautifulSoup(block, 'html.parser').find_all('a', href=True):
+        if anchor.get_text(strip=True) not in ('+Calendar', '+ Calendar'):
+            continue  # Old layout and dated action rows retain the spaced label.
+        target = urlparse(anchor['href'])
+        query = parse_qs(target.query)
+        if (target.netloc == 'calendar.google.com'
+                and target.path == '/calendar/render'
+                and query.get('action') == ['TEMPLATE']):
+            return True
+        if (target.netloc == 'dailynest.io' and target.path == '/track'
+                and query.get('aff') == ['add_to_calendar']):
+            if verify_track_token(
+                    query.get('u', [''])[0], query.get('kind', [''])[0],
+                    query.get('id', [''])[0], 'add_to_calendar', query.get('t', [''])[0]):
+                return True
+    return False
 
 
 # --- one golden corpus household -------------------------------------------
@@ -709,14 +730,14 @@ def test_i1_every_dated_row_offers_calendar(variant):
     for i, block in enumerate(_row_blocks(html)):
         if not _row_has_date_eyebrow(block):
             continue
-        if _CALENDAR_LABEL not in block:
+        if not _has_working_calendar_control(block):
             offenders.append((i, _row_visible(block).strip()[:90]))
     assert not offenders, (
         f'[{variant}] dated rows missing "{_CALENDAR_LABEL}":\n'
         + '\n'.join(f'  row #{n}: {t!r}' for n, t in offenders)
         + '\n--- offending row HTML (first) ---\n'
         + next((b for b in _row_blocks(html)
-                if _row_has_date_eyebrow(b) and _CALENDAR_LABEL not in b), '')[:600])
+                if _row_has_date_eyebrow(b) and not _has_working_calendar_control(b)), '')[:600])
 
 
 @pytest.mark.parametrize('variant', ['new', 'prod'])
@@ -728,7 +749,7 @@ def test_i1_compressed_rows_keep_calendar(variant):
     dated = [b for b in _row_blocks(html) if _row_has_date_eyebrow(b)]
     assert dated, f'[{variant}] heavy corpus produced no dated rows to check'
     offenders = [dl._visible_text(b).strip()[:70]
-                 for b in dated if _CALENDAR_LABEL not in b]
+                 for b in dated if not _has_working_calendar_control(b)]
     assert not offenders, (
         f'[{variant}] compressed/heavy dated rows missing + Calendar: {offenders}')
 
@@ -744,7 +765,7 @@ def test_i1_heavy_corpus_actually_compresses():
         'heavy corpus produced no compressed row — S4 coverage is vacuous')
     for b in compressed:
         if _row_has_date_eyebrow(b):
-            assert _CALENDAR_LABEL in b, (
+            assert _has_working_calendar_control(b), (
                 'a compressed dated row dropped + Calendar:\n' + b[:500])
 
 

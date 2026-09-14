@@ -298,4 +298,4 @@ def test_persisted_calendar_row_never_becomes_a_gmail_subject_search(tmp_path):
     assert len(recovered['events']) == 1
     restored = recovered['events'][0]
     assert sender._v2_source_url(restored.get('source_email_id') or '',
-                                 restored['source_subject'], item=restored) == 'https://north.example/calendar'
+                                 restored['source_subject'], item=restored) == ''

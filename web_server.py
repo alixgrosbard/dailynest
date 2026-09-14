@@ -577,6 +577,15 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] source-link cleanup error (non-fatal): {e}")
             out['source_link_cleanup'] = {'error': str(e)}
+
+        # 4am pager: status + cancel while a helper is still looking, even
+        # if no later letter fails. GET/cancel only. Never a model call.
+        try:
+            import letter_outage_pager as _lop
+            out['letter_outage'] = _lop.sweep_active_incidents()
+        except Exception as e:
+            print(f"[Watchdog] letter-outage sweep error (non-fatal): {e}")
+            out['letter_outage'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -42036,6 +42045,34 @@ def admin_parked_review():
         + _plr.render_html(report) + '</body></html>')
 
 
+@app.route('/admin/freeze/refold', methods=['POST'])
+def admin_freeze_refold():
+    """Preview a saved-row duplicate repair; execute=1 replaces only held bytes."""
+    import hmac
+    import parked_letter_edit as ple
+    key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or not hmac.compare_digest(str(key), expected):
+        return {'error': 'not found'}, 404
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return {'error': 'a JSON body is required'}, 400
+    try:
+        hold_id = int(body.get('hold_id'))
+        if hold_id < 1:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return {'error': 'a positive hold_id is required'}, 400
+    try:
+        return ple.refold(Database(), hold_id,
+            execute=str(body.get('execute', '')) == '1',
+            expected_html_sha256=body.get('expected_html_sha256'))
+    except ValueError as exc:
+        return {'error': str(exc)}, 400
+    except RuntimeError as exc:
+        return {'error': str(exc)}, 409
+
+
 @app.route('/admin/freeze/build')
 def admin_freeze_build():
     """Build ONE family's letter now and PARK it, so the bytes a person
@@ -46831,6 +46868,15 @@ _KNOWN_FLAGS = (
     #     a never-send kill switch, or delete once the morning
     #     scoreboard is the only alarm.
     ('ONESHOT_FAILCLOSED_ALERTS', 'bool', None),
+    #   LETTER_OUTAGE_PAGER_ENABLED — when the same fail-closed bug hits
+    #     a second family, start a Cursor agent so the fix can land
+    #     before the next send wave (founder 2026-09-12, after 4am
+    #     emails and a dead 7am). Kill switch for NEW pages, unset = ON.
+    #     Operational with CURSOR_API_KEY (status + cancel). The
+    #     watchdog ticks status and cancel while a helper is looking,
+    #     even if this switch is off or no later letter fails. SUNSET:
+    #     keep as the never-page kill switch.
+    ('LETTER_OUTAGE_PAGER_ENABLED', 'killsw', None),
     #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or
     #     imply the day is clear. Allison Grant 2026-08-29: inbox subject
     #     "Your day's clear" after we read 34 emails and showed zero rows.

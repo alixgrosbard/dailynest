@@ -65,6 +65,7 @@ from database import (
     FIRST_LETTERS_JOB_MINUTES,
     _inside_first_letters,
     _job_age_minutes,
+    _is_ready_scheduled_freeze_hold,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -3966,6 +3967,43 @@ class PostgresDatabase:
                         )
                     continue
 
+                # Match the SQLite reconciliation before considering a retry:
+                # a completed scheduled artifact makes an older overlapping
+                # freeze build unnecessary. The releaser owns the send.
+                if trigger_source == 'freeze_build':
+                    cursor.execute(
+                        """SELECT id, reasons, user_email, html, subject,
+                                  recipients
+                           FROM held_digests
+                           WHERE user_id = %s AND status = 'held'
+                             AND created_at >= %s
+                           ORDER BY created_at DESC, id DESC""",
+                        (user_id, created_at),
+                    )
+                    ready_hold = next((row for row in cursor.fetchall()
+                                       if _is_ready_scheduled_freeze_hold(
+                                           row[1], row[2], row[3], row[4],
+                                           row[5], created_at)), None)
+                    if ready_hold:
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'skipped', "
+                            "error = %s, completed_at = %s "
+                            "WHERE id = %s AND status = 'running' "
+                            "AND EXISTS (SELECT 1 FROM held_digests "
+                            "WHERE id = %s AND status = 'held')",
+                            (
+                                f'Auto-resolved: held_digests row '
+                                f'{ready_hold[0]} is ready for its scheduled '
+                                f'release; stale freeze build closed without retry',
+                                datetime.now(), job_id, ready_hold[0],
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(f"[Watchdog] Job {job_id} closed: scheduled "
+                                  f"freeze row {ready_hold[0]} is ready "
+                                  f"(user={email or user_id})")
+                        continue
+
                 # Step 1b (after the success check, so an already-sent
                 # job still resolves; 2026-09-02): a family's first two
                 # letters are never called orphaned before
@@ -4030,7 +4068,7 @@ class PostgresDatabase:
                         "UPDATE digest_jobs SET status = 'failed', error = %s, "
                         "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
-                            f'Killed during deploy after {threshold} minutes; auto-retry spawned',
+                            f'Stale after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),

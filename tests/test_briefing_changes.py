@@ -344,10 +344,12 @@ def test_terminal_state_rows_render_current_but_nonactionable(tmp_path,
 
     assert "Practice" in rendered and "Canceled" in rendered
     assert "Return form" in rendered and "Completed" in rendered
-    assert "+ Calendar" not in rendered
+    assert "+Calendar</a>" not in rendered
     assert "Correct this" not in rendered
     assert "Did it" not in rendered
-    assert ">Hide<" not in rendered
+    assert ">Hide</a>" not in rendered
+    assert "+Calendar</span>" in rendered
+    assert ">Hide</span>" in rendered
     assert [item[1]["_state_status"]
             for item in sender._v2_rendered_op_items] == [
                 "canceled", "completed"]
@@ -521,7 +523,7 @@ def test_parent_correction_persists_same_id_then_renders_as_change(tmp_path,
     assert "Date is now Sat, Sep 12. It was Thu, Sep 10." not in rendered
 
 
-def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
+def test_one_brain_stored_event_and_action_keep_agreed_controls(tmp_path,
                                                                       monkeypatch):
     import uuid
     from urllib.parse import parse_qs, urlparse
@@ -550,14 +552,12 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
         "source_email_id": "mail-2",
     }, "action", todo=True)
 
-    for kind, item_id, rendered in (
-        ("event", "e1", event_html), ("action", "a1", action_html)):
-        assert ">Correct this</a>" in rendered
-        match = re.search(r'href="([^"]+/fix-item/[^\"]+)"[^>]*>Correct this</a>', rendered)
-        assert match
-        url = html.unescape(match.group(1))
-        query = parse_qs(urlparse(url).query)
-        assert verify_fix_token(user_id, kind, item_id, query["t"][0])
+    for rendered in (event_html, action_html):
+        assert "Correct this" not in rendered
+        assert "/fix-item/" not in rendered
+        assert "+Calendar" in rendered
+        assert "See email" in rendered
+        assert "Hide" in rendered
 
     assert "3:15 PM" in event_html
     assert "dates=20260910T151500" in html.unescape(event_html)
@@ -567,6 +567,56 @@ def test_one_brain_stored_event_and_action_get_valid_correction_links(tmp_path,
         "time": "2:00 PM", "child": "Ada", "source_email_id": "mail-1",
     }, "event")
     assert "Correct this" not in wrong_clock
+
+
+def test_one_brain_calendar_uses_split_start_and_iso_end(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "calendar-range.db"))
+    user_id = db.create_user("parent@example.com", "google-parent")
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+
+    rendered = sender._v2_one_brain_row({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_date": "2026-10-04T15:00:00-04:00",
+    }, "event")
+
+    match = re.search(r'href="([^"]+)"[^>]*>\+Calendar</a>', rendered)
+    assert match
+    calendar_url = html.unescape(match.group(1))
+    assert parse_qs(urlparse(calendar_url).query)["dates"] == [
+        "20261004T150000Z/20261004T190000Z"
+    ]
+
+
+def test_one_brain_calendar_uses_explicit_end_time_field(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / "calendar-end-time.db"))
+    user_id = db.create_user("parent@example.com", "google-parent")
+    _enable_upgrades(monkeypatch, "parent@example.com")
+    sender = DigestSender(None, "https://dailynest.io", db, user_id=user_id)
+
+    rendered = sender._v2_one_brain_row({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_time": "2026-10-04T15:00:00-04:00",
+    }, "event")
+
+    match = re.search(r'href="([^"]+)"[^>]*>\+Calendar</a>', rendered)
+    assert match
+    calendar_url = html.unescape(match.group(1))
+    assert parse_qs(urlparse(calendar_url).query)["dates"] == [
+        "20261004T150000Z/20261004T190000Z"
+    ]
 
 
 def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path,

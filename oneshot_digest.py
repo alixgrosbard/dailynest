@@ -1720,29 +1720,32 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "2-3 warm source-backed sentences about what this class learned or did, or one brief useful logistics fact; omit the entry entirely when the source has neither",
+    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about what this class learned, made, read, practiced, or reached a social milestone in, or consequential parent context not already fully conveyed by the normal event and action rows",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: emit a classroom_openings entry ONLY when a current
-   teacher or classroom update contains a concrete learning recap (what the
-   children learned, made, discussed, or practiced) OR a useful logistics fact
-   a parent can act on or remember (a date, time, item to send/wear/bring, a
-   dismissal plan, a schedule change, or similar). This is a special
-   top-of-letter recap, while every ask, event, and logistical fact still
-   remains in the normal lists below. Omit the entry entirely when the source
-   only says it was a good or wonderful day, asks the parent to read, open, or
-   check the newsletter, email, or app, only introduces the teachers, or has
-   no recap. Do not write that there was no recap. Do not infer a child,
-   activity, URL, or detail. Copy one supporting quote and only photo or
-   gallery URLs printed in that exact email. Do not emit school-wide bulletins,
-   activity-program mail, remembered state, or an update with no exact source.
-   A learning-only classroom update is legitimate even with no event or ask.
-   A gallery link belongs only in this opening. A request to send, bring, or
-   upload photos remains a normal action. Keep dismissal, clothing, contact,
-   and other daily class instructions in the normal rows too, without inventing
-   dates or claiming a conditional request is unfinished.\n''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for a
+   useful, source-backed classroom insight: something the children concretely
+   learned, made, read, practiced, or reached as a social milestone, or
+   consequential parent context not already fully conveyed by the normal event
+   and action rows. Omit a pure thank-you or weekend wishes, meal plan or
+   newsletter-posted notice, class-parent introduction, or link-only ping.
+   Never write meta-commentary such as "no learning recap," "logistics-only,"
+   or "email does not contain." Keep important logistics as normal event or
+   action rows with every condition, date, and source fact intact; they do not
+   require an opening. If an inaccessible but important portal message says a
+   required form, test result, or urgent notice awaits, keep a specific follow-up
+   action and state the uncertainty rather than dropping every "open" task.
+   Do not turn ads or optional generic program offers into commitments or errands
+   merely because they name a school or child. Preserve enrolled activities,
+   real requests, deadlines, baby care, school closures, and learning-only
+   insights. Do not infer a child, activity, URL, or detail. Copy one supporting
+   quote and only photo or gallery URLs printed in that exact email. Do not emit
+   school-wide bulletins, activity-program mail, remembered state, or an update
+   with no exact source. A learning-only classroom update is legitimate even
+   with no event or ask. A gallery link belongs only in this opening. A request
+   to send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -1810,12 +1813,13 @@ Rules:{classroom_rule}
    A school-wide or synagogue-wide event is Unknown, not Family. Never guess
    from the sender, a camp, or "this family usually." Adult services, High
    Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
-4. Ignore marketing, promotions, newsletters with nothing actionable,
+4. Ignore marketing, promotions, newsletter filler,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/municipal content (elections,
    town water/trash/road closures) unless it names a kid or these kids'
-   own school. Newsletter recap prose — no date, no homework, no ask
+   own school. Retain kid-relevant events, important logistics, or learning
+   insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
    (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
@@ -1838,10 +1842,9 @@ Rules:{classroom_rule}
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
-   emails mention it. Prefer the most recent, most complete version.
-   Same-day picnic from two school emails (Welcome Picnic + Link Family
-   picnic) is one event, and one newsletter naming the same picnic twice
-   is still ONE picnic. RSVP is a to-do, not a second calendar row.
+   emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
+   Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
+   Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -1925,7 +1928,11 @@ its body -- it proves the link; never paraphrase.
             'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
             'it is still true,\n    still for THESE kids, and still a real '
             'upcoming date. A May-enrolled September class stays.',
-            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            '11. OPEN TO-DOS are candidates, not automatic rows. Preserve all '
+            'still-relevant obligations, deadlines, required forms, and medical '
+            'follow-ups. Omit one only when evidence shows it is a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional. '
             'FUTURE\n    STORED ITEMS that are still true, still for THESE '
             'kids, and still a real\n    upcoming date are important and MUST '
             'appear too. Put them in Worth knowing\n    unless urgency or '
@@ -4723,9 +4730,17 @@ def build_remember_block(db, user_id, user_email, today_iso,
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
     if open_actions:
         lines.append(
-            'OPEN TO-DOS (still-true homework — include in action_items). '
+            'OPEN TO-DOS (candidates for action_items). Preserve all '
+            'still-relevant obligations, deadlines, required forms, and '
+            'medical follow-ups. Omit only when evidence shows a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional. '
             'Keep each SOURCE object on that exact row:' if controls_v2 else
-            'OPEN TO-DOS (still-true homework — include in action_items):')
+            'OPEN TO-DOS (candidates for action_items). Preserve all '
+            'still-relevant obligations, deadlines, required forms, and '
+            'medical follow-ups. Omit only when evidence shows a generic '
+            'promotion, empty read-notice, duplicate, or already handled. '
+            'Sparse context is not proof that an item is completed or optional:')
         for a in open_actions[:REMEMBER_OPEN_CAP]:
             task = (a.get('task') or '').strip()
             if not task:
@@ -5246,16 +5261,63 @@ def _actionable_failclosed_email(subject, body):
         "and this does not look like a temporary provider outage. No briefing "
         "was sent from this attempt.\n\n"
         "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem.\n\n"
+        "and rerun it after fixing the reported problem. If a second family "
+        "hits the same bug, an agent should start itself before the next "
+        "send wave.\n\n"
         f"Technical detail:\n{body}"
     )
     return clear_subject, clear_body
 
 
-def maybe_alert_failclosed(subject, body, automatic_recovery=False):
+def _agent_started_failclosed_email(decision, body):
+    """One founder note: the same bug is fleet-wide and an agent started."""
+    families = int((decision or {}).get('families') or 2)
+    agent_url = (decision or {}).get('agent_url') or ''
+    clear_subject = "An agent started looking at this morning's letters"
+    where = f'\n\nAgent: {agent_url}' if agent_url else ''
+    clear_body = (
+        f"What happened: the same bug just blocked {families} families. "
+        "No briefings went out from those attempts.\n\n"
+        "What is happening: an agent started looking. That is not the "
+        "same as the letters being fixed. Check in if nothing has landed "
+        "before the send wave."
+        f"{where}"
+    )
+    return clear_subject, clear_body
+
+
+def _helper_stuck_failclosed_email(decision, body):
+    """The helper is not a repaired outage. Ask her to look once."""
+    families = int((decision or {}).get('families') or 2)
+    status = str((decision or {}).get('status') or 'uncertain')
+    if status == 'uncertain':
+        what = ("we tried to start a helper and never got a link. "
+                "We did not start a second one.")
+    elif status == 'stalled':
+        what = ("a helper was still running past its time, so DailyNest "
+                "stopped it.")
+    elif status in ('failed', 'cancelled'):
+        what = "a helper stopped without fixing the letters."
+    else:
+        what = "a helper is no longer looking and the letters still cannot go out."
+    clear_subject = "Action needed: this morning's letters are still failing"
+    clear_body = (
+        f"What happened: the same bug has now blocked {families} families. "
+        f"What is happening: {what}\n\n"
+        "That is not the same as the letters being fixed. Look at the "
+        "jobs page and the helper link if there is one."
+    )
+    return clear_subject, clear_body
+
+
+def maybe_alert_failclosed(subject, body, automatic_recovery=False,
+                         household_id=None):
     """Email the founder about a 2.0 fail-closed, or log-and-skip.
 
-    Default OFF. Returns True only when an email was handed to Resend.
+    Non-transient failures still email. The same bug on a second
+    household starts a Cursor agent and then goes quiet so she is not
+    mailed once per household. Returns True only when an email was
+    handed to Resend.
     """
     body = scrub_failclosed_error(body)
     if automatic_recovery and _transient_failclosed_error(body):
@@ -5263,8 +5325,23 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False):
               f'recovery remains responsible: {subject}')
         return False
     try:
+        from letter_outage_pager import note_failclosed
+        decision = note_failclosed(
+            subject=subject, body=body, household_id=household_id)
+    except Exception as e:
+        print(f'[oneshot] outage pager skipped: {e}')
+        decision = {'email': True, 'copy': 'action'}
+    if not decision.get('email'):
+        print('[oneshot] fail-closed email skipped; same outage already noted')
+        return False
+    try:
         from notifications import send_alert_email
-        subject, body = _actionable_failclosed_email(subject, body)
+        if decision.get('copy') == 'agent':
+            subject, body = _agent_started_failclosed_email(decision, body)
+        elif decision.get('copy') == 'stuck':
+            subject, body = _helper_stuck_failclosed_email(decision, body)
+        else:
+            subject, body = _actionable_failclosed_email(subject, body)
         send_alert_email(subject, body)
         return True
     except Exception as e:
@@ -10265,6 +10342,15 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
+    """Writer row vs published calendar: same school, not a studio twin."""
+    try:
+        import school_calendar as _sc
+        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
+    except Exception:
+        return False
+
+
 def _one_brain_calendar_scope(row):
     """A Family closure belongs to its school, even when titles match."""
     if not (row.get('_school_calendar') or row.get('school_calendar_key')):
@@ -10277,10 +10363,62 @@ def _one_brain_calendar_scope(row):
             audience = []
     if not isinstance(audience, list):
         audience = []
-    return (_norm_twin_field(row.get('_school_calendar_key')
-                             or row.get('school_calendar_key')
-                             or row.get('location') or row.get('source_url')),
+    from school_calendar import _calendar_comparison_school_key
+    school = (row.get('_school_calendar_key') or row.get('school_calendar_key')
+              or row.get('location'))
+    # Canonical and legacy keys share a comparison scope. Leave the original
+    # stored keys and event IDs intact so parent controls keep their identity.
+    return (_calendar_comparison_school_key(school, row.get('location'))
+            if school else _norm_twin_field(row.get('source_url')),
             tuple(sorted(audience)))
+
+
+def _one_brain_published_closure_twin(row, calendar_row):
+    """An exact named occasion with different closure labels is one day off."""
+    import school_calendar as sc
+    import row_hygiene as rh
+
+    if rh.is_curated(row):
+        return False
+    for candidate in (row, calendar_row):
+        if (candidate.get('_school_calendar_kind')
+                or sc.classify(candidate.get('title'))) != 'no_school':
+            return False
+    scope = _one_brain_calendar_scope(calendar_row)
+    if not scope or not scope[0] or not _row_belongs_to_published_school(
+            row, scope[0], calendar_row.get('location')):
+        return False
+    row_scope = _one_brain_calendar_scope(row)
+    if row_scope is not None and row_scope != scope:
+        return False
+    if _one_brain_twin_audience(row.get('child')) != _one_brain_twin_audience(calendar_row.get('child')):
+        return False
+    day = _norm_twin_field(calendar_row.get('date'))[:10]
+    if not day or _norm_twin_field(row.get('date'))[:10] != day:
+        return False
+    if (_norm_twin_field(row.get('end_date'))[:10] or day) != (
+            _norm_twin_field(calendar_row.get('end_date'))[:10] or day):
+        return False
+    clock, other_clock = rh.row_clock(row), rh.row_clock(calendar_row)
+    if clock and other_clock and clock != other_clock:
+        return False
+    if rh.status_conflict(row.get('title'), calendar_row.get('title')):
+        return False
+
+    def occasion(candidate):
+        title = str(candidate.get('title') or '').casefold()
+        prefix, sep, rest = title.partition(':')
+        if sep and sc._row_names_this_school({'location': prefix}, scope[0]):
+            title = rest
+        # Keep every occasion, grade, service and other detail word. Only
+        # explicit closure wording is interchangeable; generic closures have
+        # no occasion and cannot match through this path.
+        title = re.sub(r'\b(?:no school|schools? closed|no classes|holiday|closed)\b',
+                       ' ', title)
+        return tuple(re.findall(r'[a-z0-9]+', title))
+
+    wanted = occasion(calendar_row)
+    return len(wanted) >= 2 and wanted == occasion(row)
 
 
 def _one_brain_provable_twin_identity(row, kind):
@@ -10396,7 +10534,69 @@ def _one_brain_merge_twin(survivor, twin):
     (Kristin: "Marching Band Football Game at North Paulding High School"
     tagged Charlie next to "Harrison Bands: away game at North Paulding"
     tagged nobody)."""
-    _merge_one_brain_provable_twins(survivor, twin)
+    import row_hygiene as _rh
+
+    def _hours(row):
+        ends = set()
+        end_dates = set()
+        unreadable_end = False
+        for field in ('end_time', 'end_date'):
+            value = str(row.get(field) or '').strip()
+            if not value:
+                continue
+            clock = (_rh.row_clock({'time': value})
+                     or _rh.row_clock({'date': value}))
+            if clock:
+                ends.add(clock)
+            elif not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                # A calendar's inclusive end date says nothing about the
+                # clock; it must not block a writer's known noon dismissal.
+                unreadable_end = True
+            if re.match(r'^\d{4}-\d{2}-\d{2}', value):
+                end_dates.add(value[:10])
+        parts = re.split(r'\s*(?:\bto\b|[–—-])\s*',
+                         str(row.get('time') or ''), flags=re.I)
+        range_end = _rh.row_clock({'time': parts[1]}) if len(parts) == 2 else ''
+        if range_end:
+            ends.add(range_end)
+        return _rh.row_clock(row), ends, end_dates, range_end, unreadable_end
+
+    old_start, old_ends, old_end_dates, old_range, old_unknown = _hours(survivor)
+    new_start, new_ends, new_end_dates, new_range, new_unknown = _hours(twin)
+    conflicting_hours = (
+        bool(old_start and new_start and old_start != new_start)
+        or len(old_ends | new_ends) > 1
+        or len(old_end_dates | new_end_dates) > 1
+        or old_unknown or new_unknown)
+    old_description = str(survivor.get('description') or '').strip()
+    new_description = str(twin.get('description') or '').strip()
+    old_prefix = _rh.org_prefix(survivor.get('title') or survivor.get('task') or '')
+    new_prefix = _rh.org_prefix(twin.get('title') or twin.get('task') or '')
+    old_school, _ = _rh._school_prefix(old_prefix)
+    new_school, _ = _rh._school_prefix(new_prefix)
+    school_alias_twin = bool(old_school and old_school == new_school
+                             and old_prefix != new_prefix)
+    incoming = twin
+    if conflicting_hours:
+        # Filling a missing end field can still contradict the survivor's
+        # printed range. Preserve its schedule instead of combining them.
+        incoming = {key: value for key, value in twin.items()
+                    if key not in ('time', 'start_time', 'end_time', 'end_date')}
+    _merge_one_brain_provable_twins(survivor, incoming)
+    if (not conflicting_hours and old_start and old_start == new_start
+            and new_range and not old_range):
+        survivor['time'] = twin['time']
+    if school_alias_twin and old_description and new_description:
+        # A newly recognized school alias must not discard a shorter
+        # childcare or dismissal detail. Keep original words, once each.
+        old_key = ' '.join(old_description.casefold().split())
+        new_key = ' '.join(new_description.casefold().split())
+        if new_key in old_key:
+            survivor['description'] = old_description
+        elif old_key in new_key:
+            survivor['description'] = new_description
+        else:
+            survivor['description'] = old_description + '\n' + new_description
     if (_one_brain_twin_audience(survivor.get('child')) == 'family'
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')
@@ -10418,6 +10618,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
     error leaves the letter exactly as it was."""
     try:
         import row_hygiene as _rh
+        import school_calendar as _sc
     except Exception as e:  # noqa: BLE001
         print(f"[one-brain] paraphrase fold unavailable (non-fatal): {e}")
         return parsed
@@ -10436,6 +10637,17 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         folded_total = 0
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
+            if kind == 'event':
+                # Keep the dated writer rows when they cover every day of a
+                # published span. Partial coverage never removes the span.
+                for calendar_row in list(rows):
+                    if (_one_brain_calendar_scope(calendar_row) is not None
+                            and not calendar_row.get('gmail_id')
+                            and not calendar_row.get('source_email_id')
+                            and _sc._published_span_covering_rows(rows, calendar_row)):
+                        rows.remove(calendar_row)
+                        folded_total += 1
+                parsed[key] = rows
             # Calendar facts can share Family, date, and wording while
             # describing different schools. Keep every fold within its
             # calendar; ordinary email rows retain their existing rules.
@@ -10443,9 +10655,45 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             for row in rows:
                 scopes.setdefault(_one_brain_calendar_scope(row), []).append(row)
             kept, folded = [], []
-            for scoped_rows in scopes.values():
+            unscoped = list(scopes.pop(None, []))
+            used_unscoped = set()
+            for scope, scoped_rows in scopes.items():
+                extras = []
+                cal_key = scope[0] if isinstance(scope, tuple) else None
+                for row in unscoped:
+                    if id(row) in used_unscoped:
+                        continue
+                    matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
+                        if (not cal_key or _row_belongs_to_published_school(
+                            row, cal_key, calendar_row.get('location')))
+                        and (kind != 'event' or _sc._published_date_span(row)
+                             == _sc._published_date_span(calendar_row))]
+                    if not matching_calendar_rows:
+                        continue
+                    closure = next((calendar_row for calendar_row in matching_calendar_rows
+                                    if kind == 'event' and _one_brain_published_closure_twin(
+                                        row, calendar_row)), None)
+                    if closure is not None:
+                        folded.append((row, closure))
+                        used_unscoped.add(id(row))
+                        continue
+                    # A school name alone does not put an ordinary event in
+                    # this calendar's group. Doing so strands its other email
+                    # wordings outside the group even when they are twins.
+                    if not any(_rh.are_duplicates(
+                            row, calendar_row, kind, kid_names, org_names)
+                            for calendar_row in matching_calendar_rows):
+                        continue
+                    extras.append(row)
                 survivors, twins = _rh.fold_duplicates(
-                    scoped_rows, kind, kid_names, org_names)
+                    list(scoped_rows) + extras, kind, kid_names, org_names)
+                used_unscoped.update(id(row) for row in extras)
+                kept.extend(survivors)
+                folded.extend(twins)
+            leftover = [row for row in unscoped if id(row) not in used_unscoped]
+            if leftover:
+                survivors, twins = _rh.fold_duplicates(
+                    leftover, kind, kid_names, org_names)
                 kept.extend(survivors)
                 folded.extend(twins)
             if len(scopes) > 1:
@@ -13600,17 +13848,49 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         rb = remember_block
         if chunked and i > 0 and remember_block:
             rb = _CHUNK_TAIL_REMEMBER
-        return _brief_chunk(
-            user, children, emails[i:i + n], today_iso, client, model,
-            user_id, caller=caller, remember_block=rb,
-            one_brain=one_brain, checkpoint_context=checkpoint_context)
+        source_chunk = emails[i:i + n]
+        try:
+            return _brief_chunk(
+                user, children, source_chunk, today_iso, client, model,
+                user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+        except Exception as exc:
+            recoverable = (
+                isinstance(exc, json.JSONDecodeError)
+                or type(exc).__name__ == 'APITimeoutError')
+            if not recoverable or len(source_chunk) < 2:
+                raise
+            midpoint = len(source_chunk) // 2
+            # One split only: this adds two chunk attempts, including their
+            # normal JSON nudge and source-check paths, never a retry tree.
+            print(f'[oneshot] {caller} writer chunk failed with '
+                  f'{type(exc).__name__}; retrying once as two complete '
+                  f'source-preserving halves')
+            left = _brief_chunk(
+                user, children, source_chunk[:midpoint], today_iso, client,
+                model, user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+            right_rb = _CHUNK_TAIL_REMEMBER if rb else rb
+            right = _brief_chunk(
+                user, children, source_chunk[midpoint:], today_iso, client,
+                model, user_id, caller=caller, remember_block=right_rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context)
+            if left is None or right is None:
+                raise ValueError('split writer child returned no parsed data')
+            return [left, right]
 
     chunk_starts = list(range(0, len(emails), n))
-    chunks = run_brief_chunks(
+    chunk_results = run_brief_chunks(
         chunk_starts, _one, caller=caller,
         require_all=require_all)
-    if not chunks:
+    if not chunk_results:
         return None
+    chunks = []
+    for result in chunk_results:
+        if isinstance(result, list):
+            chunks.extend(result)
+        else:
+            chunks.append(result)
     parsed = _union_parsed(
         chunks,
         one_brain=one_brain,
@@ -13623,10 +13903,10 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_input_cap',
             'cap': supplement_after}
-    if len(chunks) < len(chunk_starts):
+    if len(chunk_results) < len(chunk_starts):
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_chunk_partial',
-            'cap': len(chunks)}
+            'cap': len(chunk_results)}
     return parsed
 
 

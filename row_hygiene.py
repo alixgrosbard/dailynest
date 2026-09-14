@@ -221,6 +221,16 @@ FACT_NOUNS = frozenset({
 # matters there would be the camp, not the form.
 SWAP_VETO_NOUNS = frozenset(
     (FACT_NOUNS | ACTIVITY_NOUNS) - {'form', 'forms', 'slip'})
+_PAYMENT_UNSETTLED_RE = re.compile(
+    r"\b(?:not|no|never|unpaid|pending|overdue|failed|failure|refund(?:ed|s)?|"
+    r"disput(?:e|ed)|declin(?:e|ed)|outstanding|awaiting|unconfirmed|remaining|"
+    r"partial(?:ly)?|unsettled|reversed|reversal|owed|owing)\b|\b[a-z]+n['’]t\b",
+    re.IGNORECASE)
+_PAYMENT_NUMBER_RE = re.compile(
+    r'\d+(?:[.,]\d+)*|[$€£]|\b(?:zero|one|two|three|four|five|six|seven|eight|'
+    r'nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|'
+    r'eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|'
+    r'hundred|thousand|million|dollars?|pounds?|euros?|usd|gbp|eur)\b', re.I)
 CROSS_KIND_OVERLAP = 0.8           # an event folding into its own to-do
 UNDATED_MIN_TOKENS = 3
 CROSS_KIND_MIN_TOKENS = 3
@@ -570,12 +580,32 @@ def org_prefix(title: str) -> str:
     return m.group(1).strip().lower()
 
 
-def strip_org_prefix(title: str) -> str:
-    """The title without its "Org: " prefix; unchanged when it has none."""
+def _school_prefix(prefix: str, org_names: Iterable[str] = ()) -> Tuple[str, str]:
+    """Resolve an exact school alias, keeping any grade/campus/activity suffix.
+
+    Use the same explicit alias registry as school calendars, without their
+    generic school-tail folding: similar institution names are not proof.
+    Longest match wins so a short alias cannot eat part of the official name.
+    """
+    from school_aliases import is_known_alias, normalize_school_name
+
+    words = (prefix or '').strip().split()
+    registered = {' '.join(str(n or '').lower().split()) for n in org_names or ()}
+    for end in range(len(words), 0, -1):
+        name = ' '.join(words[:end])
+        if is_known_alias(name) or name.lower() in registered:
+            return normalize_school_name(name).casefold(), ' '.join(words[end:])
+    return '', ''
+
+
+def strip_org_prefix(title: str, org_names: Iterable[str] = ()) -> str:
+    """Remove the organization, retaining a known school's scope qualifiers."""
     m = _ORG_PREFIX_RE.match(title or '')
     if not m:
         return title or ''
-    return (title or '')[m.end(1):].lstrip(' :').strip()
+    _, qualifier = _school_prefix(org_prefix(title), org_names)
+    body = (title or '')[m.end(1):].lstrip(' :').strip()
+    return ' '.join(part for part in (qualifier, body) if part)
 
 
 def _prefix_words(prefix: str) -> List[str]:
@@ -583,7 +613,8 @@ def _prefix_words(prefix: str) -> List[str]:
             for w in _WORD_RE.findall((prefix or '').lower())]
 
 
-def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
+def org_prefixes_conflict(title_a: str, title_b: str,
+                          org_names: Iterable[str] = ()) -> bool:
     """True when BOTH titles name an organisation before the colon and
     those organisations are different ones. "LMMS Band" vs "Harrison HS
     Band" conflict; "Harrison HS Band" vs "Harrison High School Band" do
@@ -593,6 +624,10 @@ def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
     pa, pb = org_prefix(title_a), org_prefix(title_b)
     if not pa or not pb or pa == pb:
         return False
+    school_a, _ = _school_prefix(pa, org_names)
+    school_b, _ = _school_prefix(pb, org_names)
+    if school_a and school_b:
+        return school_a != school_b
     wa, wb = _prefix_words(pa), _prefix_words(pb)
     if not wa or not wb:
         return False
@@ -690,17 +725,63 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
             return True
     if status_conflict(ta_raw, tb_raw):
         return False
-    if org_prefixes_conflict(ta_raw, tb_raw):
-        return False
     orgs = list(org_names or ())
+    if org_prefixes_conflict(ta_raw, tb_raw, orgs):
+        return False
+    school_a, scope_a = _school_prefix(org_prefix(ta_raw), orgs)
+    school_b, scope_b = _school_prefix(org_prefix(tb_raw), orgs)
+    same_school = bool(school_a and school_a == school_b)
     # When BOTH titles name the organisation before the colon and it is
     # the same one ("St. Paul's Day School:" / "SPDS:"), the prefix is
     # presentation and the words after it are the fact. With a prefix on
     # one side only, every word counts.
     if org_prefix(ta_raw) and org_prefix(tb_raw):
-        ta_raw, tb_raw = strip_org_prefix(ta_raw), strip_org_prefix(tb_raw)
+        ta_raw, tb_raw = strip_org_prefix(ta_raw, orgs), strip_org_prefix(tb_raw, orgs)
+    if same_school:
+        from grade_utils import title_explicit_grade
+
+        # Scope before the colon is still a fact. "ECFS Pre-K:" must
+        # find Pre-K on the other side, even if it moved into the body.
+        words_a, words_b = set(_prefix_words(ta_raw)), set(_prefix_words(tb_raw))
+        if ((set(_prefix_words(scope_a)) - STOPWORDS) - words_b
+                or (set(_prefix_words(scope_b)) - STOPWORDS) - words_a):
+            return False
+        numbers_a = {w for w in words_a if any(ch.isdigit() for ch in w)}
+        numbers_b = {w for w in words_b if any(ch.isdigit() for ch in w)}
+        if numbers_a and numbers_b and numbers_a != numbers_b:
+            return False
+        grade_a, grade_b = title_explicit_grade(ta_raw), title_explicit_grade(tb_raw)
+        if grade_a and grade_b and grade_a != grade_b:
+            return False
     ta = significant_tokens(ta_raw, kid_names, orgs)
     tb = significant_tokens(tb_raw, kid_names, orgs)
+    if (kind == 'action'
+            and leading_verb(row_title(ra, kind)) == 'confirm'
+            and leading_verb(row_title(rb, kind)) == 'confirm'
+            and (('payment' in ta and 'paid' in tb)
+                 or ('paid' in ta and 'payment' in tb))):
+        # "Confirm payment" and "Confirm it was paid" ask the same
+        # question. This is only a comparison spelling, never source proof
+        # or a rewrite of a Pay command or payment-status assertion.
+        named_a, named_b = kid_set(row_kid(ra)), kid_set(row_kid(rb))
+        if len(named_a) != 1 or named_a != named_b or not da or da != db_:
+            return False
+        blobs = [row_title(row, kind) + ' ' + str(row.get('description') or '')
+                 for row in (ra, rb)]
+        if any(_PAYMENT_UNSETTLED_RE.search(blob)
+               or set(_WORD_RE.findall(blob.lower())) & STATUS_WORDS
+               for blob in blobs):
+            return False
+        # Preserve amounts, currencies and numeric qualifiers, including a
+        # value provided on only one side. Nothing here guesses equivalence.
+        numbers = [set(_PAYMENT_NUMBER_RE.findall(blob.lower())) for blob in blobs]
+        if numbers[0] != numbers[1]:
+            return False
+        ta = frozenset('payment' if word == 'paid' else word for word in ta)
+        tb = frozenset('payment' if word == 'paid' else word for word in tb)
+        protected = {_stem(word) for word in SWAP_VETO_NOUNS}
+        if (ta ^ tb) & protected:
+            return False
     if min(len(ta), len(tb)) < 2:
         return False
     overlap = token_overlap(ta, tb)
@@ -708,6 +789,10 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     only_a, only_b = ta - tb, tb - ta
     swapped = bool(only_a) and bool(only_b)
     swapped_fact = swapped and bool((only_a | only_b) & SWAP_VETO_NOUNS)
+    if same_school and swapped_fact:
+        # Recognizing an alias must not turn different school forms or
+        # activities into twins merely because their deadline clocks agree.
+        return False
     if da and db_ and ca and cb:
         # Same day, same clock, same kid or blank: one kid cannot be in
         # two places at once, so half the words is proof.
