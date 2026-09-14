@@ -262,7 +262,9 @@ def test_catchup_skips_new_welcome_recipients(db, flag_on, monkeypatch):
 def test_email_10_after_two_hours_without_gmail(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
-    _age(db, _user(db), created=now - timedelta(hours=3))
+    uid = db.create_user('mom@example.com', 'pending:mom@example.com', 'Sarah Klein')
+    user = db.get_user(uid)
+    _age(db, db.get_user(user['id']), created=now - timedelta(hours=3))
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
     assert rec.subjects == ['Finish setting up DailyNest']
 
@@ -270,7 +272,9 @@ def test_email_10_after_two_hours_without_gmail(db, flag_on):
 def test_email_11_after_twelve_hours(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
-    user = _age(db, _user(db), created=now - timedelta(hours=20))
+    uid = db.create_user('mom@example.com', 'pending:mom@example.com', 'Sarah Klein')
+    user = db.get_user(uid)
+    user = _age(db, db.get_user(user['id']), created=now - timedelta(hours=20))
     lifecycle.process_incomplete_signup(db, now=now - timedelta(hours=14), sender=rec)
     assert rec.subjects == ['Finish setting up DailyNest']
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
@@ -294,6 +298,70 @@ def test_email_12_does_not_fire_without_gmail(db, flag_on):
     _age(db, _user(db), created=now - timedelta(hours=3))
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
     assert "You're almost done setting up DailyNest" not in rec.subjects
+
+
+@pytest.mark.parametrize('state', [
+    {'reauth_required_at': '2026-09-13 19:00:00'},
+    {'onboarding_complete': 1,
+     'onboarding_completed_at': '2026-08-31 12:00:00'},
+])
+def test_missing_tokens_do_not_restart_setup_for_prior_customers(
+        db, flag_on, state):
+    """Deleting or healing a prior connection must not turn it into signup."""
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 10, 0, 0)
+    user = _age(db, _user(db, email='prior@example.com'),
+                created=now - timedelta(days=14))
+    db.update_user(user['id'], **state)
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_prior_digest_is_positive_evidence_against_never_connected(
+        db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 10, 0, 0)
+    uid = db.create_user('served@example.com', 'pending:served@example.com',
+                         'Served')
+    user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
+    db.log_digest(0, 0, 'served', user_id=user['id'])
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_history_read_failure_does_not_guess_never_connected(
+        db, flag_on, monkeypatch):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 10, 0, 0)
+    uid = db.create_user('unknown@example.com', 'pending:unknown@example.com',
+                         'Unknown')
+    user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
+    monkeypatch.setattr(db, 'get_user_digest_history',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            RuntimeError('history unavailable')))
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_email_first_signup_can_finish_setup_before_connecting_gmail(
+        db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 10, 0, 0)
+    uid = db.create_user('pending@example.com', 'pending:pending@example.com',
+                         'Pat')
+    db.update_user(uid, onboarding_complete=1,
+                   onboarding_completed_at='2026-09-14 07:00:00')
+    user = _age(db, db.get_user(uid), created=now - timedelta(hours=3))
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.subjects == ['Finish setting up DailyNest']
 
 
 def test_old_incomplete_rescue_skipped_when_flag_on(db, flag_on):

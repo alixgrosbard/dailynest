@@ -12,10 +12,11 @@ import lifecycle
 
 
 class _DB:
-    def __init__(self, users, recipients=None, sent=None):
+    def __init__(self, users, recipients=None, sent=None, tokens=None):
         self._users = users
         self._recipients = recipients or {}
         self.sent = sent or set()
+        self.tokens = tokens or {}
 
     def get_active_users(self):
         return list(self._users)
@@ -25,6 +26,15 @@ class _DB:
 
     def get_user_children(self, uid):
         return []
+
+    def get_user_digest_history(self, uid, limit=1):
+        return []
+
+    def get_user_tokens(self, uid):
+        return self.tokens.get(uid)
+
+    def get_lifecycle_send(self, uid, campaign, step, episode):
+        return None
 
 
 def _user(uid, email, days_old=100, **kw):
@@ -113,6 +123,37 @@ def test_new_customer_letters_show_up_with_their_own_dates(sep7, monkeypatch):
     assert 'new customer: household' in kinds
     texting = [l for l in q['letters'] if l['what'].endswith('texting')][0]
     assert texting['going_to'][0]['email'] == 'newbie@x.com'
+
+
+def test_never_connected_queue_uses_sender_eligibility(sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'onboarding_lifecycle_enabled', lambda: True)
+    pending = _user('p', 'pending@x.com', days_old=1,
+                    google_id='pending:pending@x.com', onboarding_complete=1,
+                    onboarding_completed_at='2026-09-07 10:00:00')
+    prior = _user('r', 'prior@x.com', days_old=1,
+                  google_id='google-prior', reauth_required_at='2026-09-07')
+
+    q = lifecycle.queue_next_7_days(_DB([pending, prior]), now=sep7)
+
+    setup = [letter for letter in q['letters']
+             if letter['what'] == 'new customer: finish setup'][0]
+    assert [person['email'] for person in setup['going_to']] == ['pending@x.com']
+
+
+def test_setup_queue_excludes_connected_and_grandfathered_pending_rows(
+        sep7, monkeypatch):
+    monkeypatch.setattr(lifecycle, 'onboarding_lifecycle_enabled', lambda: True)
+    connected = _user('c', 'connected@x.com', days_old=1,
+                      google_id='pending:connected@x.com')
+    grandfathered = _user('g', 'gift@x.com', days_old=1,
+                          google_id='pending:gift@x.com', grandfathered=1)
+
+    q = lifecycle.queue_next_7_days(
+        _DB([connected, grandfathered], tokens={'c': {'access_token': 'a'}}),
+        now=sep7)
+
+    assert not [letter for letter in q['letters']
+                if letter['what'].startswith('new customer: finish setup')]
 
 
 def test_reports_the_real_switch_states(sep7, monkeypatch):
