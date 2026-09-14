@@ -168,6 +168,33 @@ def test_writer_response_is_audited_before_application_failure(tmp_path, monkeyp
     assert json.loads(attempt["rejected_ops"]) == [{"reason": "application_pending"}]
 
 
+def test_plain_timeout_without_audit_is_durably_recorded(tmp_path, monkeypatch):
+    customer = tmp_path / "customer.sqlite"
+    connection = sqlite3.connect(customer)
+    connection.execute("CREATE TABLE users (id TEXT, email TEXT, household_id TEXT)")
+    connection.execute("INSERT INTO users VALUES ('u', 'p@example.com', 'hh')")
+    connection.commit(); connection.close()
+    monkeypatch.setenv("DATABASE_PATH", str(customer))
+    class Mailbox:
+        def iter_email_details(self, **kwargs):
+            yield {"id": "m", "threadId": "t", "subject": "Field Day",
+                   "body": "Field Day September 10", "source_parts": []}
+    def writer(batch, graph): raise TimeoutError("SDK timed out")
+    report = shadow.run_application_shadow(
+        "u", "p@example.com", day="2026-09-08", now=NOW,
+        gmail_factory=lambda member: Mailbox(),
+        calendar_factory=lambda member: None, writer=writer)
+    assert report["status"] == "incomplete"
+    path = tmp_path / "letter_ledger" / "journal" / f"{shadow._household_key('hh')}.sqlite"
+    journal = Journal(path)
+    attempt = journal.writer_attempt_rows()[0]
+    assert json.loads(attempt["source_ids"])
+    assert "Field Day" in attempt["prompt"]
+    assert "TimeoutError" in attempt["rejected_ops"]
+    assert journal.queue_status(json.loads(attempt["source_ids"])[0]) == "pending"
+    assert report.get("json_path") and Path(report["json_path"]).exists()
+
+
 def test_same_second_incomplete_application_run_resumes_without_id_collision(
         tmp_path, monkeypatch):
     customer = tmp_path / "customer.sqlite"

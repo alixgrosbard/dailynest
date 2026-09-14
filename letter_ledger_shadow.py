@@ -155,12 +155,9 @@ def _record_writer_failure(journal, batches, run_id, batch, writer_graph, error)
     batches.append({"source_count": len(batch), "applied": 0,
                     "rejected": len(batch),
                     "error": f"{type(error).__name__}: {error}"})
-    audit = getattr(error, "audit", None)
-    if not audit:
-        return
+    audit = getattr(error, "audit", None) or {}
     attempt_id = "attempt_" + hashlib.sha256(
-        (run_id + "\x1f" + "\x1f".join(
-            source.source_id for source in batch)).encode("utf-8")
+        (run_id + "\x1f" + "\x1f".join(source.source_id for source in batch)).encode("utf-8")
     ).hexdigest()[:24]
     journal.record_writer_attempt(
         attempt_id=attempt_id, run_id=run_id,
@@ -168,7 +165,8 @@ def _record_writer_failure(journal, batches, run_id, batch, writer_graph, error)
         writer_model=audit.get("model") or "unknown",
         prompt_version=audit.get("prompt_version") or PROMPT_VERSION,
         schema_version=audit.get("schema_version") or OP_SCHEMA_VERSION,
-        prompt=audit.get("prompt") or "",
+        prompt=audit.get("prompt") or build_writer_prompt(
+            batch, writer_graph, PROMPT_VERSION, OP_SCHEMA_VERSION),
         raw_response=audit.get("raw_response") or "",
         validated_ops=[], rejected_ops=[{
             "reason": f"{type(error).__name__}: {error}"}],
@@ -187,6 +185,20 @@ def _retry_writer_batch(journal, writer, batch, writer_graph, seen, batches,
     """
     current = batch
     while True:
+        attempt_id = "attempt_" + hashlib.sha256(
+            (run_id + "\x1f" + "\x1f".join(
+                source.source_id for source in current)).encode("utf-8")
+        ).hexdigest()[:24]
+        journal.record_writer_attempt(
+            attempt_id=attempt_id, run_id=run_id,
+            source_ids=[source.source_id for source in current],
+            writer_model="unknown", prompt_version=PROMPT_VERSION,
+            schema_version=OP_SCHEMA_VERSION,
+            prompt=build_writer_prompt(current, writer_graph, PROMPT_VERSION,
+                                        OP_SCHEMA_VERSION), raw_response="",
+            validated_ops=[], rejected_ops=[{"reason": "provider_pending"}],
+            graph_revision=_graph_revision(writer_graph),
+            created_at=datetime.now(timezone.utc))
         try:
             operations, meta = writer(current, writer_graph)
             return operations, meta, current
