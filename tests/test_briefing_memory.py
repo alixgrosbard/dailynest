@@ -133,6 +133,32 @@ def test_real_schema_source_id_without_validated_provenance_is_legacy(temp_db):
     assert fact['source']['evidence_status'] == 'legacy_unverified'
 
 
+def test_state_source_with_colliding_or_equal_id_never_inherits_row_mailbox(temp_db):
+    uid = 'source-pair-memory'
+    temp_db.create_user(uid, 'source-pair@example.com')
+    temp_db.add_pending_event('same-id', 'Same ID', '2026-09-20', user_id=uid,
+                              source_email_id='same-id', source_mailbox_user_id='old-mailbox')
+    with _real_conn(temp_db) as conn:
+        _state(conn, uid, 'event', 'same-id', source='same-id', clock='2026-09-11 11:00:00')
+        conn.commit()
+        fact = read_memory_snapshot(conn, uid, '2026-09-14')['facts'][0]
+    assert fact['source']['source_mailbox_user_id'] == ''
+    assert fact['source']['original_source'] == {
+        'source_id': 'same-id', 'source_mailbox_user_id': 'old-mailbox'}
+
+
+def test_without_state_original_source_pair_is_preserved_as_legacy(temp_db):
+    uid = 'legacy-pair-memory'
+    temp_db.create_user(uid, 'legacy-pair@example.com')
+    temp_db.add_pending_event('legacy-pair', 'Legacy pair', '2026-09-20', user_id=uid,
+                              source_email_id='legacy-mail', source_mailbox_user_id='mailbox')
+    snapshot = temp_db.get_briefing_memory_snapshot(uid, '2026-09-14')
+    source = snapshot['facts'][0]['source']
+    assert source['source_id'] == 'legacy-mail'
+    assert source['source_mailbox_user_id'] == 'mailbox'
+    assert source['evidence_status'] == 'legacy_unverified'
+
+
 def test_real_schema_series_target_and_undo_semantics_do_not_resurrect(temp_db):
     uid = 'series-memory'
     temp_db.create_user(uid, 'series@example.com')

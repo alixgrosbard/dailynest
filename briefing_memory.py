@@ -71,26 +71,26 @@ def _json_object(value):
 
 def _source(row, state=None):
     """Return source fields, with accepted state taking precedence."""
+    has_state = state is not None
     state = state or {}
-    source_id = state.get("source_email_id") if "source_email_id" in state else None
-    if "source_email_id" not in state:
+    source_id = state.get("source_email_id") if has_state and "source_email_id" in state else None
+    if not has_state or "source_email_id" not in state:
         source_id = _pick(row, "source_email_id", "source_id", "gmail_id", "email_id")
-    timestamp = state.get("source_timestamp") if "source_timestamp" in state else None
-    if "source_timestamp" not in state:
+    timestamp = state.get("source_timestamp") if has_state and "source_timestamp" in state else None
+    if not has_state or "source_timestamp" not in state:
         timestamp = _pick(row, "source_timestamp")
     # created_at is never a source clock fallback: reparses happen later.
     proof = _pick(row, "evidence_quote", "source_quote")
     provenance = _json_object(_pick(state, "provenance_json", default=None))
-    # A source ID or quote in an item row is not validation. Accepted state
-    # provenance must name the same source and source clock.
+    # A source ID or quote in an item row is not validation. Keep accepted
+    # update provenance as metadata while grading the whole fact conservatively.
     mailbox = _pick(row, "source_mailbox_user_id", "mailbox_user_id",
                     "account_user_id", default="")
     original_source_id = _pick(row, "source_email_id", "source_id", "gmail_id", "email_id")
-    provenance_mailbox = str(provenance.get("source_mailbox_user_id") or "").strip()
-    same_source = str(source_id or "").strip() == str(original_source_id or "").strip()
-    accepted_mailbox = str(mailbox or "") if same_source else ""
-    if provenance_mailbox and provenance_mailbox == str(mailbox or ""):
-        accepted_mailbox = provenance_mailbox
+    # briefing_item_state has no persisted mailbox binding. Even an equal
+    # Gmail ID is ambiguous across paired mailboxes, so state-backed sources
+    # never inherit the row mailbox.
+    accepted_mailbox = "" if has_state else str(mailbox or "")
     result = {
         "source_mailbox_user_id": accepted_mailbox,
         "mailbox_user_id": accepted_mailbox,
@@ -98,7 +98,7 @@ def _source(row, state=None):
         "source_timestamp": timestamp,
         "evidence_status": "legacy_unverified",
     }
-    if original_source_id and str(original_source_id) != str(source_id or ""):
+    if has_state and original_source_id:
         result["original_source"] = {
             "source_id": str(original_source_id),
             "source_mailbox_user_id": str(mailbox or ""),
@@ -107,8 +107,10 @@ def _source(row, state=None):
         # This is provenance of an accepted update, not proof that every
         # displayed field is source-verified.  Keep the distinction explicit.
         result["accepted_update_provenance"] = provenance
-    if proof:
+    if proof and (not has_state or str(original_source_id or "") == str(source_id or "")):
         result["evidence_quote"] = proof
+    elif proof and has_state and original_source_id:
+        result["original_source"]["evidence_quote"] = proof
     return result
 
 
@@ -233,29 +235,29 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                 item_id = str(_pick(row, *id_names, default=""))
                 if not item_id:
                     continue
-                state = states.get((kind, item_id), {})
+                state = states.get((kind, item_id))
                 date_stripped = _truthy(row.get("date_stripped"))
                 raw_date = _pick(row, "start_time", "deadline", "date", default=None)
                 fact_date, fact_time = _parse_date_time(
                     raw_date, all_day=_truthy(row.get("all_day")), date_stripped=date_stripped)
-                revision = _state_value(state, row, "revision", default=1)
+                revision = _state_value(state or {}, row, "revision", default=1)
                 try:
                     revision = int(1 if revision is None or revision == "" else revision)
                 except (TypeError, ValueError):
                     revision = 1
-                actual_state = {key: _state_value(state, row, key) for key in (
+                actual_state = {key: _state_value(state or {}, row, key) for key in (
                     "canceled", "linked_event_id", "source_series_key", "source_email_id",
                     "source_timestamp", "applied_at", "revision", "provenance_json")
-                    if key in state or key in row}
+                    if key in (state or {}) or key in row}
                 fields = {key: row[key] for key in _FIELD_ALLOWLIST if key in row}
                 for key in ("linked_event_id", "source_series_key", "provenance_json"):
-                    if key in state:
+                    if key in (state or {}):
                         fields[key] = state[key]
-                if "revision" in state:
+                if "revision" in (state or {}):
                     fields["revision"] = revision
                 ref = "mem_" + hashlib.sha256(
                     f"{user_id}\x1f{kind}\x1f{item_id}".encode()).hexdigest()[:24]
-                canceled = _truthy(_state_value(state, row, "canceled", default=False))
+                canceled = _truthy(_state_value(state or {}, row, "canceled", default=False))
                 status = ("canceled" if canceled else
                           ("done" if _truthy(row.get("done")) else
                            ("dismissed" if row.get("dismissed_at") else "active")))
