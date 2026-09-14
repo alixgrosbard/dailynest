@@ -127,6 +127,52 @@ def test_literal_title_fallback_is_idempotent_and_does_not_complete_source(tmp_p
     assert len(journal.fact_rows()) == 1
 
 
+def test_fallback_stays_pending_until_clean_title_correction_completes_source(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "School update: Field Day is September 15")
+    journal.journal_sources([item])
+    fallback = add_fact(item.source_id, title="Outdoor celebration", child="",
+                        date="2026-09-15")
+    fallback["evidence_quotes"]["title"] = "School update: Field Day"
+    journal.claim_batch(1, NOW)
+    first = apply_writer_response(journal, [fallback], [item], NOW,
+                                  writer_model="m", prompt_version="p",
+                                  schema_version="s")
+    assert first["applied"] == 1
+    assert journal.queue_status(item.source_id) == "pending"
+    fact_id = first["applied_operations"][0]["fact_id"]
+    correction = {
+        "operation": "correct_field", "source_ids": [item.source_id],
+        "fact_id": fact_id, "field": "title",
+        "value": "School update: Field Day",
+        "evidence_quotes": {"title": "School update: Field Day"},
+        "source_complete": True,
+    }
+    journal.claim_batch(1, NOW.replace(hour=13))
+    second = apply_writer_response(journal, [correction], [item],
+                                   NOW.replace(hour=13), writer_model="m",
+                                   prompt_version="p", schema_version="s")
+    assert second["rejected"] == 0
+    assert journal.queue_status(item.source_id) == "completed"
+    assert journal.fact_rows()[0]["title"] == "School update: Field Day"
+
+
+def test_malformed_source_ids_do_not_crash_valid_neighbor_batch(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Field Day September 15")
+    journal.journal_sources([item])
+    journal.claim_batch(2, NOW)
+    good = add_fact(item.source_id, title="Field Day", child="", date="2026-09-15")
+    malformed = {"operation": "no_relevant_kid_fact",
+                 "source_ids": [{"not": "an id"}], "reason": "bad"}
+    result = apply_writer_response(journal, [good, malformed], [item], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["applied"] == 1
+    assert result["rejected"] == 1
+    assert journal.queue_status(item.source_id) == "completed"
+
+
 def test_declared_bare_temporary_ids_resolve_in_relationships(tmp_path):
     journal = Journal(tmp_path / "j.sqlite")
     item = source(1, "Soccer September 15. Bring cleats.")

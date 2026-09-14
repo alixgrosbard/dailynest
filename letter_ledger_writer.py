@@ -1092,11 +1092,14 @@ def apply_writer_response(journal, operations, batch_sources, now,
     accounted = set()
     terminal_candidates = {}
     disqualified = set()
-    failed_sources = {
-        source_id
-        for error in errors
-        for source_id in ((error.get("operation") or {}).get("source_ids") or [])
-    }
+    # Validation errors can contain untrusted model values. Only collect
+    # well-formed IDs here so one malformed operation cannot crash the batch.
+    failed_sources = set()
+    for error in errors:
+        source_ids = (error.get("operation") or {}).get("source_ids") or []
+        if isinstance(source_ids, list):
+            failed_sources.update(source_id for source_id in source_ids
+                                  if isinstance(source_id, str))
     applied = 0
     applied_operations = []
     for operation in valid:
