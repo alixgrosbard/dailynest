@@ -3,6 +3,7 @@ import json
 import sqlite3
 
 from briefing_memory import memory_prompt, read_memory_snapshot
+from database import Database
 
 
 def db():
@@ -62,3 +63,16 @@ def test_manifest_has_no_silent_cap():
     manifest = snapshot["manifest"]
     assert len(snapshot["facts"]) == 45
     assert set(manifest["eligible_refs"]) == set(manifest["supplied_refs"]) | set(manifest["pending_refs"])
+
+
+def test_database_wrapper_is_read_only(tmp_path):
+    path = tmp_path / "memory.sqlite"
+    conn = db()
+    conn.backup(sqlite3.connect(path))
+    before = conn.total_changes
+    wrapper = Database.__new__(Database)
+    wrapper.db_path = path
+    snapshot = wrapper.get_briefing_memory_snapshot("owner", "2026-09-14")
+    assert snapshot["owner_id"] == "owner"
+    assert conn.total_changes == before
+    conn.close()
