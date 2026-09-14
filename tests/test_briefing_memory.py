@@ -1,78 +1,197 @@
-import hashlib
 import json
 import sqlite3
+import pytest
 
 from briefing_memory import memory_prompt, read_memory_snapshot
-from database import Database
 
 
-def db():
-    conn = sqlite3.connect(":memory:")
-    conn.executescript("""
-      CREATE TABLE pending_events (id TEXT, user_id TEXT, title TEXT,
-        child_name TEXT, start_time TEXT, source_email_id TEXT,
-        source_timestamp TEXT, revision INTEGER, dismissed_at TEXT, hidden_at TEXT);
-      CREATE TABLE action_items (id TEXT, user_id TEXT, task TEXT,
-        child_name TEXT, deadline TEXT, source_email_id TEXT,
-        source_timestamp TEXT, revision INTEGER, done INTEGER, dismissed_at TEXT,
-        hidden_at TEXT, created_at TEXT);
-      CREATE TABLE briefing_item_state (user_id TEXT, item_kind TEXT, item_id TEXT,
-        source_email_id TEXT, source_timestamp TEXT, revision INTEGER,
-        canceled INTEGER, provenance_json TEXT);
-      CREATE TABLE parent_item_decisions (sequence_id INTEGER, decision_id TEXT,
-        user_id TEXT, item_kind TEXT, item_id TEXT, decision_action TEXT,
-        title_normalized TEXT, undone_at TEXT);
-    """)
+def test_snapshot_preserves_missing_time_and_parent_decision_and_digest(temp_db):
+    uid = 'owner-memory'
+    temp_db.create_user(uid, 'owner@example.com')
+    temp_db.add_pending_event('date-only', 'School closed', '2026-09-20', user_id=uid)
+    with _real_conn(temp_db) as conn:
+        conn.execute("""INSERT INTO parent_item_decisions
+            (decision_id,user_id,item_kind,item_id,title_normalized)
+            VALUES ('d1',?,'event','date-only','school closed')""", (uid,))
+        conn.commit()
+        snapshot = read_memory_snapshot(conn, uid, '2026-09-14')
+    fact = snapshot['facts'][0]
+    assert fact['time'] is None
+    assert fact['parent_decision'][0]['decision_id'] == 'd1'
+    assert snapshot['manifest']['eligible_refs'] == snapshot['manifest']['supplied_refs']
+    assert len(snapshot['manifest']['input_digest']) == 64
+    assert 'access_token' not in memory_prompt(snapshot)
+
+
+def test_manifest_has_no_silent_cap(temp_db):
+    uid = 'owner-memory'
+    temp_db.create_user(uid, 'owner@example.com')
+    for index in range(45):
+        temp_db.add_action_item(f'item-{index}', f'Task {index}', uid)
+    snapshot = temp_db.get_briefing_memory_snapshot(uid, '2026-09-14')
+    manifest = snapshot['manifest']
+    assert len(snapshot['facts']) == 45
+    assert set(manifest['eligible_refs']) == set(manifest['supplied_refs']) | set(manifest['pending_refs'])
+
+
+def _real_conn(db):
+    conn = sqlite3.connect(db.db_path)
+    conn.row_factory = sqlite3.Row
     return conn
 
 
-def test_snapshot_keeps_same_title_siblings_and_scope():
-    conn = db()
-    conn.executemany("INSERT INTO action_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
-        ("child_a_form", "owner", "Return form", "A", "2026-09-16", "a", "2026-09-10", 2, 0, None, None, "2026-09-10"),
-        ("child_b_form", "owner", "Return form", "B", "2026-09-16", "b", "2026-09-10", 1, 0, None, None, "2026-09-10"),
-        ("other_form", "other", "Return form", "C", "2026-09-16", "c", "2026-09-10", 1, 0, None, None, "2026-09-10")])
-    snapshot = read_memory_snapshot(conn, "owner", "2026-09-14")
-    assert {fact["item_id"] for fact in snapshot["facts"]} == {"child_a_form", "child_b_form"}
-    assert len(snapshot["manifest"]["supplied_refs"]) == 2
+def _state(conn, uid, kind, item_id, *, source='mail', clock='2026-09-10 09:00:00',
+           revision=1, canceled=0, linked=None, provenance=None):
+    conn.execute("""INSERT INTO briefing_item_state
+        (user_id,item_kind,item_id,canceled,linked_event_id,source_series_key,
+         source_email_id,source_timestamp,revision,provenance_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?)""", (
+        uid, kind, item_id, canceled, linked, None, source, clock, revision,
+        json.dumps(provenance) if provenance is not None else '{}'))
 
 
-def test_snapshot_preserves_missing_time_and_parent_decision_and_digest():
-    conn = db()
-    conn.execute("INSERT INTO pending_events VALUES (?,?,?,?,?,?,?,?,?,?)",
-                 ("date_only", "owner", "School closed", None, "2026-09-20", "m1",
-                  "2026-09-10", 3, None, None))
-    conn.execute("INSERT INTO parent_item_decisions VALUES (?,?,?,?,?,?,?,?)",
-                 (1, "d1", "owner", "event", "date_only", "correct", "school closed", None))
-    snapshot = read_memory_snapshot(conn, "owner", "2026-09-14")
-    fact = snapshot["facts"][0]
-    assert fact["time"] is None
-    assert fact["parent_decision"][0]["decision_id"] == "d1"
-    assert snapshot["manifest"]["eligible_refs"] == snapshot["manifest"]["supplied_refs"]
-    assert len(snapshot["manifest"]["input_digest"]) == 64
-    assert "access_token" not in memory_prompt(snapshot)
+def test_real_schema_keeps_siblings_and_user_scope(temp_db):
+    uid, other = 'owner-memory', 'other-memory'
+    temp_db.create_user(uid, 'owner@example.com')
+    temp_db.create_user(other, 'other@example.com')
+    temp_db.add_action_item('jack-form', 'Return form', uid, deadline='2026-09-16', child_name='Jack')
+    temp_db.add_action_item('lucie-form', 'Return form', uid, deadline='2026-09-16', child_name='Lucie')
+    temp_db.add_action_item('other-form', 'Return form', other, deadline='2026-09-16', child_name='Other')
+    snapshot = temp_db.get_briefing_memory_snapshot(uid, '2026-09-14')
+    assert {fact['item_id'] for fact in snapshot['facts']} == {'jack-form', 'lucie-form'}
 
 
-def test_manifest_has_no_silent_cap():
-    conn = db()
-    for index in range(45):
-        conn.execute("INSERT INTO action_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (f"item-{index}", "owner", f"Task {index}", None, None, None,
-                      None, 1, 0, None, None, "2026-09-10"))
-    snapshot = read_memory_snapshot(conn, "owner", "2026-09-14")
-    manifest = snapshot["manifest"]
-    assert len(snapshot["facts"]) == 45
-    assert set(manifest["eligible_refs"]) == set(manifest["supplied_refs"]) | set(manifest["pending_refs"])
+def test_real_schema_parses_timed_date_only_all_day_and_stripped(temp_db):
+    uid = 'date-memory'
+    temp_db.create_user(uid, 'date@example.com')
+    temp_db.add_pending_event('timed', 'Timed', '2026-09-20T15:30:00Z', user_id=uid)
+    temp_db.add_pending_event('date-only', 'Date only', '2026-09-21', user_id=uid)
+    temp_db.add_pending_event('all-day', 'All day', '2026-09-22T00:00:00', user_id=uid, all_day=True)
+    temp_db.add_pending_event('stripped', 'Unsupported date', '2026-09-23', user_id=uid)
+    with _real_conn(temp_db) as conn:
+        conn.execute("UPDATE pending_events SET date_stripped=1 WHERE event_id='stripped'")
+        conn.commit()
+        snapshot = read_memory_snapshot(conn, uid, '2026-09-14')
+    facts = {fact['item_id']: fact for fact in snapshot['facts']}
+    assert (facts['timed']['date'], facts['timed']['time']) == ('2026-09-20', '15:30')
+    assert facts['timed']['fields']['start_time'] == '2026-09-20T15:30:00Z'
+    assert (facts['date-only']['date'], facts['date-only']['time']) == ('2026-09-21', None)
+    assert (facts['all-day']['date'], facts['all-day']['time']) == ('2026-09-22', None)
+    assert (facts['stripped']['date'], facts['stripped']['time'], facts['stripped']['date_stripped']) == (None, None, True)
 
 
-def test_database_wrapper_is_read_only(tmp_path):
-    path = tmp_path / "memory.sqlite"
-    conn = db()
-    conn.backup(sqlite3.connect(path))
-    before = conn.total_changes
-    wrapper = Database.__new__(Database)
-    wrapper.db_path = path
-    snapshot = wrapper.get_briefing_memory_snapshot("owner", "2026-09-14")
-    assert snapshot["owner_id"] == "owner"
-    assert conn.total_changes == before
+def test_real_schema_state_is_authoritative_and_source_provenance_is_conservative(temp_db):
+    uid = 'state-memory'
+    temp_db.create_user(uid, 'state@example.com')
+    temp_db.add_pending_event('cancelled', 'Cancelled', '2026-09-20', user_id=uid,
+                              source_email_id='old-mail', source_mailbox_user_id='mailbox-1')
+    with _real_conn(temp_db) as conn:
+        _state(conn, uid, 'event', 'cancelled', source='accepted-mail', clock='2026-09-10 11:00:00',
+               revision=7, canceled=1, linked='event-link',
+               provenance={'source_email_ids': ['accepted-mail'], 'source_timestamp': '2026-09-10 11:00:00'})
+        conn.commit()
+        fact = read_memory_snapshot(conn, uid, '2026-09-14')['facts'][0]
+    assert fact['status'] == 'canceled'
+    assert fact['revision'] == 7
+    assert fact['fields']['linked_event_id'] == 'event-link'
+    assert fact['source']['source_id'] == 'accepted-mail'
+    assert fact['source']['source_timestamp'] == '2026-09-10 11:00:00'
+    assert fact['source']['source_mailbox_user_id'] == 'mailbox-1'
+    assert fact['source']['evidence_status'] == 'legacy_unverified'
+    assert fact['source']['accepted_update_provenance']['source_email_ids'] == ['accepted-mail']
+
+
+def test_real_schema_source_id_without_validated_provenance_is_legacy(temp_db):
+    uid = 'legacy-source-memory'
+    temp_db.create_user(uid, 'legacy@example.com')
+    temp_db.add_pending_event('legacy', 'Legacy', '2026-09-20', user_id=uid,
+                              source_email_id='mail-only')
+    with _real_conn(temp_db) as conn:
+        _state(conn, uid, 'event', 'legacy', source='mail-only', clock='2026-09-10 11:00:00', provenance={})
+        conn.commit()
+        fact = read_memory_snapshot(conn, uid, '2026-09-14')['facts'][0]
+    assert fact['source']['evidence_status'] == 'legacy_unverified'
+
+
+def test_real_schema_series_target_and_undo_semantics_do_not_resurrect(temp_db):
+    uid = 'series-memory'
+    temp_db.create_user(uid, 'series@example.com')
+    for item_id, day in [('jack-1', '2026-09-20'), ('jack-2', '2026-09-27'), ('lucie-1', '2026-09-20')]:
+        temp_db.add_pending_event(item_id, 'Practice', day, user_id=uid, child_name='Jack' if item_id.startswith('jack') else 'Lucie', source_email_id='series-mail')
+    with _real_conn(temp_db) as conn:
+        conn.execute("UPDATE pending_events SET source_series_key='series-1', series_key_evidence='series proof' WHERE user_id=? AND child_name='Jack'", (uid,))
+        conn.execute("""INSERT INTO parent_item_decisions
+            (decision_id,user_id,item_kind,item_id,scope,source_email_id,source_series_key,
+             series_subject_child,decision_action,title_normalized,old_child,new_child)
+            VALUES ('series-stop',?,?,?,?,?,?,?,?,?,?,?)""", (uid, 'event', 'jack-1', 'series', 'series-mail', 'series-1', 'Jack', 'stop', 'practice', 'Jack', 'Jack'))
+        conn.execute("""INSERT INTO parent_decision_targets
+            (decision_id,item_kind,item_id,old_child,applied_child)
+            VALUES ('series-stop','event','jack-1','Jack','Jack'),('series-stop','event','jack-2','Jack','Jack')""")
+        conn.execute("UPDATE parent_item_decisions SET undone_at='2026-09-14' WHERE decision_id='series-stop'")
+        conn.execute("""INSERT INTO parent_item_decisions
+            (decision_id,user_id,item_kind,item_id,scope,source_email_id,source_series_key,
+             series_subject_child,decision_action,title_normalized,old_child,new_child,undone_at)
+            VALUES ('series-undone',?,?,?,?,?,?,?,?,?,?,?,?)""", (uid, 'event', 'jack-1', 'series', 'series-mail', 'series-1', 'Jack', 'stop', 'practice', 'Jack', 'Jack', '2026-09-14'))
+        conn.commit()
+        snapshot = read_memory_snapshot(conn, uid, '2026-09-14')
+    # The later undone series action wins for that series, so no target gets a
+    # stale decision that could resurrect a stopped occurrence.
+    assert all(not fact['parent_decision'] for fact in snapshot['facts'])
+
+
+def test_real_schema_digest_changes_for_day_revision_source_and_parent(temp_db):
+    uid = 'digest-memory'
+    temp_db.create_user(uid, 'digest@example.com')
+    temp_db.add_pending_event('event', 'Event', '2026-09-20', user_id=uid, source_email_id='mail')
+    with _real_conn(temp_db) as conn:
+        _state(conn, uid, 'event', 'event', source='mail', revision=1,
+               provenance={'source_email_ids': ['mail'], 'source_timestamp': '2026-09-10 09:00:00'})
+        conn.commit()
+        first = read_memory_snapshot(conn, uid, '2026-09-14')
+        second = read_memory_snapshot(conn, uid, '2026-09-15')
+        conn.execute("UPDATE briefing_item_state SET revision=2 WHERE item_id='event'")
+        conn.commit()
+        third = read_memory_snapshot(conn, uid, '2026-09-14')
+        conn.execute("""UPDATE briefing_item_state
+            SET source_email_id='mail-2', source_timestamp='2026-09-11 09:00:00',
+                provenance_json='{"source_email_ids":["mail-2"],"source_timestamp":"2026-09-11 09:00:00"}'
+            WHERE item_id='event'""")
+        conn.commit()
+        source_changed = read_memory_snapshot(conn, uid, '2026-09-14')
+        conn.execute("""INSERT INTO parent_item_decisions
+            (decision_id,user_id,item_kind,item_id,title_normalized,new_child)
+            VALUES ('d','digest-memory','event','event','event','Jack')""")
+        conn.commit()
+        fourth = read_memory_snapshot(conn, uid, '2026-09-14')
+    assert len({first['manifest']['input_digest'], second['manifest']['input_digest'],
+                third['manifest']['input_digest'], source_changed['manifest']['input_digest'],
+                fourth['manifest']['input_digest']}) == 5
+
+
+def test_missing_required_table_and_any_failure_restore_row_factory(temp_db):
+    uid = 'failure-memory'
+    temp_db.create_user(uid, 'failure@example.com')
+    conn = _real_conn(temp_db)
+    original = conn.row_factory
+    conn.execute('DROP TABLE action_items')
+    with pytest.raises(ValueError, match='action_items'):
+        read_memory_snapshot(conn, uid, '2026-09-14')
+    assert conn.row_factory is original
+    conn.close()
+
+
+def test_real_schema_authorizer_observes_no_write_operations(temp_db):
+    uid = 'readonly-memory'
+    temp_db.create_user(uid, 'readonly@example.com')
+    temp_db.add_pending_event('read', 'Read', '2026-09-20', user_id=uid)
+    conn = _real_conn(temp_db)
+    writes = []
+    def authorizer(action, arg1, arg2, dbname, source):
+        if action in {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+                      sqlite3.SQLITE_ALTER_TABLE, sqlite3.SQLITE_DROP_TABLE}:
+            writes.append((action, arg1, arg2))
+        return sqlite3.SQLITE_OK
+    conn.set_authorizer(authorizer)
+    read_memory_snapshot(conn, uid, '2026-09-14')
+    assert writes == []
     conn.close()
