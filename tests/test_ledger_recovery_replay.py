@@ -169,10 +169,17 @@ def test_fresh_lane_runs_real_coordinator_and_exports_no_send_evidence(tmp_path,
                                     max_model_calls=2, batch_size=2),
                        day="2026-09-14")
     assert result["mode"] == "fresh-coordinator"
-    assert result["status"] == "complete"
+    assert result["status"] == "incomplete"
     assert result["proof"] == {"email_sent": False, "customer_tables_written": False}
     assert result["model_calls"] == 1
     assert result["sources_discovered"] == 1
+    assert result["pending"] == result["claimed"] == result["failed"] == 0
+    # The coordinator exposes unsupported intake items as a count in this
+    # report; the frozen calendar adapter is intentionally unavailable.
+    assert result["unsupported"] == 0
+    assert result["intake"]["complete"] is True
+    assert result["source_completeness_verified"] is False
+    assert result["batches"][0]["applied"] == 1
     assert os.environ["DATABASE_PATH"] == old
     attempt = next((output / "attempts").iterdir())
     assert (attempt / "source-snapshots.json").exists()
