@@ -39,6 +39,16 @@ _FLUFF_ONLY_RE = re.compile(
     r'sent an? (?:friday )?update)\b',
     re.IGNORECASE)
 
+# Thin welcome / gallery pointer: not class life and not an ask.
+# "Send two photos" is a request and is not matched here.
+_THIN_CONTEXT_RE = re.compile(
+    r'\b(welcomed families|welcome(?:d)? (?:the )?(?:families|parents)|'
+    r'posted (?:photos?|pictures?) (?:to|in|on) (?:the )?(?:class(?:room)? )?(?:gallery|album)|'
+    r'shared (?:a )?(?:class )?photo gallery|'
+    r'photos? (?:are|were) posted|'
+    r'gallery[- ]posted)\b',
+    re.IGNORECASE)
+
 _KID_NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]+(?:['’]s)?\b")
 
 # "Read the newsletter" is a pointer. "Read Pete the Cat" / "read a story"
@@ -70,7 +80,10 @@ _LOGISTICS_PHRASE_RE = re.compile(
     r'\blibrary\b|permission (?:slip|form)|\bform\b|\bsnack\b|'
     r'water bottle|\bshoes\b|\bsweater\b|\blocker\b|\bintake\b|'
     r'\bconfirm\b|\bwear\b|\bbring\b|\bpack\b|\breturn(?:ed|ing)?\b|'
-    r'\bdue\b|\bcancell?ed\b|\bdelayed\b|\bschedule\b',
+    r'\bdue\b|\bcancell?ed\b|\bdelayed\b|\bschedule\b|'
+    r'send (?:two )?photos|upload (?:two )?photos|two photos|'
+    r'\bcontact\b|email the (?:teacher|class|room|parents?)|'
+    r'classroom (?:email|phone)|reply to the (?:teacher|class)',
     re.IGNORECASE)
 
 _TIME_PATTERN_RE = re.compile(
@@ -105,6 +118,10 @@ def paragraph_is_useful(paragraph, quote='', source_body=''):
     stripped = _KID_NAME_WORD_RE.sub('', text)
     if (_FLUFF_ONLY_RE.search(stripped)
             and not (_has_learning(text) or _has_useful_logistics(text))):
+        return False
+    remainder = _THIN_CONTEXT_RE.sub(' ', text)
+    if (_THIN_CONTEXT_RE.search(text)
+            and not (_has_learning(remainder) or _has_useful_logistics(remainder))):
         return False
     return _has_learning(text) or _has_useful_logistics(text)
 

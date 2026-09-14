@@ -168,7 +168,10 @@ def test_classroom_prompt_makes_openings_optional_and_useful(monkeypatch):
     prompt = _classroom_prompt(monkeypatch)
     assert 'optional source-backed classroom insight' in prompt
     assert 'learned, made, read, practiced, or reached a social milestone' in prompt
-    assert 'not already fully conveyed by the normal event and action rows' in prompt
+    assert 'class life' in prompt
+    assert 'Skip housekeeping' in prompt
+    assert 'consequential parent context' not in prompt
+    assert 'not already fully conveyed by the normal event and action rows' not in prompt
     assert 'for every current teacher or classroom update, emit one' not in prompt
 
 
@@ -176,12 +179,21 @@ def test_classroom_prompt_omits_empty_and_meta_openings(monkeypatch):
     prompt = _classroom_prompt(monkeypatch)
     for excluded in ('thank-you or weekend wishes',
                      'meal plan or newsletter-posted notice',
-                     'class-parent introduction', 'link-only ping'):
+                     'class-parent introduction', 'link-only ping',
+                     'thin welcome', 'photos-were-posted-to-the-gallery'):
         assert excluded in prompt
     assert 'Never write meta-commentary' in prompt
     for forbidden in ('no learning recap', 'logistics-only',
                       'email does not contain'):
         assert forbidden in prompt
+
+
+def test_classroom_prompt_requires_separate_classroom_requests(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'Every distinct classroom ask is its own action_item' in prompt
+    assert 'two photos' in prompt
+    assert 'contact-routing details' in prompt
+    assert 'Do not fold two asks into one row' in prompt
 
 
 def test_classroom_prompt_keeps_real_actions_and_portal_followups(monkeypatch):
@@ -467,6 +479,17 @@ def test_paragraph_is_useful_keeps_learning_and_logistics_rejects_empty_meta():
     assert not co.paragraph_is_useful("See this week's classroom newsletter for more.")
     assert not co.paragraph_is_useful('Check the email for details.')
     assert not co.paragraph_is_useful('The teacher sent a Friday update.')
+    # Reject: thin welcome and gallery-posted notice with no class life.
+    assert not co.paragraph_is_useful(
+        'Leo’s 2S teachers welcomed families after the first two days and '
+        'shared a class photo gallery.')
+    assert not co.paragraph_is_useful(
+        'Teachers posted photos to the classroom gallery.')
+    # Keep: a separate photo ask or contact-routing detail is a real request.
+    assert co.paragraph_is_useful(
+        'If you have not already, please send two photos of Leo.')
+    assert co.paragraph_is_useful(
+        'Email the classroom parents with questions, or contact the 2S team.')
 
 
 def test_resolve_drops_empty_meta_and_newsletter_pointers(monkeypatch):
@@ -513,4 +536,17 @@ def test_flag_on_prompt_omits_empty_classroom_openings(monkeypatch):
         {'email': 'parent@example.com'}, [{'name': 'Maya'}],
         [_email('m1', 'Room 2 Friday News', 'A normal update')], '2026-09-11')
     assert 'for every current teacher' not in prompt
-    assert 'omit the entry' in prompt.lower()
+    assert 'omit a thin welcome' in prompt.lower()
+    assert 'skip housekeeping' in prompt.lower()
+
+
+def test_resolve_drops_thin_welcome_and_gallery_notice(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    welcome = dict(_candidate(subject='2S Weekly News', num=1, child='Leo'),
+                   paragraph='Leo’s 2S teachers welcomed families after the '
+                             'first two days and shared a class photo gallery.',
+                   source_quote='shared a class photo gallery')
+    emails = [_email('m1', '2S Weekly News',
+                     'We welcomed families after the first two days and '
+                     'shared a class photo gallery.')]
+    assert co.resolve_candidates([welcome], emails, ['Leo']) == []

@@ -1720,21 +1720,27 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about what this class learned, made, read, practiced, or reached a social milestone in, or consequential parent context not already fully conveyed by the normal event and action rows",
+    {"paragraph": "optional source-backed classroom insight: 1-3 teacher-voice sentences about what this class learned, made, read, practiced, or reached a social milestone in; omit a thin welcome, gallery-posted notice, or housekeeping with no class life",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for a
-   useful, source-backed classroom insight: something the children concretely
-   learned, made, read, practiced, or reached as a social milestone, or
-   consequential parent context not already fully conveyed by the normal event
-   and action rows. Omit a pure thank-you or weekend wishes, meal plan or
-   newsletter-posted notice, class-parent introduction, or link-only ping.
-   Never write meta-commentary such as "no learning recap," "logistics-only,"
-   or "email does not contain." Keep important logistics as normal event or
-   action rows with every condition, date, and source fact intact; they do not
-   require an opening. If an inaccessible but important portal message says a
+    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for
+   class life: concrete teacher-voice classroom experiences, something the
+   children concretely learned, made, read, practiced, or reached as a social
+   milestone. Skip housekeeping. Omit a thin welcome, settling-in small talk,
+   photos-were-posted-to-the-gallery notice, pure thank-you or weekend wishes,
+   meal plan or newsletter-posted notice, class-parent introduction, or
+   link-only ping. A gallery link belongs only on a real recap, never as the
+   recap itself. Never write meta-commentary such as "no learning recap,"
+   "logistics-only," or "email does not contain." Keep important logistics as
+   normal event or action rows with every condition, date, and source fact
+   intact; they do not require an opening. Every distinct classroom ask is its
+   own action_item, including a conditional photo request (if you have not
+   already sent two photos), contact-routing details (who to email or call),
+   dismissal confirmation, intake booking, and clothing or PE items. Do not
+   fold two asks into one row or skip an ask because the opening mentioned
+   other logistics. If an inaccessible but important portal message says a
    required form, test result, or urgent notice awaits, keep a specific follow-up
    action and state the uncertainty rather than dropping every "open" task.
    Do not turn ads or optional generic program offers into commitments or errands
@@ -1744,8 +1750,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    quote and only photo or gallery URLs printed in that exact email. Do not emit
    school-wide bulletins, activity-program mail, remembered state, or an update
    with no exact source. A learning-only classroom update is legitimate even
-   with no event or ask. A gallery link belongs only in this opening. A request
-   to send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
+   with no event or ask. A request to send, bring, or upload photos remains a
+   normal action.\n''' if _classroom_on else ''
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
