@@ -119,7 +119,9 @@ def _repo_identity(repo: Path) -> dict[str, Any]:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True)
     modules = {}
-    for name in ("letter_ledger_shadow.py", "letter_ledger_journal.py", "letter_ledger_writer.py"):
+    for name in ("letter_ledger_sources.py", "letter_ledger_shadow_reader.py",
+                 "letter_ledger_renderer.py", "gmail_client.py", "llm_client.py",
+                 "letter_ledger_shadow.py", "letter_ledger_journal.py", "letter_ledger_writer.py"):
         path = repo / name
         if path.exists(): modules[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {"path": str(repo.resolve()), "head": head, "dirty": bool(status.strip()),
@@ -475,7 +477,8 @@ def run_fresh(config: ReplayConfig, *, day: str):
     ]
     end_identity = _repo_identity(config.repo)
     report["repo"] = {"start": start_identity, "end": end_identity,
-                       "reproducible": start_identity == end_identity}
+                       "source_hashes_stable": start_identity["tracked_module_sha256"] == end_identity["tracked_module_sha256"],
+                       "reproducible": (not start_identity["dirty"] and not end_identity["dirty"] and start_identity == end_identity)}
     report["config"] = {"model": llm_client.resolve_model(os.environ.get("LETTER_LEDGER_WRITER_MODEL", "claude-sonnet-4-6")),
                         "max_model_calls": config.max_model_calls, "batch_size": config.batch_size,
                         "request_timeout": timeout, "max_retries": 0, "send": False}
