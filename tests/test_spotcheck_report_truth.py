@@ -6,6 +6,7 @@ delivered HTML extraction, recipient-local labels, and founder wording.
 
 import digest_qa
 from datetime import datetime, timedelta
+from digest_qa_checks import Finding
 from digest_qa import (
     _founder_action_items,
     _html_to_text,
@@ -178,10 +179,10 @@ class TestFounderActionWording:
         subject, body = build_qa_report(
             "2026-09-14", [], [], 0, USAGE, regression_summary=summary)
 
-        assert "1 thing needs you" in subject
+        assert subject == "Digest check: technical review needed"
         assert "2 system checks need investigation" in body
         assert "1 could not run" in body
-        assert "1 returned matches" in body
+        assert "1 flagged possible issues" in body
         assert "actually broken" not in body
         assert "Something's down" not in body
 
@@ -221,6 +222,83 @@ class TestFounderActionWording:
         assert "hasn't moved" not in text
         assert "stopped" not in text
         assert "moving" not in text
+
+
+class TestFounderEmailTone:
+    def test_technical_review_puts_clear_request_first(self, monkeypatch):
+        monkeypatch.setenv("QA_SELFCHECK_REPORTING_FIX", "1")
+        summary = _summary(
+            4, 1,
+            [{"title": "duplicate check", "count": 2, "error": None}],
+            titles=["duplicate check"],
+        )
+
+        subject, body = build_qa_report(
+            "2026-09-14", [], [], 0, USAGE, regression_summary=summary)
+
+        assert subject == "Digest check: technical review needed"
+        top = body.split("DETAILS", 1)[0]
+        assert top.splitlines()[2] == "For you: No decision is requested in this report."
+        assert "Needs review" in top
+        assert "Fix status: This report does not verify whether fixes are underway or live." in top
+
+    def test_catastrophic_flag_gets_priority_subject_and_verification_copy(self):
+        finding = Finding(
+            "wrong_recipient", "review", "catastrophic",
+            "Digest went to the wrong family", user="synthetic@example.test",
+            bucket="novel")
+        subject, body = build_qa_report(
+            "2026-09-14",
+            [{"user": "synthetic@example.test", "item_count": 1,
+              "findings": [finding]}],
+            [], 0, USAGE)
+
+        assert subject == "Digest check: priority review needed"
+        top = body.split("DETAILS", 1)[0]
+        assert "For you: Review the priority finding below." in top
+        assert "Priority finding to verify for synthetic:" in top
+        assert "confirmed problem" not in top.lower()
+        assert "priority finding to verify" in top.lower()
+
+    def test_never_onboarded_flag_is_clear_without_claiming_a_failure(self):
+        subject, body = build_qa_report(
+            "2026-09-14", [], [], 0, USAGE,
+            stale_users=[{"user": "synthetic@example.test", "last_sent": None}])
+
+        assert subject == "Digest check: priority review needed"
+        assert "No digest is recorded for synthetic. Check delivery history." in body
+
+    def test_zero_sample_is_explicitly_not_an_all_clear_result(self):
+        subject, body = build_qa_report("2026-09-14", [], [], 0, USAGE)
+
+        assert subject == "Digest check: review summary"
+        assert "No digests were reviewed in this sample." in body
+        assert "Everything looked right" not in body
+        assert "all clear" not in body.lower()
+
+    def test_coverage_only_report_qualifies_sampled_content_flags(self):
+        coverage = [Finding(
+            "camp_coverage_missing", "coverage", "high",
+            "Camp mail is missing", user="synthetic@example.test")]
+        subject, body = build_qa_report(
+            "2026-09-14", [{"user": "synthetic@example.test",
+                             "item_count": 2, "findings": []}],
+            coverage, 0, USAGE)
+
+        assert subject == "Digest check: review summary"
+        top = body.split("DETAILS", 1)[0]
+        assert "No content flags in the sampled digests." in top
+        assert "Flags are possible problems to check, not confirmed errors." in top
+        assert "Camp / summer coverage flags:" in body
+
+    def test_fix_status_is_explicit_even_when_no_flags_are_sampled(self):
+        _, body = build_qa_report(
+            "2026-09-14",
+            [{"user": "synthetic@example.test", "item_count": 2,
+              "findings": []}],
+            [], 0, USAGE)
+
+        assert "Fix status: This report does not verify whether fixes are underway or live." in body
 
     def test_repeat_queue_context_does_not_claim_progress(self):
         text = _plain_repair_sentence({

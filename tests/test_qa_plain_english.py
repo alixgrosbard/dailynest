@@ -43,9 +43,10 @@ class TestPlainEnglishHeadline:
             "2026-06-06", reviewed=[_rev("a@e.com", 5, []), _rev("b@e.com", 3, [])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
         non_empty = [ln for ln in body.splitlines() if ln]
-        assert non_empty[1] == "Nothing needs you today."
-        assert "checked 2 digest" in non_empty[2]
-        assert "Everything looked right" in non_empty[2]
+        assert non_empty[1] == "For you: No decision is requested in this report."
+        assert "Checked: 2 recent digests." in body
+        assert "Flags are possible problems to check, not confirmed errors." in body
+        assert "Everything looked right" not in body
 
     def test_findings_day_headline_leads_before_technical_lines(self):
         # A single high-severity (non-catastrophic) finding is routine under
@@ -60,9 +61,9 @@ class TestPlainEnglishHeadline:
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE,
             gate_stats={"sent": 5, "alerted": 2, "held": 2, "released": 1})
-        assert "Nothing needs you today." in body
-        headline_idx = body.index("We checked")
-        topline_idx = body.index("Quality pass rate")
+        assert "For you: No decision is requested in this report." in body
+        headline_idx = body.index("Checked: 1 recent digest.")
+        topline_idx = body.index("Pre-send checks")
         assert headline_idx < topline_idx
         assert "Wednesday row is blank" in body
 
@@ -78,7 +79,7 @@ class TestPlainEnglishHeadline:
         subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, stale_users=stale)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
         verdict = body.split("DETAILS", 1)[0]
         assert "heather" not in verdict.lower()
         assert "jsedlis" not in verdict.lower()
@@ -103,16 +104,14 @@ class TestPlainEnglishHeadline:
         assert "repair" not in body.lower()
 
     def test_all_clear_still_short(self):
-        # 2026-07-31 rewrite: subject changed from "all clear" to the
-        # need-you/nothing-needs-you split. The VERDICT itself (everything
-        # before the DETAILS header) must still be short even though the
-        # full email now always carries a Details section underneath.
+        # The verdict stays short even though the full email carries a
+        # Details section underneath.
         subject, body = build_qa_report(
             "2026-06-06", reviewed=[_rev("a@e.com", 5, [])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
         verdict = body.split("DETAILS", 1)[0]
-        assert len(verdict.splitlines()) <= 5
+        assert len(verdict) <= 550
 
 
 class TestOverdueRepairEscalation:
@@ -131,7 +130,7 @@ class TestOverdueRepairEscalation:
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
         assert not subject.startswith("[")
         assert "overdue" not in subject.lower()
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
     def test_young_repair_does_not_escalate_subject(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -140,7 +139,7 @@ class TestOverdueRepairEscalation:
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
         assert "overdue" not in subject.lower()
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
     def test_repair_under_new_threshold_stays_routine(self):
         reviewed = [_rev("a@e.com", 5, [_f("x", bucket="novel")])]
@@ -148,7 +147,7 @@ class TestOverdueRepairEscalation:
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
     def test_repair_at_new_threshold_needs_you(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -156,7 +155,7 @@ class TestOverdueRepairEscalation:
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "need" in subject.lower() and "nothing needs you" not in subject.lower()
+        assert subject == "Digest check: technical review needed"
 
     def test_empty_queue_never_escalates(self):
         reviewed = [_rev("a@e.com", 5, [])]
