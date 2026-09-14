@@ -94,7 +94,8 @@ class TestRegFailingIsAFounderItem:
         assert "What to do:" in body
         verdict = body.split("DETAILS", 1)[0]
         assert "3 system checks" in verdict
-        assert "broken" in verdict.lower()
+        assert "need investigation" in verdict.lower()
+        assert "unclassified" in verdict.lower()
 
 
 class TestCatastrophicFindingIsAFounderItem:
@@ -149,7 +150,8 @@ class TestRepairQueueStalledHabit:
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
         assert "1 thing needs you" in subject
         verdict = body.split("DETAILS", 1)[0]
-        assert "fix habit" in verdict.lower()
+        assert "12 open" in verdict.lower()
+        assert "25 days" in verdict.lower()
 
     def test_oldest_10_days_is_not_a_founder_item(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -200,7 +202,8 @@ class TestMultipleFounderItemsAtOnce:
         assert "2 system checks" in verdict
         assert "becky" in verdict.lower() and "wrong family" in verdict.lower()
         assert "newbie" in verdict.lower()
-        assert "fix habit" in verdict.lower()
+        assert "4 open" in verdict.lower()
+        assert "21 days" in verdict.lower()
 
 
 class TestFounderActionItemsHelperDirectly:
@@ -245,7 +248,7 @@ class TestDetailsSectionKeepsEverything:
         details = body.split("DETAILS", 1)[1]
         assert "Quality pass rate" in details              # quality_topline
         assert "Repair queue: 2 open" in details            # repair technical line
-        assert "2 repairs are still waiting" in details     # plain repair sentence
+        assert "2 findings remain open" in details          # plain repair sentence
         assert "Most important today" in details            # spotlight
         assert "Wednesday row is blank" in details          # novel section
         assert "Ramapo brings" in details                   # known section

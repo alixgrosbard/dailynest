@@ -92,8 +92,8 @@ class TestPlainEnglishHeadline:
         _, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "3 repairs are still waiting" in body
-        assert "waited 2 days" in body
+        assert "3 findings remain open" in body
+        assert "first recorded 2 days ago" in body
 
     def test_headline_silent_on_repairs_when_stats_none(self):
         reviewed = [_rev("a@e.com", 5, [_f("x", bucket="novel")])]
