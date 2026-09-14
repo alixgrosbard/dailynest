@@ -10,8 +10,6 @@ import hashlib
 import inspect
 import json
 import re
-import threading
-import queue
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, List, Optional
 from email.utils import parsedate_to_datetime
@@ -330,36 +328,16 @@ def _normal_header(value):
     return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
 
 
-_TIMEOUT = object()
-
-
-def _next_with_timeout(iterator, timeout_seconds):
-    """Bound one provider read without allowing it to write after return."""
-    if timeout_seconds is None or timeout_seconds <= 0:
-        return next(iterator)
-    result = queue.Queue(maxsize=1)
-    def read_one():
-        try:
-            result.put((True, next(iterator)))
-        except BaseException as error:
-            result.put((False, error))
-    threading.Thread(target=read_one, daemon=True,
-                     name="ledger-provider-read").start()
-    try:
-        ok, value = result.get(timeout=timeout_seconds)
-    except queue.Empty:
-        return _TIMEOUT
-    if ok:
-        return value
-    if isinstance(value, StopIteration):
-        raise value
-    raise value
-
-
 class GmailMailbox:
     """Uncapped, paginated root-source iterator over one Gmail account."""
     def __init__(self, gmail_client):
         self.gmail_client = gmail_client
+
+    def set_request_timeout(self, seconds):
+        """Use the underlying HTTP transport's cancellation timeout."""
+        transport = getattr(self.gmail_client.service, "_http", None)
+        if transport is not None and seconds:
+            transport.timeout = float(seconds)
 
     def iter_email_details(self, since: datetime, include_source_parts=True,
                            until: Optional[datetime] = None, checkpoint=None,
@@ -374,6 +352,7 @@ class GmailMailbox:
         state = checkpoint or {}
         page_token = state.get("page_token")
         item_index = int(state.get("item_index") or 0)
+        saved_page_ids = state.get("page_ids")
         restarted = False
         while True:
             try:
@@ -388,6 +367,13 @@ class GmailMailbox:
                     continue
                 raise
             messages = response.get("messages") or []
+            page_ids = [str(message.get("id") or "") for message in messages]
+            if saved_page_ids is not None and page_ids != list(saved_page_ids):
+                # A changed page invalidates positional offsets. Replay the
+                # fixed window from the beginning; inserts are idempotent.
+                page_token, item_index, saved_page_ids = None, 0, None
+                restarted = True
+                continue
             for index, message in enumerate(messages):
                 if index < item_index:
                     continue
@@ -400,14 +386,14 @@ class GmailMailbox:
                     if emit_checkpoint:
                         value["_scan_checkpoint"] = {"page_token": page_token,
                             "item_index": index + 1, "scan_since": utc_iso(since),
-                            "scan_until": utc_iso(until)}
+                            "scan_until": utc_iso(until), "page_ids": page_ids}
                     yield value
                     continue
                 if details:
                     if emit_checkpoint:
                         details["_scan_checkpoint"] = {"page_token": page_token,
                             "item_index": index + 1, "scan_since": utc_iso(since),
-                            "scan_until": utc_iso(until)}
+                            "scan_until": utc_iso(until), "page_ids": page_ids}
                     yield details
                 else:
                     value = {"id": str(message["id"]),
@@ -415,10 +401,11 @@ class GmailMailbox:
                     if emit_checkpoint:
                         value["_scan_checkpoint"] = {"page_token": page_token,
                             "item_index": index + 1, "scan_since": utc_iso(since),
-                            "scan_until": utc_iso(until)}
+                            "scan_until": utc_iso(until), "page_ids": page_ids}
                     yield value
             page_token = response.get("nextPageToken")
             item_index = 0
+            saved_page_ids = None
             if not page_token:
                 break
 
@@ -440,6 +427,7 @@ class GoogleCalendarMailbox:
 
     def __init__(self, credentials, scopes):
         self.credentials = credentials
+        self.request_timeout_seconds = None
         if isinstance(scopes, str):
             raw = scopes.strip()
             if raw.startswith("["):
@@ -451,6 +439,9 @@ class GoogleCalendarMailbox:
                 scopes = re.split(r"[\s,]+", raw)
         self.scopes = set(scopes or [])
 
+    def set_request_timeout(self, seconds):
+        self.request_timeout_seconds = float(seconds) if seconds else None
+
     def can_read_events(self):
         return self.credentials is not None and bool(
             self.scopes.intersection(self.READ_SCOPES))
@@ -458,6 +449,9 @@ class GoogleCalendarMailbox:
     def iter_events(self, since: datetime, until: datetime):
         from googleapiclient.discovery import build
         service = build("calendar", "v3", credentials=self.credentials)
+        transport = getattr(service, "_http", None)
+        if transport is not None and self.request_timeout_seconds:
+            transport.timeout = self.request_timeout_seconds
         if not self.scopes.intersection(self.LIST_SCOPES):
             calendars = [{"id": "primary"}]
             yield from self._iter_calendar_events(service, calendars, since, until)
@@ -547,6 +541,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
         if mailbox is None:
             iterator = iter(())
         else:
+            if provider_timeout_seconds and hasattr(mailbox, "set_request_timeout"):
+                mailbox.set_request_timeout(provider_timeout_seconds)
             parameters = inspect.signature(mailbox.iter_email_details).parameters
             kwargs = {"since": account_since, "include_source_parts": True}
             if "until" in parameters:
@@ -564,12 +560,7 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 stop_reason = "intake_budget"
                 break
             try:
-                email = _next_with_timeout(iterator, provider_timeout_seconds)
-                if email is _TIMEOUT:
-                    gmail_incomplete = True
-                    intake_complete = False
-                    stop_reason = "provider_timeout"
-                    break
+                email = next(iterator)
             except StopIteration:
                 break
             except Exception as error:
@@ -695,6 +686,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                                     "kind": "google_calendar"})
             else:
                 try:
+                    if provider_timeout_seconds and hasattr(calendar, "set_request_timeout"):
+                        calendar.set_request_timeout(provider_timeout_seconds)
                     if should_stop and should_stop():
                         intake_complete = False
                         stop_reason = "intake_budget"

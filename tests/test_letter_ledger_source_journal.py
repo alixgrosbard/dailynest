@@ -715,6 +715,36 @@ def test_gmail_checkpoint_resumes_mid_page_without_skipping_messages():
     assert len(messages.calls) == 2
 
 
+def test_gmail_checkpoint_replays_when_page_membership_changes():
+    class Messages:
+        def __init__(self): self.calls = 0
+        def list(self, **kwargs):
+            self.calls += 1
+            ids = (["a", "b", "c"] if self.calls == 1 else
+                   ["a", "new", "b", "c"])
+            class Call:
+                def execute(self): return {"messages": [{"id": value} for value in ids]}
+            return Call()
+    class Users:
+        def __init__(self, messages): self.messages_obj = messages
+        def messages(self): return self.messages_obj
+    class Service:
+        def __init__(self, messages): self.users_obj = Users(messages)
+        def users(self): return self.users_obj
+    class Client:
+        def __init__(self, messages): self.service = Service(messages)
+        def _get_email_details(self, message_id, include_source_parts):
+            return {"id": message_id, "body": message_id}
+    messages = Messages()
+    mailbox = GmailMailbox(Client(messages))
+    first = next(mailbox.iter_email_details(NOW, True, until=NOW,
+                                              emit_checkpoint=True))
+    resumed = list(mailbox.iter_email_details(
+        NOW, True, until=NOW, checkpoint=first["_scan_checkpoint"],
+        emit_checkpoint=True))
+    assert [row["id"] for row in resumed] == ["a", "new", "b", "c"]
+
+
 def test_checkpoint_callback_runs_after_source_callback():
     class Reader:
         def household_members(self, household_id): return [{"id": "u"}]
@@ -732,19 +762,18 @@ def test_checkpoint_callback_runs_after_source_callback():
     assert result.sources and order == ["sources", "checkpoint"]
 
 
-def test_slow_provider_read_is_bounded_and_marks_intake_incomplete():
-    import time
+def test_provider_timeout_is_applied_to_native_transport_boundary():
     class Reader:
         def household_members(self, household_id): return [{"id": "u"}]
     class Mailbox:
+        timeout = None
+        def set_request_timeout(self, seconds): self.timeout = seconds
         def iter_email_details(self, since, include_source_parts, until=None,
                                checkpoint=None, emit_checkpoint=False):
-            time.sleep(0.05)
             yield {"id": "late", "body": "School", "source_parts": []}
-    started = time.monotonic()
+    mailbox = Mailbox()
     result = collect_household_sources(
-        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        Reader(), "hh", NOW, lambda member: mailbox, now=NOW,
         provider_timeout_seconds=0.005)
-    assert time.monotonic() - started < 0.04
-    assert result.intake_complete is False
-    assert result.stop_reason == "provider_timeout"
+    assert mailbox.timeout == 0.005
+    assert result.intake_complete is True
