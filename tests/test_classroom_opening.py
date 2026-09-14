@@ -168,7 +168,7 @@ def test_classroom_prompt_makes_openings_optional_and_useful(monkeypatch):
     prompt = _classroom_prompt(monkeypatch)
     assert 'optional source-backed classroom insight' in prompt
     assert 'learned, made, read, practiced, or reached a social milestone' in prompt
-    assert 'not already fully conveyed by the normal event and action rows' in prompt
+    assert 'concrete classroom experience' in prompt
     assert 'for every current teacher or classroom update, emit one' not in prompt
 
 
@@ -182,6 +182,17 @@ def test_classroom_prompt_omits_empty_and_meta_openings(monkeypatch):
     for forbidden in ('no learning recap', 'logistics-only',
                       'email does not contain'):
         assert forbidden in prompt
+    assert 'A photo or gallery link may accompany a substantive classroom narrative' in prompt
+    assert 'cannot create an opening by itself' in prompt
+
+
+def test_classroom_prompt_preserves_specific_teacher_voice_without_fake_quote(
+        monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'Preserve specific teacher language such as “we,” “our,”' in prompt
+    assert '“our mathematicians”' in prompt
+    assert 'Do not flatten vivid source language into generic school prose' in prompt
+    assert 'Do not present a paraphrase as a verbatim teacher quote' in prompt
 
 
 def test_classroom_prompt_keeps_real_actions_and_portal_followups(monkeypatch):
@@ -194,6 +205,18 @@ def test_classroom_prompt_keeps_real_actions_and_portal_followups(monkeypatch):
     assert 'school closures' in prompt
     assert 'kid-relevant events, important logistics, or learning insights' in prompt
     assert 'even when they have no action' in prompt
+    assert 'Every distinct real request stays in normal rows' in prompt
+    assert 'conditional forms and photo requests' in prompt
+    assert 'teacher, office, attendance, bus, and medical contact routing' in prompt
+    assert 'recurring pickup and checkout instructions' in prompt
+    assert 'daily gear and every intake option' in prompt
+    assert 'Do not invent a deadline' in prompt
+    assert 'A photo request is an action; a photo gallery is only a link' in prompt
+    assert 'Preserve standing follow-up and contingency instructions separately' in prompt
+    assert 'from an initial one-time form' in prompt
+    assert 'Use a concise natural task title' in prompt
+    assert 'Put conditions and detailed routing in its description' in prompt
+    assert 'Never leave a dangling clause' in prompt
 
 
 def test_one_brain_treats_stored_open_todos_as_candidates_not_forced_rows(
