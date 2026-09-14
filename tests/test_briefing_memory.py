@@ -70,11 +70,17 @@ def test_real_schema_parses_timed_date_only_all_day_and_stripped(temp_db):
     temp_db.add_pending_event('stripped', 'Unsupported date', '2026-09-23', user_id=uid)
     with _real_conn(temp_db) as conn:
         conn.execute("UPDATE pending_events SET date_stripped=1 WHERE event_id='stripped'")
+        conn.execute("UPDATE pending_events SET event_group_id=42, memory_type='durable', school_calendar_audience='Pre-K', date_authority=2, attribution_evidence='roster' WHERE event_id='timed'")
         conn.commit()
         snapshot = read_memory_snapshot(conn, uid, '2026-09-14')
     facts = {fact['item_id']: fact for fact in snapshot['facts']}
     assert (facts['timed']['date'], facts['timed']['time']) == ('2026-09-20', '15:30')
     assert facts['timed']['fields']['start_time'] == '2026-09-20T15:30:00Z'
+    assert facts['timed']['fields']['event_group_id'] == 42
+    assert facts['timed']['fields']['memory_type'] == 'durable'
+    assert facts['timed']['fields']['school_calendar_audience'] == 'Pre-K'
+    assert facts['timed']['fields']['date_authority'] == 2
+    assert facts['timed']['fields']['attribution_evidence'] == 'roster'
     assert (facts['date-only']['date'], facts['date-only']['time']) == ('2026-09-21', None)
     assert (facts['all-day']['date'], facts['all-day']['time']) == ('2026-09-22', None)
     assert (facts['stripped']['date'], facts['stripped']['time'], facts['stripped']['date_stripped']) == (None, None, True)
@@ -228,13 +234,21 @@ def test_real_statuses_include_done_and_dismissed(temp_db):
     temp_db.create_user(uid, 'status@example.com')
     temp_db.add_action_item('done', 'Done', uid)
     temp_db.add_pending_event('dismissed', 'Dismissed', '2026-09-20', user_id=uid)
+    temp_db.add_pending_event('hidden', 'Hidden', '2026-09-21', user_id=uid)
+    temp_db.add_pending_event('kept', 'Kept', '2026-09-22', user_id=uid)
     with _real_conn(temp_db) as conn:
         conn.execute("UPDATE action_items SET done=1 WHERE item_id='done'")
         conn.execute("UPDATE pending_events SET dismissed_at='2026-09-14' WHERE event_id='dismissed'")
+        conn.execute("UPDATE pending_events SET hidden_at='2026-09-14', hidden_reason='judge_relevance' WHERE event_id='hidden'")
+        conn.execute("UPDATE pending_events SET hidden_at='2026-09-14', user_unhidden_at='2026-09-14', user_unhidden_source='user' WHERE event_id='kept'")
         conn.commit()
         facts = {f['item_id']: f for f in read_memory_snapshot(conn, uid, '2026-09-14')['facts']}
     assert facts['done']['status'] == 'done'
     assert facts['dismissed']['status'] == 'dismissed'
+    assert facts['hidden']['status'] == 'hidden'
+    assert facts['hidden']['fields']['hidden_reason'] == 'judge_relevance'
+    assert facts['kept']['status'] == 'active'
+    assert facts['kept']['fields']['user_unhidden_source'] == 'user'
 
 
 def test_real_schema_digest_changes_for_day_revision_source_and_parent(temp_db):

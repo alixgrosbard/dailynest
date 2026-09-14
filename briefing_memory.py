@@ -14,7 +14,10 @@ _FIELD_ALLOWLIST = (
     "end_time", "confirmed", "confirmed_at", "calendar_event_id",
     "linked_event_id", "source_series_key", "provenance_json", "date_stripped",
     "date_resolved", "date_span_ok", "activity_type", "priority",
-    "parent_actionable", "start_time", "deadline",
+    "parent_actionable", "start_time", "deadline", "series_key_evidence",
+    "event_group_id", "memory_type", "school_calendar_audience", "date_authority",
+    "attribution_evidence", "hidden_at", "hidden_reason", "user_unhidden_at",
+    "user_unhidden_source", "dismissed_at", "done_at",
 )
 _DECISION_ALLOWLIST = (
     "decision_id", "item_kind", "item_id", "scope", "source_email_id",
@@ -259,9 +262,11 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                 ref = "mem_" + hashlib.sha256(
                     f"{user_id}\x1f{kind}\x1f{item_id}".encode()).hexdigest()[:24]
                 canceled = _truthy(_state_value(state or {}, row, "canceled", default=False))
+                hidden = row.get("hidden_at") and not row.get("user_unhidden_at")
                 status = ("canceled" if canceled else
                           ("done" if _truthy(row.get("done")) else
-                           ("dismissed" if row.get("dismissed_at") else "active")))
+                           ("dismissed" if row.get("dismissed_at") else
+                            ("hidden" if hidden else "active"))))
                 facts.append({
                     "memory_ref": ref, "kind": kind, "item_id": item_id,
                     "revision": revision, "title": _pick(row, *value_names, default=""),
