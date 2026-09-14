@@ -98,18 +98,18 @@ def _source(row, state=None):
         "source_timestamp": timestamp,
         "evidence_status": "legacy_unverified",
     }
-    if has_state and original_source_id:
+    if has_state:
         result["original_source"] = {
-            "source_id": str(original_source_id),
+            "source_id": str(original_source_id or ""),
             "source_mailbox_user_id": str(mailbox or ""),
         }
     if provenance:
         # This is provenance of an accepted update, not proof that every
         # displayed field is source-verified.  Keep the distinction explicit.
         result["accepted_update_provenance"] = provenance
-    if proof and (not has_state or str(original_source_id or "") == str(source_id or "")):
+    if proof and not has_state:
         result["evidence_quote"] = proof
-    elif proof and has_state and original_source_id:
+    elif proof and has_state:
         result["original_source"]["evidence_quote"] = proof
     return result
 
@@ -127,7 +127,8 @@ def _parse_date_time(value, *, all_day=False, date_stripped=False):
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None, None
-    # No user timezone is available, so retain the stored wall-clock offset.
+    # No user timezone is available, so keep the stored wall-clock. The raw
+    # value, including any explicit offset, remains in the typed fields.
     if all_day:
         return parsed.date().isoformat(), None
     return parsed.date().isoformat(), parsed.strftime("%H:%M")

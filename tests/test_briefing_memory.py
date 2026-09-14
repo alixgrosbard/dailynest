@@ -2,7 +2,7 @@ import json
 import sqlite3
 import pytest
 
-from briefing_memory import memory_prompt, read_memory_snapshot
+from briefing_memory import _source, memory_prompt, read_memory_snapshot
 
 
 def test_snapshot_preserves_missing_time_and_parent_decision_and_digest(temp_db):
@@ -145,6 +145,17 @@ def test_state_source_with_colliding_or_equal_id_never_inherits_row_mailbox(temp
     assert fact['source']['source_mailbox_user_id'] == ''
     assert fact['source']['original_source'] == {
         'source_id': 'same-id', 'source_mailbox_user_id': 'old-mailbox'}
+
+
+def test_state_source_quote_stays_with_original_row_source():
+    source = _source(
+        {'source_email_id': 'same-id', 'source_mailbox_user_id': 'old-mailbox',
+         'evidence_quote': 'Original source words'},
+        {'source_email_id': 'same-id', 'source_timestamp': '2026-09-11 11:00:00',
+         'provenance_json': '{}'},
+    )
+    assert 'evidence_quote' not in source
+    assert source['original_source']['evidence_quote'] == 'Original source words'
 
 
 def test_without_state_original_source_pair_is_preserved_as_legacy(temp_db):
