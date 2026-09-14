@@ -2469,9 +2469,25 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
     email = (user.get('email') if user else None) or user_id
     newly = False
     try:
-        newly = db.mark_reauth_required(user_id)
+        if getattr(exc, 'requires_missing_tokens', False):
+            newly = db.mark_reauth_required_if_no_tokens(user_id)
+        else:
+            newly = db.mark_reauth_required(user_id)
     except Exception as _me:
         print(f"[reauth-pause] mark_reauth_required failed (non-fatal): {_me}")
+    if getattr(exc, 'requires_missing_tokens', False) and not newly:
+        try:
+            still_paused = db.is_reauth_required(user_id)
+        except Exception:
+            still_paused = False
+        if not still_paused:
+            try:
+                db.complete_digest_job(
+                    job_id, status='failed',
+                    error='OAuth credentials changed during re-auth handling; retry')
+            except Exception as _je:
+                print(f"[reauth-pause] race job mark failed (non-fatal): {_je}")
+            return None
     try:
         db.complete_digest_job(job_id, status='skipped_reauth',
                                error=f'paused for re-auth: {exc}')

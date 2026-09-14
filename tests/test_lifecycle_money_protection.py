@@ -456,8 +456,7 @@ def test_legacy_reauth_path_untouched_when_flag_off(db, flag_off, monkeypatch):
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
     drip_scheduler.process_reauth_rescue(db)
     assert len(rec.calls) == 1
-    assert rec.subjects[0] == (
-        'Your DailyNest digest is paused. One click brings it back.')
+    assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
 def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):

@@ -6765,6 +6765,33 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    @staticmethod
+    def _token_snapshot_values(snapshot):
+        """Fields that identify the exact token row a caller read."""
+        return tuple((snapshot or {}).get(field) for field in (
+            'access_token', 'refresh_token', 'token_expiry', 'scopes',
+            'updated_at'))
+
+    def upsert_user_tokens_if_matches(
+            self, user_id: str, access_token: str, refresh_token: str,
+            token_expiry: datetime, scopes: str, expected: Dict) -> bool:
+        """Update tokens only when the stored row is the caller's snapshot."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens SET
+                       access_token = ?,
+                       refresh_token = COALESCE(?, refresh_token),
+                       token_expiry = ?,
+                       scopes = COALESCE(?, scopes),
+                       updated_at = ?
+                   WHERE user_id = ?
+                     AND access_token IS ? AND refresh_token IS ?
+                     AND token_expiry IS ? AND scopes IS ? AND updated_at IS ?""",
+                (access_token, refresh_token, token_expiry, scopes,
+                 datetime.now(), user_id, *self._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
+
     # ============ STRIPE WEBHOOK IDEMPOTENCY ============
 
     def is_stripe_event_processed(self, event_id: str) -> bool:
@@ -6798,6 +6825,19 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
             conn.commit()
+
+    def delete_user_tokens_if_matches(self, user_id: str,
+                                      expected: Dict) -> bool:
+        """Delete only the exact token row a failed refresh attempted."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """DELETE FROM user_tokens
+                   WHERE user_id = ?
+                     AND access_token IS ? AND refresh_token IS ?
+                     AND token_expiry IS ? AND scopes IS ? AND updated_at IS ?""",
+                (user_id, *self._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
 
     # ============ CONNECT TOKENS (mailed "connect your Gmail" links) ============
     #
@@ -18312,6 +18352,25 @@ class Database:
                 return cursor.rowcount > 0
         except Exception as e:
             print(f"[DB] mark_reauth_required failed: {e}")
+            return False
+
+    def mark_reauth_required_if_no_tokens(self, user_id: str) -> bool:
+        """Pause only while the account still has no stored credentials."""
+        try:
+            episode = str(uuid.uuid4())
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = ?, "
+                    "reconnect_episode_id = COALESCE("
+                    "NULLIF(reconnect_episode_id, ''), ?) "
+                    "WHERE id = ? AND reauth_required_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM user_tokens "
+                    "WHERE user_tokens.user_id = users.id)",
+                    (datetime.now().isoformat(), episode, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_reauth_required_if_no_tokens failed: {e}")
             return False
 
     def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):

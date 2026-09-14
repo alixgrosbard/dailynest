@@ -30,7 +30,8 @@ from auth import (
     get_authorization_url, get_calendar_authorization_url,
     handle_oauth_callback, handle_calendar_connect_callback,
     logout, get_user_credentials,
-    ConnectRefused, user_is_claimed as auth_user_is_claimed
+    ConnectRefused, ReconnectConsentRequired,
+    user_is_claimed as auth_user_is_claimed
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
@@ -3697,12 +3698,14 @@ def auth_login():
     # email-link door.
     gmail_retry = (request.args.get('gmail_retry') or '').strip() in (
         '1', 'true', 'yes')
+    reconnect_retry = (request.args.get('reconnect') or '').strip() in (
+        '1', 'true', 'yes')
     pending_kids = kids_first.get_pending_kids(session)
     kids_waiting = kids_first.kids_ready_for_gmail(session)
     # Post-kids Connect Gmail lives at /onboard/connect. /auth/login
     # is Sign in for returning customers. A leftover kids shelf in
     # this browser during signup should not paint the login URL.
-    if kids_waiting and not is_returning:
+    if kids_waiting and not is_returning and not reconnect_retry:
         kw = {}
         if gmail_retry:
             kw['gmail_retry'] = '1'
@@ -3720,6 +3723,7 @@ def auth_login():
         meta_email_signup=meta_email_signup,
         hide_google_button=hide_google_button,
         gmail_retry=gmail_retry,
+        reconnect_retry=reconnect_retry,
         pending_kids=pending_kids,
         grade_label_by_int=GRADE_LABEL_BY_INT,
         kids_waiting=kids_waiting,
@@ -4375,6 +4379,9 @@ def auth_callback():
         app.logger.info(f'Connect refused: {e}')
         flash(str(e), 'error')
         return redirect(url_for('auth_login'))
+
+    except ReconnectConsentRequired:
+        return redirect(url_for('auth_login', show_login='1', reconnect='1'))
 
     except Exception as e:
         import traceback as _tb
@@ -6561,6 +6568,7 @@ def dashboard():
                                   hidden_this_week=hidden_this_week,
                                   lup_watching=lup_watching,
                                   pause_until_label=pause_until_label,
+                                  reauth_required=bool(user.get('reauth_required_at')),
                                   grade_prompt_kids=grade_prompt_kids,
                                   grade_pill_options=grade_pill_options,
                                   unsure_count=unsure_count)
@@ -6609,6 +6617,7 @@ def dashboard():
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label,
+                              reauth_required=bool(user.get('reauth_required_at')),
                               grade_prompt_kids=grade_prompt_kids,
                               grade_pill_options=grade_pill_options,
                               unsure_count=unsure_count)
@@ -6651,6 +6660,7 @@ def dashboard():
                           now_iso=now_iso,
                           household_cadence=household_cadence,
                           prorated_upgrade_amount=prorated_upgrade_amount,
+                          reauth_required=bool(user.get('reauth_required_at')),
                           grade_advance_prompts=grade_advance_prompts,
                           roster_reconfirm_due=roster_reconfirm_due)
 
@@ -26055,26 +26065,9 @@ def admin_send_reconnect():
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
 
-    name = (user.get('display_name') or '').split()[0] or 'there'
-    from email_service import send_email
-    send_email(
-        to=email_target,
-        subject='Action needed: reconnect your Gmail to DailyNest',
-        html_body=f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
-Hi {name},<br><br>
-Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
-This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
-To fix it, just sign in again:<br>
-<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
-Once you sign in, your digests will resume automatically.<br><br>
-Alix<br><br>
---<br>
-Alix at DailyNest
-</body></html>""",
-        text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
-    )
+    from email_service import send_reauth_reconnect_email
+    send_reauth_reconnect_email(
+        email_target, user.get('display_name') or '')
 
     return {'status': 'sent', 'to': email_target}
 
