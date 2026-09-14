@@ -1195,6 +1195,12 @@ class Database:
         conn = sqlite3.connect(self.db_path, timeout=10)
         return conn
 
+    def get_briefing_memory_snapshot(self, user_id: str, as_of: str):
+        """Read-only typed memory adapter; customer write paths are untouched."""
+        from briefing_memory import read_memory_snapshot
+        with self._connection() as conn:
+            return read_memory_snapshot(conn, user_id, as_of)
+
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
