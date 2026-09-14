@@ -124,6 +124,8 @@ def _repo_identity(repo: Path) -> dict[str, Any]:
                  "letter_ledger_shadow.py", "letter_ledger_journal.py", "letter_ledger_writer.py"):
         path = repo / name
         if path.exists(): modules[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    harness = repo / "scripts" / "ledger_recovery_replay.py"
+    if harness.exists(): modules["scripts/ledger_recovery_replay.py"] = hashlib.sha256(harness.read_bytes()).hexdigest()
     return {"path": str(repo.resolve()), "head": head, "dirty": bool(status.strip()),
             "tracked_module_sha256": modules}
 

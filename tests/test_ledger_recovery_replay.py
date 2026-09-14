@@ -1,3 +1,4 @@
+import copy
 import json
 import hashlib
 import importlib.util
@@ -5,6 +6,8 @@ import os
 import re
 import sys
 from pathlib import Path
+
+import pytest
 
 from scripts.ledger_recovery_replay import (
     ReplayConfig,
@@ -24,17 +27,31 @@ class _ModelResponse:
 
 
 class _FakeModel:
+    def __init__(self, *, decisions=None, on_create=None):
+        self.decisions = decisions
+        self.on_create = on_create
+        self.messages = self._Messages(self)
+
     class _Messages:
+        def __init__(self, model):
+            self.model = model
+
         def create(self, **kwargs):
             prompt = kwargs["messages"][0]["content"]
             source_id = [value for value in re.findall(
                 r'"source_id":\s*"([^"]+)"', prompt)
                 if value.startswith("src_")][-1]
+            if self.model.on_create:
+                self.model.on_create()
+            decisions = (self.model.decisions(source_id)
+                         if self.model.decisions else [{
+                             "operation": "no_relevant_kid_fact",
+                             "source_ids": [source_id],
+                             "source_complete": True,
+                         }])
             return _ModelResponse(json.dumps({"decisions": [{
-                "operation": "no_relevant_kid_fact", "source_ids": [source_id],
-                "source_complete": True,
-            }]}))
-    messages = _Messages()
+                **decision,
+            } for decision in decisions]}))
 
 
 def _fresh_fixture(tmp_path):
@@ -208,6 +225,115 @@ def test_fresh_lane_refuses_tampered_manifest_before_model_call(tmp_path, monkey
     else:
         raise AssertionError("tampered fixture must refuse replay")
     assert calls == []
+
+
+def test_fresh_lane_refuses_missing_manifest_before_model_call(tmp_path, monkeypatch):
+    import scripts.ledger_recovery_replay as harness
+    import llm_client
+
+    _use_real_gmail_client(monkeypatch)
+    corpus = _fresh_fixture(tmp_path)
+    (corpus / "fixture-manifest.json").unlink()
+    calls = []
+    monkeypatch.setattr(llm_client, "make_client", lambda **_: calls.append(True))
+    config = harness.ReplayConfig(corpus, tmp_path / "out", repo=Path.cwd())
+
+    with pytest.raises(RuntimeError, match="manifest"):
+        harness.run_fresh(config, day="2026-09-14")
+    assert calls == []
+
+
+def test_fresh_run_manifest_uses_fixture_reader_household_id(tmp_path, monkeypatch):
+    import scripts.ledger_recovery_replay as harness
+    import llm_client
+
+    _use_real_gmail_client(monkeypatch)
+    corpus = _fresh_fixture(tmp_path)
+    output = tmp_path / "out"
+    config = harness.ReplayConfig(corpus, output, repo=Path.cwd())
+    reader_household_id = harness._FixtureReader(
+        output / "private.sqlite", corpus).household_id
+    monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
+    monkeypatch.setattr(llm_client, "make_client", lambda **_: _FakeModel())
+
+    harness.run_fresh(config, day="2026-09-14")
+
+    run_manifest = json.loads((output / "run-manifest.json").read_text())
+    assert run_manifest["household_id"] == reader_household_id
+    assert run_manifest["household_id"] != config.household_id
+
+
+def test_fresh_report_preserves_repo_identity_snapshots_when_provider_mutates_it(
+        tmp_path, monkeypatch):
+    import scripts.ledger_recovery_replay as harness
+    import llm_client
+
+    _use_real_gmail_client(monkeypatch)
+    corpus = _fresh_fixture(tmp_path)
+    mocked_repo_identity = {
+        "path": str(Path.cwd()),
+        "head": "before-provider",
+        "dirty": False,
+        "tracked_module_sha256": {"letter_ledger_writer.py": "before-hash"},
+    }
+
+    def fake_repo_identity(_repo):
+        return copy.deepcopy(mocked_repo_identity)
+
+    def mutate_repo_identity():
+        mocked_repo_identity["head"] = "after-provider"
+        mocked_repo_identity["tracked_module_sha256"][
+            "letter_ledger_writer.py"] = "after-hash"
+
+    monkeypatch.setattr(harness, "_repo_identity", fake_repo_identity)
+    monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
+    monkeypatch.setattr(llm_client, "make_client",
+                        lambda **_: _FakeModel(on_create=mutate_repo_identity))
+    config = harness.ReplayConfig(corpus, tmp_path / "out", repo=Path.cwd())
+
+    report = harness.run_fresh(config, day="2026-09-14")
+
+    assert report["repo"]["start"]["head"] == "before-provider"
+    assert report["repo"]["end"]["head"] == "after-provider"
+    assert report["repo"]["start"]["tracked_module_sha256"] == {
+        "letter_ledger_writer.py": "before-hash"}
+    assert report["repo"]["end"]["tracked_module_sha256"] == {
+        "letter_ledger_writer.py": "after-hash"}
+    assert report["repo"]["reproducible"] is False
+
+
+def test_fresh_attempts_export_original_decisions_including_rejected_operation(
+        tmp_path, monkeypatch):
+    import scripts.ledger_recovery_replay as harness
+    import llm_client
+
+    _use_real_gmail_client(monkeypatch)
+    corpus = _fresh_fixture(tmp_path)
+    output = tmp_path / "out"
+    monkeypatch.setattr(llm_client, "active_vendor_key_present", lambda: True)
+
+    def decisions(source_id):
+        return [
+            {"operation": "no_relevant_kid_fact", "source_ids": [source_id],
+             "source_complete": True},
+            {"operation": "validator_rejected_operation",
+             "source_ids": [source_id], "marker": "keep-this-raw-decision"},
+        ]
+
+    monkeypatch.setattr(llm_client, "make_client",
+                        lambda **_: _FakeModel(decisions=decisions))
+    config = harness.ReplayConfig(corpus, output, repo=Path.cwd())
+
+    report = harness.run_fresh(config, day="2026-09-14")
+
+    attempt_dir = next((output / "attempts").iterdir())
+    attempts = json.loads((attempt_dir / "attempts.json").read_text())
+    raw_decisions = attempts[0]["operations"]
+    assert {decision["operation"] for decision in raw_decisions} == {
+        "no_relevant_kid_fact", "validator_rejected_operation"}
+    assert any(decision.get("marker") == "keep-this-raw-decision"
+               for decision in raw_decisions)
+    assert report["batches"][0]["rejected"] == 1
 
 
 def test_fresh_resume_requires_matching_manifest_and_preserves_first_attempt(tmp_path,
