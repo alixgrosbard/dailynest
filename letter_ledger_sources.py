@@ -550,14 +550,6 @@ def collect_household_sources(reader, household_id: str, since: datetime,
         scan_until = parse_utc(scan_state.get("scan_until")) or now
         account_since = parse_utc(scan_state.get("scan_since")) or account_since
         retry_ids = [str(value) for value in scan_state.get("retry_message_ids") or []]
-        # A retry means the prior high-water was not trustworthy. Once the
-        # exact failures are replayed, scan through this run's fresh high-water
-        # so newly arrived mail cannot be postponed forever.
-        if retry_ids:
-            scan_until = now
-            scan_state = dict(scan_state)
-            scan_state.update({"scan_until": utc_iso(now), "page_token": None,
-                               "item_index": 0, "page_ids": None})
         if mailbox is None:
             iterator = iter(())
         else:

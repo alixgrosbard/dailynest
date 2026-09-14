@@ -397,9 +397,12 @@ def test_application_shadow_resumes_old_highwater_and_retries_real_gmail_mailbox
     monkeypatch.setenv("DATABASE_PATH", str(customer))
 
     class Messages:
+        calls = 0
         def list(self, **kwargs):
+            Messages.calls += 1
+            message_id = "m2" if Messages.calls >= 3 else "m1"
             class Call:
-                def execute(self): return {"messages": [{"id": "m1"}]}
+                def execute(self): return {"messages": [{"id": message_id}]}
             return Call()
     class Service:
         def users(self):
@@ -439,8 +442,16 @@ def test_application_shadow_resumes_old_highwater_and_retries_real_gmail_mailbox
     assert second["ok"] is True and writes == [["m1"]]
     journal = Journal(journal_path)
     assert journal.source_scan_state("u1", "gmail") is None
-    assert journal.source_cursor("u1", "gmail") == datetime(2026, 9, 8, 12, tzinfo=timezone.utc)
+    assert journal.source_cursor("u1", "gmail") == datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
     assert len(journal.source_rows()) == 2
+    journal.close()
+    third = run_application_shadow("u1", "parent@example.com", day="2026-09-09",
+        now=datetime(2026, 9, 8, 12, tzinfo=timezone.utc), gmail_factory=mailbox,
+        calendar_factory=lambda member: None, writer=writer, budget=budget)
+    assert third["ok"] is True and "m2" in writes[-1]
+    journal = Journal(journal_path)
+    assert journal.source_cursor("u1", "gmail") == datetime(2026, 9, 8, 12, tzinfo=timezone.utc)
+    assert {row["gmail_id"] for row in journal.source_rows()} == {"m1", "m2"}
     journal.close()
 
 
