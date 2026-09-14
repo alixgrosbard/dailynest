@@ -96,9 +96,29 @@ def test_real_schema_state_is_authoritative_and_source_provenance_is_conservativ
     assert fact['fields']['linked_event_id'] == 'event-link'
     assert fact['source']['source_id'] == 'accepted-mail'
     assert fact['source']['source_timestamp'] == '2026-09-10 11:00:00'
-    assert fact['source']['source_mailbox_user_id'] == 'mailbox-1'
+    assert fact['source']['source_mailbox_user_id'] == ''
+    assert fact['source']['original_source'] == {
+        'source_id': 'old-mail', 'source_mailbox_user_id': 'mailbox-1'}
     assert fact['source']['evidence_status'] == 'legacy_unverified'
     assert fact['source']['accepted_update_provenance']['source_email_ids'] == ['accepted-mail']
+
+
+def test_real_register_source_revision_zero_is_preserved_and_digest_changes(temp_db):
+    uid = 'revision-memory'
+    temp_db.create_user(uid, 'revision@example.com')
+    temp_db.add_pending_event('revision', 'Revision', '2026-09-20', user_id=uid,
+                              source_email_id='mail')
+    temp_db.register_briefing_item_source(
+        uid, 'event', 'revision',
+        {'gmail_id': 'mail', 'date': '2026-09-10 09:00:00', 'body': 'Revision'})
+    with _real_conn(temp_db) as conn:
+        zero = read_memory_snapshot(conn, uid, '2026-09-14')
+        assert zero['facts'][0]['revision'] == 0
+        conn.execute("UPDATE briefing_item_state SET revision=1 WHERE item_id='revision'")
+        conn.commit()
+        one = read_memory_snapshot(conn, uid, '2026-09-14')
+    assert one['facts'][0]['revision'] == 1
+    assert zero['manifest']['input_digest'] != one['manifest']['input_digest']
 
 
 def test_real_schema_source_id_without_validated_provenance_is_legacy(temp_db):
@@ -139,6 +159,47 @@ def test_real_schema_series_target_and_undo_semantics_do_not_resurrect(temp_db):
     assert all(not fact['parent_decision'] for fact in snapshot['facts'])
 
 
+def test_real_parent_series_targets_and_occurrence_undo_follow_database_semantics(temp_db):
+    uid = 'parent-memory'
+    temp_db.create_user(uid, 'parent@example.com')
+    for item_id, day in [('e1', '2026-09-20'), ('e2', '2026-09-27')]:
+        temp_db.add_pending_event(item_id, 'Practice', day, user_id=uid,
+                                  child_name='Jack', source_email_id='series-mail')
+    with _real_conn(temp_db) as conn:
+        conn.execute("UPDATE pending_events SET source_series_key='series-2', series_key_evidence='proof' WHERE user_id=?", (uid,))
+        conn.commit()
+    series_decision = temp_db.save_parent_series_stop(uid, 'event', 'e1')
+    assert series_decision
+    with _real_conn(temp_db) as conn:
+        stopped = read_memory_snapshot(conn, uid, '2026-09-14')
+    assert {fact['item_id'] for fact in stopped['facts'] if fact['parent_decision']} == {'e1', 'e2'}
+    assert temp_db.undo_parent_series_stop(uid, series_decision, 'event', 'e1')
+    with _real_conn(temp_db) as conn:
+        restored = read_memory_snapshot(conn, uid, '2026-09-14')
+    assert all(not fact['parent_decision'] for fact in restored['facts'])
+
+    first = temp_db.save_parent_item_correction(uid, 'event', 'e1', new_date='2026-09-21')
+    second = temp_db.save_parent_item_correction(uid, 'event', 'e1', new_date='2026-09-22')
+    assert first and second and temp_db.undo_parent_decision(uid, second, 'event', 'e1')
+    with _real_conn(temp_db) as conn:
+        fact = next(f for f in read_memory_snapshot(conn, uid, '2026-09-14')['facts'] if f['item_id'] == 'e1')
+    assert fact['parent_decision'][0]['decision_id'] == first
+
+
+def test_real_statuses_include_done_and_dismissed(temp_db):
+    uid = 'status-memory'
+    temp_db.create_user(uid, 'status@example.com')
+    temp_db.add_action_item('done', 'Done', uid)
+    temp_db.add_pending_event('dismissed', 'Dismissed', '2026-09-20', user_id=uid)
+    with _real_conn(temp_db) as conn:
+        conn.execute("UPDATE action_items SET done=1 WHERE item_id='done'")
+        conn.execute("UPDATE pending_events SET dismissed_at='2026-09-14' WHERE event_id='dismissed'")
+        conn.commit()
+        facts = {f['item_id']: f for f in read_memory_snapshot(conn, uid, '2026-09-14')['facts']}
+    assert facts['done']['status'] == 'done'
+    assert facts['dismissed']['status'] == 'dismissed'
+
+
 def test_real_schema_digest_changes_for_day_revision_source_and_parent(temp_db):
     uid = 'digest-memory'
     temp_db.create_user(uid, 'digest@example.com')
@@ -177,6 +238,33 @@ def test_missing_required_table_and_any_failure_restore_row_factory(temp_db):
     with pytest.raises(ValueError, match='action_items'):
         read_memory_snapshot(conn, uid, '2026-09-14')
     assert conn.row_factory is original
+    conn.close()
+
+
+def test_failure_after_row_factory_switch_restores_factory(temp_db):
+    uid = 'failure-after-switch'
+    temp_db.create_user(uid, 'failure-after@example.com')
+    conn = _real_conn(temp_db)
+    original = conn.row_factory
+    def authorizer(action, arg1, arg2, dbname, source):
+        if action == sqlite3.SQLITE_READ and arg1 == 'pending_events':
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    conn.set_authorizer(authorizer)
+    with pytest.raises(sqlite3.DatabaseError):
+        read_memory_snapshot(conn, uid, '2026-09-14')
+    assert conn.row_factory is original
+    conn.close()
+
+
+def test_read_uses_one_transaction_without_taking_over_callers_transaction(temp_db):
+    uid = 'transaction-memory'
+    temp_db.create_user(uid, 'transaction@example.com')
+    conn = _real_conn(temp_db)
+    conn.execute('BEGIN')
+    read_memory_snapshot(conn, uid, '2026-09-14')
+    assert conn.in_transaction
+    conn.rollback()
     conn.close()
 
 

@@ -81,27 +81,28 @@ def _source(row, state=None):
     # created_at is never a source clock fallback: reparses happen later.
     proof = _pick(row, "evidence_quote", "source_quote")
     provenance = _json_object(_pick(state, "provenance_json", default=None))
-    ids = provenance.get("source_email_ids") or []
-    if isinstance(ids, str):
-        ids = [ids]
-    ids = {str(value).strip() for value in ids if str(value).strip()}
-    provenance_id = str(provenance.get("source_email_id") or "").strip()
-    provenance_timestamp = str(provenance.get("source_timestamp") or "").strip()
     # A source ID or quote in an item row is not validation. Accepted state
     # provenance must name the same source and source clock.
-    validated = provenance.get("validated") is True and (
-        str(source_id or "").strip() in ids or
-        str(source_id or "").strip() == provenance_id
-    ) and bool(provenance_timestamp) and str(timestamp or "").strip() == provenance_timestamp
     mailbox = _pick(row, "source_mailbox_user_id", "mailbox_user_id",
                     "account_user_id", default="")
+    original_source_id = _pick(row, "source_email_id", "source_id", "gmail_id", "email_id")
+    provenance_mailbox = str(provenance.get("source_mailbox_user_id") or "").strip()
+    same_source = str(source_id or "").strip() == str(original_source_id or "").strip()
+    accepted_mailbox = str(mailbox or "") if same_source else ""
+    if provenance_mailbox and provenance_mailbox == str(mailbox or ""):
+        accepted_mailbox = provenance_mailbox
     result = {
-        "source_mailbox_user_id": str(mailbox or ""),
-        "mailbox_user_id": str(mailbox or ""),
+        "source_mailbox_user_id": accepted_mailbox,
+        "mailbox_user_id": accepted_mailbox,
         "source_id": str(source_id or ""),
         "source_timestamp": timestamp,
-        "evidence_status": "verified" if validated else "legacy_unverified",
+        "evidence_status": "legacy_unverified",
     }
+    if original_source_id and str(original_source_id) != str(source_id or ""):
+        result["original_source"] = {
+            "source_id": str(original_source_id),
+            "source_mailbox_user_id": str(mailbox or ""),
+        }
     if provenance:
         # This is provenance of an accepted update, not proof that every
         # displayed field is source-verified.  Keep the distinction explicit.
@@ -213,7 +214,13 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
             f"{table} ({', '.join(cols)})" for table, cols in sorted(bad_schema.items())))
     original_factory = conn.row_factory
     conn.row_factory = sqlite3.Row
+    started_transaction = False
     try:
+        # Keep parent decisions, accepted state, and item rows in one read
+        # snapshot.  Respect a caller-owned transaction and never commit it.
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+            started_transaction = True
         decisions = _parent_decisions(conn, user_id)
         state_rows = _rows(conn, "briefing_item_state", user_id)
         states = {(str(row.get("item_kind")), str(row.get("item_id"))): row for row in state_rows}
@@ -233,7 +240,7 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                     raw_date, all_day=_truthy(row.get("all_day")), date_stripped=date_stripped)
                 revision = _state_value(state, row, "revision", default=1)
                 try:
-                    revision = int(revision or 1)
+                    revision = int(1 if revision is None or revision == "" else revision)
                 except (TypeError, ValueError):
                     revision = 1
                 actual_state = {key: _state_value(state, row, key) for key in (
@@ -267,6 +274,8 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                     "relationships": [],
                 })
     finally:
+        if started_transaction:
+            conn.rollback()
         conn.row_factory = original_factory
 
     facts.sort(key=lambda item: (str(item.get("date") or ""), item["item_id"], item["memory_ref"]))
