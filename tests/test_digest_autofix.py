@@ -159,12 +159,14 @@ class TestTruncation:
 
     def test_intro_line_text_node_trimmed(self):
         # The intro/summary line is just another text node -> apply_autofixes
-        # walks it like any other. A mid-thought cut on the intro (dangling
-        # function word, no terminal punctuation) is trimmed. We use a dangling
-        # word rather than a trailing dash because the em-dash fixer would strip a
-        # trailing dash first; this proves the TRUNCATION pass reaches the intro.
+        # walks it like any other. Only HARD evidence of a cut is acted on — a
+        # dangling function word alone is a suspicion, not evidence, and is left
+        # untouched (see tests/test_autofix_truncation_hard_evidence.py). A
+        # single trailing hyphen is evidence and (unlike '--' or an em-dash)
+        # survives the earlier em-dash-softening pass untouched, so it's what
+        # reaches the truncation fixer here and proves the pass reaches the intro.
         html = ('<div class="intro">Here is what matters today and the school '
-                'pickup is for</div>')
+                'pickup is -</div>')
         out, applied = af.apply_autofixes(html)
         assert out.endswith('…</div>')
         assert any(a['fix'] == 'truncation' for a in applied)
@@ -172,11 +174,9 @@ class TestTruncation:
     def test_description_paragraph_trimmed(self):
         # Descriptions live in <p> text nodes -> covered by the same walk.
         html = ('<p class="desc">Send your child to school with a reusable water '
-                'bottle and</p>')
+                'bottle -</p>')
         out, applied = af.apply_autofixes(html)
         assert out.endswith('…</p>')
-        # dangling function word "and" was the cut signal -> trimmed off.
-        assert not out.rstrip('…</p>').rstrip().endswith('and')
         assert any(a['fix'] == 'truncation' for a in applied)
 
 
