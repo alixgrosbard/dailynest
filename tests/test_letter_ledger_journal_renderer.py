@@ -6,6 +6,7 @@ import sqlite3
 
 from letter_ledger_renderer import render_journal_letter
 from letter_ledger_shadow import _household_key, run_application_shadow
+from letter_ledger_sources import GmailMailbox
 
 
 def graph_fixture():
@@ -384,6 +385,63 @@ def test_end_to_end_shadow_writes_only_shadow_artifacts(tmp_path, monkeypatch):
     connection.close()
     assert (tmp_path / "letter_ledger" / "journal" /
             f"{_household_key('hh1')}.sqlite").exists()
+
+
+def test_application_shadow_resumes_old_highwater_and_retries_real_gmail_mailbox(
+        tmp_path, monkeypatch):
+    customer = tmp_path / "dailynest.db"
+    connection = sqlite3.connect(customer)
+    connection.execute("CREATE TABLE users (id TEXT, email TEXT, household_id TEXT)")
+    connection.execute("INSERT INTO users VALUES ('u1', 'parent@example.com', 'hh1')")
+    connection.commit(); connection.close()
+    monkeypatch.setenv("DATABASE_PATH", str(customer))
+
+    class Messages:
+        def list(self, **kwargs):
+            class Call:
+                def execute(self): return {"messages": [{"id": "m1"}]}
+            return Call()
+    class Service:
+        def users(self):
+            class Users:
+                def messages(self): return Messages()
+            return Users()
+    class Client:
+        service = Service()
+        attempts = 0
+        def _get_email_details(self, message_id, include_source_parts):
+            Client.attempts += 1
+            if Client.attempts == 1: return None
+            return {"id": message_id, "threadId": "t1", "subject": "Field Day",
+                    "sender": "school@example.org", "date": "Sun, 07 Sep 2026 12:00:00 +0000",
+                    "body": "Field Day September 15", "source_parts": []}
+    def mailbox(member): return GmailMailbox(Client())
+    writes = []
+    def writer(batch, graph):
+        writes.append([source.gmail_id for source in batch])
+        source = batch[0]
+        return ([{"operation": "no_relevant_kid_fact", "source_ids": [source.source_id],
+                  "evidence_quotes": {"reason": "Field Day"}}],
+                {"model": "fixture", "prompt_version": "p", "schema_version": "s"})
+    budget = __import__("letter_ledger_shadow").ShadowRunBudget(max_batches=1)
+    first = run_application_shadow("u1", "parent@example.com", day="2026-09-07",
+        now=datetime(2026, 9, 7, 12, tzinfo=timezone.utc), gmail_factory=mailbox,
+        calendar_factory=lambda member: None, writer=writer, budget=budget)
+    journal_path = tmp_path / "letter_ledger" / "journal" / f"{_household_key('hh1')}.sqlite"
+    from letter_ledger_journal import Journal
+    journal = Journal(journal_path)
+    state = journal.source_scan_state("u1", "gmail")
+    assert state["scan_until"] == "2026-09-07T12:00:00Z"
+    journal.close()
+    second = run_application_shadow("u1", "parent@example.com", day="2026-09-08",
+        now=datetime(2026, 9, 8, 12, tzinfo=timezone.utc), gmail_factory=mailbox,
+        calendar_factory=lambda member: None, writer=writer, budget=budget)
+    assert second["ok"] is True and writes == [["m1"]]
+    journal = Journal(journal_path)
+    assert journal.source_scan_state("u1", "gmail") is None
+    assert journal.source_cursor("u1", "gmail") == datetime(2026, 9, 8, 12, tzinfo=timezone.utc)
+    assert len(journal.source_rows()) == 2
+    journal.close()
 
 
 def test_corrupt_application_journal_skips_day_and_records_one_admin_failure(

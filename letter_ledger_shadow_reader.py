@@ -80,7 +80,9 @@ class ShadowCustomerReader:
             expiry=expiry,
         )
         if credentials.expired and credentials.refresh_token:
-            credentials.refresh(Request())
+            # Keep OAuth refresh from consuming the whole shadow intake
+            # window. Refreshes are in-memory and never persisted here.
+            credentials.refresh(Request(timeout=30))
         return credentials
 
     def published_calendars(self, household_id):
