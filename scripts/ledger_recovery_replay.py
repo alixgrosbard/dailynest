@@ -114,17 +114,28 @@ def verify_fixture(corpus: Path) -> dict[str, Any]:
             "manifest": str(manifest_path)}
 
 
-def _run_manifest(config: ReplayConfig) -> dict[str, Any]:
+def _repo_identity(repo: Path) -> dict[str, Any]:
+    import subprocess
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True)
+    modules = {}
+    for name in ("letter_ledger_shadow.py", "letter_ledger_journal.py", "letter_ledger_writer.py"):
+        path = repo / name
+        if path.exists(): modules[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"path": str(repo.resolve()), "head": head, "dirty": bool(status.strip()),
+            "tracked_module_sha256": modules}
+
+
+def _run_manifest(config: ReplayConfig, household_id=None) -> dict[str, Any]:
     fixture = verify_fixture(config.corpus)
     if not fixture.get("verified"):
         raise RuntimeError("frozen corpus manifest missing or hash mismatch; refusing replay")
-    head = __import__("subprocess").check_output(
-        ["git", "rev-parse", "HEAD"], cwd=config.repo, text=True).strip()
+    identity = _repo_identity(config.repo)
     manifest_bytes = (config.corpus / "fixture-manifest.json").read_bytes()
-    value = {"repo": str(config.repo.resolve()), "head": head,
+    value = {"repo_identity": identity,
              "fixture_manifest": str((config.corpus / "fixture-manifest.json").resolve()),
              "fixture_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
-             "fixture": fixture, "household_id": config.household_id,
+             "fixture": fixture, "household_id": household_id or config.household_id,
              "roster_sha256": hashlib.sha256((config.corpus / "roster.json").read_bytes()).hexdigest(),
              "message_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in sorted(config.corpus.glob("message-*.json"))}}
@@ -358,9 +369,11 @@ def main(argv=None):
 def run_fresh(config: ReplayConfig, *, day: str):
     """Run the actual coordinator against the frozen fixture, with no delivery."""
     output = _new_output_dir(config.output, config.corpus, config.repo, config.resume)
-    _run_manifest(config)
-    attempt_dir = _attempt_dir(output)
     _add_repo(config.repo)
+    reader = _FixtureReader(output / "private.sqlite", config.corpus)
+    start_identity = _repo_identity(config.repo)
+    _run_manifest(config, household_id=reader.household_id)
+    attempt_dir = _attempt_dir(output)
     fixture = verify_fixture(config.corpus)
     # Prove the fixture adapter is hermetic before obtaining any model key.
     list(_FixtureMailbox(config.corpus, config.repo).iter_email_details(None, True))
@@ -380,7 +393,6 @@ def run_fresh(config: ReplayConfig, *, day: str):
         calls += 1
         return request_writer_operations(sources, graph, client=client,
                                          model=os.environ.get("LETTER_LEDGER_WRITER_MODEL", "claude-sonnet-4-6"))
-    reader = _FixtureReader(output / "private.sqlite", config.corpus)
     previous_db = os.environ.get("DATABASE_PATH")
     os.environ["DATABASE_PATH"] = str(output / "private.sqlite")
     try:
@@ -461,8 +473,9 @@ def run_fresh(config: ReplayConfig, *, day: str):
         "binary attachment bodies and linked pages are not fetched from the frozen fixture",
         "Google Calendar and co-parent inbox are unavailable in this no-network fixture",
     ]
-    report["repo"] = {"path": str(config.repo.resolve()),
-                       "head": __import__("subprocess").check_output(["git", "rev-parse", "HEAD"], cwd=config.repo, text=True).strip()}
+    end_identity = _repo_identity(config.repo)
+    report["repo"] = {"start": start_identity, "end": end_identity,
+                       "reproducible": start_identity == end_identity}
     report["config"] = {"model": llm_client.resolve_model(os.environ.get("LETTER_LEDGER_WRITER_MODEL", "claude-sonnet-4-6")),
                         "max_model_calls": config.max_model_calls, "batch_size": config.batch_size,
                         "request_timeout": timeout, "max_retries": 0, "send": False}
