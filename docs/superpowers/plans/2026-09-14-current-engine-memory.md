@@ -12,7 +12,15 @@
 
 ## Decision and boundaries
 
-This is an implementation-ready alternative, not a claim that memory integration is already built or live. Finish the private Ledger recovery assessment first. If Ledger cannot pass the release gates below, retain its useful source-validation tests and implement this plan in separate reviewed PRs. Do not run two customer editorial engines in parallel.
+This is an implementation-ready alternative, not a claim that memory integration is already built or live. The September 14 recovery assessment did not clear the B+ gate. Proceed with memory in the existing engine, retaining the useful Ledger source-validation and intake fixes in a separate PR. Do not run two customer editorial engines in parallel.
+
+### Overnight decision evidence
+
+The bounded no-send replay finished against the original, hash-verified saved-email sample. Exact report counts: 20 Gmail records, two explicitly excluded own-product messages, five completed no-relevant-fact decisions, zero displayable facts, and 13 sources still pending. Of eight actual model requests, six timed out. The final HTML was empty. This does not support B+ or customer readiness, even though focused code tests passed.
+
+The sample does not cover a complete mailbox, co-parent inbox, Google Calendar, binary attachments or linked documents. It establishes a failed bounded completion gate, not a fleet-wide accuracy rate. The run started while the recovery branch was still receiving audit/harness commits; its start and end commit labels differ. Preserve that limitation and do not present the run as an exact clean-commit release certification. The final harness now records both repository identities and source hashes.
+
+Two earlier diagnostic attempts fetched live linked pages and were stopped as invalid controlled comparisons. They are not grades. A short synthetic provider request succeeded, which shows basic connectivity, not reliable full-source Ledger processing. The recovery code remains in [PR #410](https://github.com/alixgrosbard/dailynest/pull/410); nothing here authorizes a deployment or a customer send.
 
 Keep every important kid-related fact, including context that is not a calendar event or a to-do. Keep the approved Must know / Worth knowing presentation. Preserve all existing source links, calendar and hide controls, and the restriction that Did it belongs only in To do. There is no customer-specific rescue path, human holding queue, or downstream model that can delete approved editorial rows.
 
