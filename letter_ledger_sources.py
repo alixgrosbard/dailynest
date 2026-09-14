@@ -341,7 +341,7 @@ class GmailMailbox:
 
     def iter_email_details(self, since: datetime, include_source_parts=True,
                            until: Optional[datetime] = None, checkpoint=None,
-                           emit_checkpoint=False):
+                           emit_checkpoint=False, retry_ids=None):
         """Yield details with a restartable position attached to each item.
 
         The position is deliberately advanced by the caller only after the
@@ -353,6 +353,17 @@ class GmailMailbox:
         page_token = state.get("page_token")
         item_index = int(state.get("item_index") or 0)
         saved_page_ids = state.get("page_ids")
+        for retry_id in retry_ids or state.get("retry_message_ids") or []:
+            try:
+                details = self.gmail_client._get_email_details(
+                    retry_id, include_source_parts=include_source_parts)
+                value = details or {"id": str(retry_id),
+                                   "_detail_error": "detail_fetch_failed"}
+            except Exception as error:
+                value = {"id": str(retry_id),
+                         "_detail_error": f"detail_fetch_{type(error).__name__}"}
+            value["_retry_message_id"] = str(retry_id)
+            yield value
         restarted = False
         while True:
             try:
@@ -538,6 +549,7 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                       if scan_state_for_account else None) or {}
         scan_until = parse_utc(scan_state.get("scan_until")) or now
         account_since = parse_utc(scan_state.get("scan_since")) or account_since
+        retry_ids = [str(value) for value in scan_state.get("retry_message_ids") or []]
         if mailbox is None:
             iterator = iter(())
         else:
@@ -551,6 +563,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 kwargs["checkpoint"] = scan_state
             if "emit_checkpoint" in parameters:
                 kwargs["emit_checkpoint"] = True
+            if "retry_ids" in parameters:
+                kwargs["retry_ids"] = retry_ids
             iterator = iter(mailbox.iter_email_details(**kwargs))
         gmail_incomplete = mailbox is None
         while True:
@@ -628,13 +642,20 @@ def collect_household_sources(reader, household_id: str, since: datetime,
             )
             sources.append(root)
             emitted = [root]
+            retry_id = email.get("_retry_message_id")
+            if retry_id and not email.get("_detail_error"):
+                retry_ids = [value for value in retry_ids if value != str(retry_id)]
+            elif email.get("_detail_error") and message_id not in retry_ids:
+                retry_ids.append(message_id)
+            checkpoint = email.get("_scan_checkpoint") or dict(scan_state)
+            checkpoint["retry_message_ids"] = retry_ids
             if excluded_reason or email.get("_detail_error"):
                 if email.get("_detail_error"):
                     gmail_incomplete = True
                 if on_sources:
                     on_sources(emitted)
-                if on_checkpoint and email.get("_scan_checkpoint"):
-                    on_checkpoint(user_id, email["_scan_checkpoint"])
+                if on_checkpoint:
+                    on_checkpoint(user_id, checkpoint)
                 continue
             extracted = []
             for item in email.get("source_parts") or []:
@@ -653,8 +674,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
             emitted.extend(children)
             if on_sources:
                 on_sources(emitted)
-            if on_checkpoint and email.get("_scan_checkpoint"):
-                on_checkpoint(user_id, email["_scan_checkpoint"])
+            if on_checkpoint:
+                on_checkpoint(user_id, checkpoint)
         if not gmail_incomplete:
             completed_gmail_accounts.append(user_id)
             if on_account_complete:

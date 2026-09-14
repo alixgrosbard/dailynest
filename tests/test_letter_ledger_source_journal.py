@@ -777,3 +777,42 @@ def test_provider_timeout_is_applied_to_native_transport_boundary():
         provider_timeout_seconds=0.005)
     assert mailbox.timeout == 0.005
     assert result.intake_complete is True
+
+
+def test_failed_detail_is_retried_before_scan_high_water(tmp_path):
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        attempts = 0
+        def iter_email_details(self, since, include_source_parts, until=None,
+                               checkpoint=None, emit_checkpoint=False,
+                               retry_ids=None):
+            if retry_ids:
+                Mailbox.attempts += 1
+                yield {"id": retry_ids[0], "body": "Recovered", "source_parts": [],
+                       "_retry_message_id": retry_ids[0]}
+                return
+            yield {"id": "m", "threadId": "t", "subject": "School",
+                   "body": "", "source_parts": [],
+                   "_detail_error": "detail_fetch_failed",
+                   "_scan_checkpoint": {"item_index": 1, "scan_since": utc_iso(NOW),
+                                         "scan_until": utc_iso(NOW)}}
+    from letter_ledger_sources import utc_iso
+    state = {"item_index": 1, "scan_since": utc_iso(NOW),
+             "scan_until": utc_iso(NOW), "retry_message_ids": []}
+    saved = []
+    first = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        scan_state_for_account=lambda account: state,
+        on_sources=lambda rows: None,
+        on_checkpoint=lambda account, value: (saved.append(value), state.update(value)))
+    assert first.completed_gmail_accounts == []
+    assert state["retry_message_ids"] == ["m"]
+    second = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        scan_state_for_account=lambda account: state,
+        on_sources=lambda rows: None,
+        on_checkpoint=lambda account, value: state.update(value))
+    assert second.intake_complete is True
+    assert Mailbox.attempts == 1
+    assert state["retry_message_ids"] == []

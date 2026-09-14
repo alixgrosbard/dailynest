@@ -426,8 +426,6 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                     if journal.source_cursor(account_id, "gmail")
                     else datetime(2026, 5, 1, tzinfo=timezone.utc)))
             journal.journal_sources(intake.sources)
-            for account_id in intake.completed_gmail_accounts:
-                journal.set_source_checkpoint(account_id, "gmail", now)
         discovered = len(journal.source_rows()) - source_count_before
         try:
             from llm_client import resolve_model
