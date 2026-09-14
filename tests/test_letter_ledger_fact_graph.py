@@ -147,6 +147,13 @@ def test_declared_bare_temporary_ids_resolve_in_relationships(tmp_path):
                                    schema_version="s")
     assert result["rejected"] == 0
     assert len(journal.relationship_rows()) == 1
+    journal.claim_batch(1, NOW.replace(hour=13))
+    replay = apply_writer_response(journal, [event, prep, relation], [item],
+                                   NOW.replace(hour=13), writer_model="m",
+                                   prompt_version="p", schema_version="s")
+    assert replay["applied"] == 0
+    assert len(journal.fact_rows()) == 2
+    assert len(journal.relationship_rows()) == 1
 
 
 def test_abbreviated_month_dot_binds_year_from_context():

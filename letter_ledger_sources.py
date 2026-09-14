@@ -7,8 +7,11 @@ classification, child selection, row creation, or delivery behavior.
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
+import inspect
 import json
 import re
+import threading
+import queue
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, List, Optional
 from email.utils import parsedate_to_datetime
@@ -327,32 +330,95 @@ def _normal_header(value):
     return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
 
 
+_TIMEOUT = object()
+
+
+def _next_with_timeout(iterator, timeout_seconds):
+    """Bound one provider read without allowing it to write after return."""
+    if timeout_seconds is None or timeout_seconds <= 0:
+        return next(iterator)
+    result = queue.Queue(maxsize=1)
+    def read_one():
+        try:
+            result.put((True, next(iterator)))
+        except BaseException as error:
+            result.put((False, error))
+    threading.Thread(target=read_one, daemon=True,
+                     name="ledger-provider-read").start()
+    try:
+        ok, value = result.get(timeout=timeout_seconds)
+    except queue.Empty:
+        return _TIMEOUT
+    if ok:
+        return value
+    if isinstance(value, StopIteration):
+        raise value
+    raise value
+
+
 class GmailMailbox:
     """Uncapped, paginated root-source iterator over one Gmail account."""
     def __init__(self, gmail_client):
         self.gmail_client = gmail_client
 
-    def iter_email_details(self, since: datetime, include_source_parts=True):
-        query = f"after:{int(since.timestamp())}"
-        page_token = None
+    def iter_email_details(self, since: datetime, include_source_parts=True,
+                           until: Optional[datetime] = None, checkpoint=None,
+                           emit_checkpoint=False):
+        """Yield details with a restartable position attached to each item.
+
+        The position is deliberately advanced by the caller only after the
+        yielded source has been durably journaled.
+        """
+        until = until or datetime.now(timezone.utc)
+        query = f"after:{int(since.timestamp())} before:{int(until.timestamp())}"
+        state = checkpoint or {}
+        page_token = state.get("page_token")
+        item_index = int(state.get("item_index") or 0)
+        restarted = False
         while True:
-            response = self.gmail_client.service.users().messages().list(
-                userId="me", q=query, maxResults=200,
-                pageToken=page_token).execute()
-            for message in response.get("messages") or []:
+            try:
+                response = self.gmail_client.service.users().messages().list(
+                    userId="me", q=query, maxResults=200,
+                    pageToken=page_token).execute()
+            except Exception:
+                # Gmail tokens can expire. Replaying from the fixed window is
+                # safe because source IDs and journal inserts are idempotent.
+                if page_token and not restarted:
+                    page_token, item_index, restarted = None, 0, True
+                    continue
+                raise
+            messages = response.get("messages") or []
+            for index, message in enumerate(messages):
+                if index < item_index:
+                    continue
                 try:
                     details = self.gmail_client._get_email_details(
                         message["id"], include_source_parts=include_source_parts)
                 except Exception as error:
-                    yield {"id": str(message["id"]),
-                           "_detail_error": f"detail_fetch_{type(error).__name__}"}
+                    value = {"id": str(message["id"]),
+                             "_detail_error": f"detail_fetch_{type(error).__name__}"}
+                    if emit_checkpoint:
+                        value["_scan_checkpoint"] = {"page_token": page_token,
+                            "item_index": index + 1, "scan_since": utc_iso(since),
+                            "scan_until": utc_iso(until)}
+                    yield value
                     continue
                 if details:
+                    if emit_checkpoint:
+                        details["_scan_checkpoint"] = {"page_token": page_token,
+                            "item_index": index + 1, "scan_since": utc_iso(since),
+                            "scan_until": utc_iso(until)}
                     yield details
                 else:
-                    yield {"id": str(message["id"]),
-                           "_detail_error": "detail_fetch_failed"}
+                    value = {"id": str(message["id"]),
+                             "_detail_error": "detail_fetch_failed"}
+                    if emit_checkpoint:
+                        value["_scan_checkpoint"] = {"page_token": page_token,
+                            "item_index": index + 1, "scan_since": utc_iso(since),
+                            "scan_until": utc_iso(until)}
+                    yield value
             page_token = response.get("nextPageToken")
+            item_index = 0
             if not page_token:
                 break
 
@@ -441,7 +507,11 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                               calendar_factory=None,
                               since_for_account=None,
                               on_sources=None,
-                              should_stop=None) -> IntakeResult:
+                              should_stop=None,
+                              scan_state_for_account=None,
+                              on_checkpoint=None,
+                              on_account_complete=None,
+                              provider_timeout_seconds=None) -> IntakeResult:
     """Collect every accessible account without imposing a model-batch cap.
 
     Adapters are injected so this module owns no OAuth persistence and tests can
@@ -470,9 +540,22 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                                 "reason": type(error).__name__})
         account_since = (since_for_account(user_id)
                          if since_for_account else since)
-        iterator = (iter(mailbox.iter_email_details(
-            since=account_since, include_source_parts=True))
-                    if mailbox is not None else iter(()))
+        scan_state = (scan_state_for_account(user_id)
+                      if scan_state_for_account else None) or {}
+        scan_until = parse_utc(scan_state.get("scan_until")) or now
+        account_since = parse_utc(scan_state.get("scan_since")) or account_since
+        if mailbox is None:
+            iterator = iter(())
+        else:
+            parameters = inspect.signature(mailbox.iter_email_details).parameters
+            kwargs = {"since": account_since, "include_source_parts": True}
+            if "until" in parameters:
+                kwargs["until"] = scan_until
+            if "checkpoint" in parameters:
+                kwargs["checkpoint"] = scan_state
+            if "emit_checkpoint" in parameters:
+                kwargs["emit_checkpoint"] = True
+            iterator = iter(mailbox.iter_email_details(**kwargs))
         gmail_incomplete = mailbox is None
         while True:
             if should_stop and should_stop():
@@ -481,7 +564,12 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                 stop_reason = "intake_budget"
                 break
             try:
-                email = next(iterator)
+                email = _next_with_timeout(iterator, provider_timeout_seconds)
+                if email is _TIMEOUT:
+                    gmail_incomplete = True
+                    intake_complete = False
+                    stop_reason = "provider_timeout"
+                    break
             except StopIteration:
                 break
             except Exception as error:
@@ -554,6 +642,8 @@ def collect_household_sources(reader, household_id: str, since: datetime,
                     gmail_incomplete = True
                 if on_sources:
                     on_sources(emitted)
+                if on_checkpoint and email.get("_scan_checkpoint"):
+                    on_checkpoint(user_id, email["_scan_checkpoint"])
                 continue
             extracted = []
             for item in email.get("source_parts") or []:
@@ -572,8 +662,12 @@ def collect_household_sources(reader, household_id: str, since: datetime,
             emitted.extend(children)
             if on_sources:
                 on_sources(emitted)
+            if on_checkpoint and email.get("_scan_checkpoint"):
+                on_checkpoint(user_id, email["_scan_checkpoint"])
         if not gmail_incomplete:
             completed_gmail_accounts.append(user_id)
+            if on_account_complete:
+                on_account_complete(user_id, scan_until)
 
         if stop_reason:
             break

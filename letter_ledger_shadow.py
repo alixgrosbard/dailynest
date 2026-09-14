@@ -32,6 +32,7 @@ class ShadowRunBudget:
     batch_size: int = 40
     max_elapsed: timedelta = timedelta(minutes=20)
     intake_max_elapsed: timedelta = timedelta(minutes=5)
+    provider_call_timeout: timedelta = timedelta(seconds=30)
 
 
 def run_household_journal(*, journal: Journal, household_id: str,
@@ -409,6 +410,14 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                 gmail_factory=gmail_factory or default_gmail, now=now,
                 calendar_factory=(calendar_factory or default_calendar),
                 on_sources=journal.journal_sources,
+                scan_state_for_account=lambda account_id: journal.source_scan_state(
+                    account_id, "gmail"),
+                on_checkpoint=lambda account_id, state: journal.set_source_scan_state(
+                    account_id, "gmail", state, updated_at=now),
+                on_account_complete=lambda account_id, scan_until: (
+                    journal.set_source_checkpoint(account_id, "gmail", scan_until),
+                    journal.clear_source_scan_state(account_id, "gmail")),
+                provider_timeout_seconds=budget.provider_call_timeout.total_seconds(),
                 should_stop=lambda: (
                     time.monotonic() - started_monotonic >= min(
                         budget.max_elapsed, budget.intake_max_elapsed).total_seconds()),

@@ -118,6 +118,11 @@ class Journal:
           enumerated_through TEXT NOT NULL,
           PRIMARY KEY(account_user_id, kind)
         );
+        CREATE TABLE IF NOT EXISTS source_scan_checkpoints (
+          account_user_id TEXT NOT NULL, kind TEXT NOT NULL,
+          state TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(account_user_id, kind)
+        );
         CREATE TABLE IF NOT EXISTS source_queue (
           source_id TEXT PRIMARY KEY REFERENCES source_records(source_id),
           status TEXT NOT NULL DEFAULT 'pending',
@@ -346,6 +351,29 @@ class Journal:
                 ON CONFLICT(account_user_id, kind) DO UPDATE SET
                   enumerated_through=excluded.enumerated_through
             """, (account_user_id, kind, utc_iso(enumerated_through)))
+
+    def source_scan_state(self, account_user_id, kind="gmail"):
+        row = self.connection.execute(
+            "SELECT state FROM source_scan_checkpoints WHERE account_user_id=? AND kind=?",
+            (account_user_id, kind)).fetchone()
+        return json.loads(row["state"]) if row else None
+
+    def set_source_scan_state(self, account_user_id, kind, state, updated_at=None):
+        updated_at = updated_at or datetime.now(timezone.utc)
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO source_scan_checkpoints(account_user_id, kind, state, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(account_user_id, kind) DO UPDATE SET
+                  state=excluded.state, updated_at=excluded.updated_at
+            """, (account_user_id, kind, json.dumps(state, sort_keys=True),
+                   utc_iso(updated_at)))
+
+    def clear_source_scan_state(self, account_user_id, kind="gmail"):
+        with self.connection:
+            self.connection.execute(
+                "DELETE FROM source_scan_checkpoints WHERE account_user_id=? AND kind=?",
+                (account_user_id, kind))
 
     def requeue_source(self, source_id):
         with self.connection:

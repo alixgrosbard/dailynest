@@ -682,3 +682,69 @@ def test_calendar_json_scopes_are_read_as_existing_permission():
     assert not hasattr(mailbox, "insert")
     assert not hasattr(mailbox, "update")
     assert not hasattr(mailbox, "delete")
+
+
+def test_gmail_checkpoint_resumes_mid_page_without_skipping_messages():
+    class Messages:
+        def __init__(self): self.calls = []
+        def list(self, **kwargs):
+            self.calls.append(kwargs)
+            class Call:
+                def execute(self):
+                    return {"messages": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}
+            return Call()
+    class Users:
+        def __init__(self, messages): self._messages = messages
+        def messages(self): return self._messages
+    class Service:
+        def __init__(self, messages): self._users = Users(messages)
+        def users(self): return self._users
+    class Client:
+        def __init__(self, messages): self.service = Service(messages)
+        def _get_email_details(self, message_id, include_source_parts):
+            return {"id": message_id, "body": message_id}
+    messages = Messages()
+    mailbox = GmailMailbox(Client(messages))
+    first = list(mailbox.iter_email_details(NOW, True, until=NOW,
+                                             emit_checkpoint=True))
+    state = first[1]["_scan_checkpoint"]
+    resumed = list(mailbox.iter_email_details(NOW, True, until=NOW,
+                                               checkpoint=state,
+                                               emit_checkpoint=True))
+    assert [row["id"] for row in resumed] == ["c"]
+    assert len(messages.calls) == 2
+
+
+def test_checkpoint_callback_runs_after_source_callback():
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        def iter_email_details(self, since, include_source_parts, until=None,
+                               checkpoint=None, emit_checkpoint=False):
+            yield {"id": "m", "threadId": "t", "subject": "School",
+                   "body": "School", "source_parts": [],
+                   "_scan_checkpoint": {"item_index": 1}}
+    order = []
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        on_sources=lambda rows: order.append("sources"),
+        on_checkpoint=lambda account, state: order.append("checkpoint"))
+    assert result.sources and order == ["sources", "checkpoint"]
+
+
+def test_slow_provider_read_is_bounded_and_marks_intake_incomplete():
+    import time
+    class Reader:
+        def household_members(self, household_id): return [{"id": "u"}]
+    class Mailbox:
+        def iter_email_details(self, since, include_source_parts, until=None,
+                               checkpoint=None, emit_checkpoint=False):
+            time.sleep(0.05)
+            yield {"id": "late", "body": "School", "source_parts": []}
+    started = time.monotonic()
+    result = collect_household_sources(
+        Reader(), "hh", NOW, lambda member: Mailbox(), now=NOW,
+        provider_timeout_seconds=0.005)
+    assert time.monotonic() - started < 0.04
+    assert result.intake_complete is False
+    assert result.stop_reason == "provider_timeout"
