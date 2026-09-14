@@ -83,6 +83,82 @@ def test_one_invalid_operation_keeps_source_replayable_after_valid_fact(tmp_path
     assert [row["title"] for row in journal.fact_rows()] == ["Field Day"]
 
 
+def test_verified_title_quote_keeps_fact_when_model_paraphrase_is_unsupported():
+    item = source(1, "School update: Field Day is September 15")
+    op = add_fact(item.source_id, title="Outdoor celebration", child="",
+                  date="2026-09-15")
+    op["evidence_quotes"]["title"] = "School update: Field Day"
+    valid, errors = validate_writer_response([op], [item],
+                                             {"as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["fact"]["title"] == "School update: Field Day"
+    assert valid[0]["validation_corrected_fields"] == ["title"]
+
+
+def test_unsupported_optional_fact_field_is_removed_without_rejecting_fact():
+    item = source(1, "Field Day is September 15")
+    op = add_fact(item.source_id, title="Field Day", child="")
+    op["fact"]["fields"] = {"instruction": "Bring a camera"}
+    op["evidence_quotes"]["instruction"] = "Field Day"
+    valid, errors = validate_writer_response([op], [item])
+    assert errors == []
+    assert valid[0]["fact"]["fields"] == {}
+    assert "instruction" in valid[0]["validation_removed_fields"]
+
+
+def test_literal_title_fallback_is_idempotent_and_does_not_complete_source(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "School update: Field Day is September 15")
+    journal.journal_sources([item])
+    op = add_fact(item.source_id, title="Outdoor celebration", child="",
+                  date="2026-09-15")
+    op["evidence_quotes"]["title"] = "School update: Field Day"
+    journal.claim_batch(1, NOW)
+    first = apply_writer_response(journal, [op], [item], NOW,
+                                  writer_model="m", prompt_version="p",
+                                  schema_version="s")
+    assert first["applied"] == 1
+    assert journal.queue_status(item.source_id) == "pending"
+    journal.claim_batch(1, NOW.replace(hour=13))
+    second = apply_writer_response(journal, [op], [item], NOW.replace(hour=13),
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert second["applied"] == 0
+    assert len(journal.fact_rows()) == 1
+
+
+def test_declared_bare_temporary_ids_resolve_in_relationships(tmp_path):
+    journal = Journal(tmp_path / "j.sqlite")
+    item = source(1, "Soccer September 15. Bring cleats.")
+    journal.journal_sources([item])
+    journal.claim_batch(1, NOW)
+    event = add_fact(item.source_id, title="Soccer", child="", date="2026-09-15")
+    event["temp_id"] = "tmp_event"
+    prep = add_fact(item.source_id, title="Bring cleats", child="", date="2026-09-15")
+    prep["temp_id"] = "tmp_prep"
+    relation = {
+        "operation": "relate_fact", "source_ids": [item.source_id],
+        "from_fact_id": "tmp_prep", "to_fact_id": "tmp_event",
+        "relationship_type": "preparation",
+        "evidence_quotes": {"relationship": "Bring cleats"},
+    }
+    result = apply_writer_response(journal, [event, prep, relation], [item], NOW,
+                                   writer_model="m", prompt_version="p",
+                                   schema_version="s")
+    assert result["rejected"] == 0
+    assert len(journal.relationship_rows()) == 1
+
+
+def test_abbreviated_month_dot_binds_year_from_context():
+    item = source(1, "Party: Sat. Sep. 19")
+    op = add_fact(item.source_id, title="Party", child="", date="2026-09-19")
+    op["evidence_quotes"]["date"] = "Sat. Sep. 19"
+    valid, errors = validate_writer_response([op], [item],
+                                             {"as_of": "2026-09-07"})
+    assert errors == []
+    assert valid[0]["occurrences"][0]["date"] == "2026-09-19"
+
+
 def test_no_relevant_decision_is_versioned_and_replayable(tmp_path):
     journal = Journal(tmp_path / "j.sqlite")
     item = source(1, "Nordstrom sale")
@@ -208,8 +284,10 @@ def test_unrelated_real_quotes_do_not_support_wrong_claim_values(tmp_path):
         "date": {"source_id": item.source_id, "quote": "September 8"},
     }
     valid, errors = validate_writer_response([op], [item])
-    assert valid == []
-    assert errors[0]["reason"] == "submitted value not supported by quote"
+    assert errors == []
+    assert valid[0]["fact"]["title"] == "Soccer"
+    assert valid[0]["fact"]["child"] is None
+    assert valid[0]["validation_corrected_fields"] == ["title"]
 
 
 def test_each_occurrence_must_prove_its_own_date():

@@ -164,7 +164,7 @@ def _value_supported(field, value, quote, contextual_years=None,
                        parsed.strftime("%b").casefold())
         for month in month_forms:
             match = re.search(
-                rf"(?<!\w){re.escape(month)}\s+{parsed.day}(?:st|nd|rd|th)?"
+                rf"(?<!\w){re.escape(month)}\.?\s+{parsed.day}(?:st|nd|rd|th)?"
                 rf"(?!\d)(?:,?\s*(20\d{{2}}))?",
                 non_timestamp_quote)
             if match:
@@ -401,6 +401,15 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope],
         if name not in OPERATIONS or not source_ids:
             errors.append({"operation": operation, "reason": "invalid contract"})
             continue
+        # Source identity is part of the contract, not model-provided data we
+        # can coerce.  In particular, avoid a TypeError from an unhashable id
+        # turning into a batch-level failure.
+        if (not isinstance(source_ids, list) or
+                any(not isinstance(source_id, str) or not source_id.strip()
+                    for source_id in source_ids) or
+                len(set(source_ids)) != len(source_ids)):
+            errors.append({"operation": operation, "reason": "invalid source ids"})
+            continue
         if any(source_id not in source_map for source_id in source_ids):
             errors.append({"operation": operation, "reason": "unknown source"})
             continue
@@ -418,6 +427,7 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope],
         if name == "add_fact":
             fact = dict(operation.get("fact") or {})
             removed = []
+            corrected = []
             if not _quote_text(quotes, "title") or "title" in invalid:
                 errors.append({"operation": operation,
                                "reason": "fact title quote not found"})
@@ -483,6 +493,23 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope],
                                        quotes, field, source_ids))),
                     (household_context or {}).get("timezone"))
             ]
+            # A verified quote is lossless evidence even when the model's
+            # paraphrase is not. Keep the fact and use the literal source
+            # wording rather than rejecting the entire operation.
+            if "title" in unsupported:
+                fact["title"] = _quote_text(quotes, "title").strip()
+                operation["fact"] = fact
+                corrected.append("title")
+                unsupported.remove("title")
+            # Optional named fields are independently lossy. Preserve the
+            # fact while omitting only the claim that its quote cannot support.
+            for field in list(unsupported):
+                if field in fields and field != "child":
+                    fields.pop(field, None)
+                    removed.append(field)
+                    unsupported.remove(field)
+            fact["fields"] = fields
+            operation["fact"] = fact
             child_record = quotes.get("child") or {}
             if (fact.get("child") and
                     child_record.get("basis") == "household_school_grade_match" and
@@ -529,6 +556,7 @@ def validate_writer_response(operations, sources: Iterable[SourceEnvelope],
                       if field not in removed and field not in invalid}
             operation["evidence_quotes"] = quotes
             operation["validation_removed_fields"] = sorted(set(removed))
+            operation["validation_corrected_fields"] = sorted(set(corrected))
             invalid = []
         required = {
             "correct_field": operation.get("field"),
@@ -629,10 +657,13 @@ def _resolve_temporary_ids(operations):
         for key in ("fact_id", "from_fact_id", "to_fact_id", "merged_into",
                     "occurrence_id", "from_occurrence_id", "to_occurrence_id"):
             value = operation.get(key)
-            if isinstance(value, str) and value.startswith("$"):
-                resolved = references.get(value[1:])
+            if isinstance(value, str):
+                reference = value[1:] if value.startswith("$") else value
+                resolved = references.get(reference)
                 if not resolved:
-                    raise ValueError(f"unknown temporary reference {value}")
+                    if value.startswith("$"):
+                        raise ValueError(f"unknown temporary reference {value}")
+                    continue
                 operation[key] = resolved
     return prepared
 
@@ -1078,11 +1109,13 @@ def apply_writer_response(journal, operations, batch_sources, now,
             terminal = (operation["operation"] == "no_relevant_kid_fact" or
                         operation.get("source_complete") is True)
             if (terminal and operation["operation"] != "defer_source" and
-                    not operation.get("validation_removed_fields")):
+                    not (operation.get("validation_removed_fields") or
+                         operation.get("validation_corrected_fields"))):
                 for source_id in operation["source_ids"]:
                     terminal_candidates[source_id] = decision_id
             if (operation["operation"] == "defer_source" or
-                    operation.get("validation_removed_fields")):
+                    operation.get("validation_removed_fields") or
+                    operation.get("validation_corrected_fields")):
                 disqualified.update(operation["source_ids"])
             applied_operations.append(operation)
             continue
@@ -1113,11 +1146,13 @@ def apply_writer_response(journal, operations, batch_sources, now,
                                     operation["source_ids"], now)
                 terminal = (name == "no_relevant_kid_fact" or
                             operation.get("source_complete") is True)
-                if terminal and not operation.get("validation_removed_fields"):
+                if terminal and not (operation.get("validation_removed_fields") or
+                                     operation.get("validation_corrected_fields")):
                     for source_id in operation["source_ids"]:
                         terminal_candidates[source_id] = decision_id
                 if (name == "defer_source" or
-                        operation.get("validation_removed_fields")):
+                        operation.get("validation_removed_fields") or
+                        operation.get("validation_corrected_fields")):
                     disqualified.update(operation["source_ids"])
             applied += 1
             applied_operations.append(operation)
