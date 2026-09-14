@@ -10,6 +10,8 @@ days, an RSVP next to the thing it RSVPs to.
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import row_hygiene as rh
@@ -218,6 +220,174 @@ def test_bettys_three_health_forms_on_three_kids_stay_three():
             for k in ('Millie', 'Oliver', 'Henry')]
     kept, folded = rh.fold_duplicates(rows, 'action', ['Millie', 'Oliver', 'Henry'])
     assert len(kept) == 3 and not folded
+
+
+def _opening_event(title, *, child='Family', time='', location='Dance Workshop',
+                   description='', source=''):
+    return {
+        'title': title, 'date': '2026-09-14', 'child': child, 'time': time,
+        'location': location, 'description': description,
+        'gmail_id': source, 'source_email_id': source,
+    }
+
+
+def test_one_brain_opening_day_different_sources_stay_linkable():
+    rows = [
+        _opening_event(
+            'Dance Workshop: opening day', child='Avery Chen',
+            description='Fall classes begin; the studio welcomes families back.',
+            source='synthetic-dance-opening'),
+        _opening_event(
+            'Dance Workshop: first day', location='30 East 60th Street',
+            description='Drop-off and pick-up only except Mommy+Me; arrive no more than 10 minutes early.',
+            source='synthetic-dance-logistics'),
+    ]
+    parsed = {'events': rows, 'action_items': []}
+    assert not rh.are_duplicates(rows[0], rows[1], 'event')
+    od.finalize_one_brain_letter(
+        parsed, [{'name': 'Avery Chen'}], today_iso='2026-09-13')
+    od.finalize_one_brain_letter(
+        parsed, [{'name': 'Avery Chen'}], today_iso='2026-09-13')
+    assert len(parsed['events']) == 2
+    assert {row['source_email_id'] for row in parsed['events']} == {
+        'synthetic-dance-opening', 'synthetic-dance-logistics'}
+
+
+def test_opening_synonym_different_source_cannot_fall_through_fuzzy_match():
+    a = _opening_event(
+        'Dance Workshop: opening day welcome families for fall classes',
+        source='dance-welcome')
+    b = _opening_event(
+        'Dance Workshop: first day welcome families for fall classes',
+        source='dance-logistics')
+    assert not rh.are_duplicates(a, b, 'event')
+
+
+def test_one_brain_same_source_fold_keeps_combined_description():
+    parsed = {'events': [
+        _opening_event('Dance Workshop: opening day',
+                       source='same-mail',
+                       description='Classes welcome families back.'),
+        _opening_event('Dance Workshop: first day',
+                       source='same-mail',
+                       description='Pickup is at the studio.'),
+    ], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-13')
+    assert len(parsed['events']) == 1
+    assert 'Classes welcome' in parsed['events'][0]['description']
+    assert 'Pickup is at the studio' in parsed['events'][0]['description']
+
+
+def test_existing_exact_opening_title_still_merges_across_sources():
+    a = _opening_event('Dance Workshop: opening day', source='old-source-a')
+    b = _opening_event('Dance Workshop: opening day', source='old-source-b')
+    assert rh.are_duplicates(a, b, 'event')
+    parsed = {'events': [a, b], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-13')
+    assert len(parsed['events']) == 1
+
+
+def test_begin_start_enrichment_rows_fold_through_finalizer():
+    cases = [
+        ('Packer+: Enrichment Courses begin',
+         'Packer+: Enrichment Courses start'),
+        ('Golf V2: junior classes begin',
+         'Golf v.2: junior classes start'),
+    ]
+    for left, right in cases:
+        a = _opening_event(left, location='',
+                           description='The program begins this week.',
+                           source='synthetic-primary')
+        b = _opening_event(right, location='',
+                           description='The first session starts Monday.',
+                           source='synthetic-followup')
+        assert not rh.are_duplicates(a, b, 'event')
+        parsed = {'events': [a, b], 'action_items': []}
+        od.finalize_one_brain_letter(
+            parsed, [], today_iso='2026-09-13')
+        assert len(parsed['events']) == 2
+        assert {row['source_email_id'] for row in parsed['events']} == {
+            'synthetic-primary', 'synthetic-followup'}
+        descriptions = {row['description'] for row in parsed['events']}
+        assert 'The program begins this week.' in descriptions
+        assert 'The first session starts Monday.' in descriptions
+
+
+def test_begin_start_same_source_folds_and_keeps_both_descriptions():
+    for left, right in [
+        ('Packer+: Enrichment Courses begin',
+         'Packer+: Enrichment Courses start'),
+        ('Golf V2: junior classes begin',
+         'Golf v.2: junior classes start'),
+    ]:
+        a = _opening_event(left, location='', source='same-program',
+                           description='The program begins this week.')
+        b = _opening_event(right, location='', source='same-program',
+                           description='The first session starts Monday.')
+        assert rh.are_duplicates(a, b, 'event')
+        parsed = {'events': [a, b], 'action_items': []}
+        od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-13')
+        assert len(parsed['events']) == 1
+        description = parsed['events'][0]['description']
+        assert 'The program begins this week.' in description
+        assert 'The first session starts Monday.' in description
+
+
+@pytest.mark.parametrize('left,right', [
+    ('Dance Workshop: opening day', 'Dance Workshop: last day'),
+    ('Dance Workshop: opening day', 'Music Workshop: first day'),
+])
+def test_opening_day_fold_requires_same_event_identity(left, right):
+    a = _opening_event(left, child='Family', location='30 East 60th Street',
+                       source='same-opening-source')
+    b = _opening_event(right, child='Family', location='30 East 60th Street',
+                       source='same-opening-source')
+    assert not rh.are_duplicates(a, b, 'event')
+
+
+def test_opening_day_fold_rejects_child_time_location_and_status_conflicts():
+    base = _opening_event('Dance Workshop: opening day', child='Avery Chen',
+                          time='9:00 AM', location='30 East 60th Street',
+                          source='same-opening-source')
+    cases = [
+        dict(child='Blair Chen'),
+        dict(time='10:00 AM'),
+        dict(location='5th Avenue Studio'),
+        dict(title='Dance Workshop: first day canceled'),
+    ]
+    for change in cases:
+        other = dict(base, title='Dance Workshop: first day')
+        other.update(change)
+        assert not rh.are_duplicates(base, other, 'event', ['Avery Chen', 'Blair Chen'])
+
+
+def test_opening_day_finalizer_rejects_conflicting_end_times():
+    for first_end, second_end in (
+            ('2026-09-14 10:00', '2026-09-14 11:00'),
+            ('2026-09-14 10:00', '2026-09-15 10:00')):
+        first = _opening_event('Dance Workshop: opening day', time='9:00 AM',
+                               source='same-opening-source')
+        first['end_time'] = first_end
+        second = _opening_event('Dance Workshop: first day', time='9:00 AM',
+                                source='same-opening-source')
+        second['end_time'] = second_end
+        parsed = {'events': [first, second], 'action_items': []}
+        assert not rh.are_duplicates(first, second, 'event')
+        od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-13')
+        assert len(parsed['events']) == 2
+
+
+def test_opening_day_finalizer_rejects_description_only_status_conflict():
+    first = _opening_event(
+        'Dance Workshop: opening day',
+        description='Opening day is canceled because of construction.',
+        source='same-opening-source')
+    second = _opening_event(
+        'Dance Workshop: first day',
+        description='Classes begin at the studio.', source='same-opening-source')
+    parsed = {'events': [first, second], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-13')
+    assert len(parsed['events']) == 2
 
 
 def test_alixs_four_pre_k_days_on_four_dates_stay_four():

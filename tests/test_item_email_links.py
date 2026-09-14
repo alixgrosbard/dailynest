@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from digest_sender import DigestSender, signed_email_url, signed_track_url
+import oneshot_digest as od
 
 
 def path(url):
@@ -169,6 +170,43 @@ def test_durable_control_identity_gets_a_repairable_source_url(client, sources):
     change_source(db, saved['event_id'], 'rehearsal-mail')
     assert client.get(path(url), follow_redirects=True).status_code == 200
     assert calls == [(uid, 'rehearsal-mail')]
+
+
+def test_one_brain_same_source_merge_persists_and_routes_its_source(
+        client, sources):
+    db, uid, _, calls = sources
+    parsed = {'events': [
+        {'title': 'Dance Workshop: opening day', 'date': '2026-09-15',
+         'child': 'Family', 'location': 'Dance Workshop',
+         'description': 'Welcome families back.',
+         'gmail_id': 'original-mail', 'source_email_id': 'original-mail',
+         'source_mailbox_user_id': uid},
+        {'title': 'Dance Workshop: first day', 'date': '2026-09-15',
+         'child': 'Family', 'location': '30 East 60th Street',
+         'description': 'Drop-off is at 30 East 60th Street.',
+         'gmail_id': 'original-mail', 'source_email_id': 'original-mail',
+         'source_mailbox_user_id': uid},
+    ], 'action_items': []}
+    parsed = od.finalize_one_brain_letter(parsed, [], today_iso='2026-09-14')
+    assert len(parsed['events']) == 1
+    assert 'Welcome families back.' in parsed['events'][0]['description']
+    assert 'Drop-off is at 30 East 60th Street.' in parsed['events'][0]['description']
+
+    parsed = od.persist_one_brain_letter(db, uid, parsed,
+                                         'https://dailynest.io')
+    item = parsed['events'][0]
+    stored = db.get_pending_event(item['event_id'])
+    assert stored['source_email_id'] == 'original-mail'
+    assert stored['source_mailbox_user_id'] == uid
+    assert item['gmail_id'] == item['source_email_id'] == 'original-mail'
+
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+    url = sender._v2_source_url(item['gmail_id'], item=item)
+    fields = parse_qs(urlsplit(url).query)
+    assert urlsplit(url).path == f"/email/item/event/{item['event_id']}"
+    assert fields['s'] == ['original-mail']
+    assert client.get(path(url), follow_redirects=True).status_code == 200
+    assert calls == [(uid, 'original-mail')]
 
 
 def test_null_mailbox_history_retains_existing_exact_capability(client, sources):

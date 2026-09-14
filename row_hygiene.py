@@ -650,6 +650,104 @@ def status_conflict(title_a: str, title_b: str) -> bool:
     return bool(sa) != bool(sb)
 
 
+def _opening_day_key(title: str) -> str:
+    """Canonicalize narrow opening and start phrasing under one prefix.
+
+    This is deliberately narrower than the general wording comparator: the
+    title must carry either ``opening day``/``first day`` or ``begin``/``start``,
+    and the rest of the title must remain identical after that one presentation
+    synonym is normalized. The caller supplies the same organization-prefix
+    guard.
+    """
+    prefix = org_prefix(title)
+    if not prefix:
+        return ''
+    body = strip_org_prefix(title)
+    opening = bool(re.search(r'\b(?:opening|first)\s+day\b', body,
+                             re.IGNORECASE))
+    starting = bool(re.search(
+        r'\b(?:begin|begins|beginning|start|starts|starting)\b', body,
+        re.IGNORECASE))
+    if not opening and not starting:
+        return ''
+    if opening:
+        body = re.sub(r'\b(?:opening|first)\s+day\b', 'opening-day', body,
+                      flags=re.IGNORECASE)
+    if starting:
+        body = re.sub(
+            r'\b(?:begin|begins|beginning|start|starts|starting)\b',
+            'start', body, flags=re.IGNORECASE)
+    return ' '.join(_WORD_RE.findall(body.casefold()))
+
+
+def _opening_org_prefix_key(title: str) -> str:
+    """Case and punctuation normalized exact organization-prefix identity."""
+    return ''.join(_WORD_RE.findall(org_prefix(title).casefold()))
+
+
+def _same_nonempty_opening_source(ra, rb) -> bool:
+    """Require one shared, directly linkable source for the narrow opening fold."""
+    left = source_id(ra)
+    right = source_id(rb)
+    if not left or not right or left != right:
+        return False
+    # A copied prompt number is not a usable source identity.
+    return not (left.isdigit()
+                or re.fullmatch(r'(?:email|msg|message)\s*\d+', left,
+                                re.IGNORECASE))
+
+
+def _opening_locations_compatible(ra, rb, prefix: str) -> bool:
+    """Allow an organization label to stand in for its concrete venue."""
+    la = ' '.join(_WORD_RE.findall(str(ra.get('location') or '').casefold()))
+    lb = ' '.join(_WORD_RE.findall(str(rb.get('location') or '').casefold()))
+    if not la or not lb or la == lb:
+        return True
+    org = ' '.join(_WORD_RE.findall(prefix.casefold()))
+    return la == org or lb == org
+
+
+def _opening_schedule_conflict(ra, rb) -> bool:
+    """Reject an opening fold when its explicit end/range facts disagree."""
+    def facts(row):
+        end_clocks = set()
+        end_dates = set()
+        unreadable_end = False
+        for field in ('end_time', 'end_date'):
+            value = str(row.get(field) or '').strip()
+            if not value:
+                continue
+            if re.match(r'^\d{4}-\d{2}-\d{2}', value):
+                end_dates.add(value[:10])
+            clock = row_clock({'time': value}) or row_clock({'date': value})
+            if clock:
+                end_clocks.add(clock)
+            elif not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                unreadable_end = True
+        parts = re.split(r'\s*(?:\bto\b|[–—-])\s*',
+                         str(row.get('time') or ''), flags=re.IGNORECASE)
+        range_end = row_clock({'time': parts[1]}) if len(parts) == 2 else ''
+        if range_end:
+            end_clocks.add(range_end)
+        return end_clocks, end_dates, unreadable_end
+
+    old_clocks, old_dates, old_unknown = facts(ra)
+    new_clocks, new_dates, new_unknown = facts(rb)
+    return (old_unknown or new_unknown
+            or (old_clocks and new_clocks and old_clocks != new_clocks)
+            or (old_dates and new_dates and old_dates != new_dates))
+
+
+def _opening_status_conflict(ra, rb, kind: str) -> bool:
+    """Treat a status stated only in one opening description as a split."""
+    blobs = []
+    for row in (ra, rb):
+        text = row_title(row, kind) + ' ' + str(row.get('description') or '')
+        blobs.append(set(_WORD_RE.findall(text.casefold())) & STATUS_WORDS)
+    return (bool(blobs[0]) != bool(blobs[1])
+            or (blobs[0] and blobs[1] and blobs[0] != blobs[1]))
+
+
 def effective_kid(row, kind: str, kid_names: Iterable[str] = ()) -> frozenset:
     """The kid a row is about: the pill when it names one, else a
     registered kid named in the title itself ("Pay Charlie's cafeteria
@@ -727,6 +825,29 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         return False
     orgs = list(org_names or ())
     if org_prefixes_conflict(ta_raw, tb_raw, orgs):
+        return False
+    # Opening-day notices are often split between a generic welcome message
+    # and a logistics message. Merge only the exact same organization prefix,
+    # same event day, compatible audience/clock (already checked above), and
+    # compatible locations. This does not lower the global fuzzy threshold.
+    raw_prefix_a = org_prefix(ta_raw)
+    prefix_a = _opening_org_prefix_key(ta_raw)
+    prefix_b = _opening_org_prefix_key(tb_raw)
+    opening_a = _opening_day_key(ta_raw)
+    opening_b = _opening_day_key(tb_raw)
+    if (kind == 'event' and da and db_ and da == db_
+            and prefix_a and prefix_a == prefix_b
+            and opening_a and opening_a == opening_b
+            and same_fact_title(ta_raw) != same_fact_title(tb_raw)):
+        # This branch is the newly recognized synonym case. A different
+        # source must stay separate even if the general fuzzy comparator
+        # would otherwise find enough shared words.
+        if not _same_nonempty_opening_source(ra, rb):
+            return False
+        if (_opening_locations_compatible(ra, rb, raw_prefix_a)
+                and not _opening_schedule_conflict(ra, rb)
+                and not _opening_status_conflict(ra, rb, kind)):
+            return True
         return False
     school_a, scope_a = _school_prefix(org_prefix(ta_raw), orgs)
     school_b, scope_b = _school_prefix(org_prefix(tb_raw), orgs)

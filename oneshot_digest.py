@@ -10516,23 +10516,34 @@ def _one_brain_same_fact_key(row, kind):
             _norm_twin_field(row.get('time')), _one_brain_calendar_scope(row))
 
 
-def _merge_one_brain_provable_twins(existing, duplicate):
-    """Keep the fullest deterministic representation of one source fact."""
+def _merge_one_brain_provable_twins(existing, duplicate,
+                                    combine_descriptions=False):
+    """Keep one source-backed row, optionally retaining distinct details."""
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
     old_description = str(existing.get('description') or '').strip()
     new_description = str(duplicate.get('description') or '').strip()
-    if len(new_description) > len(old_description):
-        existing['description'] = duplicate.get('description')
+    if old_description and new_description and combine_descriptions:
+        old_key = ' '.join(old_description.casefold().split())
+        new_key = ' '.join(new_description.casefold().split())
+        if new_key not in old_key and old_key not in new_key:
+            existing['description'] = old_description + '\n' + new_description
+        elif len(new_description) > len(old_description):
+            existing['description'] = duplicate.get('description')
+    elif new_description:
+        if not old_description or len(new_description) > len(old_description):
+            existing['description'] = duplicate.get('description')
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
     return existing
 
 
 def _one_brain_merge_twin(survivor, twin):
-    """Fold ``twin`` into ``survivor``: the fuller description, the higher
-    layer, any field the survivor left empty — and the named kid, because
+    """Fold ``twin`` into ``survivor`` and preserve narrow opening details.
+
+    The higher layer, any field the survivor left empty, and the named kid
+    are retained because
     the more specific title is often the one the writer left unlabelled
     (Kristin: "Marching Band Football Game at North Paulding High School"
     tagged Charlie next to "Harrison Bands: away game at North Paulding"
@@ -10585,7 +10596,19 @@ def _one_brain_merge_twin(survivor, twin):
         # printed range. Preserve its schedule instead of combining them.
         incoming = {key: value for key, value in twin.items()
                     if key not in ('time', 'start_time', 'end_time', 'end_date')}
-    _merge_one_brain_provable_twins(survivor, incoming)
+    opening_pair = False
+    try:
+        old_title = survivor.get('title') or survivor.get('task') or ''
+        new_title = twin.get('title') or twin.get('task') or ''
+        old_opening = _rh._opening_day_key(old_title)
+        new_opening = _rh._opening_day_key(new_title)
+        opening_pair = bool(
+            old_opening and old_opening == new_opening
+            and _rh._same_nonempty_opening_source(survivor, twin))
+    except Exception:
+        opening_pair = False
+    _merge_one_brain_provable_twins(
+        survivor, incoming, combine_descriptions=opening_pair)
     if (not conflicting_hours and old_start and old_start == new_start
             and new_range and not old_range):
         survivor['time'] = twin['time']
