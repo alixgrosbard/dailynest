@@ -5,7 +5,9 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import base64
 import binascii
+import hashlib
 import html
+import json
 import os
 import re
 import secrets
@@ -13,6 +15,7 @@ import threading
 import uuid
 from pathlib import Path
 from datetime import datetime
+from urllib.parse import quote, urlsplit
 
 import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
@@ -14397,14 +14400,43 @@ def view_item_email(kind, item_id):
                 return _email_unavailable('The original email for this item is unavailable.', 404)
             # Only this verified item capability may supply a different state
             # owner from the mailbox. Neither value is accepted from query data.
+            from source_email_links import signed_item_email_url
+            capability = signed_item_email_url(
+                request.host_url.rstrip('/'), user_id, kind, item_id, current)
             return view_email(current, _archive_owner_id=user_id,
-                              _archive_mailbox_id=mailbox)
+                              _archive_mailbox_id=mailbox,
+                              _attachment_query=urlsplit(capability).query)
     except Exception:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     destination = _current_item_email_destination(user_id, kind, item_id)
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
+
+
+@app.route('/email/item/<kind>/<item_id>/attachment/<attachment_id>')
+def view_item_email_attachment(kind, item_id, attachment_id):
+    """Serve an item email attachment through the exact item capability."""
+    from source_email_links import (verify_item_email_token, owned_source_row,
+                                    authorized_mailbox, native_gmail_id)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_email_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This email link could not be verified.', 401,
+                                  sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        current = str((row or {}).get('source_email_id') or '').strip()
+        mailbox = str((row or {}).get('source_mailbox_user_id') or '').strip()
+        if current != source or not native_gmail_id(current) or not mailbox:
+            return _email_unavailable('This attachment is unavailable.', 404)
+        if not authorized_mailbox(db, user_id, mailbox):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        return _source_attachment_response(current, attachment_id, mailbox)
+    except Exception:
+        return _email_unavailable('This attachment is unavailable.', 404)
 
 
 def _saved_native_source_page(owner_id, mailbox_id, message_id):
@@ -14597,8 +14629,133 @@ def _render_mime_part(part, body_loader=None):
     return '', 'empty'
 
 
+def _mime_attachments(part):
+    """Return explicit MIME files without touching their provider bytes."""
+    found = []
+    if not isinstance(part, dict):
+        return found
+    disposition = _mime_header(part, 'Content-Disposition').casefold()
+    filename = str(part.get('filename') or '').strip()
+    inline_image = (_mime_type(part).startswith('image/')
+                    and disposition.startswith('inline'))
+    explicit = not inline_image and (
+        disposition.startswith('attachment') or bool(filename))
+    if explicit:
+        body = part.get('body') or {}
+        attachment_id = str(body.get('attachmentId') or '').strip()
+        if attachment_id or (body.get('data') is not None and explicit):
+            if not attachment_id:
+                raw = json.dumps(part, sort_keys=True, separators=(',', ':')).encode()
+                attachment_id = 'inline-' + hashlib.sha256(raw).hexdigest()
+            if not filename:
+                filename = _mime_parameter(
+                    _mime_header(part, 'Content-Disposition'), 'filename')
+            found.append({
+                'id': attachment_id,
+                'filename': filename or 'attachment',
+                'mime_type': _mime_type(part) or 'application/octet-stream',
+                'size': int(body.get('size') or 0),
+                'data': body.get('data'),
+            })
+    for child in part.get('parts') or []:
+        found.extend(_mime_attachments(child))
+    return found
+
+
+_SOURCE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _safe_attachment_filename(filename):
+    """Make a header-safe basename while retaining a useful display name."""
+    filename = os.path.basename(str(filename or '')).replace('\\', '')
+    filename = ''.join(char for char in filename
+                       if ord(char) >= 32 and char not in '\x7f\r\n')
+    return filename[:180] or 'attachment'
+
+
+def _source_attachment_response(message_id, attachment_id, mailbox_id):
+    """Fetch one already-authorized Gmail attachment as a download."""
+    try:
+        creds = get_user_credentials(mailbox_id)
+        if not creds:
+            return _email_unavailable(
+                'This attachment is unavailable while your inbox is disconnected.',
+                503)
+        from googleapiclient.discovery import build as gbuild
+        service = gbuild('gmail', 'v1', credentials=creds)
+        msg = service.users().messages().get(
+            userId='me', id=message_id, format='full').execute()
+        candidates = _mime_attachments(msg.get('payload') or {})
+        part = next((item for item in candidates
+                     if item['id'] == attachment_id), None)
+        if not part:
+            return _email_unavailable('This attachment is unavailable.', 404)
+        if part['size'] > _SOURCE_ATTACHMENT_MAX_BYTES:
+            return _email_unavailable('This attachment is too large to open here.', 413)
+        encoded = part.get('data')
+        if encoded is None:
+            attachment = service.users().messages().attachments().get(
+                userId='me', messageId=message_id, id=attachment_id).execute()
+            encoded = (attachment or {}).get('data')
+        if not isinstance(encoded, str):
+            raise ValueError('invalid attachment data')
+        if not encoded and part['size']:
+            raise ValueError('missing attachment data')
+        if len(encoded) > ((_SOURCE_ATTACHMENT_MAX_BYTES * 4) // 3) + 8:
+            return _email_unavailable('This attachment is too large to open here.', 413)
+        encoded += '=' * (-len(encoded) % 4)
+        data = base64.b64decode(encoded.encode('ascii'), altchars=b'-_', validate=True)
+        if len(data) > _SOURCE_ATTACHMENT_MAX_BYTES:
+            return _email_unavailable('This attachment is too large to open here.', 413)
+        filename = _safe_attachment_filename(part['filename'])
+        ascii_name = filename.encode('ascii', errors='replace').decode('ascii') or 'attachment'
+        ascii_name = ascii_name.replace('"', "'").replace('\\', '_')
+        response = Response(data, mimetype=part['mime_type'])
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename)}")
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception as exc:
+        print(f'[Email View] Source attachment unavailable: {type(exc).__name__}')
+        return _email_unavailable(
+            'We could not open this attachment. Please try again later.', 503)
+
+
+@app.route('/email/<message_id>/attachment/<attachment_id>')
+def view_email_attachment(message_id, attachment_id):
+    """Serve an attachment only through the source email capability."""
+    if message_id.startswith('fwd-'):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    resolved_user_id = None
+    token_user = (request.args.get('u') or '').strip()
+    token_sig = (request.args.get('t') or '').strip()
+    if token_user and token_sig:
+        from digest_sender import verify_email_token
+        if verify_email_token(token_user, message_id, token_sig):
+            resolved_user_id = token_user
+        else:
+            return _email_unavailable('This email link could not be verified.', 401,
+                                      sign_in=True)
+    elif token_user or token_sig:
+        return _email_unavailable('This email link could not be verified.', 401,
+                                  sign_in=True)
+    elif 'user_id' in session:
+        resolved_user_id = session['user_id']
+    if not resolved_user_id:
+        return _email_unavailable('Sign in to open this attachment.', 401,
+                                  sign_in=True)
+    from source_email_links import native_gmail_id
+    if not native_gmail_id(message_id):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    return _source_attachment_response(message_id, attachment_id,
+                                       resolved_user_id)
+
+
 @app.route('/email/<message_id>')
-def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
+               _attachment_query=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14705,6 +14862,19 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
                     payload, body_loader=load_inline_body)
                 body_html = body_kind == 'html'
                 body_text = body_content if not body_html else ''
+                attachments = []
+                for attachment in _mime_attachments(payload):
+                    attachment = dict(attachment)
+                    attachment['url'] = (
+                        request.path.rstrip('/') + '/attachment/' +
+                        quote(attachment['id'], safe=''))
+                    query = _attachment_query
+                    if query is None and request.query_string:
+                        query = request.query_string.decode(
+                            'utf-8', errors='ignore')
+                    if query:
+                        attachment['url'] += '?' + query
+                    attachments.append(attachment)
                 # Make every link in the email body open in a new tab
                 # instead of trying to navigate the iframe itself. Combined
                 # with sandbox="allow-popups", this is what makes "click
@@ -14730,6 +14900,8 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
         .body-frame { padding: 20px; }
         .body-frame iframe { width: 100%; border: none; min-height: 400px; }
         .body-text { padding: 20px; font-size: 15px; line-height: 1.6; }
+        .attachments { padding: 16px 20px; border-bottom: 1px solid #E4DCD0; }
+        .attachments a { color: #4A7AE5; }
     </style>
 </head>
 <body>
@@ -14742,6 +14914,11 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
         <div class="meta"><strong>From:</strong> {{ sender }}</div>
         <div class="meta"><strong>Date:</strong> {{ date }}</div>
     </div>
+    {% if attachments %}
+    <div class="attachments"><strong>Attachments</strong><ul>
+    {% for attachment in attachments %}<li><a href="{{ attachment.url }}" download>{{ attachment.filename }}</a>{% if attachment.size %} ({{ attachment.size }} bytes){% endif %}</li>{% endfor %}
+    </ul></div>
+    {% endif %}
     {% if has_html %}
     <div style="padding: 12px 20px 0; font-size: 13px; color: #8E8E93;">
         Some images may not display in this email preview.
@@ -14772,7 +14949,7 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
                     message_id=message_id,
                     has_html=bool(body_html),
                     content_escaped=html.escape(content) if body_html else '',
-                    content_raw=body_text)
+                    content_raw=body_text, attachments=attachments)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
             status = getattr(getattr(e, 'resp', None), 'status', None)

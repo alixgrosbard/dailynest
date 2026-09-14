@@ -1,5 +1,7 @@
 """Saved-item links repair one item's source without redirecting shared mail."""
 import base64
+import html
+import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 from unittest.mock import MagicMock
 
@@ -73,6 +75,70 @@ def test_rendered_saved_link_follows_only_the_repaired_item(client, sources):
     for url in urls:
         assert client.get(path(url), follow_redirects=True).status_code == 200
     assert calls == [(uid, 'correct-mail'), (uid, 'original-mail')]
+
+
+def test_historical_item_capability_downloads_attachment_from_current_source(
+        client, sources, monkeypatch):
+    db, uid, _, calls = sources
+    import googleapiclient.discovery
+    def build(api, version, credentials):
+        service = MagicMock()
+        def fetch(**kwargs):
+            calls.append((credentials, kwargs['id']))
+            payload = {'mimeType': 'multipart/mixed', 'parts': [
+                {'mimeType': 'text/plain', 'body': {'data': 'Qm9keQ==' }},
+                {'mimeType': 'application/pdf', 'filename': 'new.pdf',
+                 'body': {'attachmentId': 'new-pdf', 'size': 8}},
+            ]}
+            result = MagicMock()
+            result.execute.return_value = {'id': kwargs['id'], 'payload': payload}
+            return result
+        service.users.return_value.messages.return_value.get.side_effect = fetch
+        def attachment(**kwargs):
+            result = MagicMock()
+            result.execute.return_value = {'data': 'TkVXIFBERg=='}
+            return result
+        service.users.return_value.messages.return_value.attachments.return_value.get.side_effect = attachment
+        return service
+    monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    old_url = item_url(uid, source='original-mail')
+    change_source(db, 'first', 'correct-mail')
+    page = client.get(path(old_url))
+    assert page.status_code == 200
+    assert b'new.pdf' in page.data
+    href = re.search(rb'href="([^"]*attachment/new-pdf[^"]*)"', page.data).group(1)
+    response = client.get(html.unescape(href.decode()))
+    assert response.status_code == 200
+    assert response.data == b'NEW PDF'
+    assert calls == [(uid, 'correct-mail'), (uid, 'correct-mail')]
+
+
+def test_item_attachment_rejects_changed_source_before_gmail(client, sources):
+    db, uid, _, calls = sources
+    change_source(db, 'first', 'correct-mail')
+    parsed = urlsplit(item_url(uid))
+    response = client.get(parsed.path + '/attachment/pdf-1?' + parsed.query)
+    assert response.status_code == 404
+    assert calls == []
+
+
+def test_item_attachment_rejects_wrong_owner_before_gmail(client, sources):
+    _, _, other, calls = sources
+    parsed = urlsplit(item_url(other))
+    response = client.get(parsed.path + '/attachment/pdf-1?' + parsed.query)
+    assert response.status_code in (401, 404)
+    assert calls == []
+
+
+def test_item_attachment_rejects_unauthorized_mailbox_before_gmail(client, sources):
+    db, uid, other, calls = sources
+    with db._connection() as conn:
+        conn.execute('UPDATE pending_events SET source_mailbox_user_id=? WHERE event_id=?',
+                     (other, 'first'))
+    parsed = urlsplit(item_url(uid))
+    response = client.get(parsed.path + '/attachment/pdf-1?' + parsed.query)
+    assert response.status_code == 404
+    assert calls == []
 
 
 def test_direct_historical_link_remains_the_exact_signed_message(client, sources):
