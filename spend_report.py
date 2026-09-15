@@ -280,8 +280,19 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
             b_provider['billed_usd'] = (b_provider['billed_usd'] or 0.0) + row_billed_usd
 
         if bucket in ('letter', 'first_letter', 'image', 'checker'):
-            bucket_by_day.setdefault(day, {})
-            bucket_by_day[day][bucket] = bucket_by_day[day].get(bucket, 0.0) + (est or 0.0)
+            # The per-letter numerator is every dollar we can put a
+            # number on: the provider's billed charge for the calls it
+            # billed PLUS the list-price estimate for the rest.
+            # cost_breakdown already splits the row into those two
+            # disjoint parts, so adding both never double-counts a call.
+            # Unknown calls (no bill, no usage) contribute no dollars and
+            # are counted so the day can be labelled incomplete.
+            known = row_billed_usd + (est or 0.0)
+            day_spend = bucket_by_day.setdefault(
+                day, {'usd': {}, 'unknown_calls': {}})
+            day_spend['usd'][bucket] = day_spend['usd'].get(bucket, 0.0) + known
+            day_spend['unknown_calls'][bucket] = (
+                day_spend['unknown_calls'].get(bucket, 0) + row_unknown_calls)
 
     _finalize_bucket(grand_total)
     for provider_days in by_provider_day.values():
@@ -299,16 +310,22 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
         all_days |= set(provider_days.keys())
     for day in sorted(all_days):
         letters_sent = int(letters_by_day.get(day) or 0)
-        day_spend = bucket_by_day.get(day, {})
+        day_spend = bucket_by_day.get(day, {'usd': {}, 'unknown_calls': {}})
         # "letter" bucket covers ordinary + first-letter combined per the
         # spec's own label; first_letter is ALSO listed separately under
         # buckets, so it is intentionally double-counted between the two
         # views but not summed together here beyond what the label says.
-        relevant = (day_spend.get('letter', 0.0)
-                    + day_spend.get('image', 0.0)
-                    + day_spend.get('checker', 0.0))
+        relevant_buckets = ('letter', 'image', 'checker')
+        relevant = sum(day_spend['usd'].get(b, 0.0) for b in relevant_buckets)
+        relevant_unknown = sum(day_spend['unknown_calls'].get(b, 0)
+                               for b in relevant_buckets)
         per_day[day] = {
             'letters_sent': letters_sent,
+            'known_usd': relevant,
+            'unknown_calls': relevant_unknown,
+            # the per-letter figure is a floor whenever any relevant call
+            # that day has an unknown charge
+            'incomplete': relevant_unknown > 0,
             'estimate_per_letter_usd': (
                 relevant / letters_sent if letters_sent > 0 else None),
         }
@@ -439,19 +456,23 @@ def render_html(report: Dict) -> str:
     parts.append('</table>')
 
     parts.append(
-        '<h2>Estimated spend per letter '
-        '(ordinary+first letters combined; first-letter callers listed '
-        'separately under buckets)</h2>')
+        '<h2>Spend per letter '
+        '(billed where the provider reported it, list-price estimate for '
+        'the rest; ordinary+first letters combined; first-letter callers '
+        'listed separately under buckets)</h2>')
     parts.append('<table><tr><th>Day</th><th>Letters sent</th>'
-                 '<th>Estimate per letter</th></tr>')
+                 '<th>Per letter</th><th>Unknown-cost calls</th></tr>')
     for day in sorted(report.get('per_day', {}).keys()):
         d = report['per_day'][day]
         per_letter = d.get('estimate_per_letter_usd')
         per_letter_cell = (_fmt_usd(per_letter) if per_letter is not None
                             else 'n/a (0 letters)')
+        if per_letter is not None and d.get('incomplete'):
+            per_letter_cell += ' (floor; incomplete)'
         parts.append(
             f'<tr><td>{e(day)}</td><td>{d.get("letters_sent", 0)}</td>'
-            f'<td>{e(per_letter_cell)}</td></tr>')
+            f'<td>{e(per_letter_cell)}</td>'
+            f'<td>{int(d.get("unknown_calls") or 0)}</td></tr>')
     parts.append('</table>')
 
     parts.append('<h2>Notes</h2><ul class="notes">')

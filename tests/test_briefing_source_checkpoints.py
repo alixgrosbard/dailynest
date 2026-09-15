@@ -425,7 +425,8 @@ def test_inline_image_checkpointing_respects_gate_and_attachment_order(tmp_path)
     payload = {"parts": [inline, attached]}
     import sms_media
 
-    def outcome(part, _mid, inline=False, attempts_used=0):
+    def outcome(part, _mid, inline=False, attempts_used=0,
+                on_attempt=None, max_tokens=None):
         label = "[inline image]" if inline else "[flyer.png]"
         return label, sms_media.OcrOutcome(
             sms_media.STATUS_TEXT,

@@ -697,6 +697,93 @@ def test_build_report_per_provider_totals_and_unknown():
     assert 'letter' in report['buckets']
 
 
+def test_per_letter_counts_a_fully_billed_writer_call():
+    # Reviewer repro (PR #429 re-review): a writer call the provider
+    # billed in full used to contribute $0 to cost-per-letter because
+    # the numerator summed only the list-price estimate for UNBILLED
+    # calls. Billed dollars are real dollars; they belong in the numerator.
+    row = {
+        'day': '2026-09-15', 'provider': 'xai', 'caller': 'oneshot_digest',
+        'model': 'grok-4.6', 'calls': 1, 'ok_calls': 1,
+        'billed_calls': 1, 'billed_usd': 0.12,
+        'input_tokens': 10000, 'output_tokens': 1000, 'unknown_calls': 0,
+    }
+    report = spend_report.build_report([row], {'2026-09-15': 1}, 1)
+    day = report['per_day']['2026-09-15']
+    assert day['estimate_per_letter_usd'] == pytest.approx(0.12)
+    assert day['known_usd'] == pytest.approx(0.12)
+    assert day['unknown_calls'] == 0
+    assert day['incomplete'] is False
+    # Two letters -> the billed charge is spread across them.
+    report2 = spend_report.build_report([row], {'2026-09-15': 2}, 1)
+    assert report2['per_day']['2026-09-15']['estimate_per_letter_usd'] == pytest.approx(0.06)
+
+
+def test_per_letter_mixes_billed_and_estimated_without_double_counting():
+    # Same day: one writer call billed by the provider at $0.12, a second
+    # writer row the provider did NOT bill, priced off list at grok-4.6
+    # rates (10k in / 1k out = $0.026), and one image read that failed
+    # with no usage (unknown charge). Numerator = billed 0.12 + estimate
+    # 0.026; the unknown call adds no dollars but marks the day incomplete.
+    billed = {
+        'day': '2026-09-15', 'provider': 'xai', 'caller': 'oneshot_digest',
+        'model': 'grok-4.6', 'calls': 1, 'ok_calls': 1,
+        'billed_calls': 1, 'billed_usd': 0.12,
+        'input_tokens': 10000, 'output_tokens': 1000, 'unknown_calls': 0,
+    }
+    estimated = {
+        'day': '2026-09-15', 'provider': 'xai', 'caller': 'oneshot_digest.brief',
+        'model': 'grok-4.6', 'calls': 1, 'ok_calls': 1,
+        'billed_calls': 0, 'billed_usd': None,
+        'input_tokens': 10000, 'output_tokens': 1000, 'unknown_calls': 0,
+    }
+    unknown_image = {
+        'day': '2026-09-15', 'provider': 'xai', 'caller': 'sms_ocr',
+        'model': 'grok-4.6', 'calls': 1, 'ok_calls': 0, 'failed_calls': 1,
+        'timeout_calls': 1, 'billed_calls': 0, 'billed_usd': None,
+        'input_tokens': 0, 'output_tokens': 0, 'unknown_calls': 1,
+    }
+    expected_est = llm_pricing.estimate_usd('grok-4.6', 10000, 1000)
+    assert expected_est == pytest.approx(0.026)
+
+    report = spend_report.build_report(
+        [billed, estimated, unknown_image], {'2026-09-15': 2}, 1)
+    day = report['per_day']['2026-09-15']
+    assert day['known_usd'] == pytest.approx(0.12 + expected_est)
+    assert day['estimate_per_letter_usd'] == pytest.approx((0.12 + expected_est) / 2)
+    assert day['unknown_calls'] == 1
+    assert day['incomplete'] is True
+
+    # Provider/grand totals agree with the per-letter numerator: billed
+    # and estimated parts are disjoint (no call is in both).
+    gt = report['grand_total']
+    assert gt['billed_usd'] == pytest.approx(0.12)
+    assert gt['estimate_usd'] == pytest.approx(expected_est)
+    assert gt['unknown_calls'] == 1
+    assert gt['incomplete'] is True
+
+    html = spend_report.render_html(report)
+    assert 'floor; incomplete' in html
+
+
+def test_per_letter_with_only_unknown_calls_is_zero_and_incomplete():
+    # A day whose only relevant call has an unknown charge must not
+    # read as a free letter without a warning.
+    unknown = {
+        'day': '2026-09-15', 'provider': 'xai', 'caller': 'oneshot_digest',
+        'model': 'grok-4.6', 'calls': 1, 'ok_calls': 0, 'failed_calls': 1,
+        'billed_calls': 0, 'billed_usd': None,
+        'input_tokens': 0, 'output_tokens': 0, 'unknown_calls': 1,
+    }
+    report = spend_report.build_report([unknown], {'2026-09-15': 1}, 1)
+    day = report['per_day']['2026-09-15']
+    assert day['estimate_per_letter_usd'] == 0.0
+    assert day['incomplete'] is True
+    assert day['unknown_calls'] == 1
+    html = spend_report.render_html(report)
+    assert 'floor; incomplete' in html
+
+
 def test_build_report_buckets_sum_to_grand_total_estimate():
     rows = [
         _daily_row('2026-09-01', 'xai', 'oneshot_digest.brief', 'grok-4.6'),
