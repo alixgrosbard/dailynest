@@ -7,7 +7,11 @@ import sqlite3
 from datetime import date, datetime
 from typing import Any, Dict
 
-from briefing_state import _clock_value, _source_clock
+from briefing_state import (
+    _clock_value,
+    _normalized_schedule_value,
+    _source_clock,
+)
 
 
 # Memory is model input. New database columns must not silently become visible.
@@ -612,9 +616,233 @@ def _memory_fingerprint(decision, source, acceptance_time):
         material, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
 
 
-def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
-                           accepted, current_sources, build_id: str, *,
-                           acceptance_time: str) -> Dict[str, Any]:
+def _event_snapshot_projection(fact):
+    """Project the parent-controlled event values used by the write guard."""
+    fields = fact.get("fields") or {}
+    return {
+        "start_time": _normalized_schedule_value(
+            "start_time", fields.get("start_time")),
+        "end_time": _normalized_schedule_value(
+            "end_time", fields.get("end_time")),
+        "child": str(fact.get("child") or "").strip().casefold(),
+        "date_stripped": bool(fact.get("date_stripped")),
+        "status": str(fact.get("status") or "active").strip().casefold(),
+    }
+
+
+def _event_current_projection(target, state):
+    """Project the locked authoritative event row and item state."""
+    def value(row, key, default=None):
+        try:
+            return row[key] if key in row.keys() else default
+        except AttributeError:
+            return default
+
+    canceled = _truthy(value(state or {}, "canceled", False))
+    hidden = bool(value(target, "hidden_at") and
+                  not value(target, "user_unhidden_at"))
+    status = ("canceled" if canceled else
+              ("done" if _truthy(value(target, "done", False)) else
+               ("dismissed" if value(target, "dismissed_at") else
+                ("hidden" if hidden else "active"))))
+    return {
+        "start_time": _normalized_schedule_value(
+            "start_time", value(target, "start_time")),
+        "end_time": _normalized_schedule_value(
+            "end_time", value(target, "end_time")),
+        "child": str(value(target, "child_name", value(target, "child", "")) or
+                     "").strip().casefold(),
+        "date_stripped": _truthy(value(target, "date_stripped", False)),
+        "status": status,
+    }
+
+
+def _locked_event_authority(conn, owner, item_id):
+    """Lock and reread the event, item state, and parent decisions."""
+    suffix = " FOR UPDATE" if not _is_sqlite(conn) else ""
+    target = _fetchone_dict(_execute(
+        conn, "SELECT * FROM pending_events WHERE user_id=? AND event_id=?" +
+        suffix, (owner, item_id)))
+    state = _fetchone_dict(_execute(
+        conn, "SELECT * FROM briefing_item_state WHERE user_id=? "
+        "AND item_kind='event' AND item_id=?" + suffix, (owner, item_id)))
+    if not _is_sqlite(conn):
+        # Parent rows are the other authoritative input that can change
+        # without incrementing item-state revision.
+        _execute(conn, "SELECT decision_id FROM parent_item_decisions "
+                       "WHERE user_id=? AND item_kind='event' AND item_id=? "
+                       "FOR UPDATE", (owner, item_id)).fetchall()
+    parents = _parent_decisions(conn, owner).get(("event", item_id), [])
+    return target, state, parents
+
+
+def _event_rejection(raw, reason):
+    return {"memory_ref": str(raw.get("memory_ref") or "").strip(),
+            "item_id": str(raw.get("item_id") or "").strip(),
+            "reason": reason}
+
+
+def _apply_event_memory_decision(conn, owner, snapshot, raw, current_sources,
+                                 build, acceptance_time):
+    """Apply one source-proven event schedule proposal through state authority.
+
+    ``None`` means the caller should continue with the context-only path. The
+    returned pair is either ``("rejected", record)``, ``("reused", record)``
+    or ``("applied", record)``.
+    """
+    kind = str(raw.get("kind") or "").strip()
+    if kind != "event":
+        return None
+    ref = str(raw.get("memory_ref") or "").strip()
+    item_id = str(raw.get("item_id") or "").strip()
+    decision_key = str(raw.get("decision_key") or ref or item_id).strip()
+    if not decision_key:
+        return "rejected", _event_rejection(raw, "decision_key_required")
+    if raw.get("owner_id") is not None and str(raw.get("owner_id")) != owner:
+        return "rejected", _event_rejection(raw, "wrong_owner")
+    source, source_error = _context_source(raw, current_sources)
+    if source_error:
+        return "rejected", _event_rejection(raw, source_error)
+    # Receipt identity is checked before snapshot revision or parent-state
+    # checks, so an identical retry reuses the original result after a later
+    # writer or parent action has changed the live row.
+    if not _is_sqlite(conn):
+        _execute(conn, "SELECT pg_advisory_xact_lock(hashtext(?))",
+                 (f"{owner}\x1f{build}\x1f{decision_key}",))
+    fingerprint = _memory_fingerprint(raw, source, acceptance_time)
+    receipt = _fetchone_dict(_execute(
+        conn, "SELECT input_fingerprint, result_json FROM briefing_memory_receipts "
+        "WHERE user_id=? AND build_id=? AND decision_key=?",
+        (owner, build, decision_key)))
+    if receipt is not None:
+        if receipt["input_fingerprint"] != fingerprint:
+            raise MemoryReceiptConflict(
+                f"receipt key reused with different input: {decision_key}")
+        try:
+            reused = json.loads(receipt["result_json"])
+        except (TypeError, ValueError):
+            raise MemoryReceiptConflict("stored memory receipt is invalid")
+        return "reused", reused
+
+    facts = {str(fact.get("memory_ref") or "").strip(): fact
+             for fact in snapshot.get("facts") or [] if isinstance(fact, dict)}
+    fact = facts.get(ref)
+    if (fact is None or str(fact.get("owner_id") or owner) != owner or
+            str(fact.get("kind") or "") != "event" or
+            str(fact.get("item_id") or "") != item_id):
+        return "rejected", _event_rejection(raw, "memory_identity_mismatch")
+    expected_revision = raw.get("revision")
+    fact_revision = fact.get("revision")
+    if (not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or
+            not isinstance(fact_revision, int) or isinstance(fact_revision, bool)):
+        return "rejected", _event_rejection(raw, "invalid_revision")
+    if expected_revision != fact_revision:
+        return "rejected", _event_rejection(raw, "stale_revision")
+    if str(fact.get("status") or "active").strip().casefold() != "active":
+        reason = ("parent_hidden" if str(fact.get("status") or "").casefold()
+                  == "hidden" else "inactive_memory")
+        return "rejected", _event_rejection(raw, reason)
+    if fact.get("parent_decision"):
+        return "rejected", _event_rejection(raw, "parent_state_protected")
+    action = str(raw.get("action") or "").strip().casefold()
+    if action != "update":
+        return "rejected", _event_rejection(raw, "unsupported_action")
+    if not str(raw.get("reason") or "").strip():
+        return "rejected", _event_rejection(raw, "reason_required")
+    if raw.get("confirmed") not in (None, True):
+        return "rejected", _event_rejection(raw, "unconfirmed_schedule_change")
+    for key in ("title", "description", "child", "deadline", "date", "time"):
+        if raw.get(key) not in (None, ""):
+            return "rejected", _event_rejection(raw, "unsupported_field")
+    for key in ("status", "linked_event_id", "source_series_key",
+                "series_key_evidence", "relationships", "target_memory_ref",
+                "target_item_id", "target_revision"):
+        if raw.get(key) not in (None, "", [], {}):
+            return "rejected", _event_rejection(raw, "unsupported_field")
+    values = raw.get("values")
+    if not isinstance(values, dict) or not values:
+        return "rejected", _event_rejection(raw, "schedule_values_required")
+    unsupported = sorted(set(values) - {"start_time", "end_time"})
+    if unsupported:
+        return "rejected", dict(_event_rejection(raw, "unsupported_field"),
+                                 fields=unsupported)
+    for field, value in values.items():
+        normalized = _normalized_schedule_value(field, value)
+        if (not isinstance(value, str) or not value.strip() or
+                not normalized):
+            return "rejected", dict(_event_rejection(
+                raw, "full_schedule_value_required"), fields=[field])
+
+    if not _source_is_newer(fact, source[0]):
+        return "rejected", _event_rejection(raw, "stale_source")
+
+    target, state, parents = _locked_event_authority(conn, owner, item_id)
+    if target is None or state is None:
+        return "rejected", _event_rejection(raw, "missing_source_baseline")
+    if (not isinstance(state.get("revision"), int) or
+            state["revision"] != expected_revision):
+        return "rejected", _event_rejection(raw, "stale_revision")
+    if (_event_current_projection(target, state) !=
+            _event_snapshot_projection(fact) or
+            parents != (fact.get("parent_decision") or [])):
+        return "rejected", _event_rejection(raw, "parent_state_changed")
+
+    field_quotes = raw.get("field_quotes")
+    if not isinstance(field_quotes, dict):
+        return "rejected", _event_rejection(raw, "field_quotes_required")
+    helper_source = dict(source[0])
+    # briefing_state's legacy source map is keyed by gmail_id/id. Canonicalize
+    # only the selected source record, without broadening the source set.
+    helper_source["gmail_id"] = _context_source_identity(source[0])[0]
+    update = {
+        "kind": "event", "item_id": item_id, "confirmed": True,
+        "values": values, "field_quotes": field_quotes,
+        "source_email_ids": [helper_source["gmail_id"]],
+        "source_timestamp": source[1],
+        "evidence_quote": raw.get("evidence_quote") or raw.get("source_quote"),
+    }
+    if _is_sqlite(conn):
+        from briefing_state import apply_state_updates
+    else:
+        from briefing_state_pg import apply_state_updates
+    event_savepoint = "dn_memory_event_apply"
+    _execute(conn, f"SAVEPOINT {event_savepoint}")
+    try:
+        state_result = apply_state_updates(
+            conn, owner, [update], [helper_source], schedule_only=True,
+            commit=False, applied_at=acceptance_time)
+    except Exception:
+        _execute(conn, f"ROLLBACK TO SAVEPOINT {event_savepoint}")
+        _execute(conn, f"RELEASE SAVEPOINT {event_savepoint}")
+        raise
+    accepted_rows = state_result.get("accepted") or []
+    if not accepted_rows:
+        _execute(conn, f"ROLLBACK TO SAVEPOINT {event_savepoint}")
+        _execute(conn, f"RELEASE SAVEPOINT {event_savepoint}")
+        details = (state_result.get("conflicts") or
+                   state_result.get("skipped") or [])
+        reason = details[0].get("reason") if details else "state_rejected"
+        return "rejected", _event_rejection(raw, reason)
+    changes = accepted_rows[0].get("changes") or []
+    if len(changes) != len(values):
+        _execute(conn, f"ROLLBACK TO SAVEPOINT {event_savepoint}")
+        _execute(conn, f"RELEASE SAVEPOINT {event_savepoint}")
+        return "rejected", _event_rejection(raw, "partial_schedule_application")
+    _execute(conn, f"RELEASE SAVEPOINT {event_savepoint}")
+    applied = dict(accepted_rows[0])
+    applied.update({"memory_ref": ref, "decision_key": decision_key,
+                    "acceptance_time": acceptance_time})
+    _execute(conn, "INSERT INTO briefing_memory_receipts "
+                   "(user_id,build_id,decision_key,input_fingerprint,result_json,created_at) "
+                   "VALUES (?,?,?,?,?,?)",
+             (owner, build, decision_key, fingerprint,
+              json.dumps(applied, sort_keys=True), acceptance_time))
+    return "applied", applied
+
+
+def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
+                                 accepted, current_sources, build_id: str, *,
+                                 acceptance_time: str) -> Dict[str, Any]:
     """Apply validated private context decisions and durable receipts.
 
     The caller owns the outer transaction.  When called directly this starts
@@ -655,6 +883,18 @@ def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
                 result["rejected"].append({"reason": "invalid_decision"})
                 continue
             kind = str(raw.get("kind") or "").strip()
+            event_result = _apply_event_memory_decision(
+                conn, owner, snapshot, raw, current_sources, build,
+                normalized_acceptance_time)
+            if event_result is not None:
+                outcome, record = event_result
+                if outcome == "applied":
+                    result["applied"].append(record)
+                elif outcome == "reused":
+                    result["reused"].append(record)
+                else:
+                    result["rejected"].append(record)
+                continue
             action = str(raw.get("action") or "").strip().casefold()
             context_id = str(raw.get("context_id") or raw.get("item_id") or "").strip()
             ref = str(raw.get("memory_ref") or "").strip()
@@ -815,6 +1055,27 @@ def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
     if not started:
         _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
     return result
+
+
+def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
+                           accepted, current_sources, build_id: str, *,
+                           acceptance_time: str) -> Dict[str, Any]:
+    """Apply context decisions and event schedule proposals atomically.
+
+    The state helper requires ``sqlite3.Row`` while the memory receipt path
+    accepts either row shape. Establish it for the complete operation and
+    restore the caller's factory even when transaction setup or a write fails.
+    """
+    original_factory = getattr(conn, "row_factory", None)
+    if _is_sqlite(conn):
+        conn.row_factory = sqlite3.Row
+    try:
+        return _apply_memory_decisions_impl(
+            conn, user_id, snapshot, accepted, current_sources, build_id,
+            acceptance_time=acceptance_time)
+    finally:
+        if _is_sqlite(conn):
+            conn.row_factory = original_factory
 
 
 _MEMORY_DECISION_ACTIONS = frozenset({"keep", "update"})

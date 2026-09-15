@@ -136,6 +136,7 @@ stand today (Alembic head 0041). Two changes below are the direct result:
   zero divergence detection until `database_pg.py` grows these methods.
 """
 
+import json
 import os
 
 
@@ -146,6 +147,15 @@ def dual_write_enabled() -> bool:
     return (os.environ.get('DUAL_WRITE_ENABLED', '') or '').strip().lower() in (
         '1', 'true', 'yes', 'on',
     )
+
+
+def _memory_decision_material(decision):
+    """Canonicalize model input like receipt fingerprints do."""
+    material = dict(decision)
+    for key in ('accepted_at', 'applied_at', 'acceptance_time'):
+        material.pop(key, None)
+    return json.dumps(material, sort_keys=True, default=str,
+                      separators=(',', ':'))
 
 
 # Methods safe to mirror with a direct "call both with the same args"
@@ -284,6 +294,8 @@ class DualWriteDatabase:
             return primary_attr
 
         def wrapper(*args, **kwargs):
+            if dual_write_enabled() and name == 'apply_memory_decisions':
+                self._reject_ambiguous_memory_batch(args, kwargs)
             result = primary_attr(*args, **kwargs)
             if dual_write_enabled():
                 if name == 'apply_memory_decisions':
@@ -293,6 +305,30 @@ class DualWriteDatabase:
             return result
 
         return wrapper
+
+    @staticmethod
+    def _reject_ambiguous_memory_batch(args, kwargs):
+        """Reject conflicting same-key inputs before either backend writes."""
+        from briefing_memory import MemoryReceiptConflict, _decision_list
+
+        accepted = kwargs.get('accepted')
+        if accepted is None and len(args) >= 3:
+            accepted = args[2]
+        seen = {}
+        for decision in _decision_list(accepted):
+            if not isinstance(decision, dict):
+                continue
+            key = str(decision.get('decision_key') or
+                      decision.get('memory_ref') or
+                      decision.get('context_id') or
+                      decision.get('item_id') or '').strip()
+            if not key:
+                continue
+            material = _memory_decision_material(decision)
+            if key in seen and seen[key] != material:
+                raise MemoryReceiptConflict(
+                    f"same-batch decision key has conflicting input: {key}")
+            seen[key] = material
 
     def _mirror_to_secondary(self, name, args, kwargs):
         try:

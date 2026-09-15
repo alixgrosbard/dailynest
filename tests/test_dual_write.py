@@ -12,6 +12,8 @@ import os
 import pytest
 
 import dual_write
+from briefing_memory import MemoryReceiptConflict
+from database import Database
 from dual_write import DualWriteDatabase, WRITE_METHODS, dual_write_enabled
 
 
@@ -146,6 +148,55 @@ def test_memory_mirror_filters_rejected_decisions(monkeypatch):
     assert secondary.calls == [('apply_memory_decisions', [decisions[0]])]
 
 
+@pytest.mark.parametrize(
+    'first_revision, second_revision', [(False, 0), (True, 1)],
+)
+def test_memory_mirror_rejects_conflicting_same_key_before_primary_write(
+        monkeypatch, first_revision, second_revision):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decisions = [
+        {'decision_key': 'same-key', 'kind': 'context',
+         'context_id': 'accepted-context', 'revision': first_revision},
+        {'decision_key': 'same-key', 'kind': 'event',
+         'item_id': 'rejected-event', 'revision': second_revision},
+    ]
+    with pytest.raises(MemoryReceiptConflict, match='same-key'):
+        db.apply_memory_decisions(
+            'u1', {}, decisions, [], 'b1',
+            acceptance_time='2026-09-14 03:00:00')
+    assert primary.calls == []
+    assert secondary.calls == []
+
+
+def test_memory_mirror_allows_identical_same_key_duplicates(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decision = {'decision_key': 'keep-me', 'kind': 'context',
+                'context_id': 'same-input', 'revision': 0}
+    result = db.apply_memory_decisions(
+        'u1', {}, [decision, dict(decision)], [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    assert result['applied']
+    assert secondary.calls == [('apply_memory_decisions', [decision, decision])]
+
+
+def test_memory_mirror_ignores_model_owned_timestamp_fields(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decision = {'decision_key': 'keep-me', 'kind': 'context',
+                'context_id': 'same-input', 'revision': 0,
+                'acceptance_time': 'model-stamp-a'}
+    same_input = dict(decision, acceptance_time='model-stamp-b')
+    db.apply_memory_decisions(
+        'u1', {}, [decision, same_input], [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    assert secondary.calls == [('apply_memory_decisions', [decision, same_input])]
+
+
 def test_memory_mirror_secondary_rejection_is_visible(monkeypatch):
     monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
     primary, secondary = _StubPrimary(), _StubSecondary()
@@ -199,7 +250,7 @@ def test_memory_mirror_sanitizes_secondary_memory_exception(monkeypatch, capsys)
 
 
 def test_real_memory_mirror_preserves_timestamps_and_snapshot_digest(
-    monkeypatch, tmp_path,
+        monkeypatch, tmp_path,
 ):
     from database import Database
 
@@ -250,6 +301,193 @@ def test_real_memory_mirror_preserves_timestamps_and_snapshot_digest(
         ('2026-09-14 03:00:00', '2026-09-14 03:00:00'),
         ('2026-09-14 03:00:00', '2026-09-14 03:00:00'),
     ]
+
+
+@pytest.fixture
+def real_sqlite_pg_memory_pair(tmp_path):
+    """Opt-in isolated SQLite-primary/Postgres-secondary memory stores."""
+    admin_dsn = os.environ.get('DAILYNEST_MEMORY_PG_ADMIN_DSN', '').strip()
+    if not admin_dsn:
+        pytest.skip('set DAILYNEST_MEMORY_PG_ADMIN_DSN for real mirror cases')
+    from alembic import command
+    from alembic.config import Config
+    from database_pg import PostgresDatabase, _POOLS
+    from tests.test_briefing_memory_persistence import (
+        _REPO_ROOT, _drop_postgres_case, _fresh_postgres_case,
+    )
+
+    name, dsn = _fresh_postgres_case()
+    try:
+        config = Config(os.path.join(_REPO_ROOT, 'alembic.ini'))
+        config.set_main_option('sqlalchemy.url', dsn)
+        command.upgrade(config, 'head')
+        primary = Database(db_path=str(tmp_path / 'mirror-primary.db'))
+        secondary = PostgresDatabase(dsn=dsn)
+        yield primary, secondary
+    finally:
+        pool = _POOLS.pop(dsn, None)
+        if pool is not None:
+            pool.closeall()
+        _drop_postgres_case(name)
+
+
+def _insert_fixed_mirror_user(instance, owner):
+    with instance._connection() as conn:
+        if hasattr(conn, 'execute'):
+            conn.execute(
+                'INSERT INTO users (id,email,google_id) VALUES (?,?,?)',
+                (owner, f'{owner}@example.com', f'{owner}-google'))
+        else:
+            cursor = conn.cursor()
+            cursor.execute(
+                'INSERT INTO users (id,email,google_id) VALUES (%s,%s,%s)',
+                (owner, f'{owner}@example.com', f'{owner}-google'))
+
+
+def _seed_fixed_mirror_event(instance, owner):
+    instance.add_pending_event(
+        'mirror-event', 'Practice', '2026-09-24 18:00:00',
+        end_time='2026-09-24 20:00:00', user_id=owner,
+        source_email_id='mirror-event-old',
+        source_mailbox_user_id='mirror-event-mailbox')
+    old_quote = 'Practice is September 24 from 6 PM to 8 PM'
+    assert instance.register_briefing_item_source(owner, 'event', 'mirror-event', {
+        'gmail_id': 'mirror-event-old',
+        'source_mailbox_user_id': 'mirror-event-mailbox',
+        'source_timestamp': '2026-09-14 12:00:00',
+        'body': old_quote,
+        '_schedule_field_evidence': {
+            'start_time': old_quote, 'end_time': old_quote,
+        },
+    })
+
+
+def _mirror_event_state(instance, owner):
+    event = instance.get_pending_event('mirror-event')
+    snapshot = instance.get_briefing_memory_snapshot(owner, '2026-09-15')
+    fact = next(f for f in snapshot['facts'] if f['item_id'] == 'mirror-event')
+    with instance._connection() as conn:
+        if hasattr(conn, 'execute'):
+            state = conn.execute(
+                'SELECT revision, applied_at FROM briefing_item_state '
+                'WHERE user_id=? AND item_kind=? AND item_id=?',
+                (owner, 'event', 'mirror-event')).fetchone()
+            changes = conn.execute(
+                'SELECT accepted_at, old_value, new_value '
+                'FROM briefing_schedule_changes WHERE user_id=? '
+                'AND event_id=? ORDER BY change_id',
+                (owner, 'mirror-event')).fetchall()
+        else:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT revision, applied_at FROM briefing_item_state '
+                'WHERE user_id=%s AND item_kind=%s AND item_id=%s',
+                (owner, 'event', 'mirror-event'))
+            state = cursor.fetchone()
+            cursor.execute(
+                'SELECT accepted_at, old_value, new_value '
+                'FROM briefing_schedule_changes WHERE user_id=%s '
+                'AND event_id=%s ORDER BY change_id',
+                (owner, 'mirror-event'))
+            changes = cursor.fetchall()
+    return {
+        'event': (event['start_time'], event['end_time']),
+        'fact': {
+            'memory_ref': fact['memory_ref'],
+            'revision': fact['revision'],
+            'fields': {
+                'start_time': fact['fields'].get('start_time'),
+                'end_time': fact['fields'].get('end_time'),
+            },
+            'state': fact['state'],
+            'source': fact['source'],
+        },
+        'state': tuple(state),
+        'changes': [tuple(row) for row in changes],
+        'manifest_digest': snapshot['manifest']['input_digest'],
+    }
+
+
+def test_real_event_mirror_matches_sqlite_primary_and_pg_secondary(
+        monkeypatch, real_sqlite_pg_memory_pair):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner = 'fixed-mirror-event-owner'
+    for instance in (primary, secondary):
+        _insert_fixed_mirror_user(instance, owner)
+        _seed_fixed_mirror_event(instance, owner)
+    snapshot = primary.get_briefing_memory_snapshot(owner, '2026-09-15')
+    source = {
+        'gmail_id': 'mirror-event-new',
+        'source_mailbox_user_id': 'mirror-event-mailbox',
+        'source_timestamp': '2026-09-15 12:00:00',
+        'subject': 'Practice moved',
+        'body': 'Practice is September 24 from 6:30 PM to 8:30 PM',
+    }
+    fact = next(f for f in snapshot['facts'] if f['item_id'] == 'mirror-event')
+    decision = {
+        'decision_key': 'fixed-mirror-event-decision',
+        'memory_ref': fact['memory_ref'], 'item_id': 'mirror-event',
+        'kind': 'event', 'revision': fact['revision'], 'action': 'update',
+        'reason': 'new schedule confirmed',
+        'values': {'start_time': '2026-09-24 18:30:00',
+                   'end_time': '2026-09-24 20:30:00'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'start_time': source['body'],
+                         'end_time': source['body']},
+    }
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    result = wrapper.apply_memory_decisions(
+        owner, snapshot, [decision], [source], 'fixed-mirror-event-build',
+        acceptance_time='2026-09-15 15:00:00+00:00')
+    assert result['applied'][0]['acceptance_time'] == '2026-09-15 15:00:00+00:00'
+    assert wrapper.divergences == []
+    assert _mirror_event_state(primary, owner) == _mirror_event_state(secondary, owner)
+
+
+def test_real_duplicate_key_mixed_batch_cannot_mirror_rejected_raw(
+        monkeypatch, real_sqlite_pg_memory_pair):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner = 'fixed-duplicate-key-owner'
+    for instance in (primary, secondary):
+        _insert_fixed_mirror_user(instance, owner)
+    source = {
+        'gmail_id': 'fixed-context-mail',
+        'source_mailbox_user_id': 'fixed-context-mailbox',
+        'source_timestamp': '2026-09-15 12:00:00',
+        'subject': 'Pickup policy',
+        'body': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+    }
+    context = {
+        'decision_key': 'fixed-collision-key', 'action': 'create',
+        'kind': 'context', 'context_id': 'fixed-context', 'revision': 0,
+        'fields': {
+            'context_type': 'pickup_policy',
+            'description': 'Aunt Maya may pick up Jack after school.',
+        },
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+    }
+    rejected_event = {
+        'decision_key': 'fixed-collision-key', 'kind': 'event',
+        'item_id': 'rejected-event', 'memory_ref': 'missing-ref',
+        'revision': 0, 'action': 'update', 'values': {'end_time': '20:30'},
+    }
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    with pytest.raises(MemoryReceiptConflict, match='fixed-collision-key'):
+        wrapper.apply_memory_decisions(
+            owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+            [context, rejected_event], [source], 'fixed-collision-build',
+            acceptance_time='2026-09-15 15:00:00+00:00')
+    assert wrapper._secondary is None
+    assert primary.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'] == []
+    assert secondary.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'] == []
 
 
 def test_secondary_factory_none_is_safe(monkeypatch):
