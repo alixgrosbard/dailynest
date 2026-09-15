@@ -7,6 +7,7 @@ which checks the real classes to catch drift as database.py/database_pg.py
 keep changing.
 """
 
+import json
 import os
 
 import pytest
@@ -220,6 +221,23 @@ def test_memory_mirror_normalizes_decision_container(monkeypatch):
     assert secondary.calls == [('apply_memory_decisions', [decision])]
 
 
+@pytest.mark.parametrize(
+    'identity', [
+        {'decision_key': ' keep-me '},
+        {'memory_ref': ' keep-me '},
+    ],
+)
+def test_memory_mirror_normalizes_padded_decision_identity(monkeypatch, identity):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decision = dict(identity, kind='context', context_id='same-input')
+    db.apply_memory_decisions(
+        'u1', {}, [decision], [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    assert secondary.calls == [('apply_memory_decisions', [decision])]
+
+
 def test_memory_mirror_normalizes_keyword_decision_container(monkeypatch):
     monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
     primary, secondary = _StubPrimary(), _StubSecondary()
@@ -362,7 +380,7 @@ def _seed_fixed_mirror_event(instance, owner):
     })
 
 
-def _mirror_event_state(instance, owner):
+def _mirror_event_state(instance, owner, build):
     event = instance.get_pending_event('mirror-event')
     snapshot = instance.get_briefing_memory_snapshot(owner, '2026-09-15')
     fact = next(f for f in snapshot['facts'] if f['item_id'] == 'mirror-event')
@@ -377,6 +395,10 @@ def _mirror_event_state(instance, owner):
                 'FROM briefing_schedule_changes WHERE user_id=? '
                 'AND event_id=? ORDER BY change_id',
                 (owner, 'mirror-event')).fetchall()
+            receipt = conn.execute(
+                'SELECT decision_key, input_fingerprint, result_json '
+                'FROM briefing_memory_receipts WHERE user_id=? AND build_id=?',
+                (owner, build)).fetchone()
         else:
             cursor = conn.cursor()
             cursor.execute(
@@ -390,6 +412,11 @@ def _mirror_event_state(instance, owner):
                 'AND event_id=%s ORDER BY change_id',
                 (owner, 'mirror-event'))
             changes = cursor.fetchall()
+            cursor.execute(
+                'SELECT decision_key, input_fingerprint, result_json '
+                'FROM briefing_memory_receipts WHERE user_id=%s AND build_id=%s',
+                (owner, build))
+            receipt = cursor.fetchone()
     return {
         'event': (event['start_time'], event['end_time']),
         'fact': {
@@ -405,6 +432,9 @@ def _mirror_event_state(instance, owner):
         'state': tuple(state),
         'changes': [tuple(row) for row in changes],
         'manifest_digest': snapshot['manifest']['input_digest'],
+        'receipt': (receipt[0], receipt[1],
+                    json.loads(receipt[2]) if isinstance(receipt[2], str)
+                    else receipt[2]),
     }
 
 
@@ -425,7 +455,7 @@ def test_real_event_mirror_matches_sqlite_primary_and_pg_secondary(
     }
     fact = next(f for f in snapshot['facts'] if f['item_id'] == 'mirror-event')
     decision = {
-        'decision_key': 'fixed-mirror-event-decision',
+        'decision_key': ' fixed-mirror-event-decision ',
         'memory_ref': fact['memory_ref'], 'item_id': 'mirror-event',
         'kind': 'event', 'revision': fact['revision'], 'action': 'update',
         'reason': 'new schedule confirmed',
@@ -445,7 +475,9 @@ def test_real_event_mirror_matches_sqlite_primary_and_pg_secondary(
         acceptance_time='2026-09-15 15:00:00+00:00')
     assert result['applied'][0]['acceptance_time'] == '2026-09-15 15:00:00+00:00'
     assert wrapper.divergences == []
-    assert _mirror_event_state(primary, owner) == _mirror_event_state(secondary, owner)
+    assert _mirror_event_state(
+        primary, owner, 'fixed-mirror-event-build') == _mirror_event_state(
+            secondary, owner, 'fixed-mirror-event-build')
 
 
 def test_real_duplicate_key_mixed_batch_cannot_mirror_rejected_raw(

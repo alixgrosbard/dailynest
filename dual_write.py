@@ -158,6 +158,14 @@ def _memory_decision_material(decision):
                       separators=(',', ':'))
 
 
+def _memory_decision_key(decision):
+    """Use the same stripped key/fallback identity as memory application."""
+    return str(decision.get('decision_key') or
+               decision.get('memory_ref') or
+               decision.get('context_id') or
+               decision.get('item_id') or '').strip()
+
+
 # Methods safe to mirror with a direct "call both with the same args"
 # strategy: verified to contain a real INSERT/UPDATE/DELETE, verified to NOT
 # generate their own primary key internally, and verified to exist on both
@@ -318,10 +326,7 @@ class DualWriteDatabase:
         for decision in _decision_list(accepted):
             if not isinstance(decision, dict):
                 continue
-            key = str(decision.get('decision_key') or
-                      decision.get('memory_ref') or
-                      decision.get('context_id') or
-                      decision.get('item_id') or '').strip()
+            key = _memory_decision_key(decision)
             if not key:
                 continue
             material = _memory_decision_material(decision)
@@ -354,13 +359,11 @@ class DualWriteDatabase:
         if accepted is None and len(args) >= 3:
             accepted = args[2]
         decisions = _decision_list(accepted)
-        keys = {str(item.get('decision_key') or item.get('memory_ref') or
-                     item.get('context_id') or item.get('item_id') or '')
+        keys = {_memory_decision_key(item)
                 for bucket in ('applied', 'reused')
                 for item in (result.get(bucket) or []) if isinstance(item, dict)}
         decisions = [item for item in decisions if isinstance(item, dict) and
-                     str(item.get('decision_key') or item.get('memory_ref') or
-                         item.get('context_id') or item.get('item_id') or '') in keys]
+                     _memory_decision_key(item) in keys]
         if not decisions:
             return
         if len(args) >= 3:
