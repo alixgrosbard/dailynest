@@ -27,6 +27,19 @@ import spend_report
 from database import Database
 
 
+@pytest.fixture(autouse=True)
+def _clear_call_timer():
+    """begin_call() state is thread-local and other tests in a wider run
+    (e.g. an oneshot test that drives _messages_create) can leave a
+    started clock behind on this thread; the one-shot timer test must not
+    depend on run order."""
+    claude_usage._local.call_started = None
+    claude_usage._local.job = None
+    yield
+    claude_usage._local.call_started = None
+    claude_usage._local.job = None
+
+
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     path = str(tmp_path / 'spend_test.db')
