@@ -1,20 +1,20 @@
 """Stored picture transcriptions, reused across days per mailbox.
 
-Revision ID: 0051
-Revises: 0050
+Revision ID: 0052
+Revises: 0051
 """
 import os
 from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = "0051"
-down_revision: Union[str, Sequence[str], None] = "0050"
+revision: str = "0052"
+down_revision: Union[str, Sequence[str], None] = "0051"
 branch_labels = None
 depends_on = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), "..", "sql",
-                         "0051_attachment_transcripts.sql")
+                         "0052_attachment_transcripts.sql")
 
 
 def _statements():

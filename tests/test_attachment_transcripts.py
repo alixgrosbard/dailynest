@@ -359,7 +359,7 @@ def test_table_is_created_at_boot_and_leaves_with_the_account():
 
 def test_migration_sql_mirrors_the_module_schema():
     path = os.path.join(os.path.dirname(__file__), '..', 'migrations', 'sql',
-                        '0051_attachment_transcripts.sql')
+                        '0052_attachment_transcripts.sql')
     with open(path) as f:
         sql = f.read()
     for col in ('user_id TEXT NOT NULL', 'content_key TEXT NOT NULL',
