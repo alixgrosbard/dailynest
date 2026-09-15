@@ -659,13 +659,90 @@ def _model_rejects_temperature(model):
     )
 
 
+# WRITER PROMPT CACHE PREFIX (AI-cost plan Step D, 2026-09-15). Default
+# OFF. The writer prompt used to be ONE user message with today's date,
+# the parent, the kids and the calendar strip at the top, then ~4,000
+# tokens of fixed rulebook and schema, then the emails. xAI caches a
+# request prefix only at message granularity (messages at the start of
+# the array that match a previous request exactly), so with the family's
+# name in the first line the rulebook was re-paid in full on every call.
+# ON: the rulebook becomes the `system` message with no per-family or
+# per-day value inside it, and everything that changes (date, parent,
+# kids, calendar strip, per-window email lists, Remember block, emails)
+# rides in the user message. The same rulebook is then byte-identical
+# across every chunk, retry, look-back and family that shares the same
+# feature flags, and the x-grok-conv-id header is a hash of that rulebook
+# so those requests land on the same server (xAI caches per server).
+# OFF = the old single message, byte-identical. Rollback = unset.
+# SUNSET: make unconditional and delete the flag after two clean fleet
+# weeks with cache hits in the logs and letters graded equal off delivered
+# Resend HTML. `WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS` may only narrow.
+PROMPT_SPLIT_MARKER = '\n\x1e<<DAILYNEST-BRIEFING-SPLIT>>\x1e\n'
+
+
+def prompt_cache_prefix_enabled():
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def prompt_cache_prefix_enabled_for(email):
+    """Flag on, and (when the narrowing list is set) this family is on it."""
+    if not prompt_cache_prefix_enabled():
+        return False
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS') or '').strip()
+    if not raw:
+        return True
+    wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    return (email or '').strip().lower() in wanted
+
+
+def split_cached_prompt(prompt):
+    """(stable_prefix, dynamic_body) for a marked prompt; (None, prompt)
+    for a plain one. A marker that is not exactly once is treated as
+    plain, so a stray marker can never drop half the prompt."""
+    if not isinstance(prompt, str) or prompt.count(PROMPT_SPLIT_MARKER) != 1:
+        return None, prompt
+    stable, dynamic = prompt.split(PROMPT_SPLIT_MARKER, 1)
+    if not stable.strip() or not dynamic.strip():
+        return None, prompt.replace(PROMPT_SPLIT_MARKER, '\n')
+    return stable, dynamic
+
+
+def prompt_cache_key(stable):
+    """Routing key for x-grok-conv-id: every request carrying this exact
+    rulebook asks the same server, which is where its cache lives."""
+    import hashlib
+    return 'dn-writer-' + hashlib.sha256(
+        (stable or '').encode('utf-8')).hexdigest()[:32]
+
+
 def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
-    """messages.create kwargs. Omit temperature on models that 400 on it."""
+    """messages.create kwargs. Omit temperature on models that 400 on it.
+
+    A prompt carrying PROMPT_SPLIT_MARKER (build_oneshot_prompt with the
+    cache-prefix flag on) is sent as system=rulebook + one user message.
+    xAI's Anthropic-shaped door takes `system` as a plain string and does
+    not accept cache_control; Anthropic proper needs the explicit
+    ephemeral breakpoint to cache anything, so it gets the block form.
+    """
+    stable, body = split_cached_prompt(prompt)
     kw = {
         'model': model,
         'max_tokens': max_tokens,
-        'messages': [{'role': 'user', 'content': prompt}],
+        'messages': [{'role': 'user', 'content': body}],
     }
+    if stable is not None:
+        try:
+            from llm_client import writer_vendor
+            vendor = writer_vendor()
+        except Exception:
+            vendor = 'anthropic'
+        if vendor == 'xai':
+            kw['system'] = stable
+            kw['extra_headers'] = {'x-grok-conv-id': prompt_cache_key(stable)}
+        else:
+            kw['system'] = [{'type': 'text', 'text': stable,
+                             'cache_control': {'type': 'ephemeral'}}]
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
     elif max_tokens == MAX_OUTPUT_TOKENS:
@@ -1463,7 +1540,8 @@ def _required_one_brain_prompt_replace(prompt, old, new, label):
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
                          variant_override=None,
-                         one_brain_override=None) -> str:
+                         one_brain_override=None,
+                         cache_prefix_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -1548,16 +1626,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     ]
     source_rule = ''
     evidence_rule = ''
+    # Per-window schema fields and the two rules that name email numbers.
+    # `window_schema` is what the OFF prompt has always emitted (only when
+    # this window has such emails); `window_schema_split` / the *_split
+    # rules are the cache-prefix layout, where the rulebook may not carry a
+    # window's numbers, so the fields are always declared and the numbers
+    # ride in the briefing message under PRIMARY EMAILS / PUBLISHED SOURCE
+    # FACT EMAILS (empty list = nothing to account for).
+    window_schema = ''
+    window_schema_split = ''
+    evidence_rule_split = ''
+    source_rule_split = ''
+    briefing_email_lists = ''
     if one_brain and decision_mail_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_email_nums": [int]'''
         evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
     {decision_mail_nums}, either use it as the source of every real kid row it
     contains, or put its number in ignored_email_nums only when it has no
     current or upcoming kid consequence. Never let an email disappear merely
     because the letter already has enough rows.\n'''
+        briefing_email_lists += (
+            f'PRIMARY EMAILS needing your explicit decision (rule 13): '
+            f'{decision_mail_nums}\n')
     if one_brain and direct_source_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_source_email_nums": [int]'''
         source_rule = f'''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
     Account for every one of EMAIL {direct_source_nums}: either use it as the
@@ -1568,6 +1661,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     days, picture days and retakes, first and last days, closures,
     conferences, performances, deadlines, forms, payments, changes, gear,
     and supplies stay. Never omit a source fact silently.\n'''
+        briefing_email_lists += (
+            f'PUBLISHED SOURCE FACT EMAILS to account for (rule 14): '
+            f'{direct_source_nums}\n')
+    if one_brain:
+        window_schema_split = ''',
+  "ignored_email_nums": [int],
+  "ignored_source_email_nums": [int]'''
+        evidence_rule_split = '''\n13. Every EMAIL must receive your explicit decision. For each primary EMAIL
+    number listed under PRIMARY EMAILS in THIS BRIEFING, either use it as the
+    source of every real kid row it contains, or put its number in
+    ignored_email_nums only when it has no current or upcoming kid
+    consequence. Never let an email disappear merely because the letter
+    already has enough rows. If THIS BRIEFING lists no PRIMARY EMAILS,
+    ignored_email_nums is [].\n'''
+        source_rule_split = '''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
+    Account for every EMAIL number listed under PUBLISHED SOURCE FACT EMAILS
+    in THIS BRIEFING: either use it as the source of a real row, or put its
+    email number in ignored_source_email_nums. This is your editorial
+    decision; no later checker may make it. Ignore only items with no
+    consequence for these kids, such as prospective-family tours or adult
+    district meetings. Field days, picture days and retakes, first and last
+    days, closures, conferences, performances, deadlines, forms, payments,
+    changes, gear, and supplies stay. Never omit a source fact silently. If
+    THIS BRIEFING lists none, ignored_source_email_nums is [].\n'''
+    schema_rest = ''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
     from digest_controls_config import enabled as _digest_controls_v2
@@ -1596,7 +1714,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
             '"YYYY-MM-DD", "confidence": "high", '
             '"evidence_quote": "exact source words"} or null')
-        schema_extra += ''',
+        schema_rest += ''',
   "already_handled": [
     {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
       "confidence": "high for confirmed; high|medium|low for a negative status",
@@ -1611,7 +1729,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          '"series_key_evidence": "exact source words or empty"' +
                          (', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}'
                           if schedule_changes else ''))
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
       "status": "canceled|active for event, completed for action, or empty",
@@ -1636,7 +1754,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             ', "item_id": "exact SHARED STATE event ID or empty"'
             if not controls_v2 else '') +
             ', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}')
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event", "item_id": "exact SHARED STATE event ID",
       "confirmed": true,
@@ -1681,7 +1799,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"time": "exact words OR {source_ref, quote} companion evidence"}'
         if one_brain and controls_v2 else '')
     if one_brain and controls_v2:
-        schema_extra += ''',
+        schema_rest += ''',
   "source_groups": [
     {"source_ref": "exact SOURCE ref",
      "events": [{"title": str, "date": "YYYY-MM-DD or null", "time": str,
@@ -1750,11 +1868,17 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    or gallery URLs printed in that exact email. Do not emit school-wide bulletins,
    activity-program mail, remembered state, or an update with no exact source.\n''' if _classroom_on else ''
 
-    out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
-{today_line} You work for {parent_first}. Kids on file:
-{kids_block}
-{calendar_block}
-Read every email below and produce the daily briefing a capable human \
+    head = (
+        "You are a sharp family chief-of-staff reviewing this parent's inbox. "
+        f"{today_line} You work for {parent_first}. Kids on file:\n"
+        f"{kids_block}\n{calendar_block}\n")
+
+    def _core(child_values_text, past_text, evidence_rule_text,
+              source_rule_text, schema_extra_text):
+        """The rulebook. OFF fills the family's names and today's date in;
+        the cache-prefix layout points at THIS BRIEFING instead so the
+        text is the same for every family, chunk and morning."""
+        return f"""Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
 the parent needs to do. Every registered kid belongs, including a baby \
 whose inbox was quiet today. The summary must describe what is actually \
@@ -1773,7 +1897,7 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
-  ]{classroom_schema}{schema_extra}
+  ]{classroom_schema}{schema_extra_text}
 }}
 
 Rules:{classroom_rule}
@@ -1807,7 +1931,7 @@ Rules:{classroom_rule}
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).{cal_rule}
-3. "child" must be one of the registered names ({child_values}),
+3. "child" must be one of the registered names ({child_values_text}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
    registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
@@ -1851,7 +1975,7 @@ Rules:{classroom_rule}
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
-8. Past events (before {today_iso}) only matter if there is still something
+8. Past events (before {past_text}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
    read in August is out of season — but an enrolled camp's end date, a
@@ -1866,11 +1990,37 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
-{evidence_rule}{source_rule}
+{evidence_rule_text}{source_rule_text}
 {extra_rules}
-{remember_block}EMAILS ({len(email_blocks)} total, most recent window):
+"""
 
-{emails_block}"""
+    tail = (f"{remember_block}EMAILS ({len(email_blocks)} total, most recent "
+            f"window):\n\n{emails_block}")
+
+    split_prefix = (prompt_cache_prefix_enabled_for(email)
+                    if cache_prefix_override is None
+                    else bool(cache_prefix_override))
+    if split_prefix:
+        # Stable rulebook: no name, no date, no email number. Everything
+        # per-family / per-day / per-window moves into `briefing`.
+        out = ("You are a sharp family chief-of-staff reviewing a parent's "
+               "inbox. The parent, the kids, today's date, the calendar strip "
+               "and the emails are in the briefing message that follows these "
+               "instructions.\n"
+               + _core('the registered names listed under "Kids on file" '
+                       'in THIS BRIEFING',
+                       "today's date in THIS BRIEFING",
+                       evidence_rule_split, source_rule_split,
+                       schema_extra + window_schema_split + schema_rest))
+        briefing = ("THIS BRIEFING\n"
+                    f"{today_line} You work for {parent_first}. Kids on file:\n"
+                    f"{kids_block}\n{calendar_block}\n"
+                    + briefing_email_lists + tail)
+    else:
+        out = head + _core(child_values, today_iso, evidence_rule,
+                           source_rule,
+                           schema_extra + window_schema + schema_rest) + tail
+        briefing = None
 
     if one_brain:
         # The writer is the editorial authority. The layer is presentation,
@@ -2006,6 +2156,11 @@ success cannot survive.'''
                 variant_override=variant_override)
         except Exception as _variant_err:
             print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if briefing is not None:
+        # One string still, so every caller that stores, hashes or bench-
+        # prints the prompt keeps working; _oneshot_create_kwargs splits it
+        # into system + user at the marker.
+        return out + PROMPT_SPLIT_MARKER + briefing
     return out
 
 
@@ -4970,6 +5125,42 @@ def _log_oneshot_call(resp, caller, model, user_id):
         log_claude_call(resp, caller=caller, model=model, user_id=user_id)
     except Exception as e:
         print(f'[oneshot] claude_usage log skipped: {e}')
+    _log_prompt_cache(resp, caller)
+
+
+def cached_input_tokens(resp):
+    """Tokens the provider served from its prompt cache, or None when the
+    reply carries no such field. Both xAI's Anthropic-shaped door and
+    Anthropic report it as usage.cache_read_input_tokens."""
+    usage = getattr(resp, 'usage', None)
+    if usage is None:
+        return None
+    value = getattr(usage, 'cache_read_input_tokens', None)
+    if value is None and isinstance(usage, dict):
+        value = usage.get('cache_read_input_tokens')
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _log_prompt_cache(resp, caller):
+    """One line per writer call naming what the cache did, so the Step D
+    proof is readable off Render logs. Printed whenever the prefix flag
+    is on (zeros included: a flat zero means routing or layout is wrong)
+    and whenever a hit happened with it off."""
+    try:
+        cached = cached_input_tokens(resp)
+        if cached is None:
+            return
+        if not prompt_cache_prefix_enabled() and cached <= 0:
+            return
+        usage = getattr(resp, 'usage', None)
+        fresh = getattr(usage, 'input_tokens', None)
+        print(f'[oneshot] prompt-cache caller={caller} cached={cached} '
+              f'uncached_input={fresh}')
+    except Exception:
+        pass
 
 
 def check_rubric_enabled():
