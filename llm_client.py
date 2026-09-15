@@ -509,9 +509,15 @@ class _TextBlock:
 
 
 class _Usage:
-    def __init__(self, input_tokens=0, output_tokens=0):
+    def __init__(self, input_tokens=0, output_tokens=0,
+                 cached_tokens=0, reasoning_tokens=0):
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        # Spelled the way claude_usage.usage_fields already reads them,
+        # so the spend ledger sees OpenAI's cache hits and reasoning
+        # spend instead of only the two headline counts.
+        self.cached_tokens = cached_tokens
+        self.reasoning_tokens = reasoning_tokens
 
 
 class _OpenAIReply:
@@ -530,9 +536,13 @@ class _OpenAIReply:
         self.content = [_TextBlock(text)]
         self.model = getattr(resp, 'model', None) or model
         usage = getattr(resp, 'usage', None)
+        details_in = getattr(usage, 'prompt_tokens_details', None)
+        details_out = getattr(usage, 'completion_tokens_details', None)
         self.usage = _Usage(
             getattr(usage, 'prompt_tokens', 0) or 0,
-            getattr(usage, 'completion_tokens', 0) or 0)
+            getattr(usage, 'completion_tokens', 0) or 0,
+            getattr(details_in, 'cached_tokens', 0) or 0,
+            getattr(details_out, 'reasoning_tokens', 0) or 0)
         self.stop_reason = None
         self._raw = resp
 

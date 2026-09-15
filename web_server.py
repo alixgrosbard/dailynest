@@ -27,6 +27,8 @@ import inapp_browser
 import signup_link
 import kids_first
 import signup_v2
+import spend_report
+import llm_pricing
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -27866,54 +27868,20 @@ def admin_dashboard():
         print(f"[admin] per_user_engagement load failed: {e}")
         per_user_engagement = {}
 
-    # Anthropic API spend rollup — last 7 days. Cost is computed at
-    # read-time from the published per-token price for each model so a
-    # price-list change is a one-line update here, not a migration over
-    # historical claude_calls rows. Prices in $ per million tokens
-    # (input, output). Defaults to (3, 15) for unrecognized models.
-    PRICE_PER_MTOK = {
-        'claude-opus-4-7':              (15.0, 75.0),
-        'claude-opus-4-7[1m]':          (15.0, 75.0),
-        'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-6':     (3.0,  15.0),
-        'claude-haiku-4-5-20251001':    (1.0,  5.0),
-        'claude-haiku-4-5':             (1.0,  5.0),
-    }
+    # AI API spend rollup — last 7 days, across every vendor (Anthropic,
+    # xAI, OpenAI). Cost is computed at read-time via llm_pricing.py so a
+    # price-list change is a one-line update there, not a migration over
+    # historical claude_calls rows. An unrecognized model renders as
+    # "unknown", never priced as Sonnet (the old (3, 15) fallback did
+    # exactly that for any unrecognized model, including Grok/GPT
+    # traffic before this table knew about them). See
+    # spend_report.build_admin_spend and /admin/spend-report for the
+    # deeper daily trend.
     try:
         spend_rows_raw = db.get_claude_spend_rollup(days=7)
     except Exception as e:
         spend_rows_raw = []
-    spend_rows = []
-    spend_total = 0.0
-    spend_input_tokens = 0
-    spend_output_tokens = 0
-    spend_calls = 0
-    for r in spend_rows_raw:
-        m = (r.get('model') or '').strip()
-        in_price, out_price = PRICE_PER_MTOK.get(m, (3.0, 15.0))
-        in_tok = int(r.get('input_tokens') or 0)
-        out_tok = int(r.get('output_tokens') or 0)
-        cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
-        spend_rows.append({
-            'caller': r.get('caller') or '',
-            'model': m,
-            'calls': int(r.get('calls') or 0),
-            'input_tokens': in_tok,
-            'output_tokens': out_tok,
-            'cost_usd': cost,
-        })
-        spend_total += cost
-        spend_input_tokens += in_tok
-        spend_output_tokens += out_tok
-        spend_calls += int(r.get('calls') or 0)
-    spend = {
-        'rows': spend_rows,
-        'total_usd': spend_total,
-        'total_calls': spend_calls,
-        'total_input_tokens': spend_input_tokens,
-        'total_output_tokens': spend_output_tokens,
-        'window_days': 7,
-    }
+    spend = spend_report.build_admin_spend(spend_rows_raw, window_days=7)
 
     return render_template(
         'admin_dashboard.html',
@@ -27933,6 +27901,45 @@ def admin_dashboard():
         per_user_engagement=per_user_engagement,
         claude_spend=spend,
     )
+
+
+@app.route('/admin/spend-report')
+def admin_spend_report():
+    """Daily AI spend trend across every vendor, deeper than the /admin
+    card: per provider per day, per-provider window totals, spend by
+    cost category (classify_caller bucket), and a rough estimate of
+    spend per letter sent. Pure math lives in spend_report.py so it's
+    unit-testable without a Flask app; this route only fetches rows and
+    wires them through.
+
+    /admin/spend-report?key=...&days=30[&format=json]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', 30))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(90, days))
+
+    db = Database()
+    try:
+        daily_rows = db.get_claude_spend_daily(days=days)
+    except Exception as e:
+        daily_rows = []
+    try:
+        letters_by_day = db.count_letters_sent_by_day(days=days)
+    except Exception as e:
+        letters_by_day = {}
+
+    report = spend_report.build_report(daily_rows, letters_by_day, days)
+
+    if request.args.get('format') == 'json':
+        return jsonify(report)
+    return spend_report.render_html(report)
 
 
 def _safe_pipeline_summary():

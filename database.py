@@ -2798,6 +2798,38 @@ class Database:
                 "ON claude_calls(caller, called_at)"
             )
 
+            # Accounting accuracy (cost plan Step G, 2026-09-15): the served
+            # model/provider, requested model, outcome (a failed call used to
+            # leave no row at all), duration, cache/reasoning tokens, and
+            # billed cost when the provider reports one. See claude_usage.py
+            # for how these get filled in and llm_pricing.py for how they
+            # turn into a dollar estimate. Additive + nullable, so existing
+            # rows read as "we don't know" (outcome NULL is treated as ok by
+            # every reader below).
+            for _col, _type in (
+                ('provider', 'TEXT'),
+                ('requested_model', 'TEXT'),
+                ('outcome', 'TEXT'),
+                ('duration_ms', 'INTEGER'),
+                ('cache_read_tokens', 'INTEGER'),
+                ('cache_write_tokens', 'INTEGER'),
+                ('reasoning_tokens', 'INTEGER'),
+                ('billed_usd', 'REAL'),
+                ('job_id', 'TEXT'),
+                ('attempt', 'INTEGER'),
+                ('source_kind', 'TEXT'),
+                ('error_class', 'TEXT'),
+            ):
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE claude_calls ADD COLUMN {_col} {_type}")
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_claude_calls_provider "
+                "ON claude_calls(provider, called_at)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -11410,11 +11442,28 @@ class Database:
 
     def record_claude_call(self, caller: str, model: str,
                             input_tokens: int = 0, output_tokens: int = 0,
-                            user_id: str = None) -> None:
-        """Log a single Anthropic messages.create call. Drop-in,
+                            user_id: str = None, *,
+                            provider: str = None, requested_model: str = None,
+                            outcome: str = 'ok', duration_ms: int = None,
+                            cache_read_tokens: int = 0,
+                            cache_write_tokens: int = 0,
+                            reasoning_tokens: int = 0,
+                            billed_usd: float = None, job_id: str = None,
+                            attempt: int = None, source_kind: str = None,
+                            error_class: str = None) -> None:
+        """Log a single LLM messages.create call (any vendor). Drop-in,
         fail-soft: any error is swallowed (we never want telemetry
-        to break a Claude call). user_id is optional — system-level
-        callers (briefing, blog drafter) leave it null."""
+        to break a real model call). user_id is optional — system-level
+        callers (briefing, blog drafter) leave it null.
+
+        Positional signature (caller, model, input_tokens, output_tokens,
+        user_id) is unchanged — digest_safety_gate.py calls it that way
+        and every other caller goes through claude_usage.log(). The new
+        fields are keyword-only and each defaults to a value that reads
+        as "unknown" rather than a wrong guess: provider '', outcome
+        'ok' (a plain success — claude_usage.py is what actually decides
+        ok / ok_no_usage / timeout / rate_limited / error), billed_usd
+        None (never 0 — 0 would say the call was free)."""
         if not caller:
             return
         try:
@@ -11422,40 +11471,136 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO claude_calls
-                       (caller, model, input_tokens, output_tokens, user_id)
-                       VALUES (?, ?, ?, ?, ?)""",
+                       (caller, model, input_tokens, output_tokens, user_id,
+                        provider, requested_model, outcome, duration_ms,
+                        cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, billed_usd, job_id, attempt,
+                        source_kind, error_class)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (caller, model or '', int(input_tokens or 0),
-                     int(output_tokens or 0), user_id)
+                     int(output_tokens or 0), user_id,
+                     provider or '', requested_model or (model or ''),
+                     outcome or 'ok', duration_ms,
+                     int(cache_read_tokens or 0), int(cache_write_tokens or 0),
+                     int(reasoning_tokens or 0), billed_usd,
+                     job_id, attempt, source_kind, error_class)
                 )
                 conn.commit()
         except Exception as e:
             print(f"[claude_call] log failed: {e}")
 
     def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
-        """Return per-(caller, model) rollup over the last N days.
-        Returns: list of dicts with caller, model, calls, input_tokens,
-        output_tokens. Cost is computed at read-time (in /admin)
-        because the per-token price changes — storing dollars on each
-        row would mean rewriting history when prices change."""
+        """Return per-(provider, caller, model) rollup over the last N
+        days. Cost is computed at read-time (in /admin, via
+        llm_pricing.py) because the per-token price changes — storing
+        dollars on each row would mean rewriting history when prices
+        change. NULL outcome (rows written before this shipped) counts
+        as ok, matching claude_usage.log's own default. NULL provider
+        renders as ''."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT caller, model,
+                    f"""SELECT COALESCE(provider, '') AS provider,
+                              caller, model,
                               COUNT(*) AS calls,
                               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls
                        FROM claude_calls
                        WHERE called_at >= datetime('now', '-{int(days)} days')
-                       GROUP BY caller, model
+                       GROUP BY provider, caller, model
                        ORDER BY (COALESCE(SUM(input_tokens), 0) +
                                 COALESCE(SUM(output_tokens), 0)) DESC""",
                 )
                 cols = [c[0] for c in cursor.description]
-                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    r['ok_calls'] = int(r.get('ok_calls') or 0)
+                    r['failed_calls'] = int(r.get('failed_calls') or 0)
+                    r['billed_calls'] = int(r.get('billed_calls') or 0)
+                return rows
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
             return []
+
+    def get_claude_spend_daily(self, days: int = 30) -> List[Dict]:
+        """Per (day, provider, caller, model) rollup over the last N
+        days, for the /admin/spend-report trend view. `day` is a
+        'YYYY-MM-DD' string in UTC (called_at is stored as UTC
+        CURRENT_TIMESTAMP). Same NULL-outcome-is-ok convention as
+        get_claude_spend_rollup."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(called_at) AS day,
+                              COALESCE(provider, '') AS provider,
+                              caller, model,
+                              COUNT(*) AS calls,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(CASE WHEN outcome = 'timeout'
+                                   THEN 1 ELSE 0 END) AS timeout_calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              COALESCE(SUM(duration_ms), 0) AS duration_ms_total
+                       FROM claude_calls
+                       WHERE called_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day, provider, caller, model
+                       ORDER BY day, provider, caller""",
+                )
+                cols = [c[0] for c in cursor.description]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    for k in ('ok_calls', 'failed_calls', 'timeout_calls',
+                              'billed_calls'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
+        except Exception as e:
+            print(f"[claude_spend] daily failed: {e}")
+            return []
+
+    def count_letters_sent_by_day(self, days: int = 30) -> Dict[str, int]:
+        """{'YYYY-MM-DD': count} of digest_history rows over the last N
+        days, in UTC — used to compute a rough estimated-spend-per-letter
+        figure on /admin/spend-report."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(sent_at) AS day, COUNT(*) AS n
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day""",
+                )
+                return {row[0]: row[1] for row in cursor.fetchall()}
+        except Exception as e:
+            print(f"[claude_spend] letters-by-day failed: {e}")
+            return {}
 
     # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
 
