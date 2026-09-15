@@ -68,6 +68,14 @@ Main also independently verified:
 
 Full project CI remains red. The prior published memory head `826b0c61` had [25 failing tests](https://github.com/alixgrosbard/dailynest/actions/runs/34923145278), exactly the same failed-node set as PR #423. An exact-base/exact-head selected-node comparison reproduced 19 before the migration repair; the remaining six CI failures are not certified resolved. See the [independent CI review](https://github.com/alixgrosbard/dailynest/pull/423#issuecomment-5674285653). No tests were weakened or quarantined to claim green.
 
+## Reviewed caller-owned state transaction seam
+
+The next foundation slice is independently reviewed at `79f425a7e9a533b07ee3fbcec44d9cfb68c93b39`. Both existing authoritative state helpers now accept keyword-only `commit=True, applied_at=None`. Normal callers retain commit-on-success behavior. An explicit `commit=False` requires a valid server application time and leaves both commit and rollback to the caller; accepted state and schedule-change records use that same application time without changing source clocks or parent completion times.
+
+This is only a composable transaction seam. It does not yet connect memory proposals to event changes or enable the writer. The new shared real-backend tests cover rollback with unrelated caller work, mutation/receipt atomicity, a real duplicate-receipt database error, stable application times, invalid-time rejection before mutation, and default commit behavior.
+
+Main reran the command above with `tests/test_briefing_state_transactions.py` added on committed `79f425a7`: **575 passed, 102 warnings, no skips**. This exact runner count is high confidence and overlaps the storage result. It is not a full-project CI pass or a customer/account quality result.
+
 ## Next implementation gates
 
-Make the existing authoritative event/action helpers composable with an outer transaction, then build the memory mutation bridge and exact context controls. Frozen build inputs, durable memory-page continuation, restart/delivery integration and a source-backed consecutive-day comparison are still unfinished. Keep the current engine as the only customer path until those gates and explicit release authorization are satisfied.
+Build the memory mutation bridge using the reviewed transaction seam, then exact context controls. The first bridge slice supports only full event start/end schedule changes through the existing authoritative helper. General action changes, lifecycle/relationship operations, frozen build inputs, durable memory-page continuation, restart/delivery integration and a source-backed consecutive-day comparison are still unfinished. Keep the current engine as the only customer path until those gates and explicit release authorization are satisfied.
