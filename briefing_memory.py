@@ -299,3 +299,308 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
 
 def memory_prompt(snapshot: Dict[str, Any]) -> str:
     return json.dumps(snapshot, sort_keys=True, default=str, separators=(",", ":"))
+
+
+_MEMORY_DECISION_ACTIONS = frozenset({"keep", "update"})
+_MEMORY_UNSUPPORTED_ACTIONS = frozenset({"resolve", "merge"})
+_MEMORY_SOURCE_ACTIONS = frozenset({"update"})
+_MEMORY_VALUE_FIELDS = frozenset({
+    "date", "deadline", "start_time", "end_time", "time", "child",
+    "title", "description",
+})
+_MEMORY_KEEP_FIELDS = frozenset({"show_today", "remember_only"})
+_MEMORY_TIME_FIELDS = frozenset({"time", "start_time", "end_time"})
+
+
+def _normalized_quote(value):
+    return " ".join(str(value or "").casefold().split())
+
+
+def _decision_list(decisions):
+    """Accept the wire shape used by the writer and the direct test API."""
+    if isinstance(decisions, dict):
+        return list(decisions.get("mutations") or decisions.get("decisions") or [])
+    return list(decisions or []) if isinstance(decisions, (list, tuple)) else []
+
+
+def _decision_ref(decision):
+    return str(decision.get("memory_ref") or decision.get("ref") or
+               decision.get("memory_id") or "").strip()
+
+
+def _source_for_decision(fact, decision, current_sources):
+    source_id = str(decision.get("source_email_id") or
+                    decision.get("source_id") or
+                    (fact.get("source") or {}).get("source_id") or "").strip()
+    mailbox = str(decision.get("source_mailbox_user_id") or
+                   decision.get("mailbox_user_id") or "").strip()
+    expected_mailbox = str((fact.get("source") or {}).get(
+        "source_mailbox_user_id") or "").strip()
+    if expected_mailbox and mailbox and expected_mailbox != mailbox:
+        return None, "source_mailbox_mismatch"
+    if not source_id:
+        return None, "source_required"
+    matches = []
+    for source in current_sources or []:
+        if not isinstance(source, dict):
+            continue
+        current_id = str(source.get("gmail_id") or source.get("id") or "").strip()
+        current_mailbox = str(source.get("source_mailbox_user_id") or
+                              source.get("mailbox_user_id") or "").strip()
+        if current_id != source_id:
+            continue
+        if mailbox and current_mailbox != mailbox:
+            continue
+        matches.append(source)
+    if len(matches) != 1:
+        return None, "ambiguous_source_mailbox" if len(matches) > 1 else "source_not_current"
+    return matches[0], None
+
+
+def _source_quote_is_present(source, quote):
+    quote = _normalized_quote(quote)
+    if not quote:
+        return False
+    haystack = _normalized_quote("\n".join(
+        str(source.get(key) or "") for key in ("subject", "body")))
+    return quote in haystack
+
+
+def _source_is_newer(fact, source):
+    try:
+        from briefing_state import _clock_value
+        old = _clock_value((fact.get("source") or {}).get("source_timestamp"))
+        new = _clock_value(source.get("source_timestamp") or source.get("date") or
+                           source.get("received_at"))
+        return old is not None and new is not None and new > old
+    except (ImportError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _field_value_supported(fact, field, value, quote):
+    try:
+        from briefing_state import _quote_supports_schedule_value
+        if field in {"start_time", "end_time", "date", "deadline"}:
+            candidate = str(value or "").strip()
+            return _quote_supports_schedule_value(
+                "start_time" if field in {"date", "deadline"} else field,
+                candidate, quote)
+        if field == "time":
+            day = str(fact.get("date") or "").strip()[:10]
+            candidate = str(value or "").strip()
+            if not day or not candidate:
+                return False
+            if re.fullmatch(r"\d{1,2}:\d{2}", candidate):
+                candidate = f"{day} {candidate}:00"
+            elif re.fullmatch(r"\d{1,2}:\d{2}\s*[APap][Mm]", candidate):
+                parsed = datetime.strptime(candidate.replace(" ", ""), "%I:%M%p")
+                candidate = f"{day} {parsed.strftime('%H:%M:%S')}"
+            return _quote_supports_schedule_value("start_time", candidate, quote)
+    except (ImportError, TypeError, ValueError, OverflowError):
+        return False
+    return _normalized_quote(str(value or "")) in _normalized_quote(quote)
+
+
+def _field_quotes(decision):
+    quotes = decision.get("field_quotes")
+    return quotes if isinstance(quotes, dict) else {}
+
+
+def validate_memory_decisions(snapshot, decisions, current_sources, reviewed_refs=()):
+    """Validate the writer's sparse memory proposals against one snapshot.
+
+    This is a transport and concurrency contract, not a relevance model. A
+    stored fact is accounted for by either an accepted sparse mutation or a
+    reviewed reference. Omitted references remain ``unaccounted`` and are
+    never interpreted as deletion, completion, or dismissal.
+    """
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    facts = {
+        str(fact.get("memory_ref") or "").strip(): fact
+        for fact in (snapshot.get("facts") or [])
+        if isinstance(fact, dict) and str(fact.get("memory_ref") or "").strip()
+    }
+    manifest = snapshot.get("manifest") or {}
+    supplied = []
+    for ref in manifest.get("supplied_refs") or facts:
+        ref = str(ref or "").strip()
+        if ref and ref not in supplied:
+            supplied.append(ref)
+    accepted, rejected = [], []
+    accepted_refs = set()
+    reviewed = []
+    snapshot_owner = str(snapshot.get("owner_id") or "").strip()
+    for raw_ref in (reviewed_refs or []):
+        ref = str(raw_ref or "").strip()
+        if not ref:
+            continue
+        if not snapshot_owner:
+            rejected.append({"memory_ref": ref, "reason": "wrong_owner"})
+            continue
+        if ref not in facts or ref not in supplied:
+            rejected.append({"memory_ref": ref, "reason": "unknown_memory_ref"})
+            continue
+        if ref not in reviewed:
+            reviewed.append(ref)
+
+    for raw in _decision_list(decisions):
+        if not isinstance(raw, dict):
+            continue
+        ref = _decision_ref(raw)
+        base = {"memory_ref": ref}
+        fact = facts.get(ref)
+        if fact is None or ref not in supplied:
+            rejected.append(dict(base, reason="unknown_memory_ref"))
+            continue
+        if not snapshot_owner:
+            rejected.append(dict(base, reason="wrong_owner"))
+            continue
+        if raw.get("owner_id") is not None and str(raw.get("owner_id")) != str(
+                snapshot.get("owner_id") or ""):
+            rejected.append(dict(base, reason="wrong_owner"))
+            continue
+        if str(fact.get("owner_id") or snapshot.get("owner_id") or "") != str(
+                snapshot.get("owner_id") or ""):
+            rejected.append(dict(base, reason="wrong_owner"))
+            continue
+        revision_raw = raw.get("revision")
+        revision = revision_raw if isinstance(revision_raw, int) and not isinstance(
+            revision_raw, bool) else None
+        current_raw = fact.get("revision", 1)
+        current_revision = current_raw if isinstance(current_raw, int) and not isinstance(
+            current_raw, bool) else None
+        if revision is None or current_revision is None:
+            rejected.append(dict(base, reason="invalid_revision"))
+            continue
+        if revision != current_revision:
+            rejected.append(dict(base, reason="stale_revision"))
+            continue
+        action = str(raw.get("action") or "").strip().casefold()
+        if action in _MEMORY_UNSUPPORTED_ACTIONS:
+            rejected.append(dict(base, reason="unsupported_action"))
+            continue
+        if action not in _MEMORY_DECISION_ACTIONS:
+            rejected.append(dict(base, reason="unknown_action"))
+            continue
+        if not str(raw.get("reason") or "").strip():
+            rejected.append(dict(base, reason="reason_required"))
+            continue
+        values_raw = raw.get("values")
+        if action == "update" and not isinstance(values_raw, dict):
+            rejected.append(dict(base, reason="malformed_values"))
+            continue
+        if action == "update" and not values_raw:
+            rejected.append(dict(base, reason="values_required"))
+            continue
+        if values_raw is not None and not isinstance(values_raw, dict):
+            rejected.append(dict(base, reason="malformed_values"))
+            continue
+        values = dict(values_raw or {})
+        invalid_values = [field for field, value in values.items()
+                          if (action != "keep" and
+                              (not isinstance(value, str) or not value.strip()))]
+        if invalid_values:
+            rejected.append(dict(base, reason="invalid_value",
+                                 fields=sorted(invalid_values)))
+            continue
+        allowed_values = (_MEMORY_KEEP_FIELDS if action == "keep"
+                          else _MEMORY_VALUE_FIELDS)
+        unknown_values = sorted(set(values) - allowed_values)
+        if unknown_values:
+            rejected.append(dict(base, reason="unknown_value_field",
+                                 fields=unknown_values))
+            continue
+        if str(fact.get("status") or "").casefold() in {
+                "hidden", "dismissed", "done", "canceled"} and (
+                    values or action != "keep"):
+            rejected.append(dict(base, reason="parent_hidden" if str(
+                fact.get("status")).casefold() == "hidden" else "inactive_memory"))
+            continue
+        if action in _MEMORY_SOURCE_ACTIONS and fact.get("parent_decision"):
+            rejected.append(dict(base, reason="parent_state_protected"))
+            continue
+        if action == "merge":
+            target_ref = str(raw.get("target_memory_ref") or "").strip()
+            target = facts.get(target_ref)
+            if (not target_ref or target is None or target_ref == ref or
+                    str(target.get("kind") or "") != str(fact.get("kind") or "") or
+                    str(raw.get("target_revision") or "") != str(
+                        target.get("revision"))):
+                rejected.append(dict(base, reason="merge_target_required"))
+                continue
+        source = None
+        if action in _MEMORY_SOURCE_ACTIONS:
+            source, source_error = _source_for_decision(fact, raw, current_sources)
+            if source_error:
+                rejected.append(dict(base, reason=source_error))
+                continue
+            if not _source_is_newer(fact, source):
+                rejected.append(dict(base, reason="stale_source"))
+                continue
+        if action == "keep":
+            accepted.append({"memory_ref": ref,
+                             "item_id": str(fact.get("item_id") or ""),
+                             "kind": str(fact.get("kind") or ""),
+                             "revision": revision, "action": action,
+                             "reason": str(raw.get("reason") or "").strip(),
+                             "values": values})
+            accepted_refs.add(ref)
+            continue
+        quote = raw.get("evidence_quote") or raw.get("source_quote")
+        if not _source_quote_is_present(source, quote):
+            rejected.append(dict(base, reason="source_quote_not_found"))
+            continue
+        field_quotes = _field_quotes(raw)
+        if action in _MEMORY_SOURCE_ACTIONS:
+            missing = [field for field in values
+                       if not field_quotes.get(field)]
+            if missing:
+                rejected.append(dict(base, reason="time_quote_required",
+                                     fields=sorted(missing)))
+                continue
+            absent = [field for field in values
+                      if not _source_quote_is_present(source, field_quotes.get(field))]
+            if absent:
+                rejected.append(dict(base, reason="field_quote_not_found",
+                                     fields=sorted(absent)))
+                continue
+            wrong = [field for field in values
+                     if not _field_value_supported(
+                         fact, field, values.get(field), field_quotes.get(field))]
+            if wrong:
+                rejected.append(dict(base, reason="value_not_in_quote",
+                                     fields=sorted(wrong)))
+                continue
+        result = {
+            "memory_ref": ref,
+            "item_id": str(fact.get("item_id") or ""),
+            "kind": str(fact.get("kind") or ""),
+            "revision": revision,
+            "action": action,
+            "reason": str(raw.get("reason") or "").strip(),
+            "values": values,
+            "source_email_id": str(source.get("gmail_id") or source.get("id") or ""),
+            "source_mailbox_user_id": str(source.get("source_mailbox_user_id") or
+                                            source.get("mailbox_user_id") or ""),
+            "source_timestamp": str(source.get("source_timestamp") or
+                                     source.get("date") or
+                                     source.get("received_at") or ""),
+            "evidence_quote": str(quote or ""),
+        }
+        if action == "merge":
+            result["target_memory_ref"] = str(raw.get("target_memory_ref"))
+            result["target_item_id"] = str(target.get("item_id") or "")
+            result["target_revision"] = int(target.get("revision"))
+        if field_quotes:
+            result["field_quotes"] = {str(k): str(v) for k, v in field_quotes.items()
+                                       if v}
+        accepted.append(result)
+        accepted_refs.add(ref)
+
+    accounted = accepted_refs | set(reviewed)
+    return {
+        "accepted": accepted,
+        "rejected": rejected,
+        "reviewed_refs": reviewed,
+        "unaccounted": [ref for ref in supplied if ref not in accounted],
+    }
