@@ -119,8 +119,21 @@ class BoundedModelClient:
             raise RuntimeError("sandbox provider call budget exceeded")
         if time.monotonic() - self._started >= self._max_seconds:
             raise TimeoutError("sandbox provider wall-time budget exceeded")
+        attempt = len(self.calls) + 1
+        started = datetime.now(timezone.utc).isoformat()
         self.calls.append(kwargs)
-        response = self._client.messages.create(**kwargs)
+        (self.output_dir / ("model-attempt-%02d.json" % attempt)).write_text(json.dumps({
+            "attempt": attempt, "model": kwargs.get("model"),
+            "max_tokens": kwargs.get("max_tokens"), "started_at": started,
+        }, sort_keys=True) + "\n")
+        try:
+            response = self._client.messages.create(**kwargs)
+        except Exception as exc:
+            (self.output_dir / ("model-response-%02d.error.json" % attempt)).write_text(json.dumps({
+                "attempt": attempt, "error_type": type(exc).__name__,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            }, sort_keys=True) + "\n")
+            raise
         text = "".join(getattr(block, "text", "") or "" for block in (getattr(response, "content", None) or []))
         (self.output_dir / ("model-response-%02d.txt" % len(self.calls))).write_text(text)
         return response
@@ -208,16 +221,20 @@ class ClassroomSandbox:
                 fallback_calls.append(str(error))
                 return old_fallback(parsed_value, error)
             oneshot_digest._ship_without_proven_links = observe_fallback
+            model_client = self.model
             try:
                 model_client = self.model
                 if self.live_model:
                     resolved = oneshot_digest._oneshot_model(None)
                     self.manifest["writer_model"] = resolved
                     model_client = BoundedModelClient(oneshot_digest._oneshot_client(resolved), self.output_dir)
+                    self.model = model_client
                 else:
                     self.manifest["writer_model"] = "deterministic-fixture"
                 parsed = oneshot_digest.run_oneshot_digest(db, uid, emails=None, live_source_loader=loader, persist=True, client=model_client, model=(None if self.live_model else "claude-sonnet-4-6"), check=False, as_of=SANDBOX_NOW.date().isoformat(), base_url="https://sandbox.invalid")
-                if parsed.get("error"): raise RuntimeError(parsed["error"])
+                if parsed.get("error"):
+                    (self.output_dir / "parsed.json").write_text(json.dumps(parsed, indent=2, sort_keys=True, default=str) + "\n")
+                    raise RuntimeError(parsed["error"])
                 (self.output_dir / "parsed.json").write_text(json.dumps(parsed, indent=2, sort_keys=True, default=str) + "\n")
                 self.manifest["assertions"]["source_binding_fallback_calls"] = len(fallback_calls)
                 self.manifest["assertions"]["classroom_group_counts"] = {kid: sum(1 for row in parsed.get("_classroom_openings", []) if str(row.get("child", "")).casefold() == kid.casefold()) for kid in ("Maya", "Leo")}
@@ -232,8 +249,11 @@ class ClassroomSandbox:
                     sender._v2_local_now_cache = SANDBOX_NOW.astimezone(ZoneInfo("America/New_York"))
                     sender.generate_and_send([CAPTURE_RECIPIENT], parsed, parsed.get("_email_count", 0))
             finally:
-                email_service.send_email = old_send
-                oneshot_digest._ship_without_proven_links = old_fallback
+                self.manifest["stages"]["model_calls"] = len(getattr(model_client, "calls", []) or [])
+                try:
+                    email_service.send_email = old_send
+                finally:
+                    oneshot_digest._ship_without_proven_links = old_fallback
             self.manifest["stages"]["capture_calls"] = len(self.transport.calls)
             first, second = self.transport.calls
             with db._connection() as conn:

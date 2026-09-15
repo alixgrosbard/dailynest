@@ -73,3 +73,29 @@ def test_sandbox_refuses_existing_database_path(tmp_path):
     (Path(tmp_path) / "sandbox.sqlite3").write_bytes(b"existing")
     with pytest.raises(FileExistsError, match="already exists"):
         ClassroomSandbox(tmp_path)
+
+
+def test_provider_failure_writes_one_attempt_manifest_and_no_capture(tmp_path, monkeypatch):
+    import oneshot_digest
+    class FailingProvider:
+        def __init__(self): self.messages = self
+        def create(self, **kwargs): raise TimeoutError("provider timeout")
+    monkeypatch.setenv("XAI_API_KEY", "test-only")
+    monkeypatch.setattr(oneshot_digest, "_oneshot_client", lambda model: FailingProvider())
+    with pytest.raises(RuntimeError):
+        run_sandbox(tmp_path, live_model=True)
+    manifest = json.loads((Path(tmp_path) / "manifest.json").read_text())
+    assert manifest["stages"]["model_calls"] == 1
+    assert manifest["stages"]["capture_calls"] == 0
+    assert (Path(tmp_path) / "model-response-01.error.json").exists()
+
+
+def test_provider_factory_failure_preserves_original_error_and_restores_hooks(tmp_path, monkeypatch):
+    import email_service
+    import oneshot_digest
+    original_send = email_service.send_email
+    monkeypatch.setenv("XAI_API_KEY", "test-only")
+    monkeypatch.setattr(oneshot_digest, "_oneshot_client", lambda model: (_ for _ in ()).throw(RuntimeError("factory failed")))
+    with pytest.raises(RuntimeError, match="factory failed"):
+        run_sandbox(tmp_path, live_model=True)
+    assert email_service.send_email is original_send
