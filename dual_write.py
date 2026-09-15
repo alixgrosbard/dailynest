@@ -240,6 +240,7 @@ WRITE_METHODS = frozenset({
     'update_user', 'update_user_billing', 'upsert_detected_camp',
     'upsert_learned_marketing_sender', 'upsert_learned_sender',
     'upsert_school_calendar', 'upsert_user_tokens',
+    'apply_memory_decisions',
 })
 
 
@@ -285,7 +286,10 @@ class DualWriteDatabase:
         def wrapper(*args, **kwargs):
             result = primary_attr(*args, **kwargs)
             if dual_write_enabled():
-                self._mirror_to_secondary(name, args, kwargs)
+                if name == 'apply_memory_decisions':
+                    self._mirror_memory_decisions(args, kwargs, result)
+                else:
+                    self._mirror_to_secondary(name, args, kwargs)
             return result
 
         return wrapper
@@ -304,12 +308,51 @@ class DualWriteDatabase:
         except Exception as e:
             self._log_divergence(name, args, kwargs, e)
 
-    def _log_divergence(self, name, args, kwargs, exc):
+    def _mirror_memory_decisions(self, args, kwargs, result):
+        """Mirror only decisions the primary actually applied or reused."""
+        from briefing_memory import _decision_list
+
+        if not isinstance(result, dict):
+            return
+        accepted = kwargs.get('accepted')
+        if accepted is None and len(args) >= 3:
+            accepted = args[2]
+        decisions = _decision_list(accepted)
+        keys = {str(item.get('decision_key') or item.get('memory_ref') or
+                     item.get('context_id') or item.get('item_id') or '')
+                for bucket in ('applied', 'reused')
+                for item in (result.get(bucket) or []) if isinstance(item, dict)}
+        decisions = [item for item in decisions if isinstance(item, dict) and
+                     str(item.get('decision_key') or item.get('memory_ref') or
+                         item.get('context_id') or item.get('item_id') or '') in keys]
+        if not decisions:
+            return
+        if len(args) >= 3:
+            mirror_args = list(args)
+            mirror_args[2] = decisions
+            mirror_args = tuple(mirror_args)
+        else:
+            mirror_args = args
+            kwargs = dict(kwargs, accepted=decisions)
+        try:
+            secondary = self._get_secondary()
+            if secondary is None:
+                return
+            mirrored = secondary.apply_memory_decisions(*mirror_args, **kwargs)
+            if isinstance(mirrored, dict) and mirrored.get('rejected'):
+                self._log_divergence(
+                    'apply_memory_decisions', (), {},
+                    RuntimeError('secondary rejected applied decision'), safe=True)
+        except Exception as e:
+            self._log_divergence('apply_memory_decisions', (), {}, e, safe=True)
+
+    def _log_divergence(self, name, args, kwargs, exc, *, safe=False):
         entry = {
             'method': name,
             'args_repr': repr(args)[:500],
             'kwargs_repr': repr(kwargs)[:500],
-            'error': f'{type(exc).__name__}: {exc}',
+            'error': (f'{type(exc).__name__}: secondary memory write failed'
+                      if safe else f'{type(exc).__name__}: {exc}'),
         }
         self.divergences.append(entry)
         print(f"[dual-write] DIVERGENCE method={name} error={entry['error']}")

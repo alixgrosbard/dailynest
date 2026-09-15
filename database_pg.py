@@ -3668,6 +3668,22 @@ class PostgresDatabase:
                 conn, user_id, updates, current_sources,
                 schedule_only=schedule_only)
 
+    def get_briefing_memory_snapshot(self, user_id: str, as_of: str):
+        """Postgres read twin using one consistent transaction snapshot."""
+        from briefing_memory import read_memory_snapshot
+        with self._connection() as conn:
+            return read_memory_snapshot(conn, user_id, as_of)
+
+    def apply_memory_decisions(self, user_id: str, snapshot: dict,
+                               accepted, current_sources, build_id: str, *,
+                               acceptance_time: str) -> dict:
+        """Persist private context facts and receipts without an inner commit."""
+        from briefing_memory import apply_memory_decisions
+        with self._connection() as conn:
+            return apply_memory_decisions(
+                conn, user_id, snapshot, accepted, current_sources, build_id,
+                acceptance_time=acceptance_time)
+
     def register_briefing_item_source(self, user_id: str, item_kind: str,
                                       item_id: str, source: dict) -> bool:
         """Mirror of database.py's register_briefing_item_source."""

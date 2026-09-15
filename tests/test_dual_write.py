@@ -31,6 +31,12 @@ class _StubPrimary:
         self.calls.append(('mark_survey_answered', user_id, answer))
         return True
 
+    def apply_memory_decisions(self, user_id, snapshot, accepted, current_sources, build_id,
+                               *, acceptance_time):
+        self.calls.append(('apply_memory_decisions', accepted))
+        return {'applied': [{'decision_key': 'keep-me'}], 'reused': [],
+                'rejected': [{'decision_key': 'reject-me', 'reason': 'bad'}]}
+
 
 class _StubSecondary:
     def __init__(self, raise_on=None):
@@ -46,6 +52,12 @@ class _StubSecondary:
     def mark_survey_answered(self, user_id, answer):
         self.calls.append(('mark_survey_answered', user_id, answer))
         return True
+
+    def apply_memory_decisions(self, user_id, snapshot, accepted, current_sources, build_id,
+                               *, acceptance_time):
+        self.calls.append(('apply_memory_decisions', accepted))
+        return {'applied': [{'decision_key': item.get('decision_key') for item in accepted}],
+                'reused': [], 'rejected': []}
 
 
 @pytest.fixture(autouse=True)
@@ -121,6 +133,123 @@ def test_secondary_failure_is_caught_and_logged_not_raised(monkeypatch):
     assert len(db.divergences) == 1
     assert db.divergences[0]['method'] == 'update_user'
     assert 'secondary boom' in db.divergences[0]['error']
+
+
+def test_memory_mirror_filters_rejected_decisions(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decisions = [{'decision_key': 'keep-me'}, {'decision_key': 'reject-me'}]
+    result = db.apply_memory_decisions(
+        'u1', {}, decisions, [], 'b1', acceptance_time='2026-09-14 03:00:00')
+    assert result['rejected']
+    assert secondary.calls == [('apply_memory_decisions', [decisions[0]])]
+
+
+def test_memory_mirror_secondary_rejection_is_visible(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    secondary.apply_memory_decisions = lambda *args, **kwargs: {
+        'applied': [], 'reused': [], 'rejected': [{'reason': 'bad'}]}
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    db.apply_memory_decisions(
+        'u1', {}, [{'decision_key': 'keep-me'}], [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    assert len(db.divergences) == 1
+
+
+def test_memory_mirror_normalizes_decision_container(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decision = {'decision_key': 'keep-me'}
+    db.apply_memory_decisions(
+        'u1', {}, {'decisions': [decision]}, [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    assert secondary.calls == [('apply_memory_decisions', [decision])]
+
+
+def test_memory_mirror_normalizes_keyword_decision_container(monkeypatch):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    decision = {'decision_key': 'keep-me'}
+    db.apply_memory_decisions(
+        user_id='u1', snapshot={}, accepted={'mutations': [decision]},
+        current_sources=[], build_id='b1', acceptance_time='2026-09-14 03:00:00')
+    assert secondary.calls == [('apply_memory_decisions', [decision])]
+
+
+def test_memory_mirror_sanitizes_secondary_memory_exception(monkeypatch, capsys):
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    primary, secondary = _StubPrimary(), _StubSecondary()
+
+    def fail_with_secret(*args, **kwargs):
+        raise RuntimeError('PRIVATE-SOURCE-MARKER')
+
+    secondary.apply_memory_decisions = fail_with_secret
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    db.apply_memory_decisions(
+        'u1', {}, [{'decision_key': 'keep-me'}], [], 'b1',
+        acceptance_time='2026-09-14 03:00:00')
+    captured = capsys.readouterr()
+    assert 'PRIVATE-SOURCE-MARKER' not in captured.out
+    assert 'PRIVATE-SOURCE-MARKER' not in repr(db.divergences)
+    assert db.divergences[0]['error'] == 'RuntimeError: secondary memory write failed'
+
+
+def test_real_memory_mirror_preserves_timestamps_and_snapshot_digest(
+    monkeypatch, tmp_path,
+):
+    from database import Database
+
+    primary = Database(db_path=str(tmp_path / 'primary.db'))
+    secondary = Database(db_path=str(tmp_path / 'secondary.db'))
+    owner = 'mirror-owner'
+    for instance in (primary, secondary):
+        with instance._connection() as conn:
+            conn.execute(
+                "INSERT INTO users (id,email,google_id) VALUES (?,?,?)",
+                (owner, f'{owner}@example.com', f'{owner}-google'))
+    decision = {
+        'decision_key': 'mirror-context', 'action': 'create', 'kind': 'context',
+        'context_id': 'mirror-context', 'revision': 0,
+        'fields': {
+            'context_type': 'pickup_policy',
+            'description': 'Aunt Maya may pick up Jack after school.',
+        },
+        'source_email_id': 'mirror-mail',
+        'source_mailbox_user_id': 'mirror-mailbox',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+    }
+    source = {
+        'gmail_id': 'mirror-mail', 'source_mailbox_user_id': 'mirror-mailbox',
+        'source_timestamp': '2026-09-12 09:00:00', 'subject': 'Pickup policy',
+        'body': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+    }
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    result = wrapper.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}}, [decision],
+        [source], 'mirror-build', acceptance_time='2026-09-14 03:00:00')
+    assert result['applied'][0]['acceptance_time'] == '2026-09-14 03:00:00'
+    assert wrapper.divergences == []
+
+    snapshots = [instance.get_briefing_memory_snapshot(owner, '2026-09-14')
+                 for instance in (primary, secondary)]
+    assert snapshots[0]['manifest']['input_digest'] == snapshots[1]['manifest']['input_digest']
+    rows = []
+    for instance in (primary, secondary):
+        with instance._connection() as conn:
+            rows.append(conn.execute(
+                "SELECT created_at, updated_at FROM briefing_context_facts "
+                "WHERE user_id=? AND context_id=?",
+                (owner, 'mirror-context')).fetchone())
+    assert rows == [
+        ('2026-09-14 03:00:00', '2026-09-14 03:00:00'),
+        ('2026-09-14 03:00:00', '2026-09-14 03:00:00'),
+    ]
 
 
 def test_secondary_factory_none_is_safe(monkeypatch):

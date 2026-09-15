@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     script = ScriptDirectory.from_config(_alembic_config())
 
-    assert script.get_heads() == ["0051"]
+    assert script.get_heads() == ["0052"]
     assert script.get_revision("0046").down_revision == "0045"
     assert script.get_revision(
         "0046_school_calendar_event_scope"
@@ -161,7 +161,7 @@ def test_fresh_upgrade_reaches_final_schema_and_is_repeat_safe(migration_schema)
     _upgrade(url)
     engine = _connect(url)
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0052"
     _assert_final_schema(engine)
     _upgrade(url)
     engine.dispose()
@@ -220,7 +220,7 @@ def test_stamped_0046_school_only_gets_checkpoint_branch(migration_schema):
             ) WHERE school_calendar_key IS NOT NULL"""
         ))
         conn.execute(text("UPDATE alembic_version SET version_num = '0046'"))
-    command.upgrade(_alembic_config(url), "head")
+    command.upgrade(_alembic_config(url), "0051")
     _assert_final_schema(engine)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM briefing_builds")).scalar() == 0
@@ -274,7 +274,7 @@ def test_both_0046_payloads_survive_ambiguous_0046_stamp(migration_schema):
             "FROM pending_events ORDER BY event_id"
         )).all()
 
-    command.upgrade(_alembic_config(url), "head")
+    command.upgrade(_alembic_config(url), "0051")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
         assert conn.execute(text("SELECT * FROM briefing_builds ORDER BY build_id")).all() == before_builds
@@ -309,7 +309,7 @@ def test_stamped_later_revision_gets_school_columns_before_0050(
             text("UPDATE alembic_version SET version_num = :revision"),
             {"revision": stamped_revision},
         )
-    command.upgrade(_alembic_config(url), "head")
+    command.upgrade(_alembic_config(url), "0051")
     _assert_final_schema(engine)
     engine.dispose()
 
@@ -377,7 +377,7 @@ def test_stamped_0050_reconciliation_adds_missing_branch_without_data_loss(
         before_events = conn.execute(text(
             "SELECT * FROM pending_events ORDER BY event_id"
         )).all()
-    command.upgrade(_alembic_config(url), "head")
+    command.upgrade(_alembic_config(url), "0051")
     with engine.connect() as conn:
         after_events = conn.execute(text(
             "SELECT * FROM pending_events ORDER BY event_id"

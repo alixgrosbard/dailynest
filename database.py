@@ -1201,6 +1201,16 @@ class Database:
         with self._connection() as conn:
             return read_memory_snapshot(conn, user_id, as_of)
 
+    def apply_memory_decisions(self, user_id: str, snapshot: dict,
+                               accepted, current_sources, build_id: str, *,
+                               acceptance_time: str) -> dict:
+        """Persist private context facts and their application receipts."""
+        from briefing_memory import apply_memory_decisions
+        with self._connection() as conn:
+            return apply_memory_decisions(
+                conn, user_id, snapshot, accepted, current_sources, build_id,
+                acceptance_time=acceptance_time)
+
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
@@ -3661,6 +3671,45 @@ class Database:
             from briefing_state import ensure_briefing_state_schema
             ensure_briefing_state_schema(cursor)
 
+            # Private durable facts that are neither events nor actions. The
+            # server supplies context_id; the database never mints identity.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS briefing_context_facts (
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    context_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK(revision >= 0),
+                    accepted_fields_json TEXT NOT NULL,
+                    source_mailbox_user_id TEXT NOT NULL,
+                    source_email_id TEXT NOT NULL,
+                    source_timestamp TEXT NOT NULL,
+                    source_version TEXT NOT NULL,
+                    evidence_records_json TEXT NOT NULL,
+                    relationships_json TEXT NOT NULL DEFAULT '[]',
+                    lifecycle_status TEXT NOT NULL,
+                    originating_build_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, context_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_briefing_context_user "
+                "ON briefing_context_facts(user_id, lifecycle_status)")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS briefing_memory_receipts (
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    build_id TEXT NOT NULL,
+                    decision_key TEXT NOT NULL,
+                    input_fingerprint TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, build_id, decision_key)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_briefing_memory_receipts_build "
+                "ON briefing_memory_receipts(user_id, build_id)")
+
             # C1 — classification_outcomes: every email the Smart Scanner
             # sees gets one row. A nightly resolver fills in user_action 7
             # days after observation by joining against pending_events,
@@ -5790,6 +5839,8 @@ class Database:
         'sms_moments',
         'connect_tokens',
         'judge_shadow_results',
+        'briefing_context_facts',
+        'briefing_memory_receipts',
         # --- added 2026-08-04 B1 pre-flip cleanup gap (render_manifest rows
         # persist title/child/source_email_id per row; scan_dispositions
         # persists sender/subject) ---

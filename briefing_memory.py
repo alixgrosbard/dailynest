@@ -7,6 +7,8 @@ import sqlite3
 from datetime import date, datetime
 from typing import Any, Dict
 
+from briefing_state import _clock_value, _source_clock
+
 
 # Memory is model input. New database columns must not silently become visible.
 _FIELD_ALLOWLIST = (
@@ -30,25 +32,95 @@ _TARGET_ALLOWLIST = (
     "old_child", "applied_child", "baseline_dismiss_signal_id",
 )
 
+_CONTEXT_FIELD_ALLOWLIST = frozenset({
+    "context_type", "title", "name", "description", "instructions",
+    "policy", "contact", "audience", "school", "program", "child",
+})
+_CONTEXT_STATUSES = frozenset({"active", "inactive", "hidden", "resolved"})
+
+
+class MemoryReceiptConflict(ValueError):
+    """A receipt identity was reused with different input."""
+
+
+def _is_sqlite(conn):
+    return isinstance(conn, sqlite3.Connection)
+
+
+def _execute(conn, sql, params=()):
+    """Execute SQL for either supported driver without duplicating rules."""
+    if _is_sqlite(conn):
+        return conn.execute(sql, params)
+    try:
+        import psycopg2.extras
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    except (ImportError, TypeError):
+        cur = conn.cursor()
+    cur.execute(sql.replace("?", "%s"), params)
+    return cur
+
 
 def _table_exists(conn, table):
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    if _is_sqlite(conn):
+        return _execute(
+            conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,)).fetchone() is not None
+    return _execute(
+        conn, "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema='public' AND table_name=?", (table,)
     ).fetchone() is not None
+
+
+def _prepare_postgres_snapshot(conn):
+    """Require a repeatable-read transaction before the first PG query.
+
+    A fresh pooled connection is still idle, so SET TRANSACTION is the first
+    statement and establishes the snapshot used by all subsequent catalog and
+    row reads. A caller-owned transaction may already have started; inspect its
+    isolation without changing or rolling it back, and reject a weaker scope
+    rather than presenting a moving snapshot as complete memory input.
+    """
+    import psycopg2.extensions
+
+    status = conn.get_transaction_status()
+    if status == psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        finally:
+            cursor.close()
+        return
+    if status == psycopg2.extensions.TRANSACTION_STATUS_INTRANS:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SHOW transaction_isolation")
+            isolation = str(cursor.fetchone()[0]).strip().lower()
+        finally:
+            cursor.close()
+        if isolation != "repeatable read":
+            raise ValueError(
+                "caller-owned PostgreSQL transaction must use REPEATABLE READ")
+        return
+    raise ValueError("PostgreSQL connection is not usable for a memory snapshot")
 
 
 def _columns(conn, table):
     if not _table_exists(conn, table):
         return set()
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if _is_sqlite(conn):
+        return {row[1] for row in _execute(conn, f"PRAGMA table_info({table})")}
+    rows = _execute(
+        conn, "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema='public' AND table_name=?", (table,)).fetchall()
+    return {row["column_name"] if isinstance(row, dict) else row[0] for row in rows}
 
 
 def _rows(conn, table, user_id):
     columns = _columns(conn, table)
     if not columns or "user_id" not in columns:
         return []
-    return [dict(row) for row in conn.execute(
-        f"SELECT * FROM {table} WHERE user_id=?", (user_id,))]
+    return [dict(row) for row in _execute(
+        conn, f"SELECT * FROM {table} WHERE user_id=?", (user_id,)).fetchall()]
 
 
 def _pick(row, *names, default=None):
@@ -150,8 +222,9 @@ def _parent_decisions(conn, user_id):
     if not columns or "user_id" not in columns:
         return {}
     order = "sequence_id" if "sequence_id" in columns else "rowid"
-    rows = [dict(row) for row in conn.execute(
-        f"SELECT * FROM parent_item_decisions WHERE user_id=? ORDER BY {order}", (user_id,))]
+    rows = [dict(row) for row in _execute(
+        conn, f"SELECT * FROM parent_item_decisions WHERE user_id=? ORDER BY {order}",
+        (user_id,)).fetchall()]
     occurrence_latest, series_latest = {}, {}
     for row in rows:
         kind, item_id = str(row.get("item_kind") or ""), str(row.get("item_id") or "")
@@ -172,10 +245,10 @@ def _parent_decisions(conn, user_id):
     target_by_decision = {}
     target_columns = _columns(conn, "parent_decision_targets")
     if target_columns and "decision_id" in target_columns and rows:
-        target_rows = [dict(row) for row in conn.execute(
+        target_rows = [dict(row) for row in _execute(conn,
             "SELECT t.* FROM parent_decision_targets t "
             "JOIN parent_item_decisions d ON d.decision_id=t.decision_id "
-            "WHERE d.user_id=?", (user_id,))]
+            "WHERE d.user_id=?", (user_id,)).fetchall()]
         for target in target_rows:
             target_by_decision.setdefault(str(target.get("decision_id") or ""), []).append(target)
     for row in series_latest.values():
@@ -197,11 +270,118 @@ def _state_value(state, row, name, *, default=None):
     return state[name] if name in state else row.get(name, default)
 
 
+def _context_evidence_record_is_valid(value, record):
+    """Grade one factual field without trusting stored status labels."""
+    source_id = str(record.get("source_email_id") or "").strip()
+    mailbox = str(record.get("source_mailbox_user_id") or "").strip()
+    source_clock = _source_clock(record.get("source_timestamp"))
+    source_version = str(record.get("source_version") or "").strip().lower()
+    quote = str(record.get("evidence_quote") or "").strip()
+    return (
+        record.get("evidence_status") == "verified"
+        and isinstance(value, str) and value.strip()
+        and record.get("value") == value
+        and source_id and mailbox and source_clock
+        and re.fullmatch(r"[0-9a-f]{64}", source_version)
+        and quote and _source_quote_is_present({"body": quote}, quote)
+        and _normalized_quote(value) in _normalized_quote(quote)
+    )
+
+
+def _context_facts(conn, user_id):
+    """Project private context rows into the same typed fact shape."""
+    if not _table_exists(conn, "briefing_context_facts"):
+        return []
+    facts = []
+    for row in _rows(conn, "briefing_context_facts", user_id):
+        context_id = str(row.get("context_id") or "").strip()
+        if not context_id:
+            continue
+        fields = _json_object(row.get("accepted_fields_json"))
+        evidence = _json_object(row.get("evidence_records_json"))
+        relationships = row.get("relationships_json")
+        try:
+            relationships = json.loads(relationships or "[]")
+        except (TypeError, ValueError):
+            relationships = []
+        if not isinstance(relationships, list):
+            relationships = []
+        projected_evidence = {}
+        factual_evidence = []
+        for field, value in fields.items():
+            if field == "context_type":
+                projected_evidence[field] = {
+                    "value": value, "evidence_status": "metadata"}
+                continue
+            record = evidence.get(field)
+            if not isinstance(record, dict):
+                record = {"value": value, "evidence_status": "unavailable"}
+            else:
+                record = dict(record)
+                if not _context_evidence_record_is_valid(value, record):
+                    record["evidence_status"] = "unavailable"
+            projected_evidence[field] = record
+            factual_evidence.append((value, record))
+        evidence_status = ("verified" if factual_evidence and all(
+            item is not None and _context_evidence_record_is_valid(*item)
+            for item in factual_evidence) else "unavailable")
+        revision = row.get("revision", 0)
+        try:
+            revision = int(revision)
+        except (TypeError, ValueError):
+            revision = 0
+        ref = "mem_" + hashlib.sha256(
+            f"{user_id}\x1fcontext\x1f{context_id}".encode()).hexdigest()[:24]
+        title = _pick(fields, "title", "name", "context_type", default="")
+        facts.append({
+            "memory_ref": ref,
+            "kind": "context",
+            "item_id": context_id,
+            "revision": revision,
+            "title": title,
+            "child": fields.get("child"),
+            "date": None,
+            "time": None,
+            "date_stripped": False,
+            "status": str(row.get("lifecycle_status") or "active"),
+            "fields": fields,
+            "state": {"revision": revision,
+                      "source_email_id": row.get("source_email_id"),
+                      "source_timestamp": row.get("source_timestamp"),
+                      "applied_at": row.get("updated_at"),
+                      "originating_build_id": row.get("originating_build_id")},
+            "source": {
+                "source_mailbox_user_id": str(row.get("source_mailbox_user_id") or ""),
+                "mailbox_user_id": str(row.get("source_mailbox_user_id") or ""),
+                "source_id": str(row.get("source_email_id") or ""),
+                "source_timestamp": row.get("source_timestamp"),
+                "source_version": row.get("source_version"),
+                "evidence_status": evidence_status,
+                "evidence_records": projected_evidence,
+            },
+            "evidence_records": projected_evidence,
+            "parent_decision": [],
+            "relationships": relationships,
+        })
+    return facts
+
+
 def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
     """Read every scoped event/action without title deduplication or caps."""
+    if not _is_sqlite(conn):
+        _prepare_postgres_snapshot(conn)
     required = {"pending_events", "action_items", "briefing_item_state",
-                "parent_item_decisions", "parent_decision_targets"}
-    present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                "parent_item_decisions", "parent_decision_targets",
+                "briefing_context_facts"}
+    if _is_sqlite(conn):
+        present = {row[0] for row in _execute(
+            conn, "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    else:
+        present_rows = _execute(
+            conn, "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema='public'").fetchall()
+        present = {row["table_name"] if isinstance(row, dict) else row[0]
+                   for row in present_rows}
     missing = required - present
     if missing:
         raise ValueError("missing briefing memory tables: " + ", ".join(sorted(missing)))
@@ -211,6 +391,12 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
         "briefing_item_state": {"user_id", "item_kind", "item_id"},
         "parent_item_decisions": {"user_id", "decision_id", "item_kind", "item_id"},
         "parent_decision_targets": {"decision_id", "item_kind", "item_id"},
+        "briefing_context_facts": {"user_id", "context_id", "revision",
+                                    "accepted_fields_json", "source_mailbox_user_id",
+                                    "source_email_id", "source_timestamp",
+                                    "source_version",
+                                    "evidence_records_json", "lifecycle_status",
+                                    "originating_build_id"},
     }
     bad_schema = {table: sorted(cols - _columns(conn, table))
                   for table, cols in required_columns.items()
@@ -218,15 +404,21 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
     if bad_schema:
         raise ValueError("missing briefing memory columns: " + "; ".join(
             f"{table} ({', '.join(cols)})" for table, cols in sorted(bad_schema.items())))
-    original_factory = conn.row_factory
-    conn.row_factory = sqlite3.Row
+    original_factory = getattr(conn, "row_factory", None)
+    if _is_sqlite(conn):
+        conn.row_factory = sqlite3.Row
     started_transaction = False
     try:
         # Keep parent decisions, accepted state, and item rows in one read
         # snapshot.  Respect a caller-owned transaction and never commit it.
-        if not conn.in_transaction:
-            conn.execute("BEGIN")
-            started_transaction = True
+        if _is_sqlite(conn):
+            if not conn.in_transaction:
+                _execute(conn, "BEGIN")
+                started_transaction = True
+        else:
+            # The Postgres wrapper owns transaction lifetime. A direct caller
+            # likewise owns its transaction; never guess and roll it back.
+            started_transaction = False
         decisions = _parent_decisions(conn, user_id)
         state_rows = _rows(conn, "briefing_item_state", user_id)
         states = {(str(row.get("item_kind")), str(row.get("item_id"))): row for row in state_rows}
@@ -281,11 +473,12 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                     "parent_decision": decisions.get((kind, item_id), []),
                     "relationships": [],
                 })
+        facts.extend(_context_facts(conn, user_id))
     finally:
         if started_transaction:
             conn.rollback()
-        conn.row_factory = original_factory
-
+        if _is_sqlite(conn):
+            conn.row_factory = original_factory
     facts.sort(key=lambda item: (str(item.get("date") or ""), item["item_id"], item["memory_ref"]))
     eligible = [fact["memory_ref"] for fact in facts]
     manifest = {"eligible_refs": eligible, "supplied_refs": eligible,
@@ -299,6 +492,329 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
 
 def memory_prompt(snapshot: Dict[str, Any]) -> str:
     return json.dumps(snapshot, sort_keys=True, default=str, separators=(",", ":"))
+
+
+def _fetchone_dict(cursor):
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return dict(row)
+    columns = [item[0] for item in (cursor.description or [])]
+    return dict(zip(columns, row))
+
+
+def _context_source(decision, current_sources):
+    source_id = str(decision.get("source_email_id") or
+                    decision.get("source_id") or "").strip()
+    mailbox = str(decision.get("source_mailbox_user_id") or
+                  decision.get("mailbox_user_id") or "").strip()
+    if not source_id or not mailbox:
+        return None, "source_binding_required"
+    matches = []
+    for source in current_sources or []:
+        if not isinstance(source, dict):
+            continue
+        candidate_id, candidate_mailbox = _context_source_identity(source)
+        stamp = _source_clock(source.get("source_timestamp") or
+                              source.get("date") or source.get("received_at"))
+        if candidate_id == source_id and candidate_mailbox == mailbox:
+            matches.append((source, stamp))
+    if len(matches) != 1:
+        return None, "ambiguous_source" if len(matches) > 1 else "source_not_current"
+    source, stamp = matches[0]
+    if not stamp:
+        return None, "source_clock_required"
+    claimed = _source_clock(decision.get("source_timestamp"))
+    if not claimed or claimed != stamp:
+        return None, "source_timestamp_mismatch"
+    quote = str(decision.get("evidence_quote") or
+                decision.get("source_quote") or "").strip()
+    if not quote or not _source_quote_is_present(source, quote):
+        return None, "source_quote_not_found"
+    source_version = hashlib.sha256(json.dumps({
+        "subject": source.get("subject"), "body": source.get("body"),
+    }, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
+    return (source, stamp, quote, source_version), None
+
+
+def _context_source_identity(source):
+    """Normalize every supported source identity alias once."""
+    return (
+        str(source.get("gmail_id") or source.get("id") or
+            source.get("source_email_id") or source.get("email_id") or "").strip(),
+        str(source.get("source_mailbox_user_id") or
+            source.get("mailbox_user_id") or source.get("source_mailbox_id") or "").strip(),
+    )
+
+
+def _context_fields(decision):
+    values = decision.get("fields")
+    if values is None:
+        values = decision.get("accepted_fields")
+    if not isinstance(values, dict) or not values:
+        return None, "fields_required"
+    unknown = sorted(set(values) - _CONTEXT_FIELD_ALLOWLIST)
+    if unknown:
+        return None, "unsupported_field"
+    for field, value in values.items():
+        if not isinstance(value, str) or not value.strip():
+            return None, "invalid_field_type"
+    return {str(k): str(v).strip() for k, v in values.items()}, None
+
+
+def _context_evidence(fields, decision, source):
+    supplied = decision.get("evidence_records") or decision.get("field_quotes")
+    if supplied is None:
+        supplied = {field: source[2] for field in fields
+                    if field not in {"context_type"}}
+    if not isinstance(supplied, dict):
+        return None
+    result = {}
+    for field, value in fields.items():
+        if field == "context_type":
+            # Classification metadata is not source proof.
+            result[field] = {"value": value, "evidence_status": "metadata"}
+            continue
+        raw = supplied.get(field)
+        quote = raw.get("evidence_quote") if isinstance(raw, dict) else raw
+        if (not isinstance(quote, str) or not quote.strip() or
+                not _source_quote_is_present(source[0], quote) or
+                _normalized_quote(value) not in _normalized_quote(quote)):
+            return None
+        result[field] = {"value": value,
+                         "source_mailbox_user_id": _context_source_identity(source[0])[1],
+                         "source_email_id": _context_source_identity(source[0])[0],
+                         "source_timestamp": source[1],
+                         "source_version": source[3],
+                         "evidence_quote": quote.strip(),
+                         "evidence_status": "verified"}
+    return result
+
+
+def _memory_fingerprint(decision, source, acceptance_time):
+    # The receipt stores only the digest, never source bodies or evidence text.
+    decision_material = dict(decision)
+    # These are server-owned, not model-owned, input fields.
+    for key in ("accepted_at", "applied_at", "acceptance_time"):
+        decision_material.pop(key, None)
+    material = {
+        "decision": decision_material,
+        "acceptance_time": acceptance_time,
+        "source": {
+            "id": _context_source_identity(source[0])[0],
+            "mailbox": _context_source_identity(source[0])[1],
+            "timestamp": source[1],
+            "version": source[3],
+        } if source else None,
+    }
+    return hashlib.sha256(json.dumps(
+        material, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
+                           accepted, current_sources, build_id: str, *,
+                           acceptance_time: str) -> Dict[str, Any]:
+    """Apply validated private context decisions and durable receipts.
+
+    The caller owns the outer transaction.  When called directly this starts
+    a SQLite IMMEDIATE transaction or lets PostgreSQL start its transaction;
+    it never commits, so event/action changes can be composed later.
+    """
+    owner = str(user_id or "").strip()
+    build = str(build_id or "").strip()
+    if not owner or not build:
+        raise ValueError("owner and build_id are required")
+    normalized_acceptance_time = _source_clock(acceptance_time)
+    if not normalized_acceptance_time:
+        raise ValueError("valid acceptance_time is required")
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    decisions = _decision_list(accepted)
+    result = {"applied": [], "reused": [], "rejected": []}
+    if str(snapshot.get("owner_id") or "").strip() != owner:
+        result["rejected"] = [{"reason": "wrong_owner"}]
+        return result
+    started = False
+    savepoint = "dn_memory_apply"
+    if _is_sqlite(conn) and not conn.in_transaction:
+        _execute(conn, "BEGIN IMMEDIATE")
+        started = True
+    elif not started:
+        _execute(conn, f"SAVEPOINT {savepoint}")
+    try:
+        owner_row = _execute(conn, "SELECT 1 FROM users WHERE id=?", (owner,)).fetchone()
+        if owner_row is None:
+            result["rejected"] = [{"reason": "wrong_owner"}]
+            if not started:
+                _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
+            return result
+        facts = {str(f.get("memory_ref") or "").strip(): f
+                 for f in snapshot.get("facts") or [] if isinstance(f, dict)}
+        for raw in decisions:
+            if not isinstance(raw, dict):
+                result["rejected"].append({"reason": "invalid_decision"})
+                continue
+            kind = str(raw.get("kind") or "").strip()
+            action = str(raw.get("action") or "").strip().casefold()
+            context_id = str(raw.get("context_id") or raw.get("item_id") or "").strip()
+            ref = str(raw.get("memory_ref") or "").strip()
+            if kind != "context":
+                result["rejected"].append({"memory_ref": ref, "reason": "unsupported_kind"})
+                continue
+            if raw.get("owner_id") is not None and str(raw.get("owner_id")) != owner:
+                result["rejected"].append({"context_id": context_id, "reason": "wrong_owner"})
+                continue
+            if not context_id:
+                result["rejected"].append({"reason": "context_id_required"})
+                continue
+            decision_key = str(raw.get("decision_key") or ref or context_id).strip()
+            if not decision_key:
+                result["rejected"].append({"context_id": context_id, "reason": "decision_key_required"})
+                continue
+            if not _is_sqlite(conn):
+                # Lock the receipt identity even when the context row does
+                # not yet exist, so concurrent creates converge on reuse.
+                _execute(conn, "SELECT pg_advisory_xact_lock(hashtext(?))",
+                         (f"{owner}\x1f{build}\x1f{decision_key}",))
+            source, source_error = _context_source(raw, current_sources)
+            fingerprint = _memory_fingerprint(raw, source, normalized_acceptance_time)
+            receipt_cur = _execute(conn, "SELECT input_fingerprint, result_json "
+                                       "FROM briefing_memory_receipts "
+                                       "WHERE user_id=? AND build_id=? AND decision_key=?",
+                                  (owner, build, decision_key))
+            receipt = _fetchone_dict(receipt_cur)
+            if receipt is not None:
+                if receipt["input_fingerprint"] != fingerprint:
+                    raise MemoryReceiptConflict(
+                        f"receipt key reused with different input: {decision_key}")
+                try:
+                    reused = json.loads(receipt["result_json"])
+                except (TypeError, ValueError):
+                    raise MemoryReceiptConflict("stored memory receipt is invalid")
+                result["reused"].append(reused)
+                continue
+            if action not in {"create", "update"}:
+                result["rejected"].append({"context_id": context_id, "reason": "unsupported_action"})
+                continue
+            if source_error:
+                result["rejected"].append({"context_id": context_id, "reason": source_error})
+                continue
+            if action == "create" and ref:
+                result["rejected"].append({"context_id": context_id,
+                                            "reason": "memory_identity_mismatch"})
+                continue
+            if action == "update" and not ref:
+                result["rejected"].append({"context_id": context_id,
+                                            "reason": "memory_ref_required"})
+                continue
+            if action == "update" and ref:
+                bound = facts.get(ref)
+                if (not bound or str(bound.get("kind") or "") != "context" or
+                        str(bound.get("item_id") or "") != context_id or
+                        bound.get("revision") != raw.get("revision")):
+                    result["rejected"].append({
+                        "context_id": context_id, "reason": "memory_identity_mismatch"})
+                    continue
+            fields, fields_error = _context_fields(raw)
+            if fields_error:
+                result["rejected"].append({"context_id": context_id, "reason": fields_error})
+                continue
+            evidence = _context_evidence(fields, raw, source)
+            if evidence is None:
+                result["rejected"].append({"context_id": context_id, "reason": "invalid_evidence_records"})
+                continue
+            if raw.get("relationships") not in (None, [], {}):
+                result["rejected"].append({"context_id": context_id,
+                                            "reason": "unsupported_relationships"})
+                continue
+            relationships = []
+            existing_cur = _execute(conn, "SELECT * FROM briefing_context_facts "
+                                         "WHERE user_id=? AND context_id=?" +
+                                         (" FOR UPDATE" if not _is_sqlite(conn) else ""),
+                                     (owner, context_id))
+            existing = _fetchone_dict(existing_cur)
+            if action == "create" and existing is not None:
+                result["rejected"].append({"context_id": context_id, "reason": "context_exists"})
+                continue
+            if action == "update":
+                if existing is None:
+                    result["rejected"].append({"context_id": context_id, "reason": "unknown_context"})
+                    continue
+                status = str(existing.get("lifecycle_status") or "active")
+                if status != "active":
+                    result["rejected"].append({"context_id": context_id, "reason": "inactive_context"})
+                    continue
+                expected = raw.get("revision")
+                if not isinstance(expected, int) or isinstance(expected, bool):
+                    result["rejected"].append({"context_id": context_id, "reason": "invalid_revision"})
+                    continue
+                if expected != int(existing.get("revision") or 0):
+                    result["rejected"].append({"context_id": context_id, "reason": "stale_revision"})
+                    continue
+                if _clock_value(source[1]) <= _clock_value(existing.get("source_timestamp")):
+                    result["rejected"].append({"context_id": context_id, "reason": "stale_source"})
+                    continue
+                old_fields = _json_object(existing.get("accepted_fields_json"))
+                fields = dict(old_fields, **fields)
+                old_evidence = _json_object(existing.get("evidence_records_json"))
+                evidence = dict(old_evidence, **evidence)
+                relationships = json.loads(existing.get("relationships_json") or "[]")
+                revision = expected + 1
+                status = str(existing.get("lifecycle_status") or "active")
+                if raw.get("lifecycle_status") not in (None, "active") or raw.get("status") not in (None, "active"):
+                    result["rejected"].append({"context_id": context_id, "reason": "invalid_status"})
+                    continue
+                update_sql = ("UPDATE briefing_context_facts SET revision=?, accepted_fields_json=?, "
+                              "source_mailbox_user_id=?, source_email_id=?, source_timestamp=?, "
+                              "source_version=?, evidence_records_json=?, relationships_json=?, lifecycle_status=?, "
+                              "originating_build_id=?, updated_at=? WHERE user_id=? AND context_id=?")
+                _execute(conn, update_sql, (revision, json.dumps(fields, sort_keys=True),
+                    str(raw.get("source_mailbox_user_id") or raw.get("mailbox_user_id") or "").strip(),
+                    str(raw.get("source_email_id") or raw.get("source_id") or "").strip(), source[1], source[3],
+                    json.dumps(evidence, sort_keys=True), json.dumps(relationships, sort_keys=True),
+                    status, build, normalized_acceptance_time, owner, context_id))
+            else:
+                revision = raw.get("revision", 0)
+                if revision != 0 or not isinstance(revision, int) or isinstance(revision, bool):
+                    result["rejected"].append({"context_id": context_id, "reason": "invalid_revision"})
+                    continue
+                status = "active"
+                if raw.get("lifecycle_status") not in (None, "active") or raw.get("status") not in (None, "active"):
+                    result["rejected"].append({"context_id": context_id, "reason": "invalid_status"})
+                    continue
+                stamp = source[1]
+                _execute(conn, """INSERT INTO briefing_context_facts
+                    (user_id,context_id,revision,accepted_fields_json,
+                     source_mailbox_user_id,source_email_id,source_timestamp,
+                     source_version,evidence_records_json,relationships_json,lifecycle_status,
+                     originating_build_id,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (owner, context_id, 0, json.dumps(fields, sort_keys=True),
+                     str(raw.get("source_mailbox_user_id") or raw.get("mailbox_user_id") or "").strip(),
+                     str(raw.get("source_email_id") or raw.get("source_id") or "").strip(), stamp, source[3],
+                     json.dumps(evidence, sort_keys=True), json.dumps(relationships, sort_keys=True),
+                     status, build, normalized_acceptance_time, normalized_acceptance_time))
+            applied = {"context_id": context_id, "revision": revision,
+                       "action": action, "decision_key": decision_key,
+                       "acceptance_time": normalized_acceptance_time}
+            _execute(conn, """INSERT INTO briefing_memory_receipts
+                (user_id,build_id,decision_key,input_fingerprint,result_json,created_at)
+                VALUES (?,?,?,?,?,?)""", (owner, build, decision_key, fingerprint,
+                json.dumps(applied, sort_keys=True), normalized_acceptance_time))
+            result["applied"].append(applied)
+    except Exception:
+        try:
+            _execute(conn, f"ROLLBACK TO SAVEPOINT {savepoint}")
+            _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            if started:
+                conn.rollback()
+        if started and _is_sqlite(conn):
+            conn.rollback()
+        raise
+    if not started:
+        _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
+    return result
 
 
 _MEMORY_DECISION_ACTIONS = frozenset({"keep", "update"})
