@@ -98,6 +98,18 @@ def _clock_value(value):
     return parsed.timestamp()
 
 
+def _application_timestamp(commit, applied_at):
+    """Resolve the caller-owned application clock before any writes."""
+    if applied_at is None:
+        if not commit:
+            raise ValueError('valid applied_at is required when commit=False')
+        return datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    normalized = _source_clock(applied_at)
+    if not normalized:
+        raise ValueError('valid applied_at is required')
+    return normalized
+
+
 def _date(value):
     return str(value or '')[:10]
 
@@ -312,8 +324,15 @@ def register_item_source(conn, user_id, kind, item_id, source):
 
 
 def apply_state_updates(conn, user_id, updates, current_sources,
-                        schedule_only=False):
-    """Apply independently validated writer proposals to existing rows."""
+                        schedule_only=False, *, commit=True, applied_at=None):
+    """Apply independently validated writer proposals to existing rows.
+
+    The default commits once on success, preserving existing callers. Set
+    ``commit=False`` to leave transaction ownership with the caller; that mode
+    requires a valid caller-supplied ``applied_at`` used for every application
+    and schedule-change receipt written by this call.
+    """
+    applied_at = _application_timestamp(commit, applied_at)
     result = {'accepted': [], 'skipped': [], 'conflicts': []}
     sources = _source_map(current_sources)
     for raw in updates or []:
@@ -525,7 +544,7 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                 provenance_json=excluded.provenance_json
         ''', (user_id, kind, item_id, canceled, linked_event_id,
               source_series_key, source_id,
-              source_timestamp, datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+              source_timestamp, applied_at,
               revision, provenance))
         accepted_row = {'kind': kind, 'item_id': item_id,
                         'revision': revision}
@@ -539,10 +558,11 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                     VALUES (?,?,?,?,?,?,?,?,?,?)''',
                     (change_id, user_id, item_id, field, old_value, new_value,
                      source_id, source_timestamp, field_quote,
-                     datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')))
+                     applied_at))
                 accepted_row['changes'].append(change_id)
         result['accepted'].append(accepted_row)
-    conn.commit()
+    if commit:
+        conn.commit()
     return result
 
 

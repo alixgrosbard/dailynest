@@ -34,6 +34,7 @@ from datetime import datetime
 import psycopg2.extras
 
 from briefing_state import (
+    _application_timestamp,
     _child,
     _clock_value,
     _date,
@@ -165,7 +166,7 @@ def register_item_source(conn, user_id, kind, item_id, source):
 
 
 def apply_state_updates(conn, user_id, updates, current_sources,
-                        schedule_only=False):
+                        schedule_only=False, *, commit=True, applied_at=None):
     """Apply independently validated writer proposals to existing rows.
 
     Mirrors `briefing_state.apply_state_updates` line for line: same
@@ -173,6 +174,7 @@ def apply_state_updates(conn, user_id, updates, current_sources,
     Only the SQL dialect differs (`%s` placeholders, an explicit
     RealDictCursor instead of sqlite3.Row, `ON CONFLICT ... DO NOTHING` in
     place of `INSERT OR IGNORE`, which Postgres does not have)."""
+    applied_at = _application_timestamp(commit, applied_at)
     result = {'accepted': [], 'skipped': [], 'conflicts': []}
     sources = _source_map(current_sources)
     for raw in updates or []:
@@ -389,7 +391,7 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                 provenance_json=excluded.provenance_json
         ''', (user_id, kind, item_id, canceled, linked_event_id,
               source_series_key, source_id,
-              source_timestamp, datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+              source_timestamp, applied_at,
               revision, provenance))
         accepted_row = {'kind': kind, 'item_id': item_id,
                         'revision': revision}
@@ -404,10 +406,11 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                     ON CONFLICT (change_id) DO NOTHING''',
                     (change_id, user_id, item_id, field, old_value, new_value,
                      source_id, source_timestamp, field_quote,
-                     datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')))
+                     applied_at))
                 accepted_row['changes'].append(change_id)
         result['accepted'].append(accepted_row)
-    conn.commit()
+    if commit:
+        conn.commit()
     return result
 
 
