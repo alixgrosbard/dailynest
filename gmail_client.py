@@ -558,7 +558,20 @@ class GmailClient:
                     and saved.get('status') in {'completed', 'empty'}):
                 value, completed = saved.get('value'), True
             else:
+                prior_attempts = 0
+                if (isinstance(saved, dict)
+                        and saved.get('status') == 'failed'):
+                    prior_attempts = int(saved.get('attempts') or 0)
+                    # Same extraction job: do not silently reset the
+                    # picture-read budget. A later new job starts at 0
+                    # and is the identifiable recovery.
+                    if kind == 'image' and prior_attempts >= 3:
+                        values.append(saved.get('value') or '')
+                        all_complete = False
+                        continue
+                self._ocr_job_prior_attempts = prior_attempts
                 value, outcome = producer(part)
+                self._ocr_job_prior_attempts = 0
                 if outcome is True:
                     outcome = 'empty' if value in ('', None, [], {}) else 'completed'
                 elif outcome is False:
@@ -568,6 +581,15 @@ class GmailClient:
                     checkpoint.save(
                         stage, inputs,
                         {'status': outcome, 'value': value})
+                elif checkpoint is not None and outcome == 'failed':
+                    attempts = getattr(self, '_last_ocr_attempts', None)
+                    if attempts is None:
+                        attempts = prior_attempts or 1
+                    checkpoint.save(
+                        stage, inputs,
+                        {'status': 'failed', 'value': value,
+                         'attempts': int(attempts),
+                         'recovery': 'later'})
             values.append(value)
             all_complete = all_complete and completed
         return values, all_complete
@@ -664,11 +686,26 @@ class GmailClient:
                     > self._INLINE_IMG_MAX_BYTES)))
         if not parts:
             return '', True
-        return self._extract_text_parts_checkpointed(
-            'image', {'parts': parts}, message_id, 'image-ocr-v1',
-            lambda _payload, out: out.extend(parts),
-            lambda part, mid: self._extract_image_attachments(
-                part, mid, _raise_errors=True))
+
+        def produce(part):
+            self._last_image_part_outcome = None
+            self._last_ocr_attempts = None
+            try:
+                text = self._extract_image_attachments(
+                    part, message_id, _raise_errors=True)
+            except Exception:
+                if getattr(self, '_last_image_part_outcome', None) not in (
+                        'failed', 'incomplete'):
+                    self._last_image_part_outcome = 'failed'
+                return '', 'failed'
+            outcome = getattr(self, '_last_image_part_outcome', None)
+            if outcome in {'failed', 'incomplete'}:
+                return text or '', 'failed'
+            return text, ('completed' if text else 'empty')
+
+        values, complete = self._checkpoint_attachment_parts(
+            'image', message_id, parts, 'image-ocr-v1', produce)
+        return '\n\n'.join(value for value in values if value), complete
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
@@ -791,6 +828,8 @@ class GmailClient:
                     if ocr_text:
                         result['ocred'] += 1
                         chunks.append(f"[{filename}]\n{ocr_text}")
+                    elif getattr(self, '_last_pdf_ocr_failed', False):
+                        result['errored'] += 1
                     else:
                         result['empty'] += 1
                         # Remember the filename of a picture PDF we still could
@@ -864,6 +903,7 @@ class GmailClient:
         the one that actually works in prod. Fail-open to '' throughout: a
         picture we cannot read must never drop the email.
         """
+        self._last_pdf_ocr_failed = False
         if not self._pdf_picture_ocr_enabled():
             return ''
         try:
@@ -906,9 +946,13 @@ class GmailClient:
                         continue
                     seen_images += 1
                     text = self._ocr_image_bytes(raw, ctype, allow_vision=True)
+                    if getattr(self, '_last_image_part_outcome', None) in (
+                            'failed', 'incomplete'):
+                        self._last_pdf_ocr_failed = True
                     if text:
                         texts.append(text.strip())
                 except Exception as e:
+                    self._last_pdf_ocr_failed = True
                     print(f"[Gmail] picture-PDF OCR failed on page "
                           f"{page_no + 1}: {type(e).__name__}")
                     continue
@@ -1204,13 +1248,37 @@ class GmailClient:
             pass  # not installed / failed → maybe fall through to vision
         # Vision path (works on Render) — gated so prod cost is opt-in.
         if not allow_vision:
+            self._last_image_part_outcome = 'empty'
             return ''
         try:
             import sms_media
+            result_fn = getattr(sms_media, 'ocr_image_result', None)
+            complete = getattr(sms_media, 'COMPLETE_TEXT', None)
+            prior = int(getattr(self, '_ocr_job_prior_attempts', 0) or 0)
+            if callable(result_fn) and isinstance(complete, str):
+                result = result_fn(
+                    raw, content_type or 'image/png', prior_attempts=prior)
+                self._last_ocr_attempts = getattr(result, 'attempts', None)
+                status = getattr(result, 'status', None)
+                if status == complete:
+                    self._last_image_part_outcome = 'completed'
+                    return (getattr(result, 'text', None) or '').strip()
+                if status == getattr(sms_media, 'COMPLETED_NO_TEXT', ''):
+                    self._last_image_part_outcome = 'empty'
+                    return ''
+                if status == getattr(sms_media, 'INCOMPLETE', ''):
+                    self._last_image_part_outcome = 'incomplete'
+                    return ''
+                self._last_image_part_outcome = 'failed'
+                return ''
             text = sms_media.ocr_image(raw, content_type or 'image/png')
+            self._last_image_part_outcome = 'completed' if text else 'empty'
             return (text or '').strip()
         except Exception as e:
             print(f"[Gmail] vision OCR failed for one part: {type(e).__name__}")
+            if getattr(self, '_last_image_part_outcome', None) not in (
+                    'failed', 'incomplete'):
+                self._last_image_part_outcome = 'failed'
             if _raise_errors:
                 raise
             return ''
@@ -1262,6 +1330,8 @@ class GmailClient:
                     continue
                 data = self._part_image_data(part, message_id)
                 if not data:
+                    if body.get('attachmentId'):
+                        self._last_image_part_outcome = 'failed'
                     continue
                 raw = base64.urlsafe_b64decode(data)
                 ctype = (part.get('mimeType') or 'image/png').lower()
