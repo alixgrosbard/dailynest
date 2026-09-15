@@ -170,6 +170,7 @@ def test_classroom_prompt_makes_openings_optional_and_useful(monkeypatch):
     assert 'learned, made, read, practiced, or reached a social milestone' in prompt
     assert 'class life' in prompt
     assert 'Skip housekeeping' in prompt
+    assert 'concrete classroom experience' in prompt
     assert 'consequential parent context' not in prompt
     assert 'not already fully conveyed by the normal event and action rows' not in prompt
     assert 'for every current teacher or classroom update, emit one' not in prompt
@@ -186,6 +187,17 @@ def test_classroom_prompt_omits_empty_and_meta_openings(monkeypatch):
     for forbidden in ('no learning recap', 'logistics-only',
                       'email does not contain'):
         assert forbidden in prompt
+    assert 'A photo or gallery link may accompany a substantive classroom narrative' in prompt
+    assert 'cannot create an opening by itself' in prompt
+
+
+def test_classroom_prompt_preserves_specific_teacher_voice_without_fake_quote(
+        monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert 'Preserve specific teacher language such as “we,” “our,”' in prompt
+    assert '“our mathematicians”' in prompt
+    assert 'Do not flatten vivid source language into generic school prose' in prompt
+    assert 'Do not present a paraphrase as a verbatim teacher quote' in prompt
 
 
 def test_classroom_prompt_requires_separate_classroom_requests(monkeypatch):
@@ -206,6 +218,18 @@ def test_classroom_prompt_keeps_real_actions_and_portal_followups(monkeypatch):
     assert 'school closures' in prompt
     assert 'kid-relevant events, important logistics, or learning insights' in prompt
     assert 'even when they have no action' in prompt
+    assert 'Every distinct real request stays in normal rows' in prompt
+    assert 'conditional forms and photo requests' in prompt
+    assert 'teacher, office, attendance, bus, and medical contact routing' in prompt
+    assert 'recurring pickup and checkout instructions' in prompt
+    assert 'daily gear and every intake option' in prompt
+    assert 'Do not invent a deadline' in prompt
+    assert 'A photo request is an action; a photo gallery is only a link' in prompt
+    assert 'Preserve standing follow-up and contingency instructions separately' in prompt
+    assert 'from an initial one-time form' in prompt
+    assert 'Use a concise natural task title' in prompt
+    assert 'Put conditions and detailed routing in its description' in prompt
+    assert 'Never leave a dangling clause' in prompt
 
 
 def test_one_brain_treats_stored_open_todos_as_candidates_not_forced_rows(
@@ -490,6 +514,26 @@ def test_paragraph_is_useful_keeps_learning_and_logistics_rejects_empty_meta():
         'If you have not already, please send two photos of Leo.')
     assert co.paragraph_is_useful(
         'Email the classroom parents with questions, or contact the 2S team.')
+    # Keep: named class-life work even when classmates are mentioned.
+    assert co.paragraph_is_useful(
+        'Maya’s class launched the investigation Our Classroom Community, '
+        'with a focus question about names. They are getting to know their '
+        'classmates.')
+    assert co.paragraph_is_useful(
+        'The class held community talks to listen and reflect on the 25th '
+        'anniversary of 9/11.')
+    assert co.paragraph_is_useful(
+        'Second grade started morning circle, a world-map corner, and '
+        'All About Me bags this week.')
+    # Reject: great-start / wonderful-job with no class life.
+    assert not co.paragraph_is_useful(
+        'The class is off to a great start. They did a great job learning '
+        'the routines and a wonderful job on their work.')
+    # Reject: summer catch-up and practicing routines are not a recap.
+    assert not co.paragraph_is_useful(
+        'Teachers used the first week for summer catch-up, practicing '
+        'classroom routines, and talking about how to encourage and support '
+        'each other so they grow in math.')
 
 
 def test_resolve_drops_empty_meta_and_newsletter_pointers(monkeypatch):
@@ -538,6 +582,8 @@ def test_flag_on_prompt_omits_empty_classroom_openings(monkeypatch):
     assert 'for every current teacher' not in prompt
     assert 'omit a thin welcome' in prompt.lower()
     assert 'skip housekeeping' in prompt.lower()
+    assert 'great-start or wonderful-job' in prompt
+    assert 'summer catch-up plus classroom' in prompt
 
 
 def test_resolve_drops_thin_welcome_and_gallery_notice(monkeypatch):

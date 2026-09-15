@@ -58,6 +58,20 @@ _READ_LEARNING_RE = re.compile(
     r'\bread\s+(?!the\s+(?:newsletter|email|update|app|message)\b)\S+',
     re.IGNORECASE)
 
+# Housekeeping that can contain a learning verb ("practicing routines",
+# "talking about support") without being class life. Strip before scoring.
+_HOUSEKEEPING_RE = re.compile(
+    r'\b(?:off to a )?(?:great|wonderful) start\b|'
+    r'\b(?:wonderful|great) job\b|'
+    r'\b(?:learning|practicing|practice) (?:the )?(?:classroom )?routines\b|'
+    r'\bsummer catch[- ]up\b|'
+    r'\bcatch(?:ing)? up (?:from|after) (?:the )?summer\b|'
+    r'\btalk(?:ed|ing)? about (?:how to )?(?:encourage|support)\b|'
+    r'\bencourage (?:and|&) support\b|'
+    r'\bgrow in (?:math|reading|writing)\b|'
+    r'\bsettling in\b',
+    re.IGNORECASE)
+
 _LEARNING_VERB_RE = re.compile(
     r'\b(made|make|making|explored|explore|exploring|practiced|practice|'
     r'practicing|planted|plant|planting|painted|paint|painting|drew|drawn|'
@@ -72,7 +86,18 @@ _LEARNING_VERB_RE = re.compile(
 _LEARNING_PHRASE_RE = re.compile(
     r"wash(?:ed|ing)?\s+(?:their |his |her |)?hands|art table|"
     r'placemats?|paint sticks?|sun prints?|circle time|story time|'
-    r'outdoor play',
+    r'morning circle|outdoor play',
+    re.IGNORECASE)
+
+# Named class-life work: an investigation, a focus question, a dated
+# commemoration. These keep a recap even when the sentence uses no
+# learning verb and also mentions classmates.
+_CLASS_LIFE_NOUN_RE = re.compile(
+    r'\binvestigation\b|'
+    r'\b(?:focus|essential) question\b|'
+    r'\bcurriculum\b|\bunit\b|'
+    r'\b9/?11\b|\bseptember 11\b|\banniversary\b|'
+    r'\b(?:class|community) talks\b',
     re.IGNORECASE)
 
 _LOGISTICS_PHRASE_RE = re.compile(
@@ -91,8 +116,10 @@ _TIME_PATTERN_RE = re.compile(
 
 
 def _has_learning(text):
-    return bool(_READ_LEARNING_RE.search(text) or _LEARNING_VERB_RE.search(text)
-                or _LEARNING_PHRASE_RE.search(text))
+    scored = _HOUSEKEEPING_RE.sub(' ', text)
+    return bool(_READ_LEARNING_RE.search(scored) or _LEARNING_VERB_RE.search(scored)
+                or _LEARNING_PHRASE_RE.search(scored)
+                or _CLASS_LIFE_NOUN_RE.search(scored))
 
 
 def _has_useful_logistics(text):

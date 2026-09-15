@@ -15,6 +15,15 @@ from google.auth.transport.requests import Request
 from database import Database
 
 
+TOKEN_REFRESH_TIMEOUT_SECONDS = 30
+
+
+class OAuthReauthRequired(ValueError):
+    """A verified missing or revoked grant that requires reconnection."""
+
+    requires_missing_tokens = True
+
+
 def get_encryption_key() -> bytes:
     """Get or generate the encryption key."""
     key = os.environ.get('ENCRYPTION_KEY')
@@ -147,14 +156,34 @@ class TokenManager:
         """Get OAuth credentials for a user, refreshing if needed."""
         token_data = self.db.get_user_tokens(user_id)
         if not token_data:
-            raise ValueError(f"No OAuth tokens found for user {user_id}. Please re-authenticate.")
+            raise OAuthReauthRequired(
+                f"No OAuth tokens found for user {user_id}. Please re-authenticate.")
+
+        return self._credentials_from_snapshot(user_id, token_data,
+                                               allow_reread=True)
+
+    @staticmethod
+    def _refresh_request():
+        """Keep google-auth's retries while bounding each HTTP attempt."""
+        transport = Request()
+
+        def request(*args, **kwargs):
+            kwargs.setdefault('timeout', TOKEN_REFRESH_TIMEOUT_SECONDS)
+            return transport(*args, **kwargs)
+
+        return request
+
+    def _credentials_from_snapshot(self, user_id, token_data, allow_reread):
+        """Build and, if needed, refresh one exact stored-token snapshot."""
 
         # Decrypt tokens
         try:
             access_token = decrypt_token(token_data['access_token']) if token_data.get('access_token') else None
             refresh_token = decrypt_token(token_data['refresh_token']) if token_data.get('refresh_token') else None
         except Exception as e:
-            raise ValueError(f"Failed to decrypt tokens for user {user_id}. The encryption key may have changed. Please re-authenticate.") from e
+            raise ValueError(
+                f"OAuth token decryption failed for user {user_id}; "
+                "check the server encryption configuration.") from e
 
         if not access_token and not refresh_token:
             raise ValueError(f"No valid tokens found for user {user_id}. Please re-authenticate.")
@@ -193,29 +222,62 @@ class TokenManager:
         needs_refresh = creds.expired or (expiry is None and creds.refresh_token)
         if needs_refresh and creds.refresh_token:
             try:
-                creds.refresh(Request())
-                self.store_tokens(user_id, creds)  # Save refreshed tokens
+                creds.refresh(self._refresh_request())
             except Exception as e:
-                print(f"Error refreshing token for user {user_id}: {e}")
-                # ONLY a genuinely revoked/invalid grant is a re-auth condition.
-                # A transient blip (network error, Google 5xx, timeout) must NOT
-                # classify as re-auth — otherwise a healthy customer gets paused
-                # for a momentary outage with no self-heal. Split the two:
-                #   invalid_grant/invalid_scope -> delete tokens + notify + raise
-                #     the 're-authenticate'/'revoked' wording that _is_reauth_error
-                #     matches (the digest pipeline PAUSES the user).
-                #   anything else -> raise a DISTINCT 'Transient token refresh
-                #     error' that does NOT match _is_reauth_error, so it flows to
-                #     the normal failed-job path and self-heals on the next run.
-                error_str = str(e).lower()
-                if 'invalid_grant' in error_str or 'invalid_scope' in error_str:
-                    self.db.delete_user_tokens(user_id)
-                    # Notify the user so they know their digests have stopped
-                    self._notify_broken_tokens(user_id)
-                    raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
-                raise ValueError(f"Transient token refresh error for user {user_id}: {e}") from e
+                return self._handle_refresh_error(
+                    user_id, token_data, allow_reread, e)
+
+            access_token = encrypt_token(creds.token) if creds.token else None
+            refresh_token = (encrypt_token(creds.refresh_token)
+                             if creds.refresh_token else None)
+            scopes = merge_stored_scopes(creds.scopes, token_data.get('scopes'))
+            saved = self.db.upsert_user_tokens_if_matches(
+                user_id, access_token, refresh_token, creds.expiry, scopes,
+                token_data)
+            if not saved and allow_reread:
+                newer = self.db.get_user_tokens(user_id)
+                if newer and newer != token_data:
+                    return self._credentials_from_snapshot(
+                        user_id, newer, allow_reread=False)
+            if not saved:
+                raise ValueError(
+                    f"OAuth credentials changed during refresh for user "
+                    f"{user_id}; retry later.")
 
         return creds
+
+    def _handle_refresh_error(self, user_id, token_data, allow_reread, error):
+        print(f"Error refreshing token for user {user_id}: {error}")
+        error_str = str(error).lower()
+        structured_code = next((
+            arg.get('error') for arg in getattr(error, 'args', ())
+            if isinstance(arg, dict) and arg.get('error')), None)
+        is_invalid_grant = (
+            str(structured_code or '').lower() == 'invalid_grant'
+            or error_str.strip().startswith('invalid_grant'))
+        is_invalid_scope = (
+            str(structured_code or '').lower() == 'invalid_scope'
+            or error_str.strip().startswith('invalid_scope'))
+        if is_invalid_grant:
+            deleted = self.db.delete_user_tokens_if_matches(user_id, token_data)
+            if not deleted and allow_reread:
+                newer = self.db.get_user_tokens(user_id)
+                if newer and newer != token_data:
+                    return self._credentials_from_snapshot(
+                        user_id, newer, allow_reread=False)
+            raise OAuthReauthRequired(
+                f"OAuth token expired or revoked for user {user_id}. "
+                "Please re-authenticate.") from error
+        if is_invalid_scope:
+            raise ValueError(
+                f"OAuth scope refresh rejected for user {user_id}; "
+                "stored credentials were preserved.") from error
+        if 'necessary fields need to refresh' in error_str:
+            raise ValueError(
+                f"OAuth client configuration cannot refresh tokens for user "
+                f"{user_id}; stored credentials were preserved.") from error
+        raise ValueError(
+            f"Transient token refresh error for user {user_id}; retry later.") from error
 
     def has_valid_tokens(self, user_id: str) -> bool:
         """Check if a user has valid tokens stored."""
@@ -224,37 +286,6 @@ class TokenManager:
             return creds is not None and creds.valid
         except Exception:
             return False
-
-    def _notify_broken_tokens(self, user_id: str):
-        """Send the user an email letting them know their Google connection broke."""
-        try:
-            user = self.db.get_user(user_id)
-            if not user or not user.get('email'):
-                return
-            from email_service import send_email
-            email = user['email']
-            name = (user.get('display_name') or '').split()[0] or 'there'
-            send_email(
-                to=email,
-                subject='Action needed: reconnect your Gmail to DailyNest',
-                html_body=f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
-Hi {name},<br><br>
-Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
-This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
-To fix it, just sign in again:<br>
-<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
-Once you sign in, your digests will resume automatically.<br><br>
-Alix<br><br>
---<br>
-Alix at DailyNest
-</body></html>""",
-                text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
-            )
-            print(f"[TokenManager] Sent broken-token notification to {email}")
-        except Exception as notify_err:
-            print(f"[TokenManager] Failed to send broken-token notification for {user_id}: {notify_err}")
 
     def delete_tokens(self, user_id: str):
         """Delete tokens for a user (e.g., on logout or revocation)."""
