@@ -457,6 +457,81 @@ def test_cost_basis_billed():
     assert basis == 'billed'
 
 
+def test_known_model_timeout_cost_is_unknown():
+    """Reviewer's exact repro: a failed call names a model we HAVE a
+    price for, but reported zero usage and no bill — must never
+    estimate to $0."""
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 1,
+           'failed_calls': 1, 'input_tokens': 0, 'output_tokens': 0,
+           'billed_calls': 0, 'billed_usd': None}
+    spend = spend_report.build_admin_spend([row])
+    assert spend['rows'][0]['cost_usd'] is None
+    assert spend['rows'][0]['basis'] == 'unknown'
+    assert spend['rows'][0]['unknown_calls'] == 1
+    assert spend['unknown_calls'] == 1
+    assert spend['incomplete'] is True
+    assert spend['total_usd'] == 0.0
+    assert spend['provider_subtotals'][0]['basis_summary'] == 'unknown'
+
+
+def test_mixed_row_prices_the_measured_calls_and_counts_the_rest_unknown():
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 3,
+           'failed_calls': 1, 'billed_calls': 0, 'billed_usd': None,
+           'input_tokens': 1000, 'output_tokens': 200, 'unknown_calls': 1}
+    breakdown = llm_pricing.cost_breakdown(row)
+    expected = llm_pricing.estimate_usd('grok-4.6', 1000, 200)
+    assert breakdown['unknown_calls'] == 1
+    assert breakdown['incomplete'] is True
+    assert breakdown['basis'] == 'estimate'
+    assert breakdown['usd'] == pytest.approx(expected)
+
+
+def test_partially_billed_row_prices_billed_plus_estimate_not_billed():
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 2,
+           'billed_calls': 1, 'billed_usd': 0.05, 'unknown_calls': 0,
+           'unbilled_input_tokens': 1000, 'unbilled_output_tokens': 100,
+           'unbilled_cache_read_tokens': 0, 'unbilled_cache_write_tokens': 0,
+           'unbilled_reasoning_tokens': 0}
+    breakdown = llm_pricing.cost_breakdown(row)
+    expected_estimate = llm_pricing.estimate_usd('grok-4.6', 1000, 100)
+    assert breakdown['basis'] == 'billed-partial'
+    assert breakdown['usd'] == pytest.approx(0.05 + expected_estimate)
+
+    spend = spend_report.build_admin_spend([row])
+    assert spend['provider_subtotals'][0]['basis_summary'] == 'mixed'
+
+
+def test_partially_billed_row_with_unknown_call_is_partial_in_subtotal():
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 3,
+           'billed_calls': 1, 'billed_usd': 0.05, 'unknown_calls': 1,
+           'unbilled_input_tokens': 500, 'unbilled_output_tokens': 50}
+    spend = spend_report.build_admin_spend([row])
+    subtotal = spend['provider_subtotals'][0]
+    assert subtotal['basis_summary'] == 'partial'
+    assert subtotal['unknown_calls'] == 1
+
+
+def test_cost_breakdown_derives_unknown_when_rollup_column_is_absent():
+    # No 'unknown_calls' key at all — the fallback path for a hand-built
+    # row or one from before the SQL column shipped.
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 2,
+           'billed_calls': 0, 'billed_usd': None, 'failed_calls': 1,
+           'input_tokens': 500, 'output_tokens': 100}
+    breakdown = llm_pricing.cost_breakdown(row)
+    assert breakdown['unknown_calls'] == 1
+
+
+def test_all_billed_row_is_billed_and_complete():
+    row = {'model': 'grok-4.6', 'provider': 'xai', 'calls': 2,
+           'billed_calls': 2, 'billed_usd': 0.10, 'input_tokens': 100,
+           'output_tokens': 50}
+    breakdown = llm_pricing.cost_breakdown(row)
+    assert breakdown['basis'] == 'billed'
+    assert breakdown['unknown_calls'] == 0
+    assert breakdown['incomplete'] is False
+    assert breakdown['usd'] == pytest.approx(0.10)
+
+
 def test_cost_basis_estimate():
     row = {'calls': 2, 'billed_calls': 0, 'billed_usd': None,
            'model': 'claude-sonnet-4-6', 'input_tokens': 1_000_000,
@@ -535,6 +610,31 @@ def test_rollup_and_daily_with_legacy_and_failed_rows(db):
     assert total_calls == 3
 
 
+def test_rollup_and_daily_expose_unknown_and_unbilled_columns(db):
+    """End-to-end: one real ok call plus one no-usage failure, through
+    the actual SQL, not a hand-built row."""
+    db.record_claude_call('oneshot_digest.brief', 'grok-4.6',
+                           input_tokens=100, output_tokens=50,
+                           provider='xai', outcome='ok')
+    claude_usage.log_failure(RuntimeError('boom'),
+                              'oneshot_digest.call_failed',
+                              model='grok-4.6')
+
+    rollup = _rows(db)
+    by_caller = {r['caller']: r for r in rollup}
+    ok_row = by_caller['oneshot_digest.brief']
+    assert ok_row['unknown_calls'] == 0
+    assert ok_row['unbilled_input_tokens'] == 100
+
+    failed_row = by_caller['oneshot_digest.call_failed']
+    assert failed_row['unknown_calls'] == 1
+
+    daily = db.get_claude_spend_daily(days=7)
+    daily_by_caller = {r['caller']: r for r in daily}
+    assert daily_by_caller['oneshot_digest.brief']['unbilled_input_tokens'] == 100
+    assert daily_by_caller['oneshot_digest.call_failed']['unknown_calls'] == 1
+
+
 def test_count_letters_sent_by_day(db):
     with db._connection() as conn:
         cur = conn.cursor()
@@ -610,6 +710,23 @@ def test_build_report_buckets_sum_to_grand_total_estimate():
         for providers in report['buckets'].values()
         for b in providers.values())
     assert bucket_sum == pytest.approx(grand_estimate)
+
+
+def test_daily_report_counts_no_usage_failures_as_unknown_not_zero():
+    rows = [_daily_row('2026-09-05', 'xai', 'oneshot_digest.brief',
+                        'grok-4.6', calls=1, ok_calls=0, failed_calls=1,
+                        input_tokens=0, output_tokens=0, billed_usd=None,
+                        billed_calls=0)]
+    report = spend_report.build_report(rows, {}, days=7)
+    day_bucket = report['by_provider_day']['xai']['2026-09-05']
+    assert day_bucket['unknown_calls'] == 1
+    # The only call that day is unknown-priced, so the bucket has
+    # nothing priced at all -> estimate_usd is None, not 0.0.
+    assert day_bucket['estimate_usd'] is None
+
+    html_out = spend_report.render_html(report)
+    assert ('incomplete' in html_out) or ('unknown' in html_out)
+    assert '$0.00' not in html_out
 
 
 def test_render_html_shows_unknown_never_zero_dollars():

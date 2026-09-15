@@ -662,7 +662,7 @@
                     <span class="briefing-label" style="margin:0;">AI API Spend · Last 7 days (estimate at list price)</span>
                 </span>
                 <span style="font-size:12px; font-weight:700; color:#4a4a52; font-variant-numeric:tabular-nums;">
-                    {% if claude_spend and claude_spend.rows %}${{ '%.2f' % claude_spend.total_usd }} est. &middot; {{ claude_spend.total_calls }} calls{% if claude_spend.unknown_calls > 0 %} &middot; {{ claude_spend.unknown_calls }} unknown{% endif %}{% else %}No calls logged{% endif %}
+                    {% if claude_spend and claude_spend.rows %}${{ '%.2f' % claude_spend.total_usd }} est. &middot; {{ claude_spend.total_calls }} calls{% if claude_spend.unknown_calls > 0 %} &middot; {{ claude_spend.unknown_calls }} unknown{% if claude_spend.incomplete %} &middot; incomplete{% endif %}{% endif %}{% else %}No calls logged{% endif %}
                 </span>
             </summary>
             <div style="margin-top:12px;">
@@ -696,7 +696,7 @@
                 <div style="margin-top:10px;font-size:12px;color:#6a6a72;">
                     {% for p in claude_spend.provider_subtotals %}
                         <span style="margin-right:14px;"><strong>{{ p.provider }}</strong>:
-                        {% if p.basis_summary == 'unknown' %}unknown{% else %}${{ '%.2f' % p.cost_usd }}{% if p.basis_summary == 'partial' %} + unknown{% endif %}{% endif %}
+                        {% if p.basis_summary == 'unknown' %}unknown{% else %}${{ '%.2f' % p.cost_usd }}{% if p.basis_summary == 'partial' %} + {{ p.unknown_calls }} unknown{% endif %}{% endif %}
                         ({{ p.calls }} calls)</span>
                     {% endfor %}
                 </div>
@@ -764,7 +764,7 @@
                                 {% if r.cost_usd is none %}
                                 <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#B8860B;font-variant-numeric:tabular-nums;">unknown</td>
                                 {% else %}
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;font-variant-numeric:tabular-nums;">${{ '%.3f' % r.cost_usd }}<sup style="font-size:9px;font-weight:600;color:#8a8a94;">{{ 'billed' if r.basis in ('billed', 'billed-partial') else 'est' }}</sup></td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;font-variant-numeric:tabular-nums;">${{ '%.3f' % r.cost_usd }}<sup style="font-size:9px;font-weight:600;color:#8a8a94;">{{ 'billed' if r.basis == 'billed' else ('billed+est' if r.basis == 'billed-partial' else 'est') }}</sup>{% if r.unknown_calls > 0 %} + {{ r.unknown_calls }} unknown{% endif %}</td>
                                 {% endif %}
                             </tr>
                             {% endfor %}

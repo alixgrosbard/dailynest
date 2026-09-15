@@ -38,9 +38,10 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
     group; this adds cost_usd/basis per row (via llm_pricing.cost_basis)
     and rolls up totals + a per-provider subtotal list.
 
-    total_usd only sums rows with a known cost (billed or estimated) —
-    an unknown-priced row contributes to unknown_calls, never to
-    total_usd (never silently treated as $0)."""
+    total_usd only sums the billed+estimated parts of each row (via
+    llm_pricing.cost_breakdown) — a row with any unknown calls still
+    contributes its known part to total_usd, and its unknown_calls to
+    unknown_calls, but never pretends the unknown part is $0."""
     out_rows = []
     total_usd = 0.0
     billed_usd_total = 0.0
@@ -56,7 +57,10 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
         calls = int(r.get('calls') or 0)
         failed_calls = int(r.get('failed_calls') or 0)
         provider = r.get('provider') or ''
-        usd, basis = llm_pricing.cost_basis(r)
+        breakdown = llm_pricing.cost_breakdown(r)
+        usd = breakdown['usd']
+        basis = breakdown['basis']
+        row_unknown_calls = breakdown['unknown_calls']
 
         row = {
             'provider': provider,
@@ -70,6 +74,10 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
             'reasoning_tokens': int(r.get('reasoning_tokens') or 0),
             'basis': basis,
             'cost_usd': usd,
+            'unknown_calls': row_unknown_calls,
+            'billed_usd': breakdown['billed_usd'],
+            'estimate_usd': breakdown['estimate_usd'],
+            'incomplete': breakdown['incomplete'],
         }
         out_rows.append(row)
 
@@ -77,31 +85,19 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
         failed_calls_total += failed_calls
         input_tokens_total += row['input_tokens']
         output_tokens_total += row['output_tokens']
-
-        if usd is None:
-            unknown_calls += calls
-        else:
-            total_usd += usd
-            if basis == 'estimate':
-                estimate_usd_total += usd
-            else:
-                # 'billed' or 'billed-partial' — real provider-reported cost.
-                billed_usd_total += usd
+        unknown_calls += row_unknown_calls
+        billed_usd_total += breakdown['billed_usd']
+        estimate_usd_total += breakdown['estimate_usd']
+        total_usd += breakdown['billed_usd'] + breakdown['estimate_usd']
 
         pt = provider_totals.setdefault(
             provider or '(unknown)',
             {'provider': provider or '(unknown)', 'calls': 0,
-             'cost_usd': 0.0, 'unknown_calls': 0,
-             'billed_sum': 0.0, 'estimate_sum': 0.0})
+             'unknown_calls': 0, 'billed_sum': 0.0, 'estimate_sum': 0.0})
         pt['calls'] += calls
-        if usd is None:
-            pt['unknown_calls'] += calls
-        else:
-            pt['cost_usd'] += usd
-            if basis in ('billed', 'billed-partial'):
-                pt['billed_sum'] += usd
-            else:
-                pt['estimate_sum'] += usd
+        pt['unknown_calls'] += row_unknown_calls
+        pt['billed_sum'] += breakdown['billed_usd']
+        pt['estimate_sum'] += breakdown['estimate_usd']
 
     provider_subtotals = []
     for pt in sorted(provider_totals.values(),
@@ -109,7 +105,7 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
         has_unknown = pt['unknown_calls'] > 0
         has_billed = pt['billed_sum'] > 0
         has_estimate = pt['estimate_sum'] > 0
-        if has_unknown and not has_billed and not has_estimate:
+        if not has_billed and not has_estimate:
             basis_summary = 'unknown'
         elif has_unknown:
             basis_summary = 'partial'
@@ -122,7 +118,8 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
         provider_subtotals.append({
             'provider': pt['provider'],
             'calls': pt['calls'],
-            'cost_usd': pt['cost_usd'],
+            'unknown_calls': pt['unknown_calls'],
+            'cost_usd': pt['billed_sum'] + pt['estimate_sum'],
             'basis_summary': basis_summary,
         })
 
@@ -132,6 +129,7 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
         'billed_usd': billed_usd_total,
         'estimate_usd': estimate_usd_total,
         'unknown_calls': unknown_calls,
+        'incomplete': unknown_calls > 0,
         'failed_calls': failed_calls_total,
         'total_calls': calls_total,
         'total_input_tokens': input_tokens_total,
@@ -144,21 +142,6 @@ def build_admin_spend(rows: List[Dict], window_days: int = 7) -> Dict:
 # ---------------------------------------------------------------------------
 # /admin/spend-report
 # ---------------------------------------------------------------------------
-
-def _row_estimate_usd(row: Dict) -> Optional[float]:
-    """List-price estimate for one daily rollup row, or None (unpriced
-    model). Uses estimate_usd directly (not cost_basis) because the
-    daily report's whole point is showing the estimate trend even for
-    rows that also have a partial billed figure."""
-    return llm_pricing.estimate_usd(
-        row.get('model'),
-        row.get('input_tokens') or 0,
-        row.get('output_tokens') or 0,
-        row.get('cache_read_tokens') or 0,
-        row.get('cache_write_tokens') or 0,
-        row.get('reasoning_tokens') or 0,
-    )
-
 
 def _empty_day_bucket():
     return {
@@ -176,11 +159,14 @@ def _empty_day_bucket():
 
 
 def _finalize_bucket(bucket):
-    """Strip internal bookkeeping and turn a never-priced bucket's
-    estimate_usd from 0.0 into None."""
+    """Strip internal bookkeeping, turn a never-priced bucket's
+    estimate_usd from 0.0 into None, and flag a bucket with any
+    unknown-cost calls as incomplete (its dollar total is a floor, not
+    the real one)."""
     if bucket.get('_priced_calls', 0) == 0:
         bucket['estimate_usd'] = None
     bucket.pop('_priced_calls', None)
+    bucket['incomplete'] = bucket.get('unknown_calls', 0) > 0
     return bucket
 
 
@@ -228,10 +214,11 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
         cache_read_tokens = int(row.get('cache_read_tokens') or 0)
         reasoning_tokens = int(row.get('reasoning_tokens') or 0)
         billed_usd = row.get('billed_usd')
-        billed_calls = int(row.get('billed_calls') or 0)
 
-        est = _row_estimate_usd(row)
-        row_unknown_calls = calls if est is None and billed_usd is None else 0
+        breakdown = llm_pricing.cost_breakdown(row)
+        est = breakdown['estimate_usd'] if breakdown['priced_calls'] > 0 else None
+        row_unknown_calls = breakdown['unknown_calls']
+        row_billed_usd = breakdown['billed_usd']
 
         day_bucket = (by_provider_day.setdefault(provider, {})
                       .setdefault(day, _empty_day_bucket()))
@@ -246,9 +233,9 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
         day_bucket['unknown_calls'] += row_unknown_calls
         if est is not None:
             day_bucket['estimate_usd'] += est
-            day_bucket['_priced_calls'] += calls
+            day_bucket['_priced_calls'] += breakdown['priced_calls']
         if billed_usd is not None:
-            day_bucket['billed_usd'] = (day_bucket['billed_usd'] or 0.0) + billed_usd
+            day_bucket['billed_usd'] = (day_bucket['billed_usd'] or 0.0) + row_billed_usd
 
         pt = provider_totals.setdefault(provider, _empty_day_bucket())
         pt['calls'] += calls
@@ -262,9 +249,9 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
         pt['unknown_calls'] += row_unknown_calls
         if est is not None:
             pt['estimate_usd'] += est
-            pt['_priced_calls'] += calls
+            pt['_priced_calls'] += breakdown['priced_calls']
         if billed_usd is not None:
-            pt['billed_usd'] = (pt['billed_usd'] or 0.0) + billed_usd
+            pt['billed_usd'] = (pt['billed_usd'] or 0.0) + row_billed_usd
 
         grand_total['calls'] += calls
         grand_total['ok_calls'] += ok_calls
@@ -277,19 +264,20 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
         grand_total['unknown_calls'] += row_unknown_calls
         if est is not None:
             grand_total['estimate_usd'] += est
-            grand_total['_priced_calls'] += calls
+            grand_total['_priced_calls'] += breakdown['priced_calls']
         if billed_usd is not None:
-            grand_total['billed_usd'] = (grand_total['billed_usd'] or 0.0) + billed_usd
+            grand_total['billed_usd'] = (grand_total['billed_usd'] or 0.0) + row_billed_usd
 
         bucket = llm_pricing.classify_caller(row.get('caller'))
         b_provider = (buckets.setdefault(bucket, {})
                       .setdefault(provider, _empty_day_bucket()))
         b_provider['calls'] += calls
+        b_provider['unknown_calls'] += row_unknown_calls
         if est is not None:
             b_provider['estimate_usd'] += est
-            b_provider['_priced_calls'] += calls
+            b_provider['_priced_calls'] += breakdown['priced_calls']
         if billed_usd is not None:
-            b_provider['billed_usd'] = (b_provider['billed_usd'] or 0.0) + billed_usd
+            b_provider['billed_usd'] = (b_provider['billed_usd'] or 0.0) + row_billed_usd
 
         if bucket in ('letter', 'first_letter', 'image', 'checker'):
             bucket_by_day.setdefault(day, {})
@@ -392,6 +380,11 @@ def render_html(report: Dict) -> str:
         f'<tr><td>{gt.get("calls", 0)}</td><td>{gt.get("failed_calls", 0)}</td>'
         f'<td>{gt.get("unknown_calls", 0)}</td>'
         f'<td>{e(est_cell)}</td><td>{e(billed_cell)}</td></tr></table>')
+    if gt.get('unknown_calls'):
+        parts.append(
+            f'<p class="unknown">Incomplete: {gt.get("unknown_calls", 0)} '
+            'call(s) reported no usage and no billed cost (charge unknown) '
+            'and are not included in the totals above.</p>')
 
     parts.append('<h2>By provider</h2>')
     parts.append('<table><tr><th>Provider</th><th>Calls</th><th>Failed</th>'

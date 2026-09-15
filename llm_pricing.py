@@ -186,48 +186,140 @@ def estimate_usd(model, input_tokens, output_tokens, cache_read_tokens=0,
     return total
 
 
-def cost_basis(row) -> tuple:
-    """(usd_or_None, basis) for one spend-rollup row (a dict with at
-    least calls, billed_calls, billed_usd, model, input_tokens,
-    output_tokens, cache_read_tokens, cache_write_tokens,
-    reasoning_tokens).
+def cost_breakdown(row) -> dict:
+    """Full accounting for one spend-rollup row: how many calls are
+    billed (real provider-reported cost), how many are priced by
+    list-price estimate, and how many carry NO cost signal at all.
 
-    basis is one of:
-      'billed'          every call in the row reported a real billed
-                        cost (the provider's own invoice number) — trust
-                        row['billed_usd'] as-is.
-      'billed-partial'  SOME calls reported billed cost, but not all —
-                        row['billed_usd'] is real for the calls it
-                        covers but UNDER-COUNTS the row (the rest have no
-                        reported cost at all). A caller should show this
-                        alongside an estimate for the whole row, not
-                        present it as the row's total.
-      'estimate'        no calls reported billed cost, but we have a
-                        list price — usd is a list-price estimate.
-      'unknown'         no billed cost and no list price. usd is None.
-                        NEVER rendered as $0 by any caller of this
-                        function.
+    THE RULE THIS FUNCTION EXISTS TO ENFORCE: a call with no usage and
+    no billed cost is UNKNOWN, never a measured $0 (see the module
+    docstring) — a failed/timed-out call reports zero tokens because it
+    never got a response, not because the response was free, and some
+    vendors bill partial/failed generations anyway.
+
+    row is a dict with at least calls, billed_calls, billed_usd, model,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+    reasoning_tokens. get_claude_spend_rollup()/get_claude_spend_daily()
+    also provide `unknown_calls` and the `unbilled_*` token columns,
+    computed in SQL from the per-call rows and AUTHORITATIVE when
+    present. When they're absent (a hand-built row, or one from before
+    those columns shipped) this derives an approximation:
+      - all token fields zero AND some calls unbilled -> every unbilled
+        call is unknown (the "no usage, no bill" signature — a real
+        reply always has output tokens, so measured-zero isn't possible)
+      - otherwise -> approximate unknown_calls from failed_calls, since
+        a failure is the only other reason a call would carry no cost
+        signal, clipped to the unbilled call count.
+
+    Returns:
+      usd            billed_usd + estimate_usd, or None if nothing on
+                     this row could be priced at all.
+      basis          'billed' | 'billed-partial' | 'estimate' | 'unknown'
+      billed_usd     the row's real billed dollars (0.0 if none)
+      estimate_usd   list-price estimate for the unbilled calls this
+                     function could still price (0.0 if none)
+      unknown_calls  calls with no billed cost and no priceable usage
+      priced_calls   calls this function put a real number on
+      incomplete     unknown_calls > 0 — the usd above is a floor, not
+                     the row's real total.
     """
     calls = int(row.get('calls') or 0)
     billed_calls = int(row.get('billed_calls') or 0)
-    billed_usd = row.get('billed_usd')
+    if billed_calls > calls:
+        billed_calls = calls
+    billed_usd_raw = row.get('billed_usd')
 
-    if billed_usd is not None and calls > 0 and billed_calls == calls:
-        return billed_usd, 'billed'
-    if billed_usd is not None and billed_calls > 0:
-        return billed_usd, 'billed-partial'
+    raw_unknown = row.get('unknown_calls')
+    if raw_unknown is not None:
+        unknown_calls = int(raw_unknown)
+    else:
+        total_tokens = (int(row.get('input_tokens') or 0) +
+                         int(row.get('output_tokens') or 0) +
+                         int(row.get('cache_read_tokens') or 0) +
+                         int(row.get('cache_write_tokens') or 0) +
+                         int(row.get('reasoning_tokens') or 0))
+        if total_tokens == 0 and billed_calls < calls:
+            unknown_calls = calls - billed_calls
+        else:
+            unknown_calls = max(0, int(row.get('failed_calls') or 0))
+    unknown_calls = max(0, min(unknown_calls, max(calls - billed_calls, 0)))
 
-    est = estimate_usd(
-        row.get('model'),
-        row.get('input_tokens') or 0,
-        row.get('output_tokens') or 0,
-        row.get('cache_read_tokens') or 0,
-        row.get('cache_write_tokens') or 0,
-        row.get('reasoning_tokens') or 0,
-    )
-    if est is not None:
-        return est, 'estimate'
-    return None, 'unknown'
+    measured_unbilled = max(calls - billed_calls - unknown_calls, 0)
+
+    unbilled_keys = ('unbilled_input_tokens', 'unbilled_output_tokens',
+                      'unbilled_cache_read_tokens',
+                      'unbilled_cache_write_tokens',
+                      'unbilled_reasoning_tokens')
+    if any(k in row for k in unbilled_keys):
+        unbilled_input = int(row.get('unbilled_input_tokens') or 0)
+        unbilled_output = int(row.get('unbilled_output_tokens') or 0)
+        unbilled_cache_read = int(row.get('unbilled_cache_read_tokens') or 0)
+        unbilled_cache_write = int(row.get('unbilled_cache_write_tokens') or 0)
+        unbilled_reasoning = int(row.get('unbilled_reasoning_tokens') or 0)
+    elif billed_calls == 0:
+        unbilled_input = int(row.get('input_tokens') or 0)
+        unbilled_output = int(row.get('output_tokens') or 0)
+        unbilled_cache_read = int(row.get('cache_read_tokens') or 0)
+        unbilled_cache_write = int(row.get('cache_write_tokens') or 0)
+        unbilled_reasoning = int(row.get('reasoning_tokens') or 0)
+    elif measured_unbilled > 0:
+        # Some calls billed, some not, and no per-call token split to
+        # tell which tokens belong to the unbilled calls — rather than
+        # guess (risking double- or under-counting), those calls join
+        # unknown instead.
+        unknown_calls += measured_unbilled
+        measured_unbilled = 0
+        unbilled_input = unbilled_output = 0
+        unbilled_cache_read = unbilled_cache_write = unbilled_reasoning = 0
+    else:
+        unbilled_input = unbilled_output = 0
+        unbilled_cache_read = unbilled_cache_write = unbilled_reasoning = 0
+
+    billed_part = (float(billed_usd_raw)
+                   if billed_calls > 0 and billed_usd_raw is not None else 0.0)
+
+    estimate_part = None
+    if measured_unbilled > 0:
+        estimate_part = estimate_usd(
+            row.get('model'), unbilled_input, unbilled_output,
+            unbilled_cache_read, unbilled_cache_write, unbilled_reasoning)
+        if estimate_part is None:
+            # No list price for this model — those calls are unknown too.
+            unknown_calls += measured_unbilled
+            measured_unbilled = 0
+
+    priced_calls = billed_calls + (measured_unbilled if estimate_part is not None else 0)
+    usd = (billed_part + (estimate_part or 0.0)) if priced_calls > 0 else None
+
+    if calls > 0 and billed_calls == calls:
+        basis = 'billed'
+    elif billed_calls > 0:
+        basis = 'billed-partial'
+    elif priced_calls > 0:
+        basis = 'estimate'
+    else:
+        basis = 'unknown'
+
+    return {
+        'usd': usd,
+        'basis': basis,
+        'billed_usd': billed_part,
+        'estimate_usd': estimate_part or 0.0,
+        'unknown_calls': unknown_calls,
+        'priced_calls': priced_calls,
+        'incomplete': unknown_calls > 0,
+    }
+
+
+def cost_basis(row) -> tuple:
+    """(usd_or_None, basis) — thin wrapper over cost_breakdown() kept so
+    existing callers don't need to change. See cost_breakdown() for the
+    full accounting (billed vs estimated vs unknown calls, and how
+    'billed-partial' differs from a plain estimate). The one rule that
+    matters here: a call with no usage and no bill is unknown, never
+    $0 — see the module docstring."""
+    breakdown = cost_breakdown(row)
+    return breakdown['usd'], breakdown['basis']
 
 
 # ---------------------------------------------------------------------------
