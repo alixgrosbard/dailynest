@@ -677,9 +677,40 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     return kw
 
 
+def _http_status_from_err(err):
+    """Best-effort HTTP status code off an SDK exception."""
+    for attr in ('status_code', 'status'):
+        val = getattr(err, attr, None)
+        if isinstance(val, int):
+            return val
+    match = re.search(r'Error code:\s*(\d{3})', str(err or ''))
+    return int(match.group(1)) if match else None
+
+
+def _cloudflare_origin_blip(err):
+    """Cloudflare's own 520-524 for the origin (api.x.ai), not the model
+    itself being unwell. Grok writer runs max_retries=0 on purpose (an
+    oversized-request timeout retry burned 15 minutes 2026-08-21), so this
+    class needs its own one-shot retry or it never gets one."""
+    if _http_status_from_err(err) in (520, 521, 522, 523, 524):
+        return True
+    text = str(err or '').lower()
+    return 'cloudflare' in text and 'retryable' in text and 'true' in text
+
+
+def _retry_after_seconds(err, default=60):
+    match = re.search(r'retry_after\D*(\d+)', str(err or ''))
+    if not match:
+        return default
+    seconds = int(match.group(1))
+    return max(15, min(90, seconds))
+
+
 def _messages_create(client, **kw):
     """Call messages.create. If this SDK build does not take
-    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that.
+    Cloudflare 520-524 on api.x.ai is a one-shot wait-and-retry (the
+    writer runs max_retries=0 so the SDK will not)."""
     try:
         return client.messages.create(**kw)
     except TypeError as e:
@@ -687,6 +718,13 @@ def _messages_create(client, **kw):
             kw = dict(kw)
             kw.pop('temperature', None)
             print('[oneshot] SDK rejected temperature; retrying without it')
+            return client.messages.create(**kw)
+        raise
+    except Exception as e:
+        if _cloudflare_origin_blip(e):
+            wait = _retry_after_seconds(e)
+            print(f'[oneshot] Grok Cloudflare blip; waiting {wait}s then retrying once')
+            time.sleep(wait)
             return client.messages.create(**kw)
         raise
 
@@ -5248,9 +5286,13 @@ def _transient_failclosed_error(err):
         'overloaded',
         'rate limit',
         'connection error',
+        'cloudflare',
+        'unknown_origin_error',
+        "'retryable': true",
+        '"retryable": true',
     )
     return (any(signal in text for signal in signals)
-            or bool(re.search(r'\b(?:429|500|502|503|504)\b', text)))
+            or bool(re.search(r'\b(?:429|500|502|503|504|520|521|522|523|524)\b', text)))
 
 
 def _actionable_failclosed_email(subject, body):
