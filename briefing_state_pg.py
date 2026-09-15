@@ -67,6 +67,21 @@ def _target(conn, kind, item_id, user_id):
     return None
 
 
+def _locked_target(conn, kind, item_id, user_id):
+    """Read one mutation target while holding its exact row lock."""
+    if kind == 'event':
+        query = ('SELECT * FROM pending_events '
+                 'WHERE event_id=%s AND user_id=%s FOR UPDATE')
+    elif kind == 'action':
+        query = ('SELECT * FROM action_items '
+                 'WHERE item_id=%s AND user_id=%s FOR UPDATE')
+    else:
+        return None
+    cur = _cur(conn)
+    cur.execute(query, (item_id, user_id))
+    return cur.fetchone()
+
+
 def _parent_date_conflict(conn, user_id, kind, item_id, values):
     if 'start_time' not in values:
         return False
@@ -97,7 +112,7 @@ def register_item_source(conn, user_id, kind, item_id, source):
 
     Mirrors `briefing_state.register_item_source` line for line; only the
     placeholders and the explicit cursor are different."""
-    target = _target(conn, kind, item_id, user_id)
+    target = _locked_target(conn, kind, item_id, user_id)
     sources = _source_map([source])
     if target is None or len(sources) != 1:
         return False
@@ -181,7 +196,7 @@ def apply_state_updates(conn, user_id, updates, current_sources,
         update = raw if isinstance(raw, dict) else {}
         kind = str(update.get('kind') or '').strip()
         item_id = str(update.get('item_id') or '').strip()
-        target = _target(conn, kind, item_id, user_id)
+        target = _locked_target(conn, kind, item_id, user_id)
         if target is None:
             _skip(result['skipped'], update, 'unknown_or_foreign_target')
             continue

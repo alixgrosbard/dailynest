@@ -9,6 +9,7 @@ softly so the rest of the briefing can continue.
 import json
 import hashlib
 import re
+import sqlite3
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 
@@ -128,6 +129,19 @@ def _target(conn, kind, item_id, user_id):
             'SELECT * FROM action_items WHERE item_id=? AND user_id=?',
             (item_id, user_id)).fetchone()
     return None
+
+
+def _locked_target(conn, kind, item_id, user_id):
+    """Read one mutation target under its backend's write serialization."""
+    if kind == 'event':
+        query = 'SELECT * FROM pending_events WHERE event_id=? AND user_id=?'
+    elif kind == 'action':
+        query = 'SELECT * FROM action_items WHERE item_id=? AND user_id=?'
+    else:
+        return None
+    # SQLite's transaction-level write lock is acquired by the public
+    # mutation wrapper before this read; it has no row-level FOR UPDATE.
+    return conn.execute(query, (item_id, user_id)).fetchone()
 
 
 def _parent_date_conflict(conn, user_id, kind, item_id, values):
@@ -258,9 +272,9 @@ def _schedule_change_id(user_id, item_id, field, old_value, new_value,
     return hashlib.sha256(material.encode()).hexdigest()[:32]
 
 
-def register_item_source(conn, user_id, kind, item_id, source):
+def _register_item_source(conn, user_id, kind, item_id, source):
     """Record the original source clock before later mail may revise a row."""
-    target = _target(conn, kind, item_id, user_id)
+    target = _locked_target(conn, kind, item_id, user_id)
     sources = _source_map([source])
     if target is None or len(sources) != 1:
         return False
@@ -323,8 +337,26 @@ def register_item_source(conn, user_id, kind, item_id, source):
     return True
 
 
-def apply_state_updates(conn, user_id, updates, current_sources,
-                        schedule_only=False, *, commit=True, applied_at=None):
+def register_item_source(conn, user_id, kind, item_id, source):
+    """Register source provenance while serializing SQLite mutations."""
+    started = isinstance(conn, sqlite3.Connection) and not conn.in_transaction
+    if started:
+        conn.execute('BEGIN IMMEDIATE')
+    try:
+        result = _register_item_source(conn, user_id, kind, item_id, source)
+        if started and not conn.in_transaction:
+            return result
+        if started:
+            conn.commit()
+        return result
+    except Exception:
+        if started:
+            conn.rollback()
+        raise
+
+
+def _apply_state_updates(conn, user_id, updates, current_sources,
+                          schedule_only=False, *, commit=True, applied_at=None):
     """Apply independently validated writer proposals to existing rows.
 
     The default commits once on success, preserving existing callers. Set
@@ -339,7 +371,7 @@ def apply_state_updates(conn, user_id, updates, current_sources,
         update = raw if isinstance(raw, dict) else {}
         kind = str(update.get('kind') or '').strip()
         item_id = str(update.get('item_id') or '').strip()
-        target = _target(conn, kind, item_id, user_id)
+        target = _locked_target(conn, kind, item_id, user_id)
         if target is None:
             _skip(result['skipped'], update, 'unknown_or_foreign_target')
             continue
@@ -564,6 +596,27 @@ def apply_state_updates(conn, user_id, updates, current_sources,
     if commit:
         conn.commit()
     return result
+
+
+def apply_state_updates(conn, user_id, updates, current_sources,
+                        schedule_only=False, *, commit=True, applied_at=None):
+    """Apply state updates with SQLite's write transaction started up front."""
+    # Validate the caller-owned clock before taking an owned write lock. In
+    # commit=False mode the caller owns both commit and rollback, even when
+    # the supplied connection was initially idle.
+    applied_at = _application_timestamp(commit, applied_at)
+    started = (isinstance(conn, sqlite3.Connection) and
+               not conn.in_transaction)
+    if started:
+        conn.execute('BEGIN IMMEDIATE')
+    try:
+        return _apply_state_updates(
+            conn, user_id, updates, current_sources,
+            schedule_only=schedule_only, commit=commit, applied_at=applied_at)
+    except Exception:
+        if started and commit:
+            conn.rollback()
+        raise
 
 
 def annotate_sms_candidates(conn, user_id, events, actions):
