@@ -25141,6 +25141,53 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/prompt-cache-bench')
+def admin_prompt_cache_bench():
+    """AI-cost plan Step D pass check: does the writer prompt cache-prefix
+    layout (WRITER_PROMPT_CACHE_PREFIX) actually get cache reuse and lower
+    cost on a representative repeated request.
+
+    Usage: /admin/prompt-cache-bench?key=$ADMIN_KEY
+           optional: &execute=1   make real writer calls (4 per run) and
+                                   measure cache reuse; without it this is
+                                   a dry run naming the planned call count
+                     &runs=N      1-3, only with execute=1
+                     &model=...   override the resolved writer model
+
+    No execute: returns the layout sizes and planned call count, no model
+    call, no cost. With execute=1: runs in the background and saves one
+    JSON artifact under /admin/oneshot-shadows when it finishes — read it
+    there, this route returns immediately. All data is an invented family
+    (prompt_cache_bench.py); nothing here touches a customer table or
+    sends a customer-facing email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import prompt_cache_bench
+    try:
+        runs = int(request.args.get('runs', 1) or 1)
+    except (TypeError, ValueError):
+        runs = 1
+    runs = max(1, min(runs, 3))
+    model = (request.args.get('model') or '').strip() or None
+
+    if request.args.get('execute', '') == '1':
+        prompt_cache_bench.spawn(runs=runs, model=model)
+        return jsonify({
+            'status': 'started',
+            'runs': runs,
+            'model': model,
+            'note': ('read the JSON artifact at /admin/oneshot-shadows '
+                     'when it finishes.'),
+        })
+
+    return jsonify(prompt_cache_bench.run(execute=False, runs=runs,
+                                          model=model))
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -45923,6 +45970,11 @@ _KNOWN_FLAGS = (
     # Default OFF while restart and delivery evidence is gathered.
     # SUNSET: remove after broad rollout has clean restart and delivery proof.
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
+    # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
+    # rides as a cacheable system prefix. Default OFF. SUNSET: make
+    # unconditional and delete the flag after two clean fleet weeks.
+    ('WRITER_PROMPT_CACHE_PREFIX', 'bool', None),
+    ('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS', 'csv', 'WRITER_PROMPT_CACHE_PREFIX'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
