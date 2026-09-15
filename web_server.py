@@ -3,6 +3,8 @@ Flask web server for DailyNest multi-user platform.
 Handles authentication, onboarding, dashboard, settings, and calendar confirmations.
 """
 
+import base64
+import binascii
 import html
 import os
 import re
@@ -30,7 +32,8 @@ from auth import (
     get_authorization_url, get_calendar_authorization_url,
     handle_oauth_callback, handle_calendar_connect_callback,
     logout, get_user_credentials,
-    ConnectRefused, user_is_claimed as auth_user_is_claimed
+    ConnectRefused, ReconnectConsentRequired,
+    user_is_claimed as auth_user_is_claimed
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
@@ -78,6 +81,10 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 app.url_map.strict_slashes = False
 
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+
+
+class _MimeBodyUnavailable(Exception):
+    """An inline Gmail body could not be fetched."""
 
 
 # ============ CASA SECURITY HARDENING =====
@@ -3697,12 +3704,14 @@ def auth_login():
     # email-link door.
     gmail_retry = (request.args.get('gmail_retry') or '').strip() in (
         '1', 'true', 'yes')
+    reconnect_retry = (request.args.get('reconnect') or '').strip() in (
+        '1', 'true', 'yes')
     pending_kids = kids_first.get_pending_kids(session)
     kids_waiting = kids_first.kids_ready_for_gmail(session)
     # Post-kids Connect Gmail lives at /onboard/connect. /auth/login
     # is Sign in for returning customers. A leftover kids shelf in
     # this browser during signup should not paint the login URL.
-    if kids_waiting and not is_returning:
+    if kids_waiting and not is_returning and not reconnect_retry:
         kw = {}
         if gmail_retry:
             kw['gmail_retry'] = '1'
@@ -3720,6 +3729,7 @@ def auth_login():
         meta_email_signup=meta_email_signup,
         hide_google_button=hide_google_button,
         gmail_retry=gmail_retry,
+        reconnect_retry=reconnect_retry,
         pending_kids=pending_kids,
         grade_label_by_int=GRADE_LABEL_BY_INT,
         kids_waiting=kids_waiting,
@@ -4375,6 +4385,9 @@ def auth_callback():
         app.logger.info(f'Connect refused: {e}')
         flash(str(e), 'error')
         return redirect(url_for('auth_login'))
+
+    except ReconnectConsentRequired:
+        return redirect(url_for('auth_login', show_login='1', reconnect='1'))
 
     except Exception as e:
         import traceback as _tb
@@ -6561,6 +6574,7 @@ def dashboard():
                                   hidden_this_week=hidden_this_week,
                                   lup_watching=lup_watching,
                                   pause_until_label=pause_until_label,
+                                  reauth_required=bool(user.get('reauth_required_at')),
                                   grade_prompt_kids=grade_prompt_kids,
                                   grade_pill_options=grade_pill_options,
                                   unsure_count=unsure_count)
@@ -6609,6 +6623,7 @@ def dashboard():
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label,
+                              reauth_required=bool(user.get('reauth_required_at')),
                               grade_prompt_kids=grade_prompt_kids,
                               grade_pill_options=grade_pill_options,
                               unsure_count=unsure_count)
@@ -6651,6 +6666,7 @@ def dashboard():
                           now_iso=now_iso,
                           household_cadence=household_cadence,
                           prorated_upgrade_amount=prorated_upgrade_amount,
+                          reauth_required=bool(user.get('reauth_required_at')),
                           grade_advance_prompts=grade_advance_prompts,
                           roster_reconfirm_due=roster_reconfirm_due)
 
@@ -14428,6 +14444,169 @@ def _saved_native_source_page(owner_id, mailbox_id, message_id):
 </main></body></html>''', saved=saved)
 
 
+def _mime_header(part, name):
+    """Return one MIME header from a Gmail payload part."""
+    wanted = name.casefold()
+    for header in part.get('headers') or []:
+        if str(header.get('name') or '').casefold() == wanted:
+            return str(header.get('value') or '')
+    return ''
+
+
+def _mime_parameter(value, name):
+    """Read a quoted or unquoted parameter from a Content-Type header."""
+    match = re.search(
+        r'(?:^|;)\s*' + re.escape(name) + r'\s*=\s*(?:"([^"]*)"|([^;\s]+))',
+        value or '', flags=re.IGNORECASE)
+    return (match.group(1) or match.group(2)) if match else ''
+
+
+def _mime_type(part):
+    value = str(part.get('mimeType') or _mime_header(part, 'Content-Type') or '')
+    return value.split(';', 1)[0].strip().casefold()
+
+
+def _mime_attachment(part):
+    """Exclude files and explicit attachments while retaining inline bodies."""
+    disposition = _mime_header(part, 'Content-Disposition').casefold()
+    if disposition.startswith('attachment'):
+        return True
+    if str(part.get('filename') or '').strip():
+        return True
+    body = part.get('body') or {}
+    return bool(body.get('attachmentId')) and not _mime_type(part).startswith('text/')
+
+
+def _decode_mime_body(part, body_loader=None):
+    part_body = part.get('body') or {}
+    attachment_id = part_body.get('attachmentId')
+    data = part_body.get('data') or ''
+    if not data and attachment_id and body_loader:
+        try:
+            data = body_loader(part)
+        except Exception as exc:
+            raise _MimeBodyUnavailable from exc
+    if not data:
+        if attachment_id:
+            raise _MimeBodyUnavailable
+        return ''
+    if isinstance(data, bytes):
+        data = data.decode('ascii', errors='ignore')
+    if not isinstance(data, str):
+        return ''
+    # Gmail uses base64url and commonly omits trailing padding.
+    data += '=' * (-len(data) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(data.encode('ascii')).decode(
+            'utf-8', errors='replace')
+        if attachment_id and not decoded:
+            raise _MimeBodyUnavailable
+        return decoded
+    except (binascii.Error, UnicodeError, ValueError) as exc:
+        if attachment_id:
+            raise _MimeBodyUnavailable from exc
+        return ''
+
+
+def _join_mime_parts(rendered):
+    """Join mixed inline siblings in payload order, escaping plain text."""
+    rendered = [(content, kind) for content, kind in rendered if content]
+    if not rendered:
+        return '', 'empty'
+    if len(rendered) == 1:
+        return rendered[0]
+    pieces = []
+    for content, kind in rendered:
+        if kind == 'plain':
+            pieces.append(
+                '<pre style="white-space: pre-wrap; font-family: inherit;">'
+                + html.escape(content) + '</pre>')
+        else:
+            pieces.append(content)
+    return ''.join(pieces), 'html'
+
+
+def _mime_related_root(part):
+    children = part.get('parts') or []
+    if not children:
+        return None
+    start = _mime_parameter(_mime_header(part, 'Content-Type'), 'start')
+    start = start.strip('<>')
+    return next((child for child in children
+                 if start and _mime_header(child, 'Content-ID').strip().strip('<>') == start),
+                children[0])
+
+
+def _mime_html_capable(part):
+    """Classify HTML-capable containers without fetching any body bytes."""
+    if not isinstance(part, dict) or _mime_attachment(part):
+        return False
+    mime = _mime_type(part)
+    if mime == 'text/html':
+        return True
+    if mime == 'multipart/related':
+        root = _mime_related_root(part)
+        return bool(root and _mime_html_capable(root))
+    if mime == 'multipart/alternative':
+        return any(_mime_html_capable(child) for child in part.get('parts') or [])
+    if mime.startswith('multipart/'):
+        return any(_mime_html_capable(child) for child in part.get('parts') or [])
+    return False
+
+
+def _render_mime_part(part, body_loader=None):
+    """Render Gmail MIME parts without flattening alternatives or resources."""
+    if not isinstance(part, dict) or _mime_attachment(part):
+        return '', 'empty'
+    mime = _mime_type(part)
+    children = part.get('parts') or []
+
+    if mime == 'multipart/related':
+        root = _mime_related_root(part)
+        if root is None:
+            return '', 'empty'
+        return _render_mime_part(root, body_loader)
+
+    if mime == 'multipart/alternative':
+        # Try the preferred HTML representation first. This avoids fetching
+        # the lower-priority plain alternative when HTML is complete.
+        html_choices = [child for child in children
+                        if _mime_html_capable(child)]
+        body_unavailable = False
+        for child in reversed(html_choices):
+            try:
+                rendered = _render_mime_part(child, body_loader)
+            except _MimeBodyUnavailable:
+                body_unavailable = True
+                continue
+            if rendered[0]:
+                return rendered
+        for child in children:
+            if _mime_attachment(child) or child in html_choices:
+                continue
+            try:
+                rendered = _render_mime_part(child, body_loader)
+            except _MimeBodyUnavailable:
+                body_unavailable = True
+                continue
+            if rendered[0]:
+                return rendered
+        if body_unavailable:
+            raise _MimeBodyUnavailable
+        return '', 'empty'
+
+    if mime.startswith('multipart/') or children:
+        return _join_mime_parts([
+            _render_mime_part(child, body_loader) for child in children
+            if not _mime_attachment(child)
+        ])
+    if mime == 'text/html':
+        return _decode_mime_body(part, body_loader), 'html'
+    if mime == 'text/plain':
+        return _decode_mime_body(part, body_loader), 'plain'
+    return '', 'empty'
+
+
 @app.route('/email/<message_id>')
 def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     """Show the source email content inline on a branded DailyNest page.
@@ -14519,33 +14698,28 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
                 sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
                 date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
 
-                # Extract body
-                import base64
-                body_html = ''
-                body_text = ''
+                # Extract the body using the MIME tree. A multipart/mixed
+                # message may have a real plain body followed by an HTML
+                # signature; flattening all descendants into one html/plain
+                # slot loses the real body.
                 payload = msg.get('payload', {})
 
-                def extract_body(part):
-                    nonlocal body_html, body_text
-                    mime = part.get('mimeType', '')
-                    data = part.get('body', {}).get('data', '')
-                    if data:
-                        decoded = base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
-                        if mime == 'text/html':
-                            body_html = decoded
-                        elif mime == 'text/plain' and not body_html:
-                            body_text = decoded
-                    for sub in part.get('parts', []):
-                        extract_body(sub)
+                def load_inline_body(part):
+                    attachment_id = (part.get('body') or {}).get('attachmentId')
+                    attachment = service.users().messages().attachments().get(
+                        userId='me', messageId=message_id, id=attachment_id
+                    ).execute()
+                    return (attachment or {}).get('data', '')
 
-                extract_body(payload)
-
-                content = body_html if body_html else f'<pre style="white-space: pre-wrap; font-family: inherit;">{body_text}</pre>'
+                body_content, body_kind = _render_mime_part(
+                    payload, body_loader=load_inline_body)
+                body_html = body_kind == 'html'
+                body_text = body_content if not body_html else ''
                 # Make every link in the email body open in a new tab
                 # instead of trying to navigate the iframe itself. Combined
                 # with sandbox="allow-popups", this is what makes "click
                 # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + content
+                content = '<base target="_blank">' + body_content if body_html else ''
 
                 return render_template_string("""
 <!DOCTYPE html>
@@ -26055,26 +26229,9 @@ def admin_send_reconnect():
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
 
-    name = (user.get('display_name') or '').split()[0] or 'there'
-    from email_service import send_email
-    send_email(
-        to=email_target,
-        subject='Action needed: reconnect your Gmail to DailyNest',
-        html_body=f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
-Hi {name},<br><br>
-Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
-This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
-To fix it, just sign in again:<br>
-<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
-Once you sign in, your digests will resume automatically.<br><br>
-Alix<br><br>
---<br>
-Alix at DailyNest
-</body></html>""",
-        text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
-    )
+    from email_service import send_reauth_reconnect_email
+    send_reauth_reconnect_email(
+        email_target, user.get('display_name') or '')
 
     return {'status': 'sent', 'to': email_target}
 

@@ -95,7 +95,7 @@ def test_assembles_with_findings_and_handled_and_waiting(tmp_path):
     assert 'Shipped' in text and 'abc1234' in text
     assert 'WAITING ON YOU' in text
     assert 'Flip the flag.' in text and 'Empty the Trash.' in text
-    assert 'Quality pass rate' in text  # topline present
+    assert 'Pre-send checks' in text  # topline present
     assert 'Production Log' in text     # footer
     # Subject reflects counts.
     assert '2 found' in subject and '2 waiting on you' in subject

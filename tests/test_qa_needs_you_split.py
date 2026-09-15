@@ -64,9 +64,9 @@ class TestRoutineNightNeedsNobody:
             "2026-06-06", reviewed, coverage_findings=cov,
             kids_without_camp_count=1, token_usage=USAGE, repair_stats=stats)
 
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
         non_empty = [ln for ln in body.splitlines() if ln]
-        assert non_empty[1] == "Nothing needs you today."
+        assert non_empty[1] == "For you: No decision is requested in this report."
 
         verdict = body.split("DETAILS", 1)[0]
         assert "Wednesday row is blank" not in verdict
@@ -89,12 +89,12 @@ class TestRegFailingIsAFounderItem:
                                 "failing_titles": ["dupe events check"]})
         # One system-self-check failure group is ONE founder action item
         # (it's one signal - "something's down" - not one per failing check).
-        assert "1 thing needs you" in subject
-        assert subject.startswith("Action needed: Digest spot-check")
-        assert "What to do:" in body
+        assert subject == "Digest check: technical review needed"
+        assert "Needs review" in body
         verdict = body.split("DETAILS", 1)[0]
         assert "3 system checks" in verdict
-        assert "broken" in verdict.lower()
+        assert "need investigation" in verdict.lower()
+        assert "unclassified" in verdict.lower()
 
 
 class TestCatastrophicFindingIsAFounderItem:
@@ -106,9 +106,9 @@ class TestCatastrophicFindingIsAFounderItem:
         subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE)
-        assert "1 thing needs you" in subject
+        assert subject == "Digest check: priority review needed"
         verdict = body.split("DETAILS", 1)[0]
-        assert "becky" in verdict.lower()
+        assert "Priority finding to verify for becky" in verdict
         assert "wrong family" in verdict.lower()
 
     def test_high_severity_alone_does_not_qualify(self):
@@ -118,7 +118,7 @@ class TestCatastrophicFindingIsAFounderItem:
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
 
 class TestNeverOnboardedVsOrdinaryStale:
@@ -131,10 +131,10 @@ class TestNeverOnboardedVsOrdinaryStale:
         subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, stale_users=stale)
-        assert "1 thing needs you" in subject
+        assert subject == "Digest check: priority review needed"
         verdict = body.split("DETAILS", 1)[0]
         assert "newbie" in verdict.lower()
-        assert "never" in verdict.lower()
+        assert "No digest is recorded for newbie" in verdict
         assert "heather" not in verdict.lower()
         details = body.split("DETAILS", 1)[1]
         assert "heather" in details.lower()
@@ -147,9 +147,10 @@ class TestRepairQueueStalledHabit:
         subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "1 thing needs you" in subject
+        assert subject == "Digest check: technical review needed"
         verdict = body.split("DETAILS", 1)[0]
-        assert "fix habit" in verdict.lower()
+        assert "12 open" in verdict.lower()
+        assert "25 days" in verdict.lower()
 
     def test_oldest_10_days_is_not_a_founder_item(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -157,7 +158,7 @@ class TestRepairQueueStalledHabit:
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
     def test_repeat_count_alone_does_not_qualify(self):
         # repeat_count >= 3 nights is NOT enough on its own - only the
@@ -167,7 +168,7 @@ class TestRepairQueueStalledHabit:
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
 
     def test_threshold_is_exactly_3x_overdue_repair_days(self):
         just_under = _founder_action_items(
@@ -195,12 +196,14 @@ class TestMultipleFounderItemsAtOnce:
             regression_summary={"total": 5, "failing": 2,
                                 "failing_titles": ["dupe events check"]},
             stale_users=stale, repair_stats=stats)
-        assert "4 things need you" in subject
+        assert subject == "Digest check: priority review needed"
         verdict = body.split("DETAILS", 1)[0]
         assert "2 system checks" in verdict
-        assert "becky" in verdict.lower() and "wrong family" in verdict.lower()
+        assert verdict.index("Priority finding to verify for becky") < verdict.index("system checks")
+        assert "wrong family" in verdict.lower()
         assert "newbie" in verdict.lower()
-        assert "fix habit" in verdict.lower()
+        assert "4 open" in verdict.lower()
+        assert "21 days" in verdict.lower()
 
 
 class TestFounderActionItemsHelperDirectly:
@@ -243,10 +246,10 @@ class TestDetailsSectionKeepsEverything:
             stale_users=stale, repair_stats=stats, recall_summary=recall)
 
         details = body.split("DETAILS", 1)[1]
-        assert "Quality pass rate" in details              # quality_topline
+        assert "Pre-send checks" in details                     # quality_topline
         assert "Repair queue: 2 open" in details            # repair technical line
-        assert "2 repairs are still waiting" in details     # plain repair sentence
-        assert "Most important today" in details            # spotlight
+        assert "2 findings remain open" in details          # plain repair sentence
+        assert "Top flag to check" in details                # spotlight
         assert "Wednesday row is blank" in details          # novel section
         assert "Ramapo brings" in details                   # known section
         assert "camp" in details.lower()                    # camp coverage
@@ -261,6 +264,6 @@ class TestDetailsSectionKeepsEverything:
         subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "nothing needs you" in subject.lower()
+        assert subject == "Digest check: review summary"
         details = body.split("DETAILS", 1)[1]
         assert "Repair queue: 2 open" in details
