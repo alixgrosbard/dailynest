@@ -80,17 +80,24 @@ class BadRequestError(_StatusError):
 
 
 class _ScriptedClient:
-    """Each entry in `script` is an exception (raised) or a response."""
+    """Each entry in `script` is an exception (raised), a response, or a
+    callable invoked with the call's kwargs whose return value (or raised
+    exception) becomes this call's result. `requests` records the kwargs
+    of every call, in order."""
 
     def __init__(self, script):
         self.script = list(script)
         self.calls = 0
+        self.requests = []
         outer = self
 
         class _Messages:
             def create(self, **kw):
                 outer.calls += 1
+                outer.requests.append(kw)
                 step = outer.script.pop(0)
+                if callable(step):
+                    step = step(**kw)
                 if isinstance(step, BaseException):
                     raise step
                 return step
@@ -132,15 +139,58 @@ def test_model_none_is_no_text_not_failure():
 
 
 def test_cut_off_reply_is_uncertain_but_keeps_the_partial_text():
-    out = sms_media.ocr_image_outcome(
-        JPEG, 'image/jpeg',
-        client=_ScriptedClient([_Resp('Monday: Picture Day\nTuesday: Ba',
-                                      stop_reason='max_tokens')]))
+    client = _ScriptedClient([
+        _Resp('Monday: Picture Day\nTuesday: Ba', stop_reason='max_tokens'),
+        APITimeoutError('t'), APITimeoutError('t')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
     assert out.status == sms_media.STATUS_UNCERTAIN
     assert out.reason == 'truncated'
     assert not out.complete
+    assert out.attempts == 3
+    assert out.max_tokens == sms_media.MAX_OCR_TOKENS
     # The legacy adapter still hands the partial text on.
     assert out.text_or_none.startswith('Monday: Picture Day')
+
+
+def test_cut_off_reply_is_re_read_at_the_bigger_cap():
+    client = _ScriptedClient([
+        _Resp('First event only', stop_reason='max_tokens'),
+        _Resp('First event. Second event Oct 3.')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
+    assert out.status == sms_media.STATUS_TEXT
+    assert out.text == 'First event. Second event Oct 3.'
+    assert out.attempts == 2
+    assert out.max_tokens == sms_media.MAX_OCR_TOKENS_RETRY
+    assert client.requests[1]['max_tokens'] == sms_media.MAX_OCR_TOKENS_RETRY
+
+
+def test_still_cut_off_after_escalation_is_uncertain_with_the_longer_text():
+    client = _ScriptedClient([
+        _Resp('A', stop_reason='max_tokens'),
+        _Resp('A B C', stop_reason='max_tokens')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
+    assert out.status == sms_media.STATUS_UNCERTAIN
+    assert out.reason == 'truncated'
+    assert out.text == 'A B C'
+    assert out.attempts == 2
+    assert client.calls == 2, 'no third call once escalation is already spent'
+
+
+def test_resumed_partial_starts_at_the_bigger_cap():
+    client = _ScriptedClient([_Resp('Full text now')])
+    sms_media.ocr_image_outcome(
+        JPEG, 'image/jpeg', client=client,
+        max_tokens=sms_media.MAX_OCR_TOKENS_RETRY)
+    assert client.requests[0]['max_tokens'] == sms_media.MAX_OCR_TOKENS_RETRY
+
+
+def test_truncated_transcription_must_stay_incomplete():
+    out = sms_media.ocr_image_outcome(
+        JPEG, 'image/jpeg',
+        client=_ScriptedClient([_Resp('First event only',
+                                      stop_reason='max_tokens')]))
+    assert 'First event' in out.text
+    assert out.complete is False
 
 
 def test_blank_reply_is_uncertain_not_no_text():
@@ -310,6 +360,59 @@ def test_usage_log_gets_the_caller_label(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 4b. Spend telemetry for failed attempts (P2-A)
+# ---------------------------------------------------------------------------
+
+def test_failed_attempts_reach_spend_telemetry(monkeypatch, _no_sleep):
+    import claude_usage
+    seen = []
+    monkeypatch.setattr(claude_usage, 'log_failure',
+                        lambda exc, **kw: seen.append(kw))
+    client = _ScriptedClient([APITimeoutError('t'), _Resp('School event')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
+    assert out.status == sms_media.STATUS_TEXT
+    assert len(seen) == 1
+    call = seen[0]
+    assert call['attempt'] == 1
+    assert call['source_kind'] == 'image'
+    assert call['model'] == 'grok-4.6'
+    assert call['provider'] == 'xai'
+    assert isinstance(call['duration_ms'], int) and call['duration_ms'] >= 0
+
+
+def test_exhausted_attempts_log_one_failure_each(monkeypatch, _no_sleep):
+    import claude_usage
+    seen = []
+    monkeypatch.setattr(claude_usage, 'log_failure',
+                        lambda exc, **kw: seen.append(kw))
+    client = _ScriptedClient([APITimeoutError('t'), APITimeoutError('t'),
+                              APITimeoutError('t')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
+    assert out.status == sms_media.STATUS_FAILED
+    assert [c['attempt'] for c in seen] == [1, 2, 3]
+
+
+def test_telemetry_write_failure_never_breaks_a_read(monkeypatch, _no_sleep):
+    import claude_usage
+    monkeypatch.setattr(claude_usage, 'log_failure',
+                        lambda exc, **kw: (_ for _ in ()).throw(RuntimeError()))
+    client = _ScriptedClient([APITimeoutError('t'), _Resp('fine')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client)
+    assert out.status == sms_media.STATUS_TEXT
+    assert out.text == 'fine'
+
+
+def test_attempt_hook_failure_never_breaks_a_read(_no_sleep):
+    def bad_hook(attempt_number, event, error_class=''):
+        raise RuntimeError('hook is broken')
+    client = _ScriptedClient([APITimeoutError('t'), _Resp('fine')])
+    out = sms_media.ocr_image_outcome(JPEG, 'image/jpeg', client=client,
+                                      on_attempt=bad_hook)
+    assert out.status == sms_media.STATUS_TEXT
+    assert out.text == 'fine'
+
+
+# ---------------------------------------------------------------------------
 # 5. Checkpointed Gmail image parts
 # ---------------------------------------------------------------------------
 
@@ -351,9 +454,11 @@ def _client_with_reader(module, ctx, script):
     scripted = _ScriptedClient(script)
 
     def outcome(raw, ctype, allow_vision=False, attempts_used=0, caller='',
-                message_id=''):
+                message_id='', on_attempt=None, max_tokens=None):
         return sms_media.ocr_image_outcome(raw, ctype, client=scripted,
-                                           attempts_used=attempts_used)
+                                           attempts_used=attempts_used,
+                                           on_attempt=on_attempt,
+                                           max_tokens=max_tokens)
 
     client._ocr_image_outcome = outcome
     return client, scripted
@@ -471,20 +576,121 @@ def test_complete_text_is_reused_within_the_build(tmp_path):
     assert scripted2.calls == 0
 
 
-def test_truncated_read_is_partial_terminal_with_its_text(tmp_path):
+def test_truncated_read_stays_pending_and_keeps_its_text(tmp_path):
     module = _real_gmail_client_class()
     ctx = _context(tmp_path)
     client, scripted = _client_with_reader(
-        module, ctx, [_Resp('Week 1: Mon Sep 14 Picture Day', 'max_tokens')])
+        module, ctx,
+        [_Resp('Week 1: Mon Sep 14 Picture Day', 'max_tokens'),
+         _Resp('Week 1: Mon Sep 14 Picture Day', 'max_tokens')])
     text, complete = client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
-    assert complete is True
     assert 'Picture Day' in text
+    assert complete is False
     import json, sqlite3
     with sqlite3.connect(ctx.store.db_path) as conn:
         payload = conn.execute(
             'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
             ('gmail-extraction:m1:image:%',)).fetchone()[0]
-    assert json.loads(payload)['status'] == 'partial'
+    saved = json.loads(payload)
+    assert saved['status'] == 'partial'
+    assert saved['attempts'] == 2
+
+    # Resume: budget remains (2 of 3 spent), so it reads once more at the
+    # bigger cap, without wasting the attempt re-truncating at 1500.
+    client2, scripted2 = _client_with_reader(
+        module, _reopen(ctx),
+        [_Resp('Week 1: Mon Sep 14 Picture Day. Week 2: full flyer text.')])
+    text2, complete2 = client2._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert scripted2.calls == 1
+    assert scripted2.requests[0]['max_tokens'] == sms_media.MAX_OCR_TOKENS_RETRY
+    assert complete2 is True
+    assert 'full flyer text' in text2
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        payload2 = conn.execute(
+            'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
+            ('gmail-extraction:m1:image:%',)).fetchone()[0]
+    assert json.loads(payload2)['status'] == 'completed'
+
+
+def test_spent_partial_keeps_its_text_while_waiting_for_recovery(tmp_path):
+    module = _real_gmail_client_class()
+    ctx = _context(tmp_path)
+    # Fresh job: truncated at the small cap, escalated to the bigger cap,
+    # still cut off there -> partial, 2 of 3 attempts spent.
+    client, scripted = _client_with_reader(
+        module, ctx,
+        [_Resp('First event', 'max_tokens'),
+         _Resp('First event', 'max_tokens')])
+    text, complete = client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert complete is False
+    assert 'First event' in text
+
+    # Resume: one attempt left, read at the bigger cap, still cut off ->
+    # the budget is now fully spent.
+    client2, scripted2 = _client_with_reader(
+        module, _reopen(ctx), [_Resp('First event', 'max_tokens')])
+    text2, complete2 = client2._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert complete2 is False
+    assert 'First event' in text2
+
+    # Second resume: budget spent and no recovery due yet -> no provider
+    # call, and the partial text from the store is still what renders.
+    client3, scripted3 = _client_with_reader(
+        module, _reopen(ctx), [_Resp('never')])
+    text3, complete3 = client3._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert scripted3.calls == 0
+    assert complete3 is False
+    assert 'First event' in text3
+
+
+def test_kill_during_retry_does_not_reset_attempt_budget(tmp_path, monkeypatch):
+    module = _real_gmail_client_class()
+    ctx = _context(tmp_path)
+    client, scripted = _client_with_reader(module, ctx, [APITimeoutError('t')])
+    monkeypatch.setattr(sms_media, '_sleep',
+                        lambda s: (_ for _ in ()).throw(SystemExit()))
+    with pytest.raises(SystemExit):
+        client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert scripted.calls == 1
+    import json, sqlite3
+    with sqlite3.connect(ctx.store.db_path) as conn:
+        row = conn.execute(
+            'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
+            ('gmail-extraction:m1:image:%',)).fetchone()
+    assert json.loads(row[0])['attempts'] == 1
+
+    # Restore the no-op sleep (do not undo the autouse `_model` stub) and
+    # model the restarted process: only what is left of the budget spends.
+    monkeypatch.setattr(sms_media, '_sleep', lambda s: None)
+    client2, scripted2 = _client_with_reader(
+        module, _reopen(ctx), [APITimeoutError('t')] * 3)
+    client2._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert scripted.calls + scripted2.calls <= sms_media.MAX_ATTEMPTS
+
+
+def test_reservation_is_on_disk_before_the_provider_is_called(tmp_path):
+    module = _real_gmail_client_class()
+    ctx = _context(tmp_path)
+
+    def _check_reservation_then_fail(**kw):
+        import json, sqlite3
+        with sqlite3.connect(ctx.store.db_path) as conn:
+            row = conn.execute(
+                'SELECT payload FROM briefing_checkpoints '
+                'WHERE stage_key LIKE ?',
+                ('gmail-extraction:m1:image:%',)).fetchone()
+        assert row is not None, 'the reservation must be on disk before the call'
+        saved = json.loads(row[0])
+        assert saved['attempts'] == 1
+        assert saved['outcome'] == 'in_flight'
+        raise APITimeoutError('t')
+
+    client, scripted = _client_with_reader(
+        module, ctx, [_check_reservation_then_fail, _Resp('School event')])
+    text, complete = client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
+    assert scripted.calls == 2
+    assert complete is True
+    assert 'School event' in text
 
 
 # ---------------------------------------------------------------------------
@@ -500,7 +706,7 @@ def test_plain_scan_logs_failure_and_raises_only_when_asked(capsys):
     scripted = _ScriptedClient([APITimeoutError('t')] * 3 + [BadRequestError()])
     client._ocr_image_outcome = (
         lambda raw, ctype, allow_vision=False, attempts_used=0, caller='',
-        message_id='':
+        message_id='', on_attempt=None, max_tokens=None:
         sms_media.ocr_image_outcome(raw, ctype, client=scripted,
                                     attempts_used=attempts_used))
     assert client._extract_image_attachments(PAYLOAD, 'm1') == ''

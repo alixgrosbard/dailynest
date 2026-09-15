@@ -697,10 +697,14 @@ class GmailClient:
           unreadable — the provider will never accept this request as sent
                        (e.g. xAI rejects a 23x19 signature logo); terminal,
                        no text, never reused as "no text" by anything
-          failed     — a read that did not happen (timeout, 429, auth, cut
-                       off). NOT completed: the build stays pending and the
-                       existing recovery path retries it. `attempts` carries
-                       the spent budget across a restart.
+          failed     — a read that did not happen (timeout, 429, auth), or a
+                       transcription still cut off after the escalated
+                       re-read. NOT completed: the build stays pending and
+                       the existing recovery path retries it. `attempts`
+                       carries the spent budget across a restart.
+          partial    — cut-off text KEPT for this render, NOT complete: the
+                       part stays pending so a later read (at the bigger
+                       token cap) can finish the transcription.
         """
         import sms_media
         pairs = self._image_parts_for_ocr(payload)
@@ -720,12 +724,13 @@ class GmailClient:
             stage = f'gmail-extraction:{message_id}:image:{part_id}'
             saved = checkpoint.load(stage, inputs) if checkpoint else None
             attempts_used = 0
+            resume_max_tokens = None
             if isinstance(saved, dict):
                 status = saved.get('status')
-                if status in {'completed', 'empty', 'unreadable', 'partial'}:
+                if status in {'completed', 'empty', 'unreadable'}:
                     values.append(saved.get('value') or '')
                     continue
-                if status == 'failed':
+                if status in {'failed', 'partial'}:
                     attempts_used = int(saved.get('attempts') or 0)
                     if attempts_used >= sms_media.MAX_ATTEMPTS:
                         if self._image_ocr_recovery_due(saved):
@@ -738,11 +743,40 @@ class GmailClient:
                                   f"spent ({attempts_used}/"
                                   f"{sms_media.MAX_ATTEMPTS}); leaving pending "
                                   f"for later recovery")
-                            values.append('')
+                            # A cut-off flyer's text is kept for this render
+                            # even while the transcription stays incomplete.
+                            values.append(saved.get('value') or '')
                             all_complete = False
                             continue
+                    if status == 'partial':
+                        # Do not waste the resumed attempt re-truncating at
+                        # the small cap that already failed once.
+                        resume_max_tokens = sms_media.MAX_OCR_TOKENS_RETRY
+            # A killed-mid-flight or killed-during-backoff attempt must stay
+            # accounted for, so the reservation lands on disk BEFORE the
+            # provider is ever called — a restart then spends only the
+            # budget that is actually left.
+            on_attempt = None
+            if checkpoint is not None:
+                reservation_value = (
+                    saved.get('value') or ''
+                    if isinstance(saved, dict) and saved.get('status') == 'partial'
+                    else '')
+
+                def on_attempt(attempt_number, event, error_class='',
+                               _stage=stage, _inputs=inputs,
+                               _value=reservation_value):
+                    checkpoint.save(_stage, _inputs, {
+                        'status': 'partial' if _value else 'failed',
+                        'value': _value,
+                        'outcome': ('in_flight' if event == 'reserved'
+                                    else event),
+                        'reason': event, 'attempts': attempt_number,
+                        'error_type': error_class,
+                        'failed_at': self._image_ocr_now_iso()})
             label, outcome = self._image_part_outcome(
-                part, message_id, inline=inline, attempts_used=attempts_used)
+                part, message_id, inline=inline, attempts_used=attempts_used,
+                on_attempt=on_attempt, max_tokens=resume_max_tokens)
             value = f'{label}\n{outcome.text}' if outcome.text else ''
             if outcome.status in (sms_media.STATUS_TEXT,
                                   sms_media.STATUS_NO_TEXT,
@@ -764,14 +798,18 @@ class GmailClient:
                 completed = True
             elif (outcome.status == sms_media.STATUS_UNCERTAIN
                     and outcome.reason == 'truncated' and outcome.text):
-                # The same image at the same token cap will be cut off the
-                # same way again, so a retry buys nothing. Keep what was read,
-                # mark it partial so no cross-day reuse ever calls it whole.
-                print(f"[image-ocr] {message_id}:{part_id} transcription cut "
-                      f"off; keeping partial text, marked partial")
+                # The read escalated the cap and is still cut off (or the
+                # escalation attempt itself failed) — the text is kept for
+                # this render, but the part stays pending so a later read
+                # can finish the transcription.
+                print(f"[image-ocr] {message_id}:{part_id} transcription "
+                      f"still cut off at {outcome.max_tokens} tokens; "
+                      f"keeping partial text, left pending for recovery")
                 record = {'status': 'partial', 'value': value,
-                          'outcome': outcome.status, 'reason': outcome.reason}
-                completed = True
+                          'outcome': outcome.status, 'reason': outcome.reason,
+                          'attempts': int(outcome.attempts or 0),
+                          'failed_at': self._image_ocr_now_iso()}
+                completed = False
             else:
                 # failed-retryable or uncertain: keep the partial text for
                 # THIS render (a cut-off flyer beats an invisible one) but
@@ -808,7 +846,8 @@ class GmailClient:
         return age >= self._IMAGE_OCR_RECOVERY_COOLDOWN_SECONDS
 
     def _image_part_outcome(self, part, message_id, inline=False,
-                            attempts_used=0):
+                            attempts_used=0, on_attempt=None,
+                            max_tokens=None):
         """`(label, OcrOutcome)` for one image MIME part.
 
         Fetch problems are a retryable failure (the bytes never arrived), a
@@ -854,7 +893,8 @@ class GmailClient:
         ctype = (part.get('mimeType') or 'image/png').lower()
         return label, self._ocr_image_outcome(
             raw, ctype, allow_vision=allow_vision,
-            attempts_used=attempts_used, message_id=str(message_id or ''))
+            attempts_used=attempts_used, message_id=str(message_id or ''),
+            on_attempt=on_attempt, max_tokens=max_tokens)
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
@@ -1415,7 +1455,8 @@ class GmailClient:
                            allow_vision: bool = False,
                            attempts_used: int = 0,
                            caller: str = 'gmail_image_ocr',
-                           message_id: str = ''):
+                           message_id: str = '',
+                           on_attempt=None, max_tokens=None):
         """Typed image read: tesseract fast path, then the vision engine.
 
         Returns an `sms_media.OcrOutcome`. A vision read that is switched
@@ -1453,7 +1494,8 @@ class GmailClient:
         def _paid_read(bytes_, ctype):
             return sms_media.ocr_image_outcome(
                 bytes_, ctype or 'image/png',
-                attempts_used=attempts_used, caller=caller)
+                attempts_used=attempts_used, caller=caller,
+                on_attempt=on_attempt, max_tokens=max_tokens)
 
         try:
             store = self._transcript_store()

@@ -72,6 +72,7 @@ class OcrOutcome:
     error_class: str = ''
     error_type: str = ''
     duration_ms: int = 0
+    max_tokens: int = 0
     log: tuple = field(default_factory=tuple)
     # AI-cost plan Step E: what reasoning effort was actually asked for
     # ('' = provider default, nothing was asked), what the provider
@@ -152,6 +153,12 @@ SUPPORTED_IMAGE_TYPES = ('image/jpeg', 'image/png', 'image/gif', 'image/webp')
 # parser's token budget.
 MAX_OCR_TOKENS = 1500
 
+# Escalation cap for a re-read after a `max_tokens` cutoff. A flyer's own
+# text never needs more than this; the usual reason 1500 cuts it off is that
+# Grok's thinking tokens are spent out of the same `max_tokens` budget, not
+# that the flyer itself is that long.
+MAX_OCR_TOKENS_RETRY = 6000
+
 _OCR_PROMPT = (
     "This is a photo a parent texted in. Transcribe ALL the readable text you "
     "see, verbatim, preserving dates, times, names, and any 'RSVP by' / 'due' "
@@ -231,7 +238,8 @@ def _looks_like_reasoning_rejection(err_text: str) -> bool:
 def ocr_image_outcome(image_bytes: bytes, content_type: str,
                       client=None, attempts_used: int = 0,
                       caller: str = 'sms_ocr',
-                      reasoning_effort=None) -> OcrOutcome:
+                      reasoning_effort=None, on_attempt=None,
+                      max_tokens=None) -> OcrOutcome:
     """Read an image and say exactly what happened.
 
     `attempts_used` is how many attempts an earlier run of the SAME
@@ -240,6 +248,23 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     quietly buy three more paid tries. When the budget is already spent the
     call returns `failed` without touching the provider; the caller decides
     whether a later deliberate recovery is due.
+
+    `max_tokens` is the STARTING cap for this call (`None` -> `MAX_OCR_TOKENS`).
+    A caller resuming a saved `partial` (cut off, then the escalation attempt
+    itself was interrupted) passes `MAX_OCR_TOKENS_RETRY` so the resumed read
+    does not waste an attempt re-truncating at the small cap. Within the
+    loop, a `max_tokens` stop is escalated once to `MAX_OCR_TOKENS_RETRY` (if
+    budget remains) before giving up on the transcription — a flyer's own
+    text is never longer than that; the usual reason 1500 cuts it off is
+    Grok's thinking tokens sharing the same budget.
+
+    `on_attempt(attempt_number, event, error_class='')` is an optional hook
+    called `'reserved'` right before each provider call and `'failed'` /
+    `'truncated'` right after, so a checkpointed caller can persist the
+    spent attempt BEFORE the process can be killed mid-flight or during
+    backoff — otherwise a restart re-reads the checkpoint's post-loop
+    `attempts` count and buys the whole budget again. A hook failure is
+    printed and ignored; it must never break a read.
 
     `reasoning_effort` is the AI-cost plan Step E experiment (Grok-only;
     see `llm_client.reasoning_kwargs`). `None` (the default) reads the LIVE
@@ -297,7 +322,7 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     has_reasoning_kwargs = bool(extra)
     request = {
         'model': model,
-        'max_tokens': MAX_OCR_TOKENS,
+        'max_tokens': max_tokens if max_tokens is not None else MAX_OCR_TOKENS,
         'messages': [{
             "role": "user",
             "content": [
@@ -310,25 +335,69 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     }
     request.update(extra)
 
+    def _fire(attempt_number, event, error_class=''):
+        # A checkpoint write failing (or any other hook bug) must never
+        # stop a read; it just means the reservation is not on disk.
+        if on_attempt is None:
+            return
+        try:
+            on_attempt(attempt_number, event, error_class=error_class)
+        except Exception as hook_exc:                  # noqa: BLE001
+            print(f"[image-ocr] on_attempt hook failed ({event}): "
+                  f"{type(hook_exc).__name__}")
+
     log_lines = []
     attempt = attempts_used
     started = time.monotonic()
     response = None
+    truncated_response = None
+    response_max_tokens = 0
     last_exc = None
     last_class = ''
     while attempt < MAX_ATTEMPTS:
         attempt += 1
+        attempt_started = time.monotonic()
+        _fire(attempt, 'reserved')
         try:
             # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic()
             # — the picture-to-words path missed when the org went dark.
             client = client or _make_ocr_client()
+            cap_used = request['max_tokens']
             response = client.messages.create(**request)
+            response_max_tokens = cap_used
             last_exc = None
+            stop_reason_now = str(getattr(response, 'stop_reason', '') or '')
+            if (stop_reason_now == 'max_tokens' and attempt < MAX_ATTEMPTS
+                    and cap_used < MAX_OCR_TOKENS_RETRY):
+                try:
+                    from claude_usage import log as _log_claude
+                    _log_claude(response, caller=caller, model=model)
+                except Exception:
+                    pass
+                truncated_response = response
+                print(f"[image-ocr] reply cut off at {cap_used} tokens; "
+                      f"re-reading once at {MAX_OCR_TOKENS_RETRY} tokens "
+                      f"(attempt {attempt}/{MAX_ATTEMPTS})")
+                request['max_tokens'] = MAX_OCR_TOKENS_RETRY
+                _fire(attempt, 'truncated')
+                continue
             break
         except Exception as e:                        # noqa: BLE001
             last_exc = e
             last_class = classify_error(e)
             err_text = str(e)
+            attempt_ms = int((time.monotonic() - attempt_started) * 1000)
+            _fire(attempt, 'failed', error_class=last_class)
+            try:
+                import claude_usage
+                served = llm_client.resolve_model(model)
+                claude_usage.log_failure(
+                    e, caller=caller, model=served,
+                    provider=claude_usage.infer_provider(served) or None,
+                    duration_ms=attempt_ms, attempt=attempt,
+                    source_kind='image')
+            except Exception:
+                pass
             if (last_class == ERR_INVALID
                     and has_reasoning_kwargs
                     and _looks_like_reasoning_rejection(err_text)):
@@ -366,6 +435,12 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
 
     duration_ms = int((time.monotonic() - started) * 1000)
 
+    if response is None and truncated_response is not None:
+        # A partial read beats none: the escalation attempt itself either
+        # ran out of budget or failed, so fall back to the cut-off reply
+        # instead of reporting a total failure.
+        response = truncated_response
+
     if response is None:
         # Permanent request problems (the provider rejected the image, e.g.
         # xAI's 512-pixel minimum on a signature logo) are not worth a
@@ -384,11 +459,14 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
             duration_ms=duration_ms, log=tuple(log_lines),
             reasoning_effort=effort_label)
 
-    try:
-        from claude_usage import log as _log_claude
-        _log_claude(response, caller=caller, model=model)
-    except Exception:
-        pass
+    if response is not truncated_response:
+        # Already logged inside the loop when this same response object
+        # triggered the escalation (the `response is None` fallback above).
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(response, caller=caller, model=model)
+        except Exception:
+            pass
 
     # AI-cost plan Step E: read once here so every return below (text,
     # no_text, and each uncertain variant) carries the same evidence about
@@ -407,34 +485,41 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
                           error_type=type(e).__name__,
                           duration_ms=duration_ms, log=tuple(log_lines),
                           reasoning_effort=effort_label, usage=usage_dict,
-                          thinking_chars=think_chars)
+                          thinking_chars=think_chars,
+                          max_tokens=response_max_tokens)
 
     if stop_reason == 'max_tokens':
         # The transcription was cut off: we have part of the flyer. Hand it
-        # on (a partial read beats none) but never call it complete.
-        print(f"[image-ocr] reply cut off at {MAX_OCR_TOKENS} tokens; "
+        # on (a partial read beats none) but never call it complete. If the
+        # escalation itself already ran (response is truncated_response),
+        # the cap could not be raised further this attempt.
+        print(f"[image-ocr] reply cut off at {response_max_tokens} tokens; "
               f"keeping the partial text, marking it uncertain")
         return OcrOutcome(STATUS_UNCERTAIN, text=text, reason='truncated',
                           attempts=attempt, stop_reason=stop_reason,
                           duration_ms=duration_ms, log=tuple(log_lines),
                           reasoning_effort=effort_label, usage=usage_dict,
-                          thinking_chars=think_chars)
+                          thinking_chars=think_chars,
+                          max_tokens=response_max_tokens)
     if not text:
         return OcrOutcome(STATUS_UNCERTAIN, reason='blank_reply',
                           attempts=attempt, stop_reason=stop_reason,
                           duration_ms=duration_ms, log=tuple(log_lines),
                           reasoning_effort=effort_label, usage=usage_dict,
-                          thinking_chars=think_chars)
+                          thinking_chars=think_chars,
+                          max_tokens=response_max_tokens)
     if text.strip().upper() == 'NONE':
         return OcrOutcome(STATUS_NO_TEXT, reason='model_said_none',
                           attempts=attempt, stop_reason=stop_reason,
                           duration_ms=duration_ms, log=tuple(log_lines),
                           reasoning_effort=effort_label, usage=usage_dict,
-                          thinking_chars=think_chars)
+                          thinking_chars=think_chars,
+                          max_tokens=response_max_tokens)
     return OcrOutcome(STATUS_TEXT, text=text, attempts=attempt,
                       stop_reason=stop_reason, duration_ms=duration_ms,
                       log=tuple(log_lines), reasoning_effort=effort_label,
-                      usage=usage_dict, thinking_chars=think_chars)
+                      usage=usage_dict, thinking_chars=think_chars,
+                      max_tokens=response_max_tokens)
 
 
 def ocr_image(image_bytes: bytes, content_type: str,
