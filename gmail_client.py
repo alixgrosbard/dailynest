@@ -854,7 +854,7 @@ class GmailClient:
         ctype = (part.get('mimeType') or 'image/png').lower()
         return label, self._ocr_image_outcome(
             raw, ctype, allow_vision=allow_vision,
-            attempts_used=attempts_used)
+            attempts_used=attempts_used, message_id=str(message_id or ''))
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
@@ -1385,14 +1385,48 @@ class GmailClient:
             raise ImageReadFailed(outcome.reason, outcome.error_type)
         return (outcome.text or '').strip()
 
+    # The mailbox this client is scanning (users.id). Set by the scan
+    # builders (main._build_gmail_client_from_creds, the 2.0 gather); when it
+    # is absent no cross-day transcript reuse happens, by construction, so an
+    # unattributed client can never read or write another account's rows.
+    _mailbox_user_id = None
+
+    def _transcript_store(self):
+        """`attachment_transcripts.TranscriptStore` for this mailbox, or None
+        (switch off, mailbox unknown, or the store cannot be opened).
+        Resolved once per client so a 400-email gather asks once."""
+        cached = getattr(self, '_transcript_store_cache', None)
+        if cached is not None:
+            return cached[0]
+        store = None
+        user_id = getattr(self, '_mailbox_user_id', None)
+        if user_id:
+            try:
+                import attachment_transcripts
+                store = attachment_transcripts.store_for(user_id)
+            except Exception as e:                    # noqa: BLE001
+                print(f"[attachment-reuse] disabled for this scan: "
+                      f"{type(e).__name__}")
+                store = None
+        self._transcript_store_cache = (store,)
+        return store
+
     def _ocr_image_outcome(self, raw: bytes, content_type: str,
                            allow_vision: bool = False,
                            attempts_used: int = 0,
-                           caller: str = 'gmail_image_ocr'):
+                           caller: str = 'gmail_image_ocr',
+                           message_id: str = ''):
         """Typed image read: tesseract fast path, then the vision engine.
 
         Returns an `sms_media.OcrOutcome`. A vision read that is switched
         off is `skipped`, never `no_text` — nobody looked. Never raises.
+
+        Between the free path and the paid one sits the cross-day memory
+        (`attachment_transcripts.read_with_reuse`): the same bytes this
+        mailbox already paid to transcribe come back as `text` with
+        reason `reused` and no provider call. Only applies when vision is
+        allowed, so a picture policy says not to read is not read from
+        memory either.
         """
         import sms_media
         raw = raw or b''
@@ -1415,10 +1449,22 @@ class GmailClient:
         if not allow_vision:
             return sms_media.OcrOutcome(sms_media.STATUS_SKIPPED,
                                         reason='vision_disabled')
-        try:
-            outcome = sms_media.ocr_image_outcome(
-                raw, content_type or 'image/png',
+
+        def _paid_read(bytes_, ctype):
+            return sms_media.ocr_image_outcome(
+                bytes_, ctype or 'image/png',
                 attempts_used=attempts_used, caller=caller)
+
+        try:
+            store = self._transcript_store()
+            if store is not None:
+                import attachment_transcripts
+                outcome = attachment_transcripts.read_with_reuse(
+                    getattr(self, '_mailbox_user_id', None), raw,
+                    content_type or 'image/png', _paid_read,
+                    caller=caller, message_id=message_id, store=store)
+            else:
+                outcome = _paid_read(raw, content_type)
         except Exception as e:                        # noqa: BLE001
             print(f"[Gmail] vision OCR failed for one part: {type(e).__name__}")
             return sms_media.OcrOutcome(

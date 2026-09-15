@@ -1494,6 +1494,29 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
+        # Stored picture transcriptions (attachment_transcripts.py) age out
+        # after RETENTION_DAYS without a hit; dead claims are swept too.
+        # 3:30am ET, after the two writes above, inside the quiet window.
+        def _attachment_transcripts_cleanup_tick():
+            try:
+                import attachment_transcripts as _att
+                _att.run_cleanup()
+            except Exception as _e:
+                print(f"[Scheduler] attachment transcript cleanup failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_attachment_transcripts_cleanup_tick,
+                           'attachment_transcripts_cleanup'),
+            trigger=CronTrigger(
+                hour=3, minute=30,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='attachment_transcripts_cleanup',
+            name='Nightly stored picture-transcription TTL purge',
+            replace_existing=True,
+        )
+        print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -45923,6 +45946,12 @@ _KNOWN_FLAGS = (
     # Default OFF while restart and delivery evidence is gathered.
     # SUNSET: remove after broad rollout has clean restart and delivery proof.
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
+    # A finished picture read is reused across days per mailbox instead of
+    # paid for again (attachment_transcripts.py, AI-cost plan Step C).
+    # Default OFF. SUNSET: make unconditional after two clean fleet weeks.
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
+     'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.

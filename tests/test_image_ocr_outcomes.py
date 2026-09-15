@@ -350,7 +350,8 @@ def _client_with_reader(module, ctx, script):
     client._pdf_picture_ocr_enabled = lambda: True
     scripted = _ScriptedClient(script)
 
-    def outcome(raw, ctype, allow_vision=False, attempts_used=0, caller=''):
+    def outcome(raw, ctype, allow_vision=False, attempts_used=0, caller='',
+                message_id=''):
         return sms_media.ocr_image_outcome(raw, ctype, client=scripted,
                                            attempts_used=attempts_used)
 
@@ -498,7 +499,8 @@ def test_plain_scan_logs_failure_and_raises_only_when_asked(capsys):
     client._pdf_picture_ocr_enabled = lambda: True
     scripted = _ScriptedClient([APITimeoutError('t')] * 3 + [BadRequestError()])
     client._ocr_image_outcome = (
-        lambda raw, ctype, allow_vision=False, attempts_used=0, caller='':
+        lambda raw, ctype, allow_vision=False, attempts_used=0, caller='',
+        message_id='':
         sms_media.ocr_image_outcome(raw, ctype, client=scripted,
                                     attempts_used=attempts_used))
     assert client._extract_image_attachments(PAYLOAD, 'm1') == ''

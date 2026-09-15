@@ -3918,6 +3918,17 @@ def _window_email_from_details(mid, details):
     return row
 
 
+def _bind_mailbox_user(gmail, user_id):
+    """Name the mailbox a gather client reads (users.id) so a picture the
+    family already paid to transcribe is reused tomorrow instead of re-read
+    (attachment_transcripts.py). No id, no reuse. Tolerates test fakes."""
+    try:
+        gmail._mailbox_user_id = str(user_id) if user_id else None
+    except Exception:
+        pass
+    return gmail
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
                          checkpoint_context=None, gmail_client=None, now=None,
@@ -3945,6 +3956,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
                              f'Please re-authenticate.')
         gmail = GmailClient(credentials=creds)
+        _bind_mailbox_user(gmail, user_id)
 
     window_now = now or datetime.now()
     after_ts = int((window_now - timedelta(days=days)).timestamp())
@@ -4002,6 +4014,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         client = getattr(detail_local, 'gmail', None)
         if client is None:
             client = GmailClient(credentials=creds)
+            _bind_mailbox_user(client, user_id)
             detail_local.gmail = client
         return client
 
