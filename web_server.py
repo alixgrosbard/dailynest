@@ -25164,6 +25164,77 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/image-effort-bench')
+def admin_image_effort_bench():
+    """AI-cost plan Step E: does the SAME Grok model at LOW reasoning
+    effort transcribe pictures as well as today's default (high), for
+    less money? `image_effort_bench.py` builds twelve invented images
+    (flyer, calendar, newsletter, invitation, low-res, correction,
+    decorative, tiny logo, schedule table, permission slip, photographed
+    flyer, multi-kid roster) and reads each one at every requested effort.
+
+    Usage: /admin/image-effort-bench?key=$ADMIN_KEY
+           optional: &execute=1   actually call the image reader (and the
+                                  writer, with &letter=1) instead of just
+                                  reporting the planned call count
+                     &arms=default,low
+                                  comma list, filtered to known arms
+                                  (default, low, medium, budget)
+                     &repeats=2   1-3, how many times to read each image
+                                  at each arm (noise vs. a stable miss)
+                     &letter=1   also run the image_calendar and
+                                  correction transcripts through the real
+                                  writer and compare the dates each arm's
+                                  letter would have shown
+
+    Cost with execute=1 and the default arms/repeats: 12 images x 2 arms
+    x 2 repeats = 48 image reads, each a few cents at grok-4.6 list price
+    (ESTIMATE). &letter=1 adds 2 writer calls per arm. Without execute,
+    this call is free. Nothing is emailed and nothing is written to any
+    customer table; with execute=1 the route starts a background thread
+    and returns immediately — read the JSON artifact at
+    /admin/oneshot-shadows when it finishes.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import image_effort_bench
+
+    execute = request.args.get('execute') == '1'
+    letter = request.args.get('letter') == '1'
+    arms_raw = (request.args.get('arms') or '').strip()
+    if arms_raw:
+        arms = tuple(a for a in
+                     (p.strip() for p in arms_raw.split(','))
+                     if a in image_effort_bench.ARMS) or None
+    else:
+        arms = None
+    try:
+        repeats = int(request.args.get('repeats', 2) or 2)
+    except (TypeError, ValueError):
+        repeats = 2
+    repeats = max(1, min(3, repeats))
+
+    kwargs = {'repeats': repeats, 'letter': letter}
+    if arms:
+        kwargs['arms'] = arms
+
+    if not execute:
+        return jsonify(image_effort_bench.run(execute=False, **kwargs))
+
+    image_effort_bench.spawn(**kwargs)
+    return jsonify({
+        'status': 'started',
+        'arms': list(arms) if arms else list(image_effort_bench.DEFAULT_ARMS),
+        'repeats': repeats,
+        'letter': letter,
+        'note': ('read the JSON artifact at /admin/oneshot-shadows when it '
+                'finishes.'),
+    })
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -45506,6 +45577,16 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # AI-cost plan Step E (image_effort_bench.py): how hard Grok thinks
+    # when transcribing a texted or attached picture. Grok only -- Claude
+    # paths (writer, checker, scanner, parser) never read this.
+    'IMAGE_OCR_REASONING_EFFORT': (
+        'llm_client', 'image_reasoning_scope',
+        ('default', 'low', 'medium', 'high', 'budget'), 'default',
+        'how hard Grok thinks when transcribing a picture: default = '
+        'provider default (high), low/medium/high = ask for that effort, '
+        'budget = an Anthropic-shaped thinking budget; Grok only, Claude '
+        'paths untouched'),
     # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
     # a comma-separated list of accounts (the seven dead-Gmail families).
     # 'named' = list set, only they get it; 'fleet' = unset, every eligible
@@ -46500,6 +46581,13 @@ _KNOWN_FLAGS = (
     ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
+    # AI-cost plan Step E: how hard Grok thinks when transcribing a texted
+    # or attached picture. Default unset = provider default (today's
+    # behavior, byte-identical). SUNSET: delete this flag once
+    # /admin/image-effort-bench proves a lower effort is at least as good
+    # and cheaper and that becomes the only setting, or if the endpoint is
+    # shown to ignore the control entirely (keep the current effort forever).
+    ('IMAGE_OCR_REASONING_EFFORT', 'enum', None),
     ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went

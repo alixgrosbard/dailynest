@@ -73,6 +73,14 @@ class OcrOutcome:
     error_type: str = ''
     duration_ms: int = 0
     log: tuple = field(default_factory=tuple)
+    # AI-cost plan Step E: what reasoning effort was actually asked for
+    # ('' = provider default, nothing was asked), what the provider
+    # reported back about the call, and how much it visibly thought before
+    # answering. See llm_client.reasoning_kwargs / usage_summary /
+    # thinking_chars for what populates these.
+    reasoning_effort: str = ''
+    usage: dict = field(default_factory=dict)
+    thinking_chars: int = 0
 
     @property
     def complete(self) -> bool:
@@ -210,9 +218,20 @@ def _make_ocr_client():
     return llm_client.make_client(timeout=120.0, max_retries=0)
 
 
+_REASONING_REJECT_MARKERS = (
+    'reasoning', 'thinking', 'unknown parameter', 'unrecognized parameter',
+    'unexpected parameter')
+
+
+def _looks_like_reasoning_rejection(err_text: str) -> bool:
+    low = (err_text or '').lower()
+    return any(marker in low for marker in _REASONING_REJECT_MARKERS)
+
+
 def ocr_image_outcome(image_bytes: bytes, content_type: str,
                       client=None, attempts_used: int = 0,
-                      caller: str = 'sms_ocr') -> OcrOutcome:
+                      caller: str = 'sms_ocr',
+                      reasoning_effort=None) -> OcrOutcome:
     """Read an image and say exactly what happened.
 
     `attempts_used` is how many attempts an earlier run of the SAME
@@ -221,6 +240,24 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     quietly buy three more paid tries. When the budget is already spent the
     call returns `failed` without touching the provider; the caller decides
     whether a later deliberate recovery is due.
+
+    `reasoning_effort` is the AI-cost plan Step E experiment (Grok-only;
+    see `llm_client.reasoning_kwargs`). `None` (the default) reads the LIVE
+    flag (`llm_client.image_reasoning_effort()`) so every existing caller
+    picks up a Render env change with no code change. The explicit string
+    `'default'` means something different on purpose — it asks the
+    provider for nothing at all, bypassing whatever the live flag says,
+    which is how the bench compares "today" against a candidate even while
+    the flag is set for a live experiment elsewhere. With the flag unset
+    and no override, the outgoing request is byte-identical to before this
+    parameter existed: no new keys are added.
+
+    A provider that 400s specifically because it does not understand the
+    reasoning control (an "unknown parameter" / "reasoning" / "thinking"
+    complaint) gets that control stripped and the read continues at the
+    provider's own default — a live flag flip must never be able to stop
+    picture reading from working. This costs one attempt from the budget;
+    it does not buy a fresh one.
 
     Never raises. `client` is an injectable seam for tests.
     """
@@ -250,6 +287,14 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
                           error_class=ERR_TRANSIENT)
 
     model = _model()
+    effort = (llm_client.image_reasoning_effort() if reasoning_effort is None
+             else reasoning_effort)
+    extra = llm_client.reasoning_kwargs(effort, model)
+    # The label reported on the outcome and in the fallback log line — the
+    # request literally carries no reasoning control when `extra` is
+    # empty, so nothing was asked for regardless of what `effort` says.
+    effort_label = effort if extra else ''
+    has_reasoning_kwargs = bool(extra)
     request = {
         'model': model,
         'max_tokens': MAX_OCR_TOKENS,
@@ -263,6 +308,7 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
             ],
         }],
     }
+    request.update(extra)
 
     log_lines = []
     attempt = attempts_used
@@ -282,11 +328,34 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
         except Exception as e:                        # noqa: BLE001
             last_exc = e
             last_class = classify_error(e)
+            err_text = str(e)
+            if (last_class == ERR_INVALID
+                    and has_reasoning_kwargs
+                    and _looks_like_reasoning_rejection(err_text)):
+                # The reasoning control itself, not the picture, is what
+                # the provider rejected. A live flag flip must never be
+                # able to stop picture reading from working, so this
+                # strips the control and keeps going at whatever attempt
+                # budget is left — it does not buy a fresh one. Once the
+                # control is gone a later 400 is about the picture and
+                # takes the normal terminal path below.
+                line = (f"[image-ocr] provider rejected the reasoning "
+                        f"control ({effort_label}): {err_text[:160]} — "
+                        f"reading at provider default")
+                print(line)
+                log_lines.append(line)
+                request.pop('extra_body', None)
+                request.pop('thinking', None)
+                has_reasoning_kwargs = False
+                effort_label = f'rejected:{effort_label}'
+                if attempt < MAX_ATTEMPTS:
+                    continue
+                break
             # The MESSAGE, not just the class. `AuthenticationError` alone
             # reads like a transient blip; "organization has been disabled"
             # is the sentence that would have named that outage on day one.
             line = (f"[image-ocr] attempt {attempt}/{MAX_ATTEMPTS} failed "
-                    f"({last_class}): {type(e).__name__}: {str(e)[:200]}")
+                    f"({last_class}): {type(e).__name__}: {err_text[:200]}")
             log_lines.append(line)
             if last_class != ERR_TRANSIENT or attempt >= MAX_ATTEMPTS:
                 print(line + " — not retrying")
@@ -312,13 +381,20 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
             retryable=retryable, attempts=attempt,
             error_class=last_class,
             error_type=type(last_exc).__name__ if last_exc else '',
-            duration_ms=duration_ms, log=tuple(log_lines))
+            duration_ms=duration_ms, log=tuple(log_lines),
+            reasoning_effort=effort_label)
 
     try:
         from claude_usage import log as _log_claude
         _log_claude(response, caller=caller, model=model)
     except Exception:
         pass
+
+    # AI-cost plan Step E: read once here so every return below (text,
+    # no_text, and each uncertain variant) carries the same evidence about
+    # what the provider actually reported for this call.
+    usage_dict = llm_client.usage_summary(response)
+    think_chars = llm_client.thinking_chars(response)
 
     stop_reason = str(getattr(response, 'stop_reason', '') or '')
     try:
@@ -329,7 +405,9 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
         return OcrOutcome(STATUS_UNCERTAIN, reason='unreadable_response',
                           attempts=attempt, stop_reason=stop_reason,
                           error_type=type(e).__name__,
-                          duration_ms=duration_ms, log=tuple(log_lines))
+                          duration_ms=duration_ms, log=tuple(log_lines),
+                          reasoning_effort=effort_label, usage=usage_dict,
+                          thinking_chars=think_chars)
 
     if stop_reason == 'max_tokens':
         # The transcription was cut off: we have part of the flyer. Hand it
@@ -338,18 +416,25 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
               f"keeping the partial text, marking it uncertain")
         return OcrOutcome(STATUS_UNCERTAIN, text=text, reason='truncated',
                           attempts=attempt, stop_reason=stop_reason,
-                          duration_ms=duration_ms, log=tuple(log_lines))
+                          duration_ms=duration_ms, log=tuple(log_lines),
+                          reasoning_effort=effort_label, usage=usage_dict,
+                          thinking_chars=think_chars)
     if not text:
         return OcrOutcome(STATUS_UNCERTAIN, reason='blank_reply',
                           attempts=attempt, stop_reason=stop_reason,
-                          duration_ms=duration_ms, log=tuple(log_lines))
+                          duration_ms=duration_ms, log=tuple(log_lines),
+                          reasoning_effort=effort_label, usage=usage_dict,
+                          thinking_chars=think_chars)
     if text.strip().upper() == 'NONE':
         return OcrOutcome(STATUS_NO_TEXT, reason='model_said_none',
                           attempts=attempt, stop_reason=stop_reason,
-                          duration_ms=duration_ms, log=tuple(log_lines))
+                          duration_ms=duration_ms, log=tuple(log_lines),
+                          reasoning_effort=effort_label, usage=usage_dict,
+                          thinking_chars=think_chars)
     return OcrOutcome(STATUS_TEXT, text=text, attempts=attempt,
                       stop_reason=stop_reason, duration_ms=duration_ms,
-                      log=tuple(log_lines))
+                      log=tuple(log_lines), reasoning_effort=effort_label,
+                      usage=usage_dict, thinking_chars=think_chars)
 
 
 def ocr_image(image_bytes: bytes, content_type: str,
