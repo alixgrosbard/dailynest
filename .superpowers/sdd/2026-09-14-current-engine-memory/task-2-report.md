@@ -67,9 +67,9 @@ Final related command:
 ```text
 /private/tmp/dailynest-343-venv/bin/python -m pytest -q tests/test_briefing_memory.py tests/test_oneshot_source_binding.py tests/test_oneshot_digest.py tests/test_briefing_state.py
 152 passed, 40 warnings in 4.09s
+```
 
 The focused and related commands together cover 199 passing tests.
-```
 
 The warnings are existing datetime deprecations and the expected missing
 `SECRET_KEY` test warning. Parent independently ran the broader discoverable
@@ -100,3 +100,30 @@ also reproduced against clean `8c6f61bd` and unrelated to this diff.
   owner/parent/source-clock and lifecycle semantics.
 - Legacy source mailbox provenance remains unknown and is never promoted or
   mixed with typed memory evidence.
+
+## Main independent review on committed code
+
+Reviewed commit `34425d7e`. This is a reviewed private keep/update proposal
+slice, not completion of the full Task2 contract or the memory implementation.
+Resolve/merge, permanent context storage, transactional application, durable
+page continuation and account quality evidence remain unfinished. No merge,
+deployment or production output is approved.
+
+Fresh main-run results on that commit, exact runner counts with high confidence:
+
+```text
+/private/tmp/dailynest-343-venv/bin/python -m pytest -q tests/test_briefing_memory.py tests/test_briefing_memory_writer.py tests/test_oneshot_digest.py tests/test_briefing_state.py tests/test_oneshot_source_binding.py tests/test_briefing_writer_checkpoints.py tests/test_parent_decisions.py tests/test_parent_decision_clocks.py tests/test_briefing_changes.py tests/test_briefing_checkpoints.py tests/test_briefing_checkpoint_lifecycle.py tests/test_briefing_source_checkpoints.py tests/test_source_link_proof.py tests/test_source_link_repair.py tests/test_source_link_quote_and_gate.py
+430 passed, 43 warnings in 15.03s
+
+rg -l -0 '_brief_daily|_brief_chunk|_brief_gathered|build_remember_block|_normalize_and_bind_sources' tests | xargs -0 /private/tmp/dailynest-343-venv/bin/python -m pytest -q
+671 passed, 1 failed, 23 warnings in 14.78s
+```
+
+The broader failure remains `test_school_calendar.py::test_horace_mann_pdf_ingest_reaches_active`.
+Main freshly reproduced the same assertion on the clean original baseline
+`8c6f61bd`. Tests were not weakened or excluded. The full project suite has not
+been rerun locally for this commit; the prior draft PR's full CI was red.
+
+Before permanent storage, the existing duplicate migration revision must be
+resolved through its owning migration work. Permission for a separate
+prerequisite repair PR was requested; no answer was received in this build turn.
