@@ -76,7 +76,10 @@ def validate_result(parsed, first_html, second_html, receipt_count, decoded_ids)
         for item in normal_rows
     )
     source_binding_proven = classroom_binding and normal_binding
-    form_condition_preserved = "field-trip form" in full_text and ("not already returned" in full_text or "not already submitted" in full_text) and "friday" in full_text
+    form_rows = [item for item in normal_rows if "form" in str(item.get("task", item.get("source_evidence", {}).get("identity", ""))).lower()]
+    form_deadline = any(item.get("deadline") == "2026-09-18" for item in form_rows)
+    form_date = "friday" in full_text or bool(re.search(r"\bfri\.?\s*,?\s*sep\.?\s*18\b", full_text))
+    form_condition_preserved = "field-trip form" in full_text and ("not already returned" in full_text or "not already submitted" in full_text) and form_date and form_deadline
     return {
         "one_grouped_opening_per_kid": counts["maya"] == 1 and counts["leo"] == 1 and len(openings) == 2,
         "learning_topics_present": learning_topics_present,
