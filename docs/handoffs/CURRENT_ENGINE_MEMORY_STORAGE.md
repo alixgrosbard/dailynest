@@ -122,6 +122,16 @@ Commit `503e5465` precomputes the optional detail block without changing its HTM
 
 The independent committed-code execution gate on that same clean archive reran the full state-lock publication selection above plus `tests/test_digest_sender_py311_compat.py`, using Python3.11.6 and both explicit disposable PostgreSQL fixture URLs: **738 passed, 2 skipped, 1 warning in 98.63 seconds**. Exact runner output, high confidence. Both skips remain SQLite instances of the explicitly PostgreSQL-specific deadlock test; enabled PostgreSQL cases ran. These results overlap earlier suites and do not establish full-CI success or account quality. The next published head still requires a fresh GitHub run.
 
+## Reviewed immutable checkpoint bundle seam
+
+Commit `00f89595` adds `CheckpointContext.freeze_many(entries)` and the matching store method. It uses the existing SQLite checkpoint store, not a new database or PostgreSQL checkpoint implementation. The caller supplies related payloads, such as an approved response and its server-issued memory-ID mapping. The first freeze commits the whole bundle under a live build lease; later freezes return the exact saved bundle rather than replacement candidate payloads.
+
+The operation validates the lease after acquiring the write lock, rejects changed input/schema identities, partial bundles, duplicate stage identities and corrupt payloads, and rolls back all writes on an actual SQL failure. Separate-connection tests coordinate both workers at real lock attempts and prove one untorn original bundle, plus refusal by a waiter whose lease expired before it acquired the lock. Replaced and terminal leases cannot reuse saved values through the freeze operation.
+
+Ordinary `save`/`save_many` behavior is intentionally unchanged. The future memory coordinator must exclusively own its frozen stage namespace; the new method does not prohibit an ordinary save from writing the same stage. Existing terminal-build retention also remains unchanged, so these checkpoints alone cannot provide permanent cross-build source-admission deduplication. No IDs are allocated, memory mutations applied, writer persistence enabled or delivery claims changed by this seam.
+
+Main independently reran the focused freeze/checkpoint/lifecycle/writer-checkpoint/source-checkpoint selection on Python3.11.6: **68 passed, 1 warning**. A clean archive of exact committed `00f89595`, excluding uncommitted context-writer work, then passed the preceding full publication selection plus `tests/test_briefing_memory_freeze.py`: **763 passed, 2 skipped, 1 warning in 100.63 seconds**, with explicit real PostgreSQL fixtures for the existing backend tests. Exact runner counts, high confidence; the skips remain SQLite instances of the PostgreSQL-only deadlock test. Counts overlap and are not an account-quality or full-CI result.
+
 ## Remaining implementation gates
 
 Same-writer context admission, frozen build inputs, durable memory-page continuation, restart/delivery integration, the multi-target ordering boundary and a source-backed consecutive-day comparison remain unfinished. General action changes and lifecycle/relationship operations are still unsupported. Keep the current engine as the only customer path until the required integration/quality gates and explicit release authorization are satisfied.
