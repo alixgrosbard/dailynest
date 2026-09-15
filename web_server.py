@@ -6,6 +6,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 import base64
 import binascii
 import html
+import json
 import os
 import re
 import secrets
@@ -43577,6 +43578,7 @@ def admin_survey_stats():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    import sqlite3
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
