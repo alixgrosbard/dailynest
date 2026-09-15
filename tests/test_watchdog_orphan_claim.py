@@ -33,6 +33,14 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database import Database, STALE_DIGEST_JOB_MINUTES
+import job_liveness
+
+
+@pytest.fixture(autouse=True)
+def _clean_liveness_registry():
+    job_liveness._reset_for_tests()
+    yield
+    job_liveness._reset_for_tests()
 
 
 @pytest.fixture
@@ -297,3 +305,63 @@ def test_a_first_letter_that_already_sent_still_resolves(db):
     retries = db.expire_stale_digest_jobs()
     assert retries == []
     assert _status(db, job) == 'success'
+
+
+# ---------------------------------- Maisie's freeze build (2026-09-13)
+
+def test_a_registered_live_build_is_left_running(db):
+    """Maisie's freeze build: 95 minutes in, still genuinely working on
+    this worker. The watchdog must not retry it."""
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    job_liveness.mark_running(job, uid)
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert retries == []
+    assert _status(db, job) == 'running'
+
+
+def test_an_unregistered_job_still_orphans_as_before(db):
+    """A restart empties the registry. The exact same age, with nothing
+    registered, must be retried exactly as it was before this change."""
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    # Deliberately NOT registered -- simulates a worker restart.
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job
+    assert _status(db, job) == 'failed'
+
+
+def test_a_registered_job_past_the_ceiling_is_treated_as_hung(db, monkeypatch):
+    """Registered does not mean immortal. Past liveness_max_minutes the
+    job is treated as hung and the normal age-based path runs."""
+    monkeypatch.setenv('JOB_LIVENESS_MAX_MINUTES', '60')
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    job_liveness.mark_running(job, uid)
+    # Backdate the registration itself, so the ceiling check sees a
+    # thread that has genuinely been "running" 95 minutes, not one
+    # registered a moment ago.
+    job_liveness._running[job]['started_at'] -= timedelta(minutes=95)
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job
+    assert _status(db, job) == 'failed'
+
+
+def test_job_liveness_check_is_in_both_backends():
+    """Measurement-parity: both backends must call the same predicate,
+    never re-implement it."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert '_job_liveness.watchdog_leaves_running(job_id)' in src, name

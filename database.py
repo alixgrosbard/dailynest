@@ -17,6 +17,7 @@ from typing import List, Dict, Optional
 
 from entitlement import entitled_sql as _entitled_sql
 import complimentary
+import job_liveness as _job_liveness
 
 
 def _normalize_digest_history_sent_at(value):
@@ -16241,6 +16242,20 @@ class Database:
                               "durable briefing lease is live")
                         continue
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: Success-check. The digest may have actually
                 # completed and called Resend, but the row update was
