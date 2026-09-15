@@ -114,6 +114,14 @@ Main's final publication gate ran from a clean archive of exact `b03773a7`, excl
 
 This is exact-target protection, not a global lock-order redesign. Multi-target callers still acquire locks in supplied order; opposite-order batches and all legacy parent/series interactions are not certified deadlock-free. The private runtime integration must address that ordering boundary rather than interpreting these passing tests as global concurrency proof.
 
-## Next implementation gates
+## Python3.11 compatibility correction
+
+The new context renderer introduced a nested f-string expression that Python3.12 accepted but production/CI Python3.11.6 could not parse. Published heads `4d204afd` and `17a993b8` failed collection with **236 errors**, exact CI output, high confidence. This was a new regression, not the historical baseline failures. Main independently reproduced the syntax error on the committed pre-fix code using an isolated exact Python3.11.6 runtime.
+
+Commit `503e5465` precomputes the optional detail block without changing its HTML. The regression test uses an actual Python3.11 interpreter and exact escaped HTML assertions, not Python3.12's insufficient `ast.parse(feature_version=(3,11))` compatibility hint. Main independently reran the focused renderer/context-control suite on Python3.11.6: **73 passed, 1 warning**. From a clean archive of `503e5465`, full-project collection on Python3.11.6 completed successfully: **19,236 tests collected**, with no collection errors. Counts are exact runner output, high confidence; collection is not execution or a full-CI pass. Earlier local published gates in this handoff used Python3.12.
+
+The independent committed-code execution gate on that same clean archive reran the full state-lock publication selection above plus `tests/test_digest_sender_py311_compat.py`, using Python3.11.6 and both explicit disposable PostgreSQL fixture URLs: **738 passed, 2 skipped, 1 warning in 98.63 seconds**. Exact runner output, high confidence. Both skips remain SQLite instances of the explicitly PostgreSQL-specific deadlock test; enabled PostgreSQL cases ran. These results overlap earlier suites and do not establish full-CI success or account quality. The next published head still requires a fresh GitHub run.
+
+## Remaining implementation gates
 
 Same-writer context admission, frozen build inputs, durable memory-page continuation, restart/delivery integration, the multi-target ordering boundary and a source-backed consecutive-day comparison remain unfinished. General action changes and lifecycle/relationship operations are still unsupported. Keep the current engine as the only customer path until the required integration/quality gates and explicit release authorization are satisfied.
