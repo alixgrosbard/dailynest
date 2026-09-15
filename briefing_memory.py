@@ -546,9 +546,11 @@ def _fetchone_dict(cursor):
 
 def _context_source(decision, current_sources):
     source_id = str(decision.get("source_email_id") or
-                    decision.get("source_id") or "").strip()
+                    decision.get("source_id") or decision.get("email_id") or
+                    decision.get("gmail_id") or "").strip()
     mailbox = str(decision.get("source_mailbox_user_id") or
-                  decision.get("mailbox_user_id") or "").strip()
+                  decision.get("mailbox_user_id") or
+                  decision.get("source_mailbox_id") or "").strip()
     if not source_id or not mailbox:
         return None, "source_binding_required"
     matches = []
@@ -556,8 +558,7 @@ def _context_source(decision, current_sources):
         if not isinstance(source, dict):
             continue
         candidate_id, candidate_mailbox = _context_source_identity(source)
-        stamp = _source_clock(source.get("source_timestamp") or
-                              source.get("date") or source.get("received_at"))
+        stamp = _context_source_clock(source)
         if candidate_id == source_id and candidate_mailbox == mailbox:
             matches.append((source, stamp))
     if len(matches) != 1:
@@ -586,6 +587,17 @@ def _context_source_identity(source):
         str(source.get("source_mailbox_user_id") or
             source.get("mailbox_user_id") or source.get("source_mailbox_id") or "").strip(),
     )
+
+
+def _context_source_clock(source):
+    """Canonical current-source clock with one shared field precedence."""
+    if not isinstance(source, dict):
+        return ""
+    for field in ("source_timestamp", "date", "received_at"):
+        value = source.get(field)
+        if value not in (None, ""):
+            return _source_clock(value)
+    return ""
 
 
 def _context_fields(decision):
@@ -999,6 +1011,7 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
             if evidence is None:
                 result["rejected"].append({"context_id": context_id, "reason": "invalid_evidence_records"})
                 continue
+            source_id, source_mailbox = _context_source_identity(source[0])
             if raw.get("relationships") not in (None, [], {}):
                 result["rejected"].append({"context_id": context_id,
                                             "reason": "unsupported_relationships"})
@@ -1045,8 +1058,7 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
                               "source_version=?, evidence_records_json=?, relationships_json=?, lifecycle_status=?, "
                               "originating_build_id=?, updated_at=? WHERE user_id=? AND context_id=?")
                 _execute(conn, update_sql, (revision, json.dumps(fields, sort_keys=True),
-                    str(raw.get("source_mailbox_user_id") or raw.get("mailbox_user_id") or "").strip(),
-                    str(raw.get("source_email_id") or raw.get("source_id") or "").strip(), source[1], source[3],
+                    source_mailbox, source_id, source[1], source[3],
                     json.dumps(evidence, sort_keys=True), json.dumps(relationships, sort_keys=True),
                     status, build, normalized_acceptance_time, owner, context_id))
             else:
@@ -1066,8 +1078,7 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
                      originating_build_id,created_at,updated_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (owner, context_id, 0, json.dumps(fields, sort_keys=True),
-                     str(raw.get("source_mailbox_user_id") or raw.get("mailbox_user_id") or "").strip(),
-                     str(raw.get("source_email_id") or raw.get("source_id") or "").strip(), stamp, source[3],
+                     source_mailbox, source_id, stamp, source[3],
                      json.dumps(evidence, sort_keys=True), json.dumps(relationships, sort_keys=True),
                      status, build, normalized_acceptance_time, normalized_acceptance_time))
             applied = {"context_id": context_id, "revision": revision,
@@ -1417,23 +1428,23 @@ def _decision_ref(decision):
 
 def _source_for_decision(fact, decision, current_sources):
     source_id = str(decision.get("source_email_id") or
-                    decision.get("source_id") or
-                    (fact.get("source") or {}).get("source_id") or "").strip()
+                    decision.get("source_id") or decision.get("email_id") or
+                    decision.get("gmail_id") or "").strip()
     mailbox = str(decision.get("source_mailbox_user_id") or
-                   decision.get("mailbox_user_id") or "").strip()
-    expected_mailbox = str((fact.get("source") or {}).get(
-        "source_mailbox_user_id") or "").strip()
-    if expected_mailbox and mailbox and expected_mailbox != mailbox:
-        return None, "source_mailbox_mismatch"
+                   decision.get("mailbox_user_id") or
+                   decision.get("source_mailbox_id") or "").strip()
     if not source_id:
         return None, "source_required"
+    if not mailbox:
+        return None, "source_mailbox_required"
+    claimed_clock = _source_clock(decision.get("source_timestamp"))
+    if not claimed_clock:
+        return None, "source_timestamp_required"
     matches = []
     for source in current_sources or []:
         if not isinstance(source, dict):
             continue
-        current_id = str(source.get("gmail_id") or source.get("id") or "").strip()
-        current_mailbox = str(source.get("source_mailbox_user_id") or
-                              source.get("mailbox_user_id") or "").strip()
+        current_id, current_mailbox = _context_source_identity(source)
         if current_id != source_id:
             continue
         if mailbox and current_mailbox != mailbox:
@@ -1441,7 +1452,13 @@ def _source_for_decision(fact, decision, current_sources):
         matches.append(source)
     if len(matches) != 1:
         return None, "ambiguous_source_mailbox" if len(matches) > 1 else "source_not_current"
-    return matches[0], None
+    source = matches[0]
+    current_clock = _context_source_clock(source)
+    if not current_clock:
+        return None, "source_clock_required"
+    if claimed_clock != current_clock:
+        return None, "source_timestamp_mismatch"
+    return source, None
 
 
 def _source_quote_is_present(source, quote):
@@ -1457,8 +1474,7 @@ def _source_is_newer(fact, source):
     try:
         from briefing_state import _clock_value
         old = _clock_value((fact.get("source") or {}).get("source_timestamp"))
-        new = _clock_value(source.get("source_timestamp") or source.get("date") or
-                           source.get("received_at"))
+        new = _clock_value(_context_source_clock(source))
         return old is not None and new is not None and new > old
     except (ImportError, TypeError, ValueError, OverflowError):
         return False
@@ -1549,6 +1565,104 @@ def validate_memory_decisions(snapshot, decisions, current_sources, reviewed_ref
         if str(fact.get("owner_id") or snapshot.get("owner_id") or "") != str(
                 snapshot.get("owner_id") or ""):
             rejected.append(dict(base, reason="wrong_owner"))
+            continue
+        explicit_kind = str(raw.get("kind") or "").strip()
+        if explicit_kind and explicit_kind != str(fact.get("kind") or ""):
+            rejected.append(dict(base, reason="memory_identity_mismatch"))
+            continue
+        # Context facts use their own sparse field and provenance contract.
+        # Keep this branch ahead of the event schedule allowlist so a context
+        # ``instructions`` or ``contact`` update cannot be treated as an
+        # event title/description mutation.
+        if str(raw.get("kind") or fact.get("kind") or "") == "context":
+            if str(fact.get("kind") or "") != "context":
+                rejected.append(dict(base, reason="memory_identity_mismatch"))
+                continue
+            expected_item_id = str(fact.get("item_id") or "").strip()
+            claimed_item_ids = [str(raw.get(key) or "").strip()
+                                for key in ("item_id", "context_id")
+                                if raw.get(key) not in (None, "")]
+            if any(claimed != expected_item_id for claimed in claimed_item_ids):
+                rejected.append(dict(base, reason="memory_identity_mismatch"))
+                continue
+            revision_raw = raw.get("revision")
+            revision = revision_raw if isinstance(revision_raw, int) and not isinstance(
+                revision_raw, bool) else None
+            if revision is None or not isinstance(fact.get("revision"), int) or isinstance(
+                    fact.get("revision"), bool):
+                rejected.append(dict(base, reason="invalid_revision"))
+                continue
+            if revision != fact.get("revision"):
+                rejected.append(dict(base, reason="stale_revision"))
+                continue
+            action = str(raw.get("action") or "").strip().casefold()
+            if action not in _MEMORY_DECISION_ACTIONS:
+                rejected.append(dict(base, reason="unsupported_action" if action in
+                                     _MEMORY_UNSUPPORTED_ACTIONS else "unknown_action"))
+                continue
+            if not str(raw.get("reason") or "").strip():
+                rejected.append(dict(base, reason="reason_required"))
+                continue
+            values = raw.get("fields") if raw.get("fields") is not None else raw.get("values")
+            if action == "keep":
+                if values not in (None, {}, []):
+                    rejected.append(dict(base, reason="unsupported_field"))
+                    continue
+                accepted.append({"memory_ref": ref,
+                                 "item_id": str(fact.get("item_id") or ""),
+                                 "kind": "context", "revision": revision,
+                                 "action": "keep",
+                                 "reason": str(raw.get("reason") or "").strip(),
+                                 "values": {},
+                                 "response_scope": _proposal_scope(raw)})
+                accepted_refs.add(ref)
+                continue
+            status = str(fact.get("status") or "active").strip().casefold()
+            if status in {"hidden", "inactive", "resolved"}:
+                rejected.append(dict(base, reason="inactive_context"))
+                continue
+            if fact.get("parent_decision"):
+                rejected.append(dict(base, reason="parent_state_protected"))
+                continue
+            if not isinstance(values, dict) or not values:
+                rejected.append(dict(base, reason="fields_required"))
+                continue
+            unknown = sorted(set(values) - _CONTEXT_FIELD_ALLOWLIST)
+            if unknown:
+                rejected.append(dict(base, reason="unsupported_field",
+                                     fields=unknown))
+                continue
+            if any(not isinstance(value, str) or not value.strip()
+                   for value in values.values()):
+                rejected.append(dict(base, reason="invalid_field_type"))
+                continue
+            source, source_error = _context_source(raw, current_sources)
+            if source_error:
+                rejected.append(dict(base, reason=source_error))
+                continue
+            if not _source_is_newer(fact, source[0]):
+                rejected.append(dict(base, reason="stale_source"))
+                continue
+            evidence = _context_evidence(values, raw, source)
+            if evidence is None:
+                rejected.append(dict(base, reason="invalid_evidence_records"))
+                continue
+            accepted.append({"memory_ref": ref,
+                             "item_id": str(fact.get("item_id") or ""),
+                             "kind": "context", "revision": revision,
+                             "action": "update",
+                             "reason": str(raw.get("reason") or "").strip(),
+                             "values": {str(k): str(v).strip() for k, v in values.items()},
+                             "fields": {str(k): str(v).strip() for k, v in values.items()},
+                             "source_email_id": _context_source_identity(source[0])[0],
+                             "source_mailbox_user_id": _context_source_identity(source[0])[1],
+                             "source_timestamp": source[1],
+                             "evidence_quote": source[2],
+                             "field_quotes": {key: record["evidence_quote"]
+                                              for key, record in evidence.items()
+                                              if record.get("evidence_status") == "verified"},
+                             "response_scope": _proposal_scope(raw)})
+            accepted_refs.add(ref)
             continue
         revision_raw = raw.get("revision")
         revision = revision_raw if isinstance(revision_raw, int) and not isinstance(
@@ -1666,12 +1780,9 @@ def validate_memory_decisions(snapshot, decisions, current_sources, reviewed_ref
             "action": action,
             "reason": str(raw.get("reason") or "").strip(),
             "values": values,
-            "source_email_id": str(source.get("gmail_id") or source.get("id") or ""),
-            "source_mailbox_user_id": str(source.get("source_mailbox_user_id") or
-                                            source.get("mailbox_user_id") or ""),
-            "source_timestamp": str(source.get("source_timestamp") or
-                                     source.get("date") or
-                                     source.get("received_at") or ""),
+            "source_email_id": _context_source_identity(source)[0],
+            "source_mailbox_user_id": _context_source_identity(source)[1],
+            "source_timestamp": _context_source_clock(source),
             "evidence_quote": str(quote or ""),
         }
         if action == "merge":
@@ -1691,3 +1802,313 @@ def validate_memory_decisions(snapshot, decisions, current_sources, reviewed_ref
         "reviewed_refs": reviewed,
         "unaccounted": [ref for ref in supplied if ref not in accounted],
     }
+
+
+_CONTEXT_FORBIDDEN_MODEL_FIELDS = frozenset({
+    "owner_id", "context_id", "item_id", "id", "build_id", "decision_key", "memory_ref",
+    "revision", "lifecycle_status", "status", "applied_at", "accepted_at",
+    "created_at", "updated_at",
+})
+
+
+def _proposal_scope(proposal, default="unscoped"):
+    return str(proposal.get("_memory_response_scope") or
+               proposal.get("response_scope") or default).strip() or default
+
+
+def _frozen_mapping_entry(frozen_mapping, scope, response_ref):
+    """Resolve one server-owned response binding without guessing IDs.
+
+    Both the compact ``{ref: entry}`` form and the explicit
+    ``{scope: {ref: entry}}`` form are accepted.  A list of entries is also
+    useful when a caller serializes bindings alongside chunk responses.
+    """
+    if not isinstance(frozen_mapping, (dict, list, tuple)):
+        return None
+    if isinstance(frozen_mapping, (list, tuple)):
+        matches = []
+        for item in frozen_mapping:
+            if not isinstance(item, dict):
+                continue
+            if (str(item.get("response_ref") or item.get("proposal_ref") or "").strip()
+                    != response_ref):
+                continue
+            item_scope = str(item.get("response_scope") or item.get("scope") or
+                             "unscoped").strip() or "unscoped"
+            if item_scope == scope:
+                matches.append(item)
+        return (matches[0] if len(matches) == 1 else
+                {"_mapping_conflict": True} if len(matches) > 1 else None)
+    scoped = frozen_mapping.get(scope)
+    direct = frozen_mapping.get(response_ref)
+    scoped_entry = (scoped.get(response_ref)
+                    if isinstance(scoped, dict) else None)
+    if isinstance(direct, dict) and isinstance(scoped_entry, dict):
+        direct_scope = str(direct.get("response_scope") or
+                           direct.get("scope") or scope).strip() or scope
+        if direct_scope == scope and direct != scoped_entry:
+            return {"_mapping_conflict": True}
+    if isinstance(direct, dict):
+        direct_scope = str(direct.get("response_scope") or
+                           direct.get("scope") or "unscoped").strip() or "unscoped"
+        if direct_scope == scope or (scope == "unscoped" and
+                                     "response_scope" not in direct and
+                                     "scope" not in direct):
+            return direct
+    if isinstance(scoped, dict):
+        entry = scoped.get(response_ref)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def validate_new_context_proposals(snapshot, proposals, current_sources,
+                                   frozen_mapping=None, *, build_id=None,
+                                   acceptance_time=None,
+                                   require_application_binding=True):
+    """Validate source-backed new context proposals, without applying them.
+
+    The model owns only a response-local reference and source-supported
+    fields.  ``frozen_mapping`` supplies the server-owned context ID and
+    decision key after a successful response.  This function intentionally
+    returns ``validated`` inputs, never ``applied`` rows, and refuses to
+    manufacture IDs or timestamps.
+    """
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    owner = str(snapshot.get("owner_id") or "").strip()
+    accepted, rejected = [], []
+    pending = []
+    conflicts = []
+    seen = {}
+    binding_seen = {}
+    ambiguous_bindings = set()
+    ambiguous = set()
+    if isinstance(proposals, dict):
+        proposals = [proposals]
+    if not isinstance(proposals, (list, tuple)):
+        proposals = []
+    if not proposals:
+        return {"validated": [], "accepted": [], "rejected": [],
+                "conflicts": [], "incomplete": False}
+    if not owner:
+        return {"validated": [], "accepted": [], "rejected": [
+            {"reason": "wrong_owner"}], "conflicts": [], "incomplete": bool(proposals)}
+    if (require_application_binding and
+            (not isinstance(build_id, str) or not build_id.strip())):
+        return {"validated": [], "accepted": [], "rejected": [
+            {"reason": "build_id_required"}], "conflicts": [], "incomplete": bool(proposals)}
+    stamp = _source_clock(acceptance_time)
+    if require_application_binding and not stamp:
+        return {"validated": [], "accepted": [], "rejected": [
+            {"reason": "acceptance_time_required"}], "conflicts": [], "incomplete": bool(proposals)}
+    for raw in proposals:
+        if not isinstance(raw, dict):
+            rejected.append({"reason": "malformed_proposal"})
+            continue
+        scope = _proposal_scope(raw)
+        response_ref = str(raw.get("response_ref") or
+                           raw.get("proposal_ref") or "").strip()
+        base = {"response_scope": scope, "response_ref": response_ref}
+        if not response_ref:
+            rejected.append(dict(base, reason="response_ref_required"))
+            continue
+        prior = seen.get((scope, response_ref))
+        if prior is not None:
+            key = (scope, response_ref)
+            reason = ("conflicting_duplicate_response_ref"
+                      if prior != raw else "duplicate_response_ref")
+            conflict = dict(base, reason=reason)
+            conflicts.append(conflict)
+            rejected.append(conflict)
+            ambiguous.add(key)
+            accepted[:] = [item for item in accepted
+                           if (item.get("response_scope"),
+                               item.get("response_ref")) != key]
+            pending[:] = [item for item in pending
+                          if (item.get("response_scope"),
+                              item.get("response_ref")) != key]
+            continue
+        seen[(scope, response_ref)] = raw
+        forbidden = sorted(set(raw) & _CONTEXT_FORBIDDEN_MODEL_FIELDS)
+        forbidden = sorted(set(forbidden) | set(
+            raw.get("_forbidden_metadata") or []))
+        if forbidden:
+            rejected.append(dict(base, reason="forbidden_trusted_metadata",
+                                 fields=forbidden))
+            continue
+        reason = str(raw.get("reason") or "").strip()
+        if not reason:
+            rejected.append(dict(base, reason="reason_required"))
+            continue
+        if raw.get("_invalid_field_types"):
+            rejected.append(dict(base, reason="invalid_field_type",
+                                 fields=list(raw.get("_invalid_field_types"))))
+            continue
+        fields, fields_error = _context_fields(raw)
+        if fields_error:
+            rejected.append(dict(base, reason=fields_error))
+            continue
+        source, source_error = _context_source(raw, current_sources)
+        if source_error:
+            rejected.append(dict(base, reason=source_error))
+            continue
+        evidence = _context_evidence(fields, raw, source)
+        if evidence is None:
+            rejected.append(dict(base, reason="invalid_evidence_records"))
+            continue
+        if not require_application_binding:
+            # Source admission is deliberately not application admission.
+            # Ignore even a caller-supplied mapping until a frozen build ID
+            # and stable application timestamp are present.
+            pending.append(dict(base, reason="pending_frozen_binding"))
+            continue
+        binding = _frozen_mapping_entry(frozen_mapping, scope, response_ref)
+        if (scope, response_ref) in ambiguous:
+            continue
+        if isinstance(binding, dict) and binding.get("_mapping_conflict"):
+            rejected.append(dict(base, reason="conflicting_frozen_mapping"))
+            continue
+        if binding is None:
+            rejected.append(dict(base, reason="frozen_mapping_required"))
+            continue
+        context_id = str(binding.get("context_id") or "").strip()
+        decision_key = str(binding.get("decision_key") or "").strip()
+        mapped_owner = str(binding.get("owner_id") or owner).strip()
+        if not context_id or not decision_key:
+            rejected.append(dict(base, reason="frozen_mapping_incomplete"))
+            continue
+        if mapped_owner != owner or str(binding.get("kind") or "context") != "context":
+            rejected.append(dict(base, reason="frozen_mapping_owner_mismatch"))
+            continue
+        # Mapping metadata is server-owned as well.  A new context always
+        # starts at revision 0 and active, irrespective of model claims.
+        if (binding.get("revision", 0) != 0 or
+                binding.get("status", "active") != "active" or
+                binding.get("lifecycle_status", "active") != "active"):
+            rejected.append(dict(base, reason="frozen_mapping_state_invalid"))
+            continue
+        binding_key = (scope, response_ref)
+        duplicate_binding = None
+        for field in ("context_id", "decision_key"):
+            value = str(binding.get(field) or "").strip()
+            previous = binding_seen.get((field, value)) if value else None
+            if previous is not None and previous != binding_key:
+                duplicate_binding = field
+                break
+        if duplicate_binding:
+            conflict = dict(base, reason="conflicting_frozen_mapping_binding",
+                            field=duplicate_binding)
+            conflicts.append(conflict)
+            rejected.append(conflict)
+            ambiguous_bindings.add(binding_key)
+            for field in ("context_id", "decision_key"):
+                value = str(binding.get(field) or "").strip()
+                if value:
+                    ambiguous_bindings.add(binding_seen.get((field, value)))
+            accepted[:] = [item for item in accepted
+                           if (item.get("response_scope"),
+                               item.get("response_ref")) not in ambiguous_bindings]
+            continue
+        if binding_key in ambiguous_bindings:
+            rejected.append(dict(base, reason="conflicting_frozen_mapping_binding"))
+            continue
+        for field in ("context_id", "decision_key"):
+            value = str(binding.get(field) or "").strip()
+            if value:
+                binding_seen[(field, value)] = binding_key
+        result = {
+            "kind": "context", "action": "create", "context_id": context_id,
+            "decision_key": decision_key, "revision": 0, "fields": fields,
+            "source_email_id": _context_source_identity(source[0])[0],
+            "source_mailbox_user_id": _context_source_identity(source[0])[1],
+            "source_timestamp": source[1], "evidence_quote": source[2],
+            "field_quotes": {key: value["evidence_quote"] for key, value
+                             in evidence.items() if value.get("evidence_status") == "verified"},
+            "evidence_records": evidence, "response_ref": response_ref,
+            "response_scope": scope,
+            "acceptance_time": stamp,
+        }
+        accepted.append(result)
+    return {
+        # ``validated`` is the only application-shaped output.  It is not a
+        # durable/applied claim and must still be passed through storage.
+        "validated": accepted, "accepted": accepted, "rejected": rejected,
+        "pending": pending,
+        "conflicts": conflicts,
+        "incomplete": bool(proposals) and (
+            bool(rejected) or bool(pending) or not accepted),
+        **({"acceptance_time": stamp} if stamp else {}),
+        **({"build_id": str(build_id)} if build_id else {}),
+    }
+
+
+def normalize_new_context_proposals(snapshot, proposals, frozen_mapping, *,
+                                    build_id, acceptance_time, current_sources):
+    """Public spelling for deterministic new-context application inputs."""
+    return validate_new_context_proposals(
+        snapshot, proposals, current_sources, frozen_mapping,
+        build_id=build_id, acceptance_time=acceptance_time)
+
+
+def normalize_context_memory_updates(snapshot, decisions, frozen_mapping, *,
+                                     build_id, acceptance_time,
+                                     current_sources=()):
+    """Convert validated existing context updates to storage field names.
+
+    This deliberately handles only ``update`` decisions.  ``keep`` is review
+    accounting, not a write, and event/general actions stay on their existing
+    validators.  The mapping is required even when a fact happens to expose
+    an item ID, so model JSON cannot select a persisted target.
+    """
+    stamp = _source_clock(acceptance_time)
+    if not isinstance(build_id, str) or not build_id.strip() or not stamp:
+        return {"validated": [], "rejected": [{
+            "reason": "build_id_required" if not build_id else
+            "acceptance_time_required"}], "incomplete": bool(decisions)}
+    facts = {str(f.get("memory_ref") or "").strip(): f
+             for f in (snapshot or {}).get("facts") or [] if isinstance(f, dict)}
+    result = validate_memory_decisions(
+        snapshot, decisions, current_sources=current_sources, reviewed_refs=[])
+    validated, rejected = [], list(result.get("rejected") or [])
+    for item in result.get("accepted") or []:
+        if item.get("action") != "update" or item.get("kind") != "context":
+            continue
+        ref = str(item.get("memory_ref") or "").strip()
+        fact = facts.get(ref) or {}
+        mapping = _frozen_mapping_entry(
+            frozen_mapping, _proposal_scope(item), ref)
+        if isinstance(mapping, dict) and mapping.get("_mapping_conflict"):
+            rejected.append({"memory_ref": ref,
+                             "reason": "conflicting_frozen_mapping"})
+            continue
+        if (isinstance(mapping, dict) and
+                (str(mapping.get("owner_id") or
+                     (snapshot or {}).get("owner_id") or "").strip() != str(
+                         (snapshot or {}).get("owner_id") or "").strip() or
+                 str(mapping.get("kind") or "context") != "context" or
+                 mapping.get("revision", item.get("revision")) != item.get("revision"))):
+            rejected.append({"memory_ref": ref,
+                             "reason": "frozen_mapping_identity_mismatch"})
+            continue
+        if mapping is None or str(mapping.get("context_id") or "").strip() != str(
+                fact.get("item_id") or "").strip() or not str(
+                mapping.get("decision_key") or "").strip():
+            rejected.append({"memory_ref": ref, "reason": "frozen_mapping_required"})
+            continue
+        validated.append({
+            "kind": "context", "action": "update",
+            "context_id": str(mapping["context_id"]),
+            "memory_ref": ref, "revision": item["revision"],
+            "decision_key": str(mapping["decision_key"]),
+            "response_scope": _proposal_scope(item),
+            "fields": dict(item.get("values") or {}),
+            "source_email_id": item.get("source_email_id"),
+            "source_mailbox_user_id": item.get("source_mailbox_user_id"),
+            "source_timestamp": item.get("source_timestamp"),
+            "evidence_quote": item.get("evidence_quote"),
+            "field_quotes": dict(item.get("field_quotes") or {}),
+            "acceptance_time": stamp,
+        })
+    return {"validated": validated, "rejected": rejected,
+            "incomplete": bool(decisions) and bool(rejected),
+            "acceptance_time": stamp, "build_id": str(build_id)}

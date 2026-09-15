@@ -25,6 +25,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import hashlib
 import json
 import os
 import threading
@@ -1479,17 +1480,52 @@ def _typed_memory_prose(remember_block):
     return '\n'.join(kept).strip()
 
 
+def _private_memory_source_registry(emails):
+    """Expose exact current-source bindings only in the private memory pass.
+
+    The ordinary email rows intentionally keep their historical source
+    contract.  A memory proposal needs the provider identity and source clock
+    that the model can copy into its validation envelope, though, so expose a
+    compact registry beside typed memory whenever that private pass is active.
+    """
+    lines = [
+        'PRIVATE CURRENT SOURCE REGISTRY (memory validation only; not a '
+        'customer-visible row):',
+        'Copy source_email_id, source_mailbox_user_id, and source_timestamp '
+        'exactly from the matching current email. Do not use an EMAIL number '
+        'as a source ID, and do not borrow an older memory source clock.',
+    ]
+    from briefing_memory import _context_source_clock, _context_source_identity
+    for number, source in enumerate(emails or [], 1):
+        if not isinstance(source, dict):
+            continue
+        source_id = _real_gmail_id(_context_source_identity(source)[0])
+        mailbox = str(
+            source.get('source_mailbox_user_id') or
+            source.get('mailbox_user_id') or
+            source.get('source_mailbox_id') or '').strip()
+        clock = _context_source_clock(source)
+        if not source_id or not mailbox or not clock:
+            # An incomplete binding is not useful evidence and must not be
+            # silently presented as an exact source the model can cite.
+            continue
+        lines.append(
+            f'- current email {number}: source_email_id={source_id}; '
+            f'source_mailbox_user_id={mailbox}; source_timestamp={clock}')
+    return '\n'.join(lines)
+
+
 def _typed_memory_block(snapshot):
-    if (not isinstance(snapshot, dict) or
-            (not snapshot.get('facts') and not snapshot.get('_memory_index'))):
+    if not isinstance(snapshot, dict):
         return ''
+    empty = not snapshot.get('facts') and not snapshot.get('_memory_index')
     manifest = snapshot.get('manifest') or {}
     page = manifest.get('page_index')
     pages = manifest.get('page_count')
     page_label = (f' page {int(page) + 1} of {int(pages)}'
                   if page is not None and pages else '')
     contract = (
-        'TYPED MEMORY%s (structured stored facts, not current email evidence). '
+        'TYPED MEMORY%s%s (structured stored facts, not current email evidence). '
         'For every fact on this page, either list its exact memory_ref in '
         'memory_decisions.reviewed_refs or emit one sparse memory_decisions.'
         'mutations record. Omitted refs are unaccounted, never done, deleted, '
@@ -1498,13 +1534,25 @@ def _typed_memory_block(snapshot):
         'identity exactly; never borrow a current EMAIL ref or quote. This '
         'private proposal slice allows only keep and update. Resolve and merge '
         'are deferred to Task 3 transactional semantics. Each decision '
-        'has memory_ref, revision, action and reason.' % page_label)
+        'has memory_ref, revision, action and reason.' % (
+            page_label,
+            ' EMPTY SNAPSHOT: this is the first context admission pass. '
+            'A current source may support remembering a pickup policy, '
+            'contact, or instruction as private context without inventing a '
+            'date, event, task, or customer-visible row.' if empty else ''))
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
               '"reason": str, "values": {}, "source_email_id": str, '
               '"source_mailbox_user_id": str, "evidence_quote": str, '
-              '"field_quotes": {}}]}\n')
+              '"source_timestamp": str, '
+              '"field_quotes": {}}], '
+              '"new_context_proposals": [{"response_ref": "local ref", '
+              '"reason": str, "fields": {"context_type|title|name|'
+              'description|instructions|policy|contact|audience|school|'
+              'program|child": str}, "source_email_id": str, '
+              '"source_mailbox_user_id": str, "source_timestamp": str, '
+              '"evidence_quote": str, "field_quotes": {}}]}\n')
     payload = json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':'))
     return '\n' + contract + schema + payload + '\n'
 
@@ -1558,7 +1606,28 @@ def _memory_pages(snapshot, page_size=24):
     facts = [fact for fact in snapshot.get('facts') or []
              if isinstance(fact, dict) and fact.get('memory_ref')]
     if not facts:
-        return []
+        # An explicitly supplied empty snapshot is a meaningful first
+        # admission pass.  Keep one empty page so the writer receives the
+        # context contract and can propose a source-backed fact.
+        page = dict(snapshot)
+        manifest = dict(snapshot.get('manifest') or {})
+        manifest.update({'page_index': 0, 'page_count': 1,
+                         'page_refs': [],
+                         'supplied_refs': list(manifest.get('supplied_refs') or [])})
+        page['facts'] = []
+        page['_memory_index'] = []
+        page['manifest'] = manifest
+        page['_memory_index_capacity'] = {
+            'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
+        serialized_chars = len(json.dumps(
+            page, sort_keys=True, default=str, separators=(',', ':')))
+        page['_memory_capacity'] = {
+            'status': ('complete' if serialized_chars <= 32768 else 'exceeded'),
+            'chars': serialized_chars, 'max_chars': 32768,
+            'index_status': 'complete'}
+        if serialized_chars > 32768:
+            page['_memory_capacity_error'] = True
+        return [page]
     size = max(1, int(page_size or 24))
     pages = [facts[i:i + size] for i in range(0, len(facts), size)]
     refs = [str(fact['memory_ref']) for fact in facts]
@@ -1640,6 +1709,52 @@ def _memory_context_for_chunk(memory_pages, index):
     manifest['page_count'] = max(int(manifest.get('page_count') or 0), index + 1)
     context['manifest'] = manifest
     return context
+
+
+def _memory_response_scope(emails, memory_snapshot=None, caller=''):
+    """Return a deterministic server scope for response-local proposal refs.
+
+    A model may call every local proposal ``ctx1``.  Source IDs and the
+    memory page distinguish a genuine split/chunk response without inventing
+    a UUID during retry-sensitive normalization.  The scope is transport
+    metadata only and never becomes a persisted context identity.
+    """
+    manifest = (memory_snapshot or {}).get('manifest') or {}
+    source_ids = []
+    for email in emails or []:
+        if not isinstance(email, dict):
+            continue
+        source_ids.append({
+            'mailbox': str(email.get('source_mailbox_user_id') or
+                           email.get('mailbox_user_id') or
+                           email.get('source_mailbox_id') or '').strip(),
+            'id': str(email.get('gmail_id') or email.get('id') or
+                      email.get('source_email_id') or
+                      email.get('email_id') or '').strip(),
+        })
+    material = {
+        'caller': str(caller or ''),
+        'source_ids': source_ids,
+        'memory_input_digest': str(manifest.get('input_digest') or ''),
+        'memory_page': manifest.get('page_index', 'all'),
+    }
+    return 'scope_' + hashlib.sha256(json.dumps(
+        material, sort_keys=True, default=str,
+        separators=(',', ':')).encode()).hexdigest()[:24]
+
+
+def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
+    if not isinstance(parsed, dict) or memory_snapshot is None:
+        return parsed
+    scope = _memory_response_scope(emails, memory_snapshot, caller)
+    parsed['_memory_response_scope'] = scope
+    for proposal in parsed.get('_memory_new_context_proposals') or []:
+        if isinstance(proposal, dict):
+            # Scope is derived from the admitted source/page, never selected
+            # by the model or copied from a retry response.
+            proposal['_memory_response_scope'] = scope
+            proposal.pop('response_scope', None)
+    return parsed
 
 
 def _memory_sources(snapshot):
@@ -2008,8 +2123,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     typed_memory = _typed_memory_block(memory_snapshot)
     memory_prose = (_typed_memory_prose(remember_block)
                     if memory_snapshot is not None else remember_block)
+    private_source_registry = (
+        _private_memory_source_registry(emails)
+        if memory_snapshot is not None else '')
     memory_suffix = (remember_block if memory_snapshot is None else
-                     f'{typed_memory}{memory_prose}\n\n')
+                     f'{typed_memory}{private_source_registry}\n'
+                     f'{memory_prose}\n\n')
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
 {kids_block}
@@ -3561,6 +3680,61 @@ def _normalize_child_one_brain(value, children):
     return 'Unknown'
 
 
+def _normalize_new_context_proposal(raw):
+    """Keep a model's new-context proposal transport-local and lossless.
+
+    ``response_ref`` is deliberately not an item identity.  It is only a
+    binding handle for the server-owned frozen mapping added after the writer
+    response.  In particular, never copy a model-supplied context/build ID,
+    revision, lifecycle state, or timestamp into application input here.
+    """
+    if not isinstance(raw, dict):
+        return None
+    out = {
+        'response_ref': str(raw.get('response_ref') or
+                           raw.get('proposal_ref') or '').strip(),
+        'reason': str(raw.get('reason') or '').strip(),
+        'source_email_id': _real_gmail_id(
+            raw.get('source_email_id') or raw.get('source_id')),
+        'source_mailbox_user_id': str(
+            raw.get('source_mailbox_user_id') or
+            raw.get('mailbox_user_id') or '').strip(),
+        'source_timestamp': str(raw.get('source_timestamp') or '').strip(),
+        'evidence_quote': _source_quote(
+            raw.get('evidence_quote') or raw.get('source_quote')),
+        'field_quotes': (dict(raw.get('field_quotes'))
+                         if isinstance(raw.get('field_quotes'), dict) else {}),
+    }
+    fields = raw.get('fields')
+    if fields is None:
+        fields = raw.get('accepted_fields')
+    if isinstance(fields, dict):
+        invalid_fields = sorted(
+            str(key) for key, value in fields.items()
+            if not isinstance(value, str) or not value.strip())
+        if invalid_fields:
+            out['_invalid_field_types'] = invalid_fields
+    out['fields'] = ({str(k): str(v).strip() for k, v in fields.items()}
+                     if isinstance(fields, dict) else {})
+    # This is added by the server after chunk admission.  It is not part of
+    # the model JSON contract and therefore cannot become a trusted ID.
+    if raw.get('_memory_response_scope') not in (None, ''):
+        out['_memory_response_scope'] = str(
+            raw.get('_memory_response_scope')).strip()
+    elif raw.get('response_scope') not in (None, ''):
+        out['response_scope'] = str(raw.get('response_scope')).strip()
+    # Preserve an explicit forbidden claim for fail-closed validation, while
+    # keeping it out of the proposed storage fields.
+    forbidden = sorted(set(raw) & {
+        'owner_id', 'context_id', 'item_id', 'id', 'build_id', 'decision_key', 'memory_ref',
+        'revision', 'lifecycle_status', 'status', 'applied_at',
+        'accepted_at', 'created_at', 'updated_at',
+    })
+    if forbidden:
+        out['_forbidden_metadata'] = forbidden
+    return out
+
+
 def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
@@ -3711,7 +3885,31 @@ def _normalize_parsed(data, children, one_brain=False):
     }
     if one_brain:
         if data.get('memory_decisions'):
-            parsed['_memory_decisions'] = data.get('memory_decisions')
+            memory_decisions = data.get('memory_decisions')
+            if isinstance(memory_decisions, dict):
+                parsed['_memory_decisions'] = dict(memory_decisions)
+                parsed['_memory_decisions'].setdefault('reviewed_refs', [])
+                parsed['_memory_decisions']['mutations'] = list(
+                    memory_decisions.get('mutations') or
+                    memory_decisions.get('decisions') or [])
+            else:
+                parsed['_memory_decisions'] = memory_decisions
+        proposals = data.get('new_context_proposals')
+        if proposals is None and isinstance(data.get('memory_decisions'), dict):
+            proposals = data['memory_decisions'].get('new_context_proposals')
+        if isinstance(proposals, dict):
+            proposals = [proposals]
+        if proposals is not None:
+            normalized_proposals = [
+                proposal for proposal in (
+                    _normalize_new_context_proposal(raw)
+                    for raw in (proposals or [])) if proposal is not None]
+            parsed['_memory_new_context_proposals'] = normalized_proposals
+            if isinstance(parsed.get('_memory_decisions'), dict):
+                # Keep exactly one sanitized transport representation.  The
+                # raw nested model list must never be the union input.
+                parsed['_memory_decisions']['new_context_proposals'] = (
+                    normalized_proposals)
         try:
             from sunday_planning import normalize_receipt
             parsed['already_handled'] = [
@@ -3883,6 +4081,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     typed_parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if memory_snapshot is not None:
         typed_parsed = _bind_typed_memory_rows(typed_parsed, memory_snapshot)
+        typed_parsed = _stamp_memory_response_scope(
+            typed_parsed, emails, memory_snapshot, caller)
     if not one_brain or not _controls_v2():
         return typed_parsed, resp, data
     from oneshot_source_binding import (
@@ -3912,11 +4112,18 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                     if isinstance(row, dict))
                 data[key] = rows
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        if memory_snapshot is not None:
+            parsed = _stamp_memory_response_scope(
+                parsed, emails, memory_snapshot, caller)
         return _ship_without_proven_links(parsed, error), resp, data
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if memory_snapshot is not None:
         parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
+        parsed = _stamp_memory_response_scope(
+            parsed, emails, memory_snapshot, caller)
     original_parsed = deepcopy(parsed)
+    original_new_context_proposals = deepcopy(
+        parsed.get('_memory_new_context_proposals') or [])
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -4023,6 +4230,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         if memory_snapshot is not None:
             retry_parsed = _bind_typed_memory_rows(
                 retry_parsed, memory_snapshot)
+            retry_parsed = _stamp_memory_response_scope(
+                retry_parsed, emails, memory_snapshot, caller)
         semantic_after = [
             (key, {k: v for k, v in row.items()
                    if not str(k).startswith('_') and k not in (
@@ -4033,11 +4242,19 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 )})
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
+        retry_new_context_proposals = retry_parsed.get(
+            '_memory_new_context_proposals') or []
         if semantic_after != semantic_before:
             return (_ship_without_proven_links(
                         original_parsed,
-                        SourceBindingError(
+                    SourceBindingError(
                             'source correction changed or removed editorial rows')),
+                    resp, data)
+        if retry_new_context_proposals != original_new_context_proposals:
+            return (_ship_without_proven_links(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction changed or removed context proposals')),
                     resp, data)
         try:
             return _trusted(retry_parsed), retry, retry_data
@@ -13533,6 +13750,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         already_handled = []
         memory_reviewed_refs = []
         memory_mutations = []
+        memory_new_context_proposals = []
+        memory_proposal_by_key = {}
+        memory_proposal_conflicts = []
+        ambiguous_proposal_keys = set()
         handled_coverage = None
         classroom_openings = []
         for parsed in chunks or []:
@@ -13552,6 +13773,52 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 memory_mutations.extend(
                     item for item in (memory_data.get('mutations') or [])
                     if isinstance(item, dict))
+            child_conflicts = parsed.get('_memory_proposal_conflicts') or []
+            for conflict in child_conflicts:
+                if not isinstance(conflict, dict):
+                    continue
+                scope = str(conflict.get('response_scope') or
+                            'unscoped').strip() or 'unscoped'
+                ref = str(conflict.get('response_ref') or '').strip()
+                key = (scope, ref)
+                ambiguous_proposal_keys.add(key)
+                memory_new_context_proposals[:] = [
+                    item for item in memory_new_context_proposals
+                    if (str(item.get('_memory_response_scope') or
+                            item.get('response_scope') or 'unscoped').strip(),
+                        str(item.get('response_ref') or '').strip()) != key]
+                memory_proposal_by_key.pop(key, None)
+                if conflict not in memory_proposal_conflicts:
+                    memory_proposal_conflicts.append(dict(conflict))
+            proposal_items = parsed.get('_memory_new_context_proposals')
+            for proposal in proposal_items or []:
+                if not isinstance(proposal, dict):
+                    continue
+                scope = str(proposal.get('_memory_response_scope') or
+                            parsed.get('_memory_response_scope') or
+                            'unscoped').strip()
+                ref = str(proposal.get('response_ref') or '').strip()
+                key = (scope, ref)
+                if key in ambiguous_proposal_keys:
+                    continue
+                previous = memory_proposal_by_key.get(key)
+                if previous is not None and previous != proposal:
+                    conflict = {
+                        'response_scope': scope,
+                        'response_ref': ref,
+                        'reason': 'conflicting_duplicate_response_ref',
+                    }
+                    memory_proposal_conflicts.append(conflict)
+                    ambiguous_proposal_keys.add(key)
+                    memory_new_context_proposals[:] = [
+                        item for item in memory_new_context_proposals
+                        if (str(item.get('_memory_response_scope') or
+                                item.get('response_scope') or 'unscoped').strip(),
+                            str(item.get('response_ref') or '').strip()) != key]
+                    memory_proposal_by_key.pop(key, None)
+                elif previous is None:
+                    memory_proposal_by_key[key] = dict(proposal)
+                    memory_new_context_proposals.append(dict(proposal))
             candidate_coverage = parsed.get('_already_handled_coverage')
             if isinstance(candidate_coverage, dict):
                 def _coverage_rank(value):
@@ -13593,6 +13860,12 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'reviewed_refs': memory_reviewed_refs,
                 'mutations': memory_mutations,
             }
+        if memory_new_context_proposals or memory_proposal_conflicts:
+            combined['_memory_new_context_proposals'] = (
+                memory_new_context_proposals)
+            if memory_proposal_conflicts:
+                combined['_memory_proposal_conflicts'] = (
+                    memory_proposal_conflicts)
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
@@ -13651,6 +13924,24 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
         mutations, reviewed = decisions, []
     parsed['_memory_accounting'] = validate_memory_decisions(
         snapshot, mutations, current_sources or [], reviewed_refs=reviewed)
+    proposals = parsed.get('_memory_new_context_proposals') or []
+    proposal_conflicts = parsed.get('_memory_proposal_conflicts') or []
+    if proposals or proposal_conflicts:
+        from briefing_memory import validate_new_context_proposals
+        # No durable mapping exists in this writer-only slice.  Keep a
+        # distinct admission result instead of pretending a proposal is a
+        # reviewed existing ref or an applied context row.
+        parsed['_memory_admission_accounting'] = (
+            validate_new_context_proposals(
+                snapshot, proposals, current_sources or [],
+                frozen_mapping=None,
+                build_id=None,
+                acceptance_time=None,
+                require_application_binding=False))
+        if proposal_conflicts:
+            admission = parsed['_memory_admission_accounting']
+            admission['conflicts'] = list(proposal_conflicts)
+            admission['incomplete'] = True
     return parsed
 
 
@@ -14090,6 +14381,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         data, children, emails, user, user_id, client, model, prompt, resp,
         caller, one_brain, remember_block if remember_block is not None
         else _LOOKBACK_REMEMBER, memory_snapshot=memory_snapshot)
+    parsed = _stamp_memory_response_scope(
+        parsed, emails, memory_snapshot, caller)
     if one_brain:
         try:
             from sunday_planning import (

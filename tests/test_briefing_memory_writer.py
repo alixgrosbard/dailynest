@@ -54,6 +54,7 @@ def test_omitted_memory_row_is_not_a_completion_or_deletion():
     decision = {'memory_ref': 'mem-kept', 'revision': 3,
                 'action': 'update', 'reason': 'still current', 'source_email_id': 'mail-1',
                 'source_mailbox_user_id': 'mailbox-a',
+                'source_timestamp': _source()['source_timestamp'],
                 'evidence_quote': 'School trip at nine',
                 'values': {'title': 'School trip'},
                 'field_quotes': {'title': 'School trip at nine'}}
@@ -92,6 +93,7 @@ def test_invented_source_quote_is_rejected_without_promoting_legacy_proof():
                 'reason': 'source correction',
                 'source_email_id': 'mail-1',
                 'source_mailbox_user_id': 'mailbox-a',
+                'source_timestamp': _source()['source_timestamp'],
                 'evidence_quote': 'The trip is tomorrow',
                 'values': {'title': 'School trip'},
                 'field_quotes': {'title': 'The trip is tomorrow'}}
@@ -124,6 +126,7 @@ def test_time_mutation_requires_a_quoted_time():
                 'reason': 'source correction',
                 'values': {'time': '10:00'}, 'source_email_id': 'mail-1',
                 'source_mailbox_user_id': 'mailbox-a',
+                'source_timestamp': _source()['source_timestamp'],
                 'evidence_quote': 'School trip'}
 
     result = validate_memory_decisions(snapshot, [decision], [_source()])
@@ -179,8 +182,9 @@ def test_time_quote_that_names_a_different_value_is_rejected():
     snapshot = _snapshot(_fact())
     result = validate_memory_decisions(snapshot, [{
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
-        'reason': 'source correction', 'values': {'time': '10:00'},
-        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'reason': 'source correction', 'values': {'time': '10:00'},
+            'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'source_timestamp': _source()['source_timestamp'],
         'evidence_quote': 'School trip at nine',
         'field_quotes': {'time': 'School trip at nine'},
     }], [_source()])
@@ -195,6 +199,7 @@ def test_source_not_newer_than_stored_source_is_rejected():
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
         'reason': 'source correction', 'source_email_id': 'mail-1',
         'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': source['source_timestamp'],
         'evidence_quote': 'School trip at nine',
         'values': {'title': 'School trip'},
         'field_quotes': {'title': 'School trip at nine'},
@@ -231,7 +236,8 @@ def test_field_quote_cannot_authorize_fabricated_text_suffix():
     result = validate_memory_decisions(snapshot, [{
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
         'reason': 'source correction', 'values': {'title': 'School trip on Mars'},
-        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'source_timestamp': _source()['source_timestamp'],
         'evidence_quote': 'School trip at nine',
         'field_quotes': {'title': 'School trip at nine'},
     }], [_source()])
@@ -244,7 +250,8 @@ def test_each_field_quote_must_be_in_current_source():
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
         'reason': 'source correction',
         'values': {'start_time': '2026-09-20 10:00:00'},
-        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+            'source_timestamp': _source()['source_timestamp'],
         'evidence_quote': 'School trip at nine',
         'field_quotes': {'start_time': 'September 20 at 10:00 AM'},
     }], [_source()])
@@ -268,25 +275,30 @@ def test_date_only_change_is_supported_without_inventing_midnight():
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
         'reason': 'new date confirmed', 'values': {'date': '2026-09-21'},
         'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': source['source_timestamp'],
         'evidence_quote': 'School trip is September 21',
         'field_quotes': {'date': 'School trip is September 21'},
     }], [source])
     assert result['accepted'][0]['values'] == {'date': '2026-09-21'}
 
 
-def test_stale_source_with_missing_or_unparseable_clock_is_rejected():
+@pytest.mark.parametrize('current_clock', ['', 'not-a-clock'])
+def test_stale_source_with_missing_or_unparseable_clock_is_rejected(
+        current_clock):
     snapshot = _snapshot(_fact())
     source = _source()
-    source['source_timestamp'] = ''
+    claimed_clock = source['source_timestamp']
+    source['source_timestamp'] = current_clock
     result = validate_memory_decisions(snapshot, [{
         'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
         'reason': 'source correction', 'source_email_id': 'mail-1',
         'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': claimed_clock,
         'evidence_quote': 'School trip at nine',
         'values': {'title': 'School trip'},
         'field_quotes': {'title': 'School trip at nine'},
     }], [source])
-    assert result['rejected'][0]['reason'] == 'stale_source'
+    assert result['rejected'][0]['reason'] == 'source_clock_required'
 
 
 def test_merge_requires_known_distinct_destination():
@@ -535,8 +547,9 @@ def test_late_source_chunk_normalizes_update_from_earlier_memory_page(monkeypatc
                 'memory_ref': 'mem-0', 'revision': 3, 'action': 'update',
                 'reason': 'later source moves the trip',
                 'values': {'date': '2026-09-21'},
-                'source_email_id': 'mail-3',
-                'source_mailbox_user_id': 'mailbox-a',
+                    'source_email_id': 'mail-3',
+                    'source_mailbox_user_id': 'mailbox-a',
+                    'source_timestamp': '2026-09-15 09:00:00',
                 'evidence_quote': 'Trip moved to September 21',
                 'field_quotes': {'date': 'Trip moved to September 21'},
             }]
@@ -630,6 +643,345 @@ def test_opt_in_prompt_contains_typed_memory_without_duplicate_memory_prose():
     assert 'PREFERENCES (duplicate)' not in prompt
 
 
+@pytest.mark.parametrize('controls_v2', [False, True])
+def test_private_memory_prompt_exposes_exact_current_source_registry(
+        monkeypatch, controls_v2):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled',
+                        lambda: controls_v2)
+    source = {
+        'gmail_id': 'captured-mail-1',
+        'source_mailbox_user_id': 'captured-mailbox',
+        'source_timestamp': '2026-09-15T13:45:00+00:00',
+        'sender': 'school@example.com', 'subject': 'Pickup policy',
+        'date': 'Mon, 15 Sep 2026 13:45:00 +0000',
+        'body': 'Pickup policy: call Maya.',
+    }
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-15', memory_snapshot=_snapshot(owner='u1'),
+        one_brain_override=False)
+
+    assert 'PRIVATE CURRENT SOURCE REGISTRY' in prompt
+    assert 'source_email_id=captured-mail-1' in prompt
+    assert 'source_mailbox_user_id=captured-mailbox' in prompt
+    assert 'source_timestamp=2026-09-15 13:45:00+00:00' in prompt
+    if controls_v2:
+        assert 'source_email_id and item_id are empty' in prompt
+
+
+def test_private_source_registry_and_validator_share_clock_precedence():
+    import oneshot_digest
+    from briefing_memory import validate_new_context_proposals
+
+    source = {
+        'gmail_id': 'captured-mail-date',
+        'source_mailbox_user_id': 'captured-mailbox',
+        'date': '2026-09-12 09:00:00',
+        'received_at': '2026-09-13 09:00:00',
+        'subject': 'Pickup policy', 'body': 'Pickup policy: call Maya.',
+    }
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-15', memory_snapshot=_snapshot(owner='u1'),
+        one_brain_override=False)
+    assert 'source_timestamp=2026-09-12 09:00:00' in prompt
+    assert 'source_timestamp=2026-09-13 09:00:00' not in prompt
+    proposal = {
+        'response_ref': 'ctx-date-clock', 'reason': 'remember pickup',
+        'fields': {'instructions': 'Call Maya'},
+        'source_email_id': 'captured-mail-date',
+        'source_mailbox_user_id': 'captured-mailbox',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Maya',
+        'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+    }
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [proposal], [source],
+        {'ctx-date-clock': {'context_id': 'ctx-date-clock',
+                            'decision_key': 'key-date-clock'}},
+        build_id='build-date-clock', acceptance_time='2026-09-15 10:00:00')
+    assert result['validated'][0]['source_timestamp'] == '2026-09-12 09:00:00'
+
+
+def test_source_only_proposal_accounting_never_emits_mapped_application_input():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _context_source()
+    good = {
+        'response_ref': 'ctx-pending', 'reason': 'remember pickup',
+        'fields': {'instructions': 'Call Maya'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'instructions': source['body']},
+    }
+    mapped = {'ctx-pending': {'context_id': 'server-id',
+                              'decision_key': 'decision-1'}}
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [good], [source], mapped,
+        require_application_binding=False)
+    assert result['validated'] == []
+    assert result['accepted'] == []
+    assert result['pending'][0]['reason'] == 'pending_frozen_binding'
+    assert 'acceptance_time' not in result
+    assert 'build_id' not in result
+
+    bad = dict(good, evidence_quote='not in source',
+               field_quotes={'instructions': 'not in source'})
+    bad_result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [bad], [source], mapped,
+        require_application_binding=False)
+    assert bad_result['pending'] == []
+    assert bad_result['rejected'][0]['reason'] == 'source_quote_not_found'
+
+
+def test_source_only_duplicate_proposals_do_not_leave_pending_first_input():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _context_source()
+    base = {
+        'response_ref': 'ctx-conflict', 'reason': 'remember pickup',
+        'fields': {'instructions': 'Call Maya'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'instructions': source['body']},
+    }
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [base, dict(base, fields={
+            'instructions': 'Call Jordan'})], [source],
+        {'ctx-conflict': {'context_id': 'server-id',
+                          'decision_key': 'decision-1'}},
+        require_application_binding=False)
+    assert result['validated'] == []
+    assert result['accepted'] == []
+    assert result['pending'] == []
+    assert result['conflicts'][0]['reason'] == (
+        'conflicting_duplicate_response_ref')
+
+
+@pytest.mark.parametrize('controls_v2', [False, True])
+def test_actual_daily_writer_response_copies_captured_private_source_contract(
+        monkeypatch, controls_v2):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled',
+                        lambda: controls_v2)
+    source = {
+        'gmail_id': 'captured-daily-mail',
+        'source_email_id': 'conflicting-alias-must-not-win',
+        'source_mailbox_user_id': 'captured-daily-mailbox',
+        'date': '2026-09-12 09:00:00',
+        'received_at': '2026-09-13 09:00:00',
+        'sender': 'school@example.com', 'subject': 'Pickup policy',
+        'body': 'Pickup policy: call Maya.',
+    }
+    snapshot = _snapshot(owner='u1')
+    prompts = []
+
+    class Response:
+        def __init__(self, text):
+            self.content = [type('Block', (), {'text': text})()]
+
+    def create(**kwargs):
+        prompt = kwargs['messages'][0]['content']
+        prompts.append(prompt)
+        import re
+        match = re.search(
+            r'source_email_id=([^;]+); source_mailbox_user_id=([^;]+); '
+            r'source_timestamp=([^\n]+)', prompt)
+        assert match, prompt
+        source_id, mailbox, clock = [item.strip() for item in match.groups()]
+        response = {
+            'summary': 'Pickup policy', 'events': [], 'action_items': [],
+            'new_context_proposals': [{
+                'response_ref': 'captured-ref',
+                'reason': 'remember the current pickup instruction',
+                'fields': {'instructions': 'Call Maya'},
+                'source_email_id': source_id,
+                'source_mailbox_user_id': mailbox,
+                'source_timestamp': clock,
+                'evidence_quote': 'Pickup policy: call Maya',
+                'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+            }],
+        }
+        return Response(json.dumps(response))
+
+    client = MagicMock()
+    client.messages.create.side_effect = create
+    parsed, _resp, data, used_lean = oneshot_digest._brief_daily(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-15', client, 'model', 'u1', '', 'writer.daily',
+        one_brain=True, memory_snapshot=snapshot)
+    assert used_lean is False
+    assert len(prompts) == 1
+    assert 'source_email_id=captured-daily-mail' in prompts[0]
+    assert 'conflicting-alias-must-not-win' not in prompts[0]
+    proposal = parsed['_memory_new_context_proposals'][0]
+    assert proposal['source_email_id'] == 'captured-daily-mail'
+    assert proposal['source_mailbox_user_id'] == 'captured-daily-mailbox'
+    assert proposal['source_timestamp'] == '2026-09-12 09:00:00'
+    assert 'context_id' not in data['new_context_proposals'][0]
+    assert 'owner_id' not in data['new_context_proposals'][0]
+
+
+def test_private_memory_schema_includes_source_clock_for_mutations():
+    import oneshot_digest
+
+    block = oneshot_digest._typed_memory_block(_snapshot(owner='u1'))
+    mutation_schema = block.split('"mutations":', 1)[1]
+    assert '"source_timestamp": str' in mutation_schema
+
+
+def test_split_retry_union_preserves_same_local_ref_in_distinct_server_scopes(
+        monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('ONESHOT_BRIEF_CHUNK_WORKERS', '1')
+    source_rows = [{
+        'gmail_id': f'split-mail-{index}',
+        'source_mailbox_user_id': 'split-mailbox',
+        'source_timestamp': f'2026-09-{12 + index} 09:00:00',
+        'subject': f'Pickup policy {index}',
+        'body': f'Pickup policy: call Maya {index}.',
+    } for index in range(4)]
+    snapshot = _snapshot(owner='u1')
+    calls = []
+
+    def fake_chunk(_user, _children, emails, *_args, **kwargs):
+        if len(emails) == 4:
+            raise json.JSONDecodeError('split this response', 'writer', 0)
+        scope = oneshot_digest._memory_response_scope(
+            emails, kwargs.get('memory_snapshot'), 'writer.split')
+        source = emails[0]
+        raw = {
+            'summary': '', 'events': [], 'action_items': [],
+            'new_context_proposals': [{
+                'response_ref': 'ctx1', 'reason': 'remember pickup',
+                'fields': {'instructions': 'Call Maya'},
+                'source_email_id': source['gmail_id'],
+                'source_mailbox_user_id': source['source_mailbox_user_id'],
+                'source_timestamp': source['source_timestamp'],
+                'evidence_quote': source['body'],
+                'field_quotes': {'instructions': source['body']},
+            }],
+        }
+        parsed = oneshot_digest._normalize_parsed(
+            raw, [{'name': 'Jack'}], one_brain=True)
+        parsed = oneshot_digest._stamp_memory_response_scope(
+            parsed, emails, kwargs.get('memory_snapshot'), 'writer.split')
+        calls.append((scope, [row['gmail_id'] for row in emails]))
+        return parsed
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], source_rows,
+        '2026-09-15', object(), 'model', 'u1', caller='writer.split',
+        one_brain=True, chunk_size=4, require_all=True,
+        memory_snapshot=snapshot)
+    proposals = result['_memory_new_context_proposals']
+    assert [item['response_ref'] for item in proposals] == ['ctx1', 'ctx1']
+    assert len({item['_memory_response_scope'] for item in proposals}) == 2
+    assert [item[1] for item in calls] == [
+        ['split-mail-0', 'split-mail-1'],
+        ['split-mail-2', 'split-mail-3'],
+    ]
+
+
+def test_actual_chunk_writer_split_derives_proposal_source_from_prompt(
+        monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('ONESHOT_BRIEF_CHUNK_WORKERS', '1')
+    source_rows = [{
+        'gmail_id': f'actual-split-mail-{index}',
+        'source_mailbox_user_id': 'actual-split-mailbox',
+        'source_timestamp': f'2026-09-{12 + index} 09:00:00',
+        'subject': f'Pickup policy {index}',
+        'body': f'Pickup policy: call Maya {index}.',
+    } for index in range(4)]
+    calls = []
+
+    class Response:
+        def __init__(self, text):
+            self.content = [type('Block', (), {'text': text})()]
+
+    def create(**kwargs):
+        prompt = kwargs['messages'][0]['content']
+        calls.append(prompt)
+        if len(calls) == 1:
+            raise json.JSONDecodeError('split this response', 'writer', 0)
+        import re
+        match = re.search(
+            r'source_email_id=([^;]+); source_mailbox_user_id=([^;]+); '
+            r'source_timestamp=([^\n]+)', prompt)
+        assert match, prompt
+        source_id, mailbox, clock = [item.strip() for item in match.groups()]
+        body_match = re.search(r'Body:\n(Pickup policy: call Maya \d+\.)', prompt)
+        assert body_match, prompt
+        quote = body_match.group(1)
+        return Response(json.dumps({
+            'summary': '', 'events': [], 'action_items': [],
+            'new_context_proposals': [{
+                'response_ref': 'ctx1', 'reason': 'remember pickup',
+                'fields': {'instructions': 'Call Maya'},
+                'source_email_id': source_id,
+                'source_mailbox_user_id': mailbox,
+                'source_timestamp': clock,
+                'evidence_quote': quote,
+                'field_quotes': {'instructions': quote},
+            }],
+        }))
+
+    client = MagicMock()
+    client.messages.create.side_effect = create
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], source_rows,
+        '2026-09-15', client, 'model', 'u1', caller='writer.actual-split',
+        one_brain=True, chunk_size=4, require_all=True,
+        memory_snapshot=_snapshot(owner='u1'))
+    proposals = result['_memory_new_context_proposals']
+    assert len(calls) == 3
+    assert [item['response_ref'] for item in proposals] == ['ctx1', 'ctx1']
+    assert len({item['_memory_response_scope'] for item in proposals}) == 2
+    assert {item['source_email_id'] for item in proposals} == {
+        'actual-split-mail-0', 'actual-split-mail-2'}
+
+
+def test_schema_shaped_memory_update_is_admitted_with_only_documented_fields():
+    import oneshot_digest
+
+    source = _source()
+    response = {
+        'summary': 'School trip', 'events': [], 'action_items': [],
+        'memory_decisions': {
+            'reviewed_refs': [],
+            'mutations': [{
+                'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+                'reason': 'the current email confirms the title',
+                'values': {'title': 'School trip'},
+                'source_email_id': source['gmail_id'],
+                'source_mailbox_user_id': source['source_mailbox_user_id'],
+                'source_timestamp': source['source_timestamp'],
+                'evidence_quote': 'School trip at nine',
+                'field_quotes': {'title': 'School trip at nine'},
+            }],
+        },
+    }
+    parsed = oneshot_digest._normalize_parsed(
+        response, [{'name': 'Jack'}], one_brain=True)
+    parsed = oneshot_digest._validate_memory_accounting(
+        parsed, _snapshot(_fact()), [source])
+    assert [item['memory_ref'] for item in
+            parsed['_memory_accounting']['accepted']] == ['mem_event']
+
+
 def test_default_prompt_and_checkpoint_do_not_gain_memory_transport():
     import oneshot_digest
 
@@ -701,3 +1053,498 @@ def test_opt_in_snapshot_cannot_persist_through_legacy_paths(temp_db):
     with pytest.raises(ValueError, match='memory_snapshot.*persist'):
         oneshot_digest.run_oneshot_digest(
             temp_db, uid, emails=[], persist=True, memory_snapshot=_snapshot(_fact()))
+
+
+def _context_fact(ref='mem-context', *, context_id='ctx-1', revision=2,
+                  status='active', mailbox='mailbox-a'):
+    return {
+        'memory_ref': ref, 'kind': 'context', 'item_id': context_id,
+        'revision': revision, 'title': 'Pickup policy', 'child': 'Jack',
+        'date': None, 'time': None, 'status': status,
+        'fields': {'context_type': 'pickup', 'instructions': 'Call Maya'},
+        'source': {'source_id': 'mail-old', 'source_timestamp':
+                   '2026-09-10 09:00:00',
+                   'source_mailbox_user_id': mailbox},
+        'owner_id': 'u1',
+    }
+
+
+def _context_source(mailbox='mailbox-a', body='Pickup policy: call Maya'):
+    return {'gmail_id': 'mail-new', 'source_mailbox_user_id': mailbox,
+            'subject': 'Pickup policy', 'body': body,
+            'source_timestamp': '2026-09-12 09:00:00'}
+
+
+def test_empty_explicit_snapshot_admits_new_context_contract_but_default_is_unchanged():
+    import oneshot_digest
+
+    empty = oneshot_digest._typed_memory_block({
+        'owner_id': 'u1', 'facts': [], 'manifest': {'supplied_refs': []}})
+    assert 'EMPTY SNAPSHOT' in empty
+    assert 'new_context_proposals' in empty
+    assert 'pickup policy' in empty.lower()
+    assert oneshot_digest._typed_memory_block(None) == ''
+
+
+def test_empty_snapshot_is_carried_as_one_writer_page():
+    import oneshot_digest
+
+    pages = oneshot_digest._memory_pages({
+        'owner_id': 'u1', 'as_of': '2026-09-14', 'facts': [],
+        'manifest': {'supplied_refs': []}})
+    assert len(pages) == 1
+    assert pages[0]['facts'] == []
+    assert pages[0]['manifest']['page_index'] == 0
+
+
+def test_huge_empty_snapshot_metadata_still_fails_closed_before_writer(
+        monkeypatch):
+    import oneshot_digest
+
+    called = []
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk',
+                        lambda *args, **kwargs: called.append(True))
+    snapshot = {
+        'owner_id': 'u1', 'as_of': '2026-09-14', 'facts': [],
+        'manifest': {'supplied_refs': [], 'opaque_metadata': 'x' * 40000},
+    }
+    with pytest.raises(ValueError, match='memory_snapshot.*capacity'):
+        oneshot_digest._brief_gathered(
+            {'email': 'p@example.com'}, [], [], '2026-09-14', object(),
+            'model', 'u1', memory_snapshot=snapshot, one_brain=True)
+    assert called == []
+
+
+def test_new_context_proposal_requires_frozen_server_binding_and_exact_source():
+    from briefing_memory import validate_new_context_proposals
+
+    snapshot = _snapshot(owner='u1')
+    proposal = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember the pickup instruction',
+        'fields': {'context_type': 'pickup', 'instructions': 'Call Maya'},
+        'source_email_id': 'mail-new',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Maya',
+        'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+    }
+    kwargs = {'build_id': 'build-1', 'acceptance_time': '2026-09-14 08:00:00'}
+    no_mapping = validate_new_context_proposals(
+        snapshot, [proposal], [_context_source()], None, **kwargs)
+    assert no_mapping['validated'] == []
+    assert no_mapping['rejected'][0]['reason'] == 'frozen_mapping_required'
+
+    mapped = validate_new_context_proposals(
+        snapshot, [proposal], [_context_source()],
+        {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                              'decision_key': 'proposal-1'}}}, **kwargs)
+    assert mapped['incomplete'] is False
+    assert mapped['validated'][0]['context_id'] == 'ctx-server'
+    assert mapped['validated'][0]['fields'] == {
+        'context_type': 'pickup', 'instructions': 'Call Maya'}
+    assert 'owner_id' not in mapped['validated'][0]
+
+
+def test_new_context_forbids_model_identity_and_conflicting_local_ref():
+    from briefing_memory import validate_new_context_proposals
+
+    snapshot = _snapshot(owner='u1')
+    base = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember it', 'fields': {'instructions': 'Call Maya'},
+        'source_email_id': 'mail-new', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Maya',
+        'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+    }
+    forged = dict(base, context_id='model-chosen')
+    conflicting = dict(base, fields={'instructions': 'Call Jordan'})
+    result = validate_new_context_proposals(
+        snapshot, [forged, conflicting], [_context_source()],
+        {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                              'decision_key': 'proposal-1'}}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00')
+    assert any(item['reason'] == 'forbidden_trusted_metadata'
+               for item in result['rejected'])
+    assert any(item['reason'] == 'conflicting_duplicate_response_ref'
+               for item in result['conflicts'])
+    assert result['validated'] == []
+
+
+def test_normalized_forged_metadata_is_still_rejected_and_conflict_is_not_partial():
+    import oneshot_digest
+    from briefing_memory import validate_new_context_proposals
+
+    raw = {'response_ref': 'ctx1', 'context_id': 'forged',
+           'item_id': 'forged-item', 'id': 'forged-id',
+           'reason': 'remember it', 'fields': {'instructions': 'Call Maya'},
+           'source_email_id': 'mail-new', 'source_mailbox_user_id': 'mailbox-a',
+           'source_timestamp': '2026-09-12 09:00:00',
+           'evidence_quote': 'Pickup policy: call Maya',
+           'field_quotes': {'instructions': 'Pickup policy: call Maya'}}
+    normalized = oneshot_digest._normalize_new_context_proposal(raw)
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [normalized, dict(normalized, fields={
+            'instructions': 'Call Jordan'})], [_context_source()],
+        {'ctx1': {'context_id': 'ctx-server', 'decision_key': 'proposal-1'}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00')
+    assert result['validated'] == []
+    assert result['rejected'][0]['reason'] == 'forbidden_trusted_metadata'
+    assert any(item['reason'] == 'conflicting_duplicate_response_ref'
+               for item in result['conflicts'])
+
+
+@pytest.mark.parametrize('field', ['context_id', 'decision_key'])
+def test_distinct_scoped_refs_cannot_share_server_context_or_receipt_key(field):
+    from briefing_memory import validate_new_context_proposals
+
+    source = _context_source()
+    def proposal(scope, ref):
+        return {
+            '_memory_response_scope': scope, 'response_ref': ref,
+            'reason': 'remember it', 'fields': {'instructions': 'Call Maya'},
+            'source_email_id': source['gmail_id'],
+            'source_mailbox_user_id': source['source_mailbox_user_id'],
+            'source_timestamp': source['source_timestamp'],
+            'evidence_quote': source['body'],
+            'field_quotes': {'instructions': source['body']},
+        }
+    mapping = {'scope-a': {'ctx1': {'context_id': 'ctx-shared',
+                                    'decision_key': 'key-a'}},
+               'scope-b': {'ctx2': {'context_id': 'ctx-other',
+                                    'decision_key': 'key-b'}}}
+    mapping['scope-b']['ctx2'][field] = mapping['scope-a']['ctx1'][field]
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [proposal('scope-a', 'ctx1'),
+                                proposal('scope-b', 'ctx2')], [source], mapping,
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00')
+    assert result['validated'] == []
+    assert any(item['reason'] == 'conflicting_frozen_mapping_binding'
+               for item in result['conflicts'])
+
+
+def test_existing_context_update_normalizes_values_to_fields_with_fixed_mapping():
+    from briefing_memory import normalize_context_memory_updates
+
+    fact = _context_fact()
+    snapshot = _snapshot(fact)
+    decision = {
+        'kind': 'context', 'memory_ref': 'mem-context',
+        'revision': 2, 'action': 'update', 'reason': 'new pickup instruction',
+        'fields': {'instructions': 'Call Maya at the side door'},
+        'source_email_id': 'mail-new', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Maya at the side door',
+        'field_quotes': {
+            'instructions': 'Pickup policy: call Maya at the side door'},
+    }
+    result = normalize_context_memory_updates(
+        snapshot, [decision],
+        {'mem-context': {'context_id': 'ctx-1', 'decision_key': 'update-1'}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00',
+        current_sources=[_context_source(
+            body='Pickup policy: call Maya at the side door')])
+    assert result['rejected'] == []
+    assert result['validated'][0]['fields'] == {
+        'instructions': 'Call Maya at the side door'}
+    assert 'values' not in result['validated'][0]
+    assert result['validated'][0]['context_id'] == 'ctx-1'
+
+
+@pytest.mark.parametrize('status', ['inactive', 'resolved'])
+def test_existing_context_update_rejects_non_active_lifecycle(status):
+    from briefing_memory import validate_memory_decisions
+
+    fact = _context_fact(status=status)
+    result = validate_memory_decisions(
+        _snapshot(fact), [{
+            'kind': 'context', 'memory_ref': 'mem-context',
+            'item_id': 'ctx-1', 'revision': 2, 'action': 'update',
+            'reason': 'change instruction', 'fields': {'instructions': 'Call Maya'},
+            'source_email_id': 'mail-new',
+            'source_mailbox_user_id': 'mailbox-a',
+            'source_timestamp': '2026-09-12 09:00:00',
+            'evidence_quote': 'Pickup policy: call Maya',
+            'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+        }], [_context_source()])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'inactive_context'
+
+
+def test_existing_context_update_accepts_unique_current_coparent_source():
+    from briefing_memory import validate_memory_decisions
+
+    fact = _context_fact(mailbox='mailbox-a')
+    decision = {
+        'kind': 'context', 'memory_ref': 'mem-context', 'item_id': 'ctx-1',
+        'revision': 2, 'action': 'update', 'reason': 'co-parent correction',
+        'fields': {'instructions': 'Call Jordan'},
+        'source_email_id': 'mail-new', 'source_mailbox_user_id': 'mailbox-b',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Jordan',
+        'field_quotes': {'instructions': 'Pickup policy: call Jordan'},
+    }
+    result = validate_memory_decisions(
+        _snapshot(fact), [decision], [_context_source(
+            mailbox='mailbox-b', body='Pickup policy: call Jordan')])
+    assert [item['source_mailbox_user_id'] for item in result['accepted']] == [
+        'mailbox-b']
+
+
+def test_existing_event_update_accepts_unique_current_coparent_source():
+    fact = _fact(source_id='mail-old', mailbox='mailbox-a')
+    source = _source(gmail_id='mail-new', mailbox='mailbox-b',
+                     body='School trip at nine')
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'co-parent correction', 'source_email_id': 'mail-new',
+        'source_mailbox_user_id': 'mailbox-b',
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(_snapshot(fact), [decision], [source])
+    assert result['rejected'] == []
+    assert result['accepted'][0]['source_mailbox_user_id'] == 'mailbox-b'
+
+
+def test_existing_event_update_requires_explicit_current_source_id():
+    fact = _fact(source_id='mail-new', mailbox='old-mailbox')
+    source = _source(gmail_id='mail-new', mailbox='current-mailbox')
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'current source confirms title',
+        'source_mailbox_user_id': 'current-mailbox',
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(_snapshot(fact), [decision], [source])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'source_required'
+
+
+def test_existing_event_update_requires_explicit_current_source_mailbox():
+    fact = _fact(source_id='mail-old', mailbox='old-mailbox')
+    source = _source(gmail_id='mail-new', mailbox='current-mailbox')
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'current source confirms title',
+        'source_email_id': 'mail-new',
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(_snapshot(fact), [decision], [source])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'source_mailbox_required'
+
+
+@pytest.mark.parametrize('claimed_clock, expected_reason', [
+    ('', 'source_timestamp_required'),
+    ('2026-09-11 09:00:00', 'source_timestamp_mismatch'),
+])
+def test_existing_event_update_requires_matching_current_source_clock(
+        claimed_clock, expected_reason):
+    fact = _fact(source_id='mail-old', mailbox='old-mailbox')
+    source = _source(gmail_id='mail-new', mailbox='current-mailbox')
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'current source confirms title',
+        'source_email_id': 'mail-new',
+        'source_mailbox_user_id': 'current-mailbox',
+        'source_timestamp': claimed_clock,
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(_snapshot(fact), [decision], [source])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == expected_reason
+
+
+def test_existing_update_without_mailbox_rejects_ambiguous_same_source_id():
+    fact = _fact(source_id='mail-old', mailbox='mailbox-a')
+    source_a = _source(gmail_id='mail-new', mailbox='mailbox-a')
+    source_b = _source(gmail_id='mail-new', mailbox='mailbox-b')
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'new source', 'source_email_id': 'mail-new',
+        'source_timestamp': source_a['source_timestamp'],
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(
+        _snapshot(fact), [decision], [source_a, source_b])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'source_mailbox_required'
+
+
+def test_existing_update_matches_canonical_source_aliases_for_coparent():
+    fact = _fact(source_id='mail-old', mailbox='mailbox-a')
+    source = {
+        'source_email_id': 'mail-new', 'source_mailbox_id': 'mailbox-b',
+        'subject': 'School trip', 'body': 'School trip at nine',
+        'source_timestamp': '2026-09-12 09:00:00',
+    }
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'co-parent correction', 'email_id': 'mail-new',
+        'source_mailbox_id': 'mailbox-b',
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'School trip at nine',
+        'values': {'title': 'School trip'},
+        'field_quotes': {'title': 'School trip at nine'},
+    }
+    result = validate_memory_decisions(_snapshot(fact), [decision], [source])
+    assert result['rejected'] == []
+    assert result['accepted'][0]['source_email_id'] == 'mail-new'
+    assert result['accepted'][0]['source_mailbox_user_id'] == 'mailbox-b'
+
+
+@pytest.mark.parametrize('extra', [
+    {'item_id': 'ctx-other'}, {'context_id': 'ctx-other'},
+    {'item_id': 'ctx-1', 'context_id': 'ctx-other'},
+])
+def test_existing_context_rejects_each_forged_explicit_identity_alias(extra):
+    from briefing_memory import validate_memory_decisions
+
+    decision = {
+        'kind': 'context', 'memory_ref': 'mem-context', 'revision': 2,
+        'action': 'keep', 'reason': 'reviewed', **extra}
+    result = validate_memory_decisions(
+        _snapshot(_context_fact()), [decision], [])
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'memory_identity_mismatch'
+
+
+def test_union_keeps_same_local_ref_across_scopes_and_marks_same_scope_conflict():
+    import oneshot_digest
+
+    def chunk(scope, text):
+        return {'summary': '', 'events': [], 'action_items': [],
+                '_memory_response_scope': scope,
+                '_memory_new_context_proposals': [{
+                    'response_ref': 'ctx1', '_memory_response_scope': scope,
+                    'reason': text, 'fields': {'instructions': text},
+                }]}
+
+    merged = oneshot_digest._union_parsed(
+        [chunk('scope-a', 'Call Maya'), chunk('scope-b', 'Call Jordan'),
+         chunk('scope-a', 'Call Jordan')], one_brain=True,
+        children=[], today_iso='2026-09-14')
+    assert len(merged['_memory_new_context_proposals']) == 1
+    assert len(merged['_memory_proposal_conflicts']) == 1
+    assert merged['_memory_proposal_conflicts'][0]['response_scope'] == 'scope-a'
+
+    snapshot = {'owner_id': 'u1', 'facts': [],
+                'manifest': {'input_digest': 'frozen'}}
+    def actual(source_id, caller):
+        parsed = oneshot_digest._normalize_parsed({
+            'new_context_proposals': [{
+                'response_ref': 'ctx1', 'reason': 'remember it',
+                'fields': {'instructions': 'Call Maya'},
+            }]}, [], one_brain=True)
+        return oneshot_digest._stamp_memory_response_scope(
+            parsed, [{'gmail_id': source_id}], snapshot, caller)
+    actual_merged = oneshot_digest._union_parsed(
+        [actual('mail-a', 'chunk-a'), actual('mail-b', 'chunk-b')],
+        one_brain=True, children=[], today_iso='2026-09-14')
+    assert len(actual_merged['_memory_new_context_proposals']) == 2
+    assert len({item['_memory_response_scope'] for item in
+                actual_merged['_memory_new_context_proposals']}) == 2
+    child = chunk('scope-child', 'Call Maya')
+    child['_memory_proposal_conflicts'] = [{
+        'response_scope': 'scope-child', 'response_ref': 'ctx1',
+        'reason': 'conflicting_duplicate_response_ref'}]
+    nested = oneshot_digest._union_parsed(
+        [child, chunk('scope-child', 'Call Maya')], one_brain=True,
+        children=[], today_iso='2026-09-14')
+    assert nested['_memory_new_context_proposals'] == []
+    assert nested['_memory_proposal_conflicts']
+    oneshot_digest._validate_memory_accounting(nested, snapshot, [])
+    assert nested['_memory_admission_accounting']['incomplete'] is True
+    assert nested['_memory_admission_accounting']['conflicts']
+
+
+def test_frozen_new_context_normalization_is_byte_stable():
+    from briefing_memory import normalize_new_context_proposals
+
+    proposal = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember it', 'fields': {'instructions': 'Call Maya'},
+        'source_email_id': 'mail-new', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-12 09:00:00',
+        'evidence_quote': 'Pickup policy: call Maya',
+        'field_quotes': {'instructions': 'Pickup policy: call Maya'},
+    }
+    mapping = {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                                    'decision_key': 'proposal-1'}}}
+    kwargs = {'build_id': 'build-1', 'acceptance_time': '2026-09-14 08:00:00',
+              'current_sources': [_context_source()]}
+    one = normalize_new_context_proposals(
+        _snapshot(owner='u1'), [proposal], mapping, **kwargs)
+    two = normalize_new_context_proposals(
+        _snapshot(owner='u1'), [proposal], mapping, **kwargs)
+    assert json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
+    assert one['validated'][0]['acceptance_time'] == '2026-09-14 08:00:00'
+
+
+def test_frozen_new_context_inputs_can_cross_the_low_level_sqlite_apply_api(
+        temp_db):
+    from briefing_memory import normalize_new_context_proposals
+
+    uid = temp_db.create_user('new-context@example.com', 'new-context-google')
+    snapshot = {'owner_id': uid, 'facts': [],
+                'manifest': {'supplied_refs': []}}
+    source = _context_source(body='Pickup policy: call Maya')
+    proposal = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember pickup policy',
+        'fields': {'context_type': 'pickup', 'instructions': 'Call Maya'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'instructions': source['body']},
+    }
+    normalized = normalize_new_context_proposals(
+        snapshot, [proposal],
+        {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                              'decision_key': 'new-context-1'}}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00',
+        current_sources=[source])
+    applied = temp_db.apply_memory_decisions(
+        uid, snapshot, normalized['validated'], [source], 'build-1',
+        acceptance_time='2026-09-14 08:00:00')
+    assert applied['rejected'] == []
+    assert applied['applied'][0]['context_id'] == 'ctx-server'
+    fact = temp_db.get_briefing_memory_snapshot(uid, '2026-09-14')['facts'][0]
+    assert fact['fields']['instructions'] == 'Call Maya'
+
+
+def test_context_source_aliases_are_canonicalized_before_storage(temp_db):
+    uid = temp_db.create_user('alias-context@example.com', 'alias-context-google')
+    source = {'source_email_id': 'alias-mail', 'source_mailbox_id': 'alias-box',
+              'source_timestamp': '2026-09-12 09:00:00',
+              'subject': 'Pickup policy', 'body': 'Pickup policy: call Maya'}
+    decision = {
+        'kind': 'context', 'context_id': 'ctx-alias',
+        'decision_key': 'ctx-alias', 'action': 'create', 'revision': 0,
+        'fields': {'instructions': 'call Maya'},
+        'source_email_id': 'alias-mail', 'source_mailbox_id': 'alias-box',
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+    }
+    result = temp_db.apply_memory_decisions(
+        uid, {'owner_id': uid, 'facts': [], 'manifest': {}}, [decision],
+        [source], 'alias-build', acceptance_time='2026-09-14 08:00:00')
+    assert result['rejected'] == []
+    fact = temp_db.get_briefing_memory_snapshot(uid, '2026-09-14')['facts'][0]
+    assert fact['source']['source_id'] == 'alias-mail'
+    assert fact['source']['source_mailbox_user_id'] == 'alias-box'
