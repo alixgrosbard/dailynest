@@ -1,4 +1,4 @@
--- 0051_claude_calls_provider_cost
+-- 0053_claude_calls_provider_cost
 --
 -- Accounting accuracy (AI-cost plan Step G, 2026-09-15). `claude_calls`
 -- only ever stored the model name the CALLER passed, even when the
