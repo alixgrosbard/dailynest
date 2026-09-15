@@ -679,15 +679,41 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
 
 def _messages_create(client, **kw):
     """Call messages.create. If this SDK build does not take
-    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that.
+
+    Times the call (claude_usage.begin_call()) so a successful response's
+    duration reaches claude_calls via the caller's own _log_oneshot_call
+    -> claude_usage.log. A call that RAISES here is now recorded too
+    (outcome timeout/rate_limited/error, zero tokens, cost unknown --
+    never zero) under caller 'oneshot_digest.call_failed', because a
+    failed 2.0 model call used to be invisible to spend telemetry.
+    Imported lazily, matching every other llm_client use in this
+    module."""
     try:
-        return client.messages.create(**kw)
-    except TypeError as e:
-        if 'temperature' in str(e) and 'temperature' in kw:
-            kw = dict(kw)
-            kw.pop('temperature', None)
-            print('[oneshot] SDK rejected temperature; retrying without it')
+        import claude_usage
+        claude_usage.begin_call()
+    except Exception:
+        pass
+    try:
+        try:
             return client.messages.create(**kw)
+        except TypeError as e:
+            if 'temperature' in str(e) and 'temperature' in kw:
+                kw = dict(kw)
+                kw.pop('temperature', None)
+                print('[oneshot] SDK rejected temperature; retrying without it')
+                return client.messages.create(**kw)
+            raise
+    except Exception as e:
+        # Outer layer so a failure on the no-temperature retry (or a
+        # non-temperature TypeError) is recorded too, not only the first
+        # attempt.
+        try:
+            import claude_usage
+            claude_usage.log_failure(
+                e, caller='oneshot_digest.call_failed', model=kw.get('model'))
+        except Exception:
+            pass
         raise
 
 
