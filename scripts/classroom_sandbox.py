@@ -14,9 +14,13 @@ import json
 import os
 import tempfile
 import sys
+import time
+import signal
+import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from email.utils import parsedate_to_datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -40,23 +44,30 @@ class SyntheticEmail:
 
 
 def synthetic_emails():
-    return (
-        SyntheticEmail("teacher-1", "Ms. Chen <chen@class.invalid>", "Willow class: building bridges", "Mon, 14 Sep 2026 08:00:00 +0000", "This week Maya tested bridge designs with blocks, measured which spans held, and explained why her strongest bridge worked."),
-        SyntheticEmail("teacher-2", "Ms. Chen <chen@class.invalid>", "Willow class: Leo reads aloud", "Mon, 14 Sep 2026 09:00:00 +0000", "Leo read a page from our class book aloud to the group and used picture clues to explain a new word."),
-        SyntheticEmail("logistics-1", "Willow School <office@school.invalid>", "Willow: forms and photo permission", "Mon, 14 Sep 2026 10:00:00 +0000", "Please return the field-trip form by Friday. Optional classroom photos are here: https://photos.invalid/willow-week. Contact the front office with questions."),
-        SyntheticEmail("welcome-1", "Willow School <office@school.invalid>", "Welcome to Willow", "Mon, 14 Sep 2026 11:00:00 +0000", "Welcome to the school community. Read the family portal here: https://school.invalid/portal."),
-    )
+    from scripts.classroom_sandbox_cases import get_synthetic_emails
+    return tuple(SyntheticEmail(item["message_id"], item["sender"], item["subject"], item["date"], item["body"]) for item in get_synthetic_emails())
 
 
-def model_fixture():
+def model_fixture(source_refs=None):
+    source_refs = source_refs or {}
     return {
         "summary": "Maya tested bridges and Leo read aloud.",
-        "events": [{"title": "Return Willow field-trip form", "date": "2026-09-18", "time": "", "child": "Family", "description": "Please return the field-trip form by Friday.", "source_subject": "Willow: forms and photo permission", "source_email_num": 3, "source_quote": "Please return the field-trip form by Friday."}],
-        "action_items": [{"task": "Return the Willow field-trip form", "deadline": "2026-09-18", "child": "Family", "urgency": "HIGH", "source_subject": "Willow: forms and photo permission", "source_email_num": 3, "source_quote": "Please return the field-trip form by Friday."}],
+        "events": [],
+        "action_items": [],
         "items_to_bring": [], "schedule_changes": [], "coming_up": [],
+        "source_groups": [
+            {"source_ref": source_refs.get("Willow: forms, photos, dismissal, and attendance", ""), "events": [], "action_items": [
+                {"task": "Return the field-trip form by Friday if it is not already returned", "deadline": "2026-09-18", "child": "Family", "urgency": "high", "description": "Return the field-trip form by Friday if it is not already returned.", "source_evidence": {"identity": "Return the field-trip form", "date": "by Friday"}},
+                {"task": "Send two family photos if they are still needed", "deadline": None, "child": "Family", "urgency": "medium", "description": "Send two family photos if they are still needed.", "source_evidence": {"identity": "Send two family photos", "date": ""}},
+                {"task": "Keep the dismissal plan permanent; email Ms. Chen about later changes", "deadline": None, "child": "Family", "urgency": "low", "description": "The dismissal plan is permanent; email Ms. Chen about later changes.", "source_evidence": {"identity": "dismissal plan is permanent", "date": ""}},
+                {"task": "Ask the office about attendance and the bus", "deadline": None, "child": "Family", "urgency": "low", "description": "Ask the office about attendance and the bus.", "source_evidence": {"identity": "attendance and the bus", "date": ""}},
+                {"task": "Send medical questions to the nurse", "deadline": None, "child": "Family", "urgency": "low", "description": "Send medical questions to the nurse.", "source_evidence": {"identity": "medical questions to the nurse", "date": ""}},
+            ]},
+        ],
         "classroom_openings": [
             {"paragraph": "Maya tested bridge designs with blocks and explained why her strongest bridge worked.", "child": "Maya", "source_subject": "Willow class: building bridges", "source_email_num": 1, "source_quote": synthetic_emails()[0].body},
-            {"paragraph": "Leo read aloud to the group and used picture clues to explain a new word.", "child": "Leo", "source_subject": "Willow class: Leo reads aloud", "source_email_num": 2, "source_quote": synthetic_emails()[1].body},
+            {"paragraph": "Maya drafted a story and revised the opening to make the sequence clear.", "child": "Maya", "source_subject": "Willow class: Maya's writing", "source_email_num": 2, "source_quote": synthetic_emails()[1].body},
+            {"paragraph": "Leo read aloud to the group and used picture clues to explain a new word.", "child": "Leo", "source_subject": "Willow class: Leo reads aloud", "source_email_num": 3, "source_quote": synthetic_emails()[2].body},
         ],
     }
 
@@ -69,12 +80,13 @@ class _Request:
 class FakeGmailService:
     def __init__(self, emails):
         self.emails = {e.message_id: e for e in emails}
+        self.message_ids = [e.message_id for e in emails]
         self.list_calls, self.get_calls = [], []
     def users(self): return self
     def messages(self): return self
     def list(self, **kwargs):
         self.list_calls.append(kwargs)
-        return _Request({"messages": [{"id": i} for i in self.emails]})
+        return _Request({"messages": [{"id": i} for i in self.message_ids]})
     def get(self, userId="me", id=None, format="full"):
         self.get_calls.append(id)
         e = self.emails[id]
@@ -88,10 +100,30 @@ class FakeGmailService:
 
 
 class FakeModelClient:
-    def __init__(self): self.messages, self.calls = self, []
+    def __init__(self, output=None): self.messages, self.calls, self.output = self, [], output or model_fixture()
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return SimpleNamespace(content=[SimpleNamespace(text=json.dumps(model_fixture()))], usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+        return SimpleNamespace(content=[SimpleNamespace(text=json.dumps(self.output))], usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+
+class BoundedModelClient:
+    """Provider adapter with a hard pre-call count/deadline and raw journal."""
+    def __init__(self, client, output_dir, max_calls=3, max_seconds=600):
+        self._client, self._started = client, time.monotonic()
+        self._max_calls, self._max_seconds = max_calls, max_seconds
+        self.calls = []
+        self.messages = self
+        self.output_dir = Path(output_dir)
+    def create(self, **kwargs):
+        if len(self.calls) >= self._max_calls:
+            raise RuntimeError("sandbox provider call budget exceeded")
+        if time.monotonic() - self._started >= self._max_seconds:
+            raise TimeoutError("sandbox provider wall-time budget exceeded")
+        self.calls.append(kwargs)
+        response = self._client.messages.create(**kwargs)
+        text = "".join(getattr(block, "text", "") or "" for block in (getattr(response, "content", None) or []))
+        (self.output_dir / ("model-response-%02d.txt" % len(self.calls))).write_text(text)
+        return response
 
 
 class CaptureTransport:
@@ -127,57 +159,120 @@ class ClassroomSandbox:
             raise FileExistsError("sandbox database path already exists; use a fresh output directory")
         self.live_model = live_model
         self.service = FakeGmailService(synthetic_emails())
-        import importlib, gmail_client
-        GmailClient = importlib.reload(gmail_client).GmailClient
-        self.gmail = GmailClient.__new__(GmailClient)
-        self.gmail.service, self.gmail.creds = self.service, None
-        self.model = None if live_model else FakeModelClient()
+        self.gmail = None
+        self.model = None if live_model else BoundedModelClient(FakeModelClient(), self.output_dir)
         self.transport = CaptureTransport()
-        self.manifest = {"version": 1, "case": "classroom-core", "source_ids": [e.message_id for e in synthetic_emails()], "fixture_source_ids": ["synthetic-" + e.message_id for e in synthetic_emails()], "provider_budget": {"max_calls": 3, "max_seconds": 600}, "boundaries": {"prod_writes": False, "gmail_delivery": False, "provider_credentials": bool(live_model), "resend_delivery": False}, "stages": {"production_fetch": False, "gmail_get_calls": 0, "model_calls": 0, "capture_calls": 0}, "assertions": {}}
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+        self.manifest = {"version": 1, "case": "classroom-core", "repository_commit": commit, "writer_model": "pending", "checker": "disabled (check=False)", "source_ids": [e.message_id for e in synthetic_emails()], "fixture_source_ids": ["synthetic-" + e.message_id for e in synthetic_emails()], "provider_budget": {"max_calls": 3, "max_seconds": 600}, "boundaries": {"prod_writes": False, "gmail_delivery": False, "provider_credentials": bool(live_model), "resend_delivery": False}, "stages": {"production_fetch": False, "gmail_get_calls": 0, "model_calls": 0, "capture_calls": 0}, "assertions": {}}
 
     def fetch_source_window(self):
-        import oneshot_digest
-        rows = oneshot_digest._fetch_window_emails("sandbox-user", days=2, gmail_client=self.gmail, now=SANDBOX_NOW, allow_social=True)
+        from scripts.classroom_sandbox_safety import sandbox_safety
+        with sandbox_safety(self.output_dir, local_test_flags={"DATABASE_PATH": str(self.db_path), "CLASSROOM_OPENINGS_ENABLED": "1"}), sandbox_environment(self.db_path):
+            import oneshot_digest
+            self._ensure_gmail()
+            rows = oneshot_digest._fetch_window_emails("sandbox-user", days=2, gmail_client=self.gmail, now=SANDBOX_NOW)
         self.manifest["stages"].update(production_fetch=True, gmail_get_calls=len(self.service.get_calls))
         return rows
 
+    def _ensure_gmail(self):
+        if self.gmail is None:
+            import importlib, gmail_client
+            GmailClient = importlib.reload(gmail_client).GmailClient
+            self.gmail = GmailClient.__new__(GmailClient)
+            self.gmail.service, self.gmail.creds = self.service, None
+
     def run(self):
-        import database, digest_sender, email_service, oneshot_digest
         from scripts.classroom_sandbox_safety import sandbox_safety
         with sandbox_safety(self.output_dir, live_model=self.live_model, local_test_flags={"DATABASE_PATH": str(self.db_path)}), sandbox_environment(self.db_path, self.live_model):
+            import database, digest_sender, email_service, oneshot_digest
+            self._ensure_gmail()
             db = database.Database(str(self.db_path))
             uid = db.create_user(CAPTURE_RECIPIENT, "synthetic-google-id", "Sandbox Parent")
             db.add_child(uid, "Maya", school="Willow School", grade=2)
             db.add_child(uid, "Leo", school="Willow School", grade=1)
             def loader(mode, today):
-                rows = oneshot_digest._fetch_window_emails(uid, days=2, gmail_client=self.gmail, now=SANDBOX_NOW, allow_social=True)
+                rows = oneshot_digest._fetch_window_emails(uid, days=2, gmail_client=self.gmail, now=SANDBOX_NOW)
+                (self.output_dir / "decoded-sources.json").write_text(json.dumps(rows, indent=2, sort_keys=True, default=str) + "\n")
                 self.manifest["stages"].update(production_fetch=True, gmail_get_calls=len(self.service.get_calls))
+                if not self.live_model:
+                    from oneshot_source_binding import build_registry
+                    registry = build_registry(rows, CAPTURE_RECIPIENT, mailbox_user_id=uid)
+                    refs = {entry.subject: entry.source_ref for entry in registry.entries}
+                    self.model._client.output = model_fixture(refs)
                 return rows
             old_send = email_service.send_email
             email_service.send_email = self.transport
+            old_fallback = oneshot_digest._ship_without_proven_links
+            fallback_calls = []
+            def observe_fallback(parsed_value, error):
+                fallback_calls.append(str(error))
+                return old_fallback(parsed_value, error)
+            oneshot_digest._ship_without_proven_links = observe_fallback
             try:
-                parsed = oneshot_digest.run_oneshot_digest(db, uid, emails=None, live_source_loader=loader, persist=True, client=self.model, model=(None if self.live_model else "claude-sonnet-4-6"), check=False, as_of=SANDBOX_NOW.date().isoformat(), base_url="https://sandbox.invalid")
+                model_client = self.model
+                if self.live_model:
+                    resolved = oneshot_digest._oneshot_model(None)
+                    self.manifest["writer_model"] = resolved
+                    model_client = BoundedModelClient(oneshot_digest._oneshot_client(resolved), self.output_dir)
+                else:
+                    self.manifest["writer_model"] = "deterministic-fixture"
+                parsed = oneshot_digest.run_oneshot_digest(db, uid, emails=None, live_source_loader=loader, persist=True, client=model_client, model=(None if self.live_model else "claude-sonnet-4-6"), check=False, as_of=SANDBOX_NOW.date().isoformat(), base_url="https://sandbox.invalid")
                 if parsed.get("error"): raise RuntimeError(parsed["error"])
-                self.manifest["stages"]["model_calls"] = len(self.model.calls)
-                if len(self.model.calls) > self.manifest["provider_budget"]["max_calls"]:
+                (self.output_dir / "parsed.json").write_text(json.dumps(parsed, indent=2, sort_keys=True, default=str) + "\n")
+                self.manifest["assertions"]["source_binding_fallback_calls"] = len(fallback_calls)
+                self.manifest["assertions"]["classroom_group_counts"] = {kid: sum(1 for row in parsed.get("_classroom_openings", []) if str(row.get("child", "")).casefold() == kid.casefold()) for kid in ("Maya", "Leo")}
+                if fallback_calls:
+                    raise AssertionError("source binding fallback occurred")
+                self.manifest["stages"]["model_calls"] = len(model_client.calls)
+                if len(model_client.calls) > self.manifest["provider_budget"]["max_calls"]:
                     raise RuntimeError("sandbox provider call budget exceeded")
                 for trigger in ("sandbox", "sandbox-repeat"):
                     sender = digest_sender.DigestSender(self.gmail, "https://sandbox.invalid", db, uid)
                     sender._oneshot_path, sender._trigger_source = True, trigger
+                    sender._v2_local_now_cache = SANDBOX_NOW.astimezone(ZoneInfo("America/New_York"))
                     sender.generate_and_send([CAPTURE_RECIPIENT], parsed, parsed.get("_email_count", 0))
-            finally: email_service.send_email = old_send
+            finally:
+                email_service.send_email = old_send
+                oneshot_digest._ship_without_proven_links = old_fallback
             self.manifest["stages"]["capture_calls"] = len(self.transport.calls)
             first, second = self.transport.calls
-            self.manifest["assertions"].update(second_opening_omitted='data-dn-classroom-opening="1"' not in second["html"], logistics_preserved="field-trip form" in first["html"].lower(), persisted_temp_db=self.db_path.exists())
+            with db._connection() as conn:
+                receipt_count = conn.execute("SELECT COUNT(*) FROM classroom_opening_receipts WHERE user_id = ?", (uid,)).fetchone()[0]
+            self.manifest["assertions"].update(first_opening_rendered='data-dn-classroom-opening="1"' in first["html"], second_opening_omitted='data-dn-classroom-opening="1"' not in second["html"], logistics_preserved="field-trip form" in first["html"].lower(), persisted_temp_db=self.db_path.exists(), receipt_count=receipt_count, receipts_persisted=receipt_count >= 3)
+            from scripts.classroom_sandbox_cases import validate_result
+            decoded_ids = [row.get("gmail_id") or row.get("id") for row in json.loads((self.output_dir / "decoded-sources.json").read_text())]
+            checks = validate_result(parsed, first["html"], second["html"], receipt_count, decoded_ids)
+            self.manifest["quality_checks"] = checks
+            if not all(checks.values()):
+                failed = ", ".join(key for key, value in checks.items() if not value)
+                raise AssertionError("classroom sandbox quality checks failed: " + failed)
         return {"manifest": self.manifest, "captured": self.transport.calls}
 
 
 def run_sandbox(output_dir=None, live_model=False):
     sandbox = ClassroomSandbox(output_dir, live_model)
-    result = sandbox.run()
     out = Path(output_dir or sandbox.output_dir)
+    try:
+        if live_model:
+            signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError("sandbox total wall-time budget exceeded")))
+            signal.alarm(600)
+        result = sandbox.run()
+    except Exception as exc:
+        sandbox.manifest["failure"] = {"type": type(exc).__name__, "message": str(exc)}
+        result = {"manifest": sandbox.manifest, "captured": sandbox.transport.calls}
+        (out / "manifest.json").write_text(json.dumps(result["manifest"], indent=2, sort_keys=True) + "\n")
+        _save_captures(out, result["captured"])
+        raise
+    finally:
+        if live_model:
+            signal.alarm(0)
     (out / "manifest.json").write_text(json.dumps(result["manifest"], indent=2, sort_keys=True) + "\n")
-    for i, item in enumerate(result["captured"], 1):
+    _save_captures(out, result["captured"])
+    return result
+
+
+def _save_captures(out, captured):
+    for i, item in enumerate(captured, 1):
         (out / f"capture-{i}.html").write_text(item["html"])
         (out / f"capture-{i}.txt").write_text(item["text"])
         message = EmailMessage()
@@ -185,7 +280,6 @@ def run_sandbox(output_dir=None, live_model=False):
         message.set_content(item["text"] or "")
         message.add_alternative(item["html"] or "", subtype="html")
         (out / f"capture-{i}.eml").write_bytes(bytes(message))
-    return result
 
 
 def main(argv=None):

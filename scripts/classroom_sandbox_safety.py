@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import socket
-import sys
 import sqlite3
 import urllib.parse
 import urllib.request
@@ -16,10 +15,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+import requests
+
 
 MODEL_HOST = "api.x.ai"
 MODEL_SCHEME = "https"
-_MODEL_CREDENTIALS = {"ANTHROPIC_API_KEY", "XAI_API_KEY"}
+_MODEL_CREDENTIALS = {"XAI_API_KEY"}
 _LOCALE_KEYS = {"LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME"}
 _DENY_ENV_NAMES = {
     "DATABASE_URL", "DATABASE_PATH", "SUPABASE_URL", "SUPABASE_KEY",
@@ -76,6 +78,22 @@ def _guarded_api_request(original, live_model):
     return request
 
 
+def _guarded_requests_send(original, live_model):
+    def send(self, request, **kwargs):
+        if live_model and is_allowed_model_url(request.url):
+            return original(self, request, **kwargs)
+        return _blocked()
+    return send
+
+
+def _guarded_httpx_send(original, live_model):
+    def send(self, request, *args, **kwargs):
+        if live_model and is_allowed_model_url(request.url):
+            return original(self, request, *args, **kwargs)
+        return _blocked()
+    return send
+
+
 def _guarded_create_connection(original, live_model, model_ips):
     def create_connection(address, *args, **kwargs):
         host, port = address[:2]
@@ -92,6 +110,22 @@ def _guarded_socket_connect(original, live_model, model_ips):
             return original(sock, address)
         return _blocked()
     return connect
+
+
+def _guarded_dns(original, live_model):
+    def getaddrinfo(host, *args, **kwargs):
+        if not live_model or host != MODEL_HOST:
+            return _blocked()
+        return original(host, *args, **kwargs)
+    return getaddrinfo
+
+
+def _guarded_dns_name(original, live_model):
+    def resolve(host, *args, **kwargs):
+        if not live_model or host != MODEL_HOST:
+            return _blocked()
+        return original(host, *args, **kwargs)
+    return resolve
 
 
 def _guarded_sqlite_connect(original, root):
@@ -134,44 +168,56 @@ def sandbox_safety(sandbox_dir, *, live_model=False, local_test_flags=None):
     root = Path(sandbox_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     old_environment = _sanitized_environment(local_test_flags, live_model)
-    model_ips = set()
-    if live_model:
-        # Resolve only on a later attempted connection.  This keeps guard setup
-        # deterministic and ensures the test suite never performs DNS egress.
-        class LazyIPs(set):
-            loaded = False
-            def __contains__(self, item):
-                if not self.loaded:
-                    self.loaded = True
+    original_getaddrinfo = socket.getaddrinfo
+    class LazyModelIPs(set):
+        loaded = False
+        def __contains__(self, item):
+            if not self.loaded:
+                self.loaded = True
+                if live_model:
                     try:
-                        self.update(result[4][0] for result in socket.getaddrinfo(MODEL_HOST, 443, type=socket.SOCK_STREAM))
+                        self.update(result[4][0] for result in original_getaddrinfo(MODEL_HOST, 443, type=socket.SOCK_STREAM))
                     except OSError:
                         pass
-                return super().__contains__(item)
-        model_ips = LazyIPs()
+            return super().__contains__(item)
+    model_ips = LazyModelIPs()
     try:
         with patch.object(urllib.request, "urlopen", _guarded_urlopen(urllib.request.urlopen, live_model)), \
              patch.object(socket, "create_connection", _guarded_create_connection(socket.create_connection, live_model, model_ips)), \
              patch.object(socket.socket, "connect", _guarded_socket_connect(socket.socket.connect, live_model, model_ips)), \
              patch.object(socket.socket, "connect_ex", _guarded_socket_connect(socket.socket.connect_ex, live_model, model_ips)), \
+             patch.object(socket, "getaddrinfo", _guarded_dns(socket.getaddrinfo, live_model)), \
+             patch.object(socket, "gethostbyname", _guarded_dns_name(socket.gethostbyname, live_model)), \
+             patch.object(socket, "gethostbyname_ex", _guarded_dns_name(socket.gethostbyname_ex, live_model)), \
              patch.object(sqlite3, "connect", _guarded_sqlite_connect(sqlite3.connect, root)):
             # Patch optional clients only when they are already imported.  This
             # keeps importing the guard dependency-free and blocks their common
             # request entry points when application code has loaded them.
             optional = []
-            requests = sys.modules.get("requests")
-            if requests is not None:
-                optional.append(patch.object(requests.api, "request", _guarded_api_request(requests.api.request, live_model)))
-                optional.append(patch.object(requests.sessions.Session, "request", _guarded_client_request(requests.sessions.Session.request, live_model)))
-            httpx = sys.modules.get("httpx")
-            if httpx is not None:
-                optional.append(patch.object(httpx.Client, "request", _guarded_client_request(httpx.Client.request, live_model)))
-                async def async_request(self, method, url, *args, **kwargs):
-                    if not (live_model and is_allowed_model_url(url)):
-                        return _blocked()
-                    return await original_async(self, method, url, *args, **kwargs)
-                original_async = httpx.AsyncClient.request
-                optional.append(patch.object(httpx.AsyncClient, "request", async_request))
+            optional.extend((
+                patch.object(requests.api, "request", _guarded_api_request(requests.api.request, live_model)),
+                patch.object(requests.sessions.Session, "request", _guarded_client_request(requests.sessions.Session.request, live_model)),
+                patch.object(requests.sessions.Session, "send", _guarded_requests_send(requests.sessions.Session.send, live_model)),
+                patch.object(httpx.Client, "request", _guarded_client_request(httpx.Client.request, live_model)),
+                patch.object(httpx.Client, "send", _guarded_httpx_send(httpx.Client.send, live_model)),
+                patch.object(httpx.Client, "_send_single_request", _guarded_httpx_send(httpx.Client._send_single_request, live_model)),
+            ))
+            async def async_request(self, method, url, *args, **kwargs):
+                if not (live_model and is_allowed_model_url(url)):
+                    return _blocked()
+                return await original_async(self, method, url, *args, **kwargs)
+            original_async = httpx.AsyncClient.request
+            async def async_send(self, request, *args, **kwargs):
+                if not (live_model and is_allowed_model_url(request.url)):
+                    return _blocked()
+                return await original_async_send(self, request, *args, **kwargs)
+            original_async_send = httpx.AsyncClient.send
+            async def async_single(self, request):
+                if not (live_model and is_allowed_model_url(request.url)):
+                    return _blocked()
+                return await original_async_single(self, request)
+            original_async_single = httpx.AsyncClient._send_single_request
+            optional.extend((patch.object(httpx.AsyncClient, "request", async_request), patch.object(httpx.AsyncClient, "send", async_send), patch.object(httpx.AsyncClient, "_send_single_request", async_single)))
             with _patch_all(optional):
                 yield
     finally:
