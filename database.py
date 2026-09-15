@@ -4676,6 +4676,16 @@ class Database:
                 "ON briefing_builds(status, lease_expires_at)"
             )
 
+            # attachment_transcripts — a finished picture read, kept per
+            # mailbox across days so tomorrow's letter does not pay to
+            # transcribe the same flyer again (attachment_transcripts.py,
+            # AI-cost plan Step C). Schema imported by name so the store and
+            # this boot path cannot drift. Text is Fernet-encrypted.
+            from attachment_transcripts import (
+                SCHEMA_SQL as _att_schema, INDEX_SQL as _att_index)
+            cursor.execute(_att_schema)
+            cursor.execute(_att_index)
+
             # code_test_sends — durable exactly-once claims for the
             # code-queued founder/test-bed validation sends
             # (code_test_sends.py). One row per processed send_key.
@@ -5808,6 +5818,9 @@ class Database:
         'briefing_schedule_changes',
         'briefing_change_claims',
         'classroom_opening_receipts',
+        # Stored picture transcriptions (0051). Text of a family's own
+        # attachments, encrypted; leaves with the account.
+        'attachment_transcripts',
     ]
 
     def delete_user(self, user_id: str) -> bool:
