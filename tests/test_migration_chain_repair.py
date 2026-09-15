@@ -26,10 +26,15 @@ def _alembic_config(url=None):
     return config
 
 
+# The newest revision.  Bump this when a migration is added; the chain test
+# below then proves it hangs off the repaired 0051 in a straight line.
+HEAD = "0053"
+
+
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     script = ScriptDirectory.from_config(_alembic_config())
 
-    assert script.get_heads() == ["0051"]
+    assert script.get_heads() == [HEAD]
     assert script.get_revision("0046").down_revision == "0045"
     assert script.get_revision(
         "0046_school_calendar_event_scope"
@@ -40,6 +45,11 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     for revision in ("0047", "0048", "0049", "0050"):
         assert script.get_revision(revision) is not None
     assert script.get_revision("0051").down_revision == "0050"
+    # AI-cost plan: attachment transcripts (PR #421) and claude_calls
+    # telemetry (PR #427) originally both claimed 0051 too.  Agreed chain:
+    # 0051 repair -> 0052 attachment_transcripts -> 0053 claude_calls.
+    assert script.get_revision("0052").down_revision == "0051"
+    assert script.get_revision("0053").down_revision == "0052"
 
 
 def test_reconciliation_offline_sql_is_duplicate_column_safe():
@@ -161,7 +171,7 @@ def test_fresh_upgrade_reaches_final_schema_and_is_repeat_safe(migration_schema)
     _upgrade(url)
     engine = _connect(url)
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
     _assert_final_schema(engine)
     _upgrade(url)
     engine.dispose()
@@ -224,7 +234,7 @@ def test_stamped_0046_school_only_gets_checkpoint_branch(migration_schema):
     _assert_final_schema(engine)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM briefing_builds")).scalar() == 0
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
     engine.dispose()
 
 
@@ -276,7 +286,7 @@ def test_both_0046_payloads_survive_ambiguous_0046_stamp(migration_schema):
 
     command.upgrade(_alembic_config(url), "head")
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert conn.execute(text("SELECT * FROM briefing_builds ORDER BY build_id")).all() == before_builds
         assert conn.execute(text("SELECT * FROM briefing_checkpoints ORDER BY build_id, stage_key")).all() == before_checkpoints
         after_events = conn.execute(text(
@@ -385,7 +395,7 @@ def test_stamped_0050_reconciliation_adds_missing_branch_without_data_loss(
         assert len(after_events) == 6
         assert after_events == before_events
         assert conn.execute(text("SELECT count(*) FROM briefing_builds")).scalar() == 0
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert conn.execute(
             text(
                 "SELECT count(*) FROM pg_indexes "
@@ -546,4 +556,90 @@ def test_conflicting_identity_rolls_back_reconciliation_without_deleting_rows(
             "WHERE table_schema = current_schema() "
             "AND table_name = 'briefing_builds'"
         )).scalar() is None
+    engine.dispose()
+
+
+def _cost_plan_schema(conn):
+    from sqlalchemy import text
+
+    tables = {
+        row[0]
+        for row in conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = current_schema()"
+            )
+        )
+    }
+    columns = {
+        row[0]
+        for row in conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = 'claude_calls'"
+            )
+        )
+    }
+    return tables, columns
+
+
+_COST_PLAN_COLUMNS = {
+    "provider", "requested_model", "outcome", "duration_ms",
+    "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
+    "billed_usd", "job_id", "attempt", "source_kind", "error_class",
+}
+
+
+def test_fresh_upgrade_adds_cost_plan_tables_and_columns(migration_schema):
+    """0052 (attachment_transcripts) and 0053 (claude_calls telemetry)
+    land on a fresh database and are repeat-safe."""
+    url, _ = migration_schema
+    _upgrade(url)
+    engine = _connect(url)
+    with engine.connect() as conn:
+        tables, columns = _cost_plan_schema(conn)
+    assert "attachment_transcripts" in tables
+    assert _COST_PLAN_COLUMNS <= columns
+    _upgrade(url)
+    engine.dispose()
+
+
+def test_stamped_0050_upgrade_reaches_cost_plan_head_without_data_loss(
+    migration_schema,
+):
+    """A database already stamped 0050 (the newest revision on main before
+    this stack) walks 0051 -> 0052 -> 0053 and keeps its claude_calls rows."""
+    url, _ = migration_schema
+    from alembic import command
+    from sqlalchemy import text
+
+    _upgrade(url, "0050")
+    engine = _connect(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO claude_calls (caller, model, input_tokens, "
+                "output_tokens) VALUES ('oneshot_writer', 'grok-4.6', 10, 5)"
+            )
+        )
+        tables, columns = _cost_plan_schema(conn)
+        assert "attachment_transcripts" not in tables
+        assert not (_COST_PLAN_COLUMNS & columns)
+    command.upgrade(_alembic_config(url), "head")
+    with engine.connect() as conn:
+        assert conn.execute(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar() == HEAD
+        tables, columns = _cost_plan_schema(conn)
+        assert "attachment_transcripts" in tables
+        assert _COST_PLAN_COLUMNS <= columns
+        row = conn.execute(
+            text(
+                "SELECT caller, model, input_tokens, provider, billed_usd "
+                "FROM claude_calls"
+            )
+        ).one()
+        assert row[:3] == ("oneshot_writer", "grok-4.6", 10)
+        assert row[3] is None and row[4] is None
     engine.dispose()
