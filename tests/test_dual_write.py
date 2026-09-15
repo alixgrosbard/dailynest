@@ -522,6 +522,268 @@ def test_real_duplicate_key_mixed_batch_cannot_mirror_rejected_raw(
     assert secondary.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'] == []
 
 
+def test_real_context_parent_mirror_reuses_primary_identity_and_timestamp(
+        monkeypatch, real_sqlite_pg_memory_pair):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner = 'fixed-context-parent-owner'
+    for instance in (primary, secondary):
+        _insert_fixed_mirror_user(instance, owner)
+        source = {
+            'gmail_id': 'fixed-parent-mail',
+            'source_mailbox_user_id': 'fixed-parent-mailbox',
+            'source_timestamp': '2026-09-14 12:00:00',
+            'subject': 'Pickup policy',
+            'body': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+        }
+        decision = {
+            'decision_key': 'fixed-parent-context', 'action': 'create',
+            'kind': 'context', 'context_id': 'fixed-parent-context',
+            'revision': 0,
+            'fields': {'context_type': 'pickup_policy',
+                       'description': 'Aunt Maya may pick up Jack after school.'},
+            'source_email_id': source['gmail_id'],
+            'source_mailbox_user_id': source['source_mailbox_user_id'],
+            'source_timestamp': source['source_timestamp'],
+            'evidence_quote': source['body'],
+        }
+        instance.apply_memory_decisions(
+            owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+            [decision], [source], 'fixed-parent-build',
+            acceptance_time='2026-09-14 15:00:00+00:00')
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    hidden = wrapper.hide_briefing_context(
+        owner, 'fixed-parent-context', decision_id='fixed-parent-hide',
+        applied_at='2026-09-15 03:00:00+00:00')
+    assert hidden['applied']
+    assert wrapper.divergences == []
+    repeated = wrapper.hide_briefing_context(
+        owner, 'fixed-parent-context', decision_id='fixed-parent-hide',
+        applied_at='2026-09-15 03:01:00+00:00')
+    assert repeated['reused']
+    assert wrapper.divergences == []
+    undone = wrapper.undo_briefing_context_hide(
+        owner, 'fixed-parent-context', 'fixed-parent-hide',
+        applied_at='2026-09-15 04:00:00+00:00')
+    assert undone['applied']
+    assert wrapper.divergences == []
+    for instance in (primary, secondary):
+        assert instance.get_briefing_memory_snapshot(
+            owner, '2026-09-15')['facts'][0]['status'] == 'active'
+
+
+def test_real_context_parent_mirror_catches_up_missing_hide_and_undo(
+        monkeypatch, real_sqlite_pg_memory_pair):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner = 'fixed-context-parent-catchup'
+    for instance in (primary, secondary):
+        _insert_fixed_mirror_user(instance, owner)
+        source = {
+            'gmail_id': 'catchup-parent-mail',
+            'source_mailbox_user_id': 'catchup-parent-mailbox',
+            'source_timestamp': '2026-09-14 12:00:00',
+            'subject': 'Pickup policy',
+            'body': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+        }
+        instance.apply_memory_decisions(
+            owner, {'owner_id': owner, 'facts': [], 'manifest': {}}, [{
+                'decision_key': 'catchup-parent-context', 'action': 'create',
+                'kind': 'context', 'context_id': 'catchup-parent-context',
+                'revision': 0,
+                'fields': {'context_type': 'pickup_policy',
+                           'description': 'Aunt Maya may pick up Jack after school.'},
+                'source_email_id': source['gmail_id'],
+                'source_mailbox_user_id': source['source_mailbox_user_id'],
+                'source_timestamp': source['source_timestamp'],
+                'evidence_quote': source['body'],
+            }], [source], 'catchup-parent-build',
+            acceptance_time='2026-09-14 15:00:00+00:00')
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    # Primary completed the Hide while the secondary was unavailable.
+    primary.hide_briefing_context(owner, 'catchup-parent-context',
+                                  decision_id='catchup-parent-hide',
+                                  applied_at='2026-09-15 03:00:00+00:00')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    replay = wrapper.hide_briefing_context(
+        owner, 'catchup-parent-context', decision_id='catchup-parent-hide',
+        applied_at='2026-09-15 03:05:00+00:00')
+    assert replay['reused'] and not wrapper.divergences
+    # Primary completed the Undo while the secondary missed that operation.
+    primary.undo_briefing_context_hide(owner, 'catchup-parent-context',
+                                       'catchup-parent-hide',
+                                       applied_at='2026-09-15 04:00:00+00:00')
+    undo = wrapper.undo_briefing_context_hide(
+        owner, 'catchup-parent-context', 'catchup-parent-hide',
+        applied_at='2026-09-15 04:05:00+00:00')
+    assert undo['reused'] and not wrapper.divergences
+    with secondary._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            'SELECT lifecycle_status,revision FROM briefing_context_facts '
+            'WHERE user_id=%s AND context_id=%s',
+            (owner, 'catchup-parent-context'))
+        row = cursor.fetchone()
+    assert row == ('active', 2)
+    assert primary.get_briefing_memory_snapshot(owner, '2026-09-15') == \
+        secondary.get_briefing_memory_snapshot(owner, '2026-09-15')
+    audit_rows = []
+    for instance in (primary, secondary):
+        with instance._connection() as conn:
+            cursor = conn if hasattr(conn, 'execute') else conn.cursor()
+            query = ('SELECT decision_id,context_id,prior_lifecycle_status,\
+                     applied_lifecycle_status,prior_revision,applied_revision,\
+                     applied_at,undone_at,undo_applied_revision,undo_result\
+                     FROM briefing_context_parent_decisions\
+                     WHERE user_id=? ORDER BY decision_id')
+            if not hasattr(conn, 'execute'):
+                query = query.replace('?', '%s')
+            result = cursor.execute(query, (owner,))
+            audit_rows.append(result.fetchall() if hasattr(result, 'fetchall') else cursor.fetchall())
+    assert audit_rows[0] == audit_rows[1]
+
+
+def _seed_real_context_pair(primary, secondary, owner, context_id):
+    for instance in (primary, secondary):
+        _insert_fixed_mirror_user(instance, owner)
+        source = {
+            'gmail_id': f'{context_id}-mail',
+            'source_mailbox_user_id': f'{context_id}-mailbox',
+            'source_timestamp': '2026-09-14 12:00:00',
+            'subject': 'Pickup policy',
+            'body': 'Pickup policy: Aunt Maya may pick up Jack after school.',
+        }
+        instance.apply_memory_decisions(
+            owner, {'owner_id': owner, 'facts': [], 'manifest': {}}, [{
+                'decision_key': f'{context_id}-create', 'action': 'create',
+                'kind': 'context', 'context_id': context_id, 'revision': 0,
+                'fields': {'context_type': 'pickup_policy',
+                           'description': 'Aunt Maya may pick up Jack after school.'},
+                'source_email_id': source['gmail_id'],
+                'source_mailbox_user_id': source['source_mailbox_user_id'],
+                'source_timestamp': source['source_timestamp'],
+                'evidence_quote': source['body'],
+            }], [source], f'{context_id}-build',
+            acceptance_time='2026-09-14 15:00:00+00:00')
+
+
+def _real_context_audit(instance, owner):
+    with instance._connection() as conn:
+        cursor = conn if hasattr(conn, 'execute') else conn.cursor()
+        query = ('SELECT decision_id,context_id,decision_action,prior_revision, '
+                 'applied_revision,applied_at,undone_at,undo_applied_revision,undo_result '
+                 'FROM briefing_context_parent_decisions WHERE user_id=? ORDER BY sequence_id')
+        if not hasattr(conn, 'execute'):
+            query = query.replace('?', '%s')
+        result = cursor.execute(query, (owner,))
+        return result.fetchall() if hasattr(result, 'fetchall') else cursor.fetchall()
+
+
+def test_real_context_mirror_positional_and_keyword_replays_match_full_state(
+        monkeypatch, real_sqlite_pg_memory_pair):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner, context_id = 'fixed-context-full-replay', 'fixed-context-full-replay'
+    _seed_real_context_pair(primary, secondary, owner, context_id)
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+
+    hidden = wrapper.hide_briefing_context(
+        owner, context_id, decision_id='full-replay-hide',
+        applied_at='2026-09-15 03:00:00+00:00')
+    assert hidden['applied']
+    repeated = wrapper.hide_briefing_context(
+        user_id=owner, context_id=context_id,
+        decision_id='full-replay-hide', applied_at='2026-09-15 03:01:00+00:00')
+    assert repeated['reused']
+    undone = wrapper.undo_briefing_context_hide(
+        user_id=owner, context_id=context_id,
+        decision_id='full-replay-hide', applied_at='2026-09-15 04:00:00+00:00')
+    assert undone['applied']
+    assert wrapper.divergences == []
+    assert primary.get_briefing_memory_snapshot(owner, '2026-09-15') == \
+        secondary.get_briefing_memory_snapshot(owner, '2026-09-15')
+    assert _real_context_audit(primary, owner) == _real_context_audit(secondary, owner)
+
+
+def test_real_context_mirror_missing_predecessor_is_safe_visible_divergence(
+        monkeypatch, real_sqlite_pg_memory_pair, capsys):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner, context_id = 'fixed-context-missing-predecessor', 'fixed-context-missing-predecessor'
+    _seed_real_context_pair(primary, secondary, owner, context_id)
+    primary.hide_briefing_context(owner, context_id,
+                                  decision_id='missing-predecessor-hide',
+                                  applied_at='2026-09-15 03:00:00+00:00')
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    undone = wrapper.undo_briefing_context_hide(
+        owner, context_id, 'missing-predecessor-hide',
+        applied_at='2026-09-15 04:00:00+00:00')
+    assert undone['applied']
+    assert len(wrapper.divergences) == 1
+    assert wrapper.divergences[0]['method'] == 'undo_briefing_context_hide'
+    assert _real_context_audit(secondary, owner) == []
+    assert secondary.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'][0]['revision'] == 0
+    captured = capsys.readouterr()
+    assert 'Aunt Maya' not in captured.out
+    assert 'Aunt Maya' not in repr(wrapper.divergences)
+
+
+@pytest.mark.parametrize('failure', ['rejection', 'sql_error'])
+def test_real_context_mirror_secondary_failure_logs_without_source_text(
+        monkeypatch, real_sqlite_pg_memory_pair, capsys, failure):
+    primary, secondary = real_sqlite_pg_memory_pair
+    owner, context_id = 'fixed-context-secondary-failure', 'fixed-context-secondary-failure'
+    _seed_real_context_pair(primary, secondary, owner, context_id)
+    original = secondary.hide_briefing_context
+    trigger_installed = False
+    if failure == 'rejection':
+        def reject(*args, **kwargs):
+            return {'applied': [], 'reused': [],
+                    'rejected': [{'reason': 'context_state_changed'}]}
+        monkeypatch.setattr(secondary, 'hide_briefing_context', reject)
+    else:
+        # Exercise the real PostgreSQL driver error path. The trigger's
+        # message intentionally contains source-like text; the mirror must
+        # still emit only its safe generic divergence record.
+        with secondary._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "CREATE OR REPLACE FUNCTION dn_fail_real_context_audit() "
+                "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                "RAISE EXCEPTION 'audit SQL failure: Aunt Maya may pick up Jack'; "
+                "END; $$")
+            cursor.execute(
+                "CREATE TRIGGER dn_fail_real_context_parent BEFORE INSERT ON "
+                "briefing_context_parent_decisions FOR EACH ROW EXECUTE FUNCTION "
+                "dn_fail_real_context_audit()")
+        trigger_installed = True
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    try:
+        result = wrapper.hide_briefing_context(
+            owner, context_id, decision_id='secondary-failure-hide',
+            applied_at='2026-09-15 03:00:00+00:00')
+        assert result['applied']
+        assert len(wrapper.divergences) == 1
+        assert wrapper.divergences[0]['method'] == 'hide_briefing_context'
+        assert 'Aunt Maya' not in capsys.readouterr().out
+        assert 'Aunt Maya' not in repr(wrapper.divergences)
+        assert primary.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'][0]['status'] == 'hidden'
+        if failure == 'sql_error':
+            assert secondary.get_briefing_memory_snapshot(
+                owner, '2026-09-15')['facts'][0]['status'] == 'active'
+            assert _real_context_audit(secondary, owner) == []
+    finally:
+        if trigger_installed:
+            with secondary._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    'DROP TRIGGER dn_fail_real_context_parent ON '
+                    'briefing_context_parent_decisions')
+                cursor.execute('DROP FUNCTION dn_fail_real_context_audit()')
+        if failure == 'rejection':
+            monkeypatch.setattr(secondary, 'hide_briefing_context', original)
+
+
 def test_secondary_factory_none_is_safe(monkeypatch):
     monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
     primary = _StubPrimary()

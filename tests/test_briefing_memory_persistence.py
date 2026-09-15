@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sqlite3
 import uuid
 
 import pytest
@@ -260,8 +261,23 @@ def test_account_deletion_does_not_delete_another_owner_context(memory_db):
     memory_db.apply_memory_decisions(second, {'owner_id': second, 'facts': [], 'manifest': {}},
                                    [_decision('ctx-keep')], [_source()], 'build-2',
                                    acceptance_time='2026-09-14 03:00:00')
+    memory_db.hide_briefing_context(first, 'ctx-delete', decision_id='delete-hide',
+                                    applied_at='2026-09-15 03:00:00')
+    memory_db.hide_briefing_context(second, 'ctx-keep', decision_id='keep-hide',
+                                    applied_at='2026-09-15 03:00:00')
     assert memory_db.delete_user(first)
     assert not memory_db.get_briefing_memory_snapshot(second, '2026-09-14')['facts'] == []
+    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    with memory_db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f'SELECT count(*) FROM briefing_context_parent_decisions WHERE user_id={placeholder}',
+            (first,))
+        assert cursor.fetchone()[0] == 0
+        cursor.execute(
+            f'SELECT count(*) FROM briefing_context_parent_decisions WHERE user_id={placeholder}',
+            (second,))
+        assert cursor.fetchone()[0] == 1
 
 
 def test_receipt_failure_rolls_back_context_row(memory_db, monkeypatch):
@@ -452,6 +468,367 @@ def test_acceptance_time_is_required_and_persisted_as_server_time(memory_db):
             f"WHERE user_id={placeholder} AND build_id={placeholder}",
             (uid, 'server-time'))
         assert cursor.fetchone()[0] == accepted_at
+
+
+def test_context_parent_api_runs_against_each_real_backend(memory_db):
+    uid = memory_db.create_user('context-backend@example.com', 'context-backend-google')
+    memory_db.apply_memory_decisions(
+        uid, {'owner_id': uid, 'facts': [], 'manifest': {}},
+        [_decision('ctx-backend')], [_source()], 'backend-build',
+        acceptance_time='2026-09-14 03:00:00')
+    hidden = memory_db.hide_briefing_context(
+        uid, 'ctx-backend', decision_id='backend-hide',
+        applied_at='2026-09-15T03:00:00+00:00')
+    assert hidden['applied'][0]['applied_at'] == '2026-09-15 03:00:00+00:00'
+    undone = memory_db.undo_briefing_context_hide(
+        uid, 'ctx-backend', 'backend-hide',
+        applied_at='2026-09-15T04:00:00+00:00')
+    assert undone['applied'][0]['applied_revision'] == 2
+    assert memory_db.get_briefing_memory_snapshot(
+        uid, '2026-09-15')['facts'][0]['status'] == 'active'
+
+
+def test_context_parent_lifecycle_preserves_state_and_old_undo_is_stale(memory_db):
+    owner = memory_db.create_user('context-parent-lifecycle@example.com', 'context-parent-lifecycle-google')
+    source = _source('lifecycle-source-old', owner, '2026-09-12 09:00:00')
+    memory_db.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+        [_decision('lifecycle-context', source_id=source['gmail_id'], mailbox=owner)],
+        [source], 'lifecycle-create', acceptance_time='2026-09-14 03:00:00')
+    before = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')
+    hidden = memory_db.hide_briefing_context(
+        owner, 'lifecycle-context', decision_id='lifecycle-hide',
+        applied_at='2026-09-15 03:00:00')
+    repeated = memory_db.hide_briefing_context(
+        owner, 'lifecycle-context', decision_id='lifecycle-hide-2',
+        applied_at='2026-09-15 03:01:00')
+    assert repeated['reused'][0]['decision_id'] == 'lifecycle-hide'
+    stale_source = _source('lifecycle-source-new', owner, '2026-09-15 12:00:00')
+    stale_source['body'] = 'Updated pickup policy: Aunt Maya may pick up Jack after school.'
+    stale_decision = _decision('lifecycle-context', action='update', revision=0,
+        source_id='lifecycle-source-new', mailbox=owner,
+        fields={'context_type': 'pickup_policy',
+                'description': 'Aunt Maya may pick up Jack after school.'},
+        quote=stale_source['body'])
+    stale_decision['source_timestamp'] = stale_source['source_timestamp']
+    stale_decision['memory_ref'] = next(
+        fact['memory_ref'] for fact in before['facts'] if fact['kind'] == 'context')
+    stale = memory_db.apply_memory_decisions(
+        owner, before, [stale_decision],
+        [stale_source],
+        'lifecycle-stale-update', acceptance_time='2026-09-15 12:01:00')
+    assert stale['rejected'][0]['reason'] == 'inactive_context'
+    undone = memory_db.undo_briefing_context_hide(
+        owner, 'lifecycle-context', 'lifecycle-hide', applied_at='2026-09-15 04:00:00')
+    assert undone['applied'][0]['applied_revision'] == 2
+    old = memory_db.undo_briefing_context_hide(
+        owner, 'lifecycle-context', 'lifecycle-hide', applied_at='2026-09-15 05:00:00')
+    assert old['reused'][0]['applied_at'] == '2026-09-15 04:00:00'
+    new_source = _source('lifecycle-source-new', owner, '2026-09-15 12:00:00')
+    new_source['body'] = 'Updated pickup policy: Changed.'
+    update_decision = _decision('lifecycle-context', action='update', revision=2,
+        source_id='lifecycle-source-new', mailbox=owner,
+        fields={'context_type': 'pickup_policy', 'description': 'Changed.'},
+        quote=new_source['body'])
+    update_decision['source_timestamp'] = new_source['source_timestamp']
+    update_decision['memory_ref'] = next(
+        fact['memory_ref'] for fact in memory_db.get_briefing_memory_snapshot(
+            owner, '2026-09-15')['facts'] if fact['kind'] == 'context')
+    updated = memory_db.apply_memory_decisions(
+        owner, memory_db.get_briefing_memory_snapshot(owner, '2026-09-15'),
+        [update_decision],
+        [new_source],
+        'lifecycle-update', acceptance_time='2026-09-15 12:01:00')
+    assert updated['applied'], updated
+    assert updated['applied'][0]['revision'] == 3
+    fact = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'][0]
+    assert fact['fields']['description'] == 'Changed.'
+    assert fact['relationships'] == []
+
+
+def test_context_parent_concurrent_hides_are_one_revision_real_backends(memory_db):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    owner = memory_db.create_user('context-concurrent@example.com', 'context-concurrent-google')
+    memory_db.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+        [_decision('concurrent-context', mailbox=owner)],
+        [_source(mailbox=owner)], 'concurrent-create', acceptance_time='2026-09-14 03:00:00')
+    gate = threading.Barrier(2)
+
+    def click(number):
+        gate.wait(timeout=5)
+        return memory_db.hide_briefing_context(
+            owner, 'concurrent-context', decision_id=f'concurrent-hide-{number}',
+            applied_at=f'2026-09-15 03:0{number}:00')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = [future.result(timeout=10)
+                    for future in (pool.submit(click, 0), pool.submit(click, 1))]
+    assert sorted(bool(outcome['applied']) for outcome in outcomes) == [False, True]
+    assert sum(bool(outcome['reused']) for outcome in outcomes) == 1
+    snapshot = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')
+    assert snapshot['facts'][0]['status'] == 'hidden'
+    assert snapshot['facts'][0]['revision'] == 1
+    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    with memory_db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f'SELECT count(*) FROM briefing_context_parent_decisions '
+            f'WHERE user_id={placeholder} AND context_id={placeholder}',
+            (owner, 'concurrent-context'))
+        assert cursor.fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('operation', ['hide', 'undo'])
+def test_context_parent_actual_audit_sql_error_preserves_outer_work(memory_db, operation):
+    import briefing_memory
+    expected_error = (sqlite3.IntegrityError if isinstance(memory_db, Database)
+                      else __import__('psycopg2').errors.RaiseException)
+
+    owner = memory_db.create_user(
+        f'context-sql-error-{operation}@example.com', f'context-sql-error-{operation}-google')
+    memory_db.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+        [_decision(f'sql-error-{operation}', mailbox=owner)],
+        [_source(mailbox=owner)], f'sql-error-create-{operation}',
+        acceptance_time='2026-09-14 03:00:00')
+    if operation == 'undo':
+        memory_db.hide_briefing_context(owner, f'sql-error-{operation}',
+                                        decision_id='sql-error-hide',
+                                        applied_at='2026-09-15 03:00:00')
+    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    baseline_audit = None
+    if operation == 'undo':
+        with memory_db._connection() as baseline_conn:
+            baseline_cursor = (baseline_conn if isinstance(memory_db, Database)
+                               else baseline_conn.cursor())
+            baseline_result = baseline_cursor.execute(
+                f'SELECT prior_revision,applied_revision,undone_at,undo_applied_revision,undo_result '
+                f'FROM briefing_context_parent_decisions WHERE user_id={placeholder} '
+                f'AND decision_id={placeholder}', (owner, 'sql-error-hide'))
+            baseline_audit = (baseline_result.fetchone() if isinstance(memory_db, Database)
+                              else baseline_cursor.fetchone())
+    with memory_db._connection() as conn:
+        cursor = conn.cursor() if not isinstance(memory_db, Database) else conn
+        insert = ('INSERT INTO pending_events (event_id,user_id,title,start_time) '
+                  f'VALUES ({placeholder},{placeholder},{placeholder},{placeholder})')
+        cursor.execute(insert, (f'unrelated-{operation}', owner, 'Unrelated', '2026-09-20'))
+        if isinstance(memory_db, Database):
+            conn.execute(
+                "CREATE TRIGGER dn_fail_context_parent BEFORE INSERT ON "
+                "briefing_context_parent_decisions BEGIN SELECT RAISE(ABORT, 'audit insert blocked'); END")
+            if operation == 'undo':
+                conn.execute(
+                    "CREATE TRIGGER dn_fail_context_undo BEFORE UPDATE OF undone_at ON "
+                    "briefing_context_parent_decisions BEGIN SELECT RAISE(ABORT, 'audit update blocked'); END")
+        else:
+            cursor.execute("CREATE OR REPLACE FUNCTION dn_fail_context_audit() RETURNS trigger "
+                           "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit blocked'; END; $$")
+            event = 'INSERT' if operation == 'hide' else 'UPDATE OF undone_at'
+            cursor.execute(f"CREATE TRIGGER dn_fail_context_parent BEFORE {event} ON "
+                           "briefing_context_parent_decisions FOR EACH ROW EXECUTE FUNCTION dn_fail_context_audit()")
+        with pytest.raises(expected_error, match='audit (insert|update|blocked)'):
+            if operation == 'hide':
+                briefing_memory.hide_briefing_context(
+                    conn, owner, f'sql-error-{operation}', decision_id='sql-error-hide',
+                    applied_at='2026-09-15 04:00:00')
+            else:
+                briefing_memory.undo_briefing_context_hide(
+                    conn, owner, f'sql-error-{operation}', 'sql-error-hide',
+                    applied_at='2026-09-15 04:00:00')
+        if isinstance(memory_db, Database):
+            conn.execute('DROP TRIGGER dn_fail_context_parent')
+            if operation == 'undo':
+                conn.execute('DROP TRIGGER dn_fail_context_undo')
+        else:
+            cursor.execute('DROP TRIGGER dn_fail_context_parent ON briefing_context_parent_decisions')
+            cursor.execute('DROP FUNCTION dn_fail_context_audit()')
+    fact = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'][0]
+    assert fact['status'] == ('active' if operation == 'hide' else 'hidden')
+    assert fact['revision'] == (0 if operation == 'hide' else 1)
+    with memory_db._connection() as conn:
+        cursor = conn.cursor() if not isinstance(memory_db, Database) else conn
+        result = cursor.execute(
+            f'SELECT count(*) FROM pending_events WHERE event_id={placeholder}',
+            (f'unrelated-{operation}',))
+        row = cursor.fetchone() if not isinstance(memory_db, Database) else result.fetchone()
+        assert row[0] == 1
+        result = cursor.execute(
+            f'SELECT count(*) FROM briefing_context_parent_decisions WHERE user_id={placeholder}',
+            (owner,))
+        audit_count = cursor.fetchone() if not isinstance(memory_db, Database) else result.fetchone()
+        assert audit_count[0] == (0 if operation == 'hide' else 1)
+        if operation == 'undo':
+            result = cursor.execute(
+                f'SELECT prior_revision,applied_revision,undone_at,undo_applied_revision,undo_result '
+                f'FROM briefing_context_parent_decisions WHERE user_id={placeholder} '
+                f'AND decision_id={placeholder}', (owner, 'sql-error-hide'))
+            audit_after = (result.fetchone() if isinstance(memory_db, Database)
+                           else cursor.fetchone())
+            assert audit_after == baseline_audit
+
+
+def test_context_hide_and_source_update_serial_orders_preserve_latest_source(memory_db):
+    owner = memory_db.create_user('context-interleave@example.com', 'context-interleave-google')
+    old = _source('interleave-old', owner, '2026-09-12 09:00:00')
+    memory_db.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+        [_decision('interleave-context', source_id=old['gmail_id'], mailbox=owner)],
+        [old], 'interleave-create', acceptance_time='2026-09-14 03:00:00')
+    snap = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')
+    update = _decision('interleave-context', action='update', revision=0,
+        source_id='interleave-new', mailbox=owner,
+        fields={'context_type': 'pickup_policy', 'description': 'New proof.'},
+        quote='Updated pickup policy: New proof.')
+    update['memory_ref'] = next(f['memory_ref'] for f in snap['facts'])
+    update['source_timestamp'] = '2026-09-15 12:00:00'
+    newer = _source('interleave-new', owner, '2026-09-15 12:00:00')
+    newer['body'] = 'Updated pickup policy: New proof.'
+    changed = memory_db.apply_memory_decisions(
+        owner, snap, [update], [newer], 'interleave-update',
+        acceptance_time='2026-09-15 12:01:00')
+    assert changed['applied'][0]['revision'] == 1
+    hidden = memory_db.hide_briefing_context(
+        owner, 'interleave-context', decision_id='interleave-hide',
+        applied_at='2026-09-15 13:00:00')
+    assert hidden['applied'][0]['applied_revision'] == 2
+    fact = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')['facts'][0]
+    assert fact['status'] == 'hidden'
+    assert fact['source']['source_id'] == 'interleave-new'
+
+
+@pytest.mark.parametrize('first_operation', ['hide', 'source_update'])
+def test_context_hide_and_source_update_are_coordinated_on_separate_connections(
+        memory_db, monkeypatch, first_operation):
+    """Exercise the two real lock orders, not a sequential approximation."""
+    import threading
+    import briefing_memory
+
+    owner = memory_db.create_user(
+        f'context-concurrent-{first_operation}@example.com',
+        f'context-concurrent-{first_operation}-google')
+    old = _source(f'concurrent-{first_operation}-old', owner,
+                  '2026-09-12 09:00:00')
+    memory_db.apply_memory_decisions(
+        owner, {'owner_id': owner, 'facts': [], 'manifest': {}},
+        [_decision('concurrent-interleave', source_id=old['gmail_id'],
+                   mailbox=owner)], [old], 'concurrent-interleave-create',
+        acceptance_time='2026-09-14 03:00:00')
+    snapshot = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')
+    fact = next(f for f in snapshot['facts'] if f['kind'] == 'context')
+    newer = _source(f'concurrent-{first_operation}-new', owner,
+                    '2026-09-15 12:00:00')
+    newer['body'] = 'Updated pickup policy: New proof.'
+    update = _decision(
+        'concurrent-interleave', action='update', revision=fact['revision'],
+        source_id=newer['gmail_id'], mailbox=owner,
+        fields={'description': 'New proof.'},
+        quote='Updated pickup policy: New proof.')
+    update['memory_ref'] = fact['memory_ref']
+    update['source_timestamp'] = newer['source_timestamp']
+
+    def _connection():
+        if isinstance(memory_db, Database):
+            return memory_db._get_connection(), lambda conn: conn.close()
+        conn = memory_db._pool.getconn()
+        return conn, lambda conn: memory_db._pool.putconn(conn)
+
+    first_updated = threading.Event()
+    release_first = threading.Event()
+    second_attempted = threading.Event()
+    first_finished = threading.Event()
+    first_ready = threading.Event()
+    results = {}
+    local = threading.local()
+    original_execute = briefing_memory._execute
+
+    def gated_execute(conn, sql, params=()):
+        role = getattr(local, 'role', '')
+        is_lock_attempt = (
+            sql.lstrip().startswith('BEGIN IMMEDIATE') or
+            (sql.lstrip().startswith('SELECT * FROM briefing_context_facts') and
+             'FOR UPDATE' in sql))
+        if (role and role != first_operation and is_lock_attempt and
+                not getattr(local, 'attempted', False)):
+            local.attempted = True
+            second_attempted.set()
+        result = original_execute(conn, sql, params)
+        if (getattr(local, 'role', '') == first_operation and
+                sql.lstrip().startswith('UPDATE briefing_context_facts SET revision=?')
+                and not getattr(local, 'held', False)):
+            local.held = True
+            first_updated.set()
+            assert release_first.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(briefing_memory, '_execute', gated_execute)
+
+    def run_hide():
+        conn, release = _connection()
+        local.role = 'hide'
+        try:
+            if first_operation == 'hide':
+                first_ready.set()
+            results['hide'] = briefing_memory.hide_briefing_context(
+                conn, owner, 'concurrent-interleave',
+                decision_id='concurrent-interleave-hide',
+                applied_at='2026-09-15 13:00:00')
+            conn.commit()
+            first_finished.set()
+        except Exception as exc:  # pragma: no cover - surfaced below
+            results['hide_error'] = exc
+            conn.rollback()
+        finally:
+            release(conn)
+
+    def run_update():
+        conn, release = _connection()
+        local.role = 'source_update'
+        try:
+            if first_operation == 'source_update':
+                first_ready.set()
+            results['source_update'] = briefing_memory.apply_memory_decisions(
+                conn, owner, snapshot, [update], [newer],
+                'concurrent-interleave-update',
+                acceptance_time='2026-09-15 12:01:00')
+            conn.commit()
+            first_finished.set()
+        except Exception as exc:  # pragma: no cover - surfaced below
+            results['source_update_error'] = exc
+            conn.rollback()
+        finally:
+            release(conn)
+
+    threads = {
+        'hide': threading.Thread(target=run_hide),
+        'source_update': threading.Thread(target=run_update),
+    }
+    first = threads[first_operation]
+    second = threads['source_update' if first_operation == 'hide' else 'hide']
+    first.start()
+    # This event proves the first worker is on its own connection and has
+    # entered the operation before the second worker is released.
+    assert first_ready.wait(timeout=5)
+    assert first_updated.wait(timeout=5)
+    second.start()
+    assert second_attempted.wait(timeout=5)
+    assert not first_finished.is_set()
+    release_first.set()
+    first.join(timeout=10)
+    second.join(timeout=10)
+    assert not first.is_alive() and not second.is_alive()
+    assert not [key for key in results if key.endswith('_error')], results
+
+    final = next(f for f in memory_db.get_briefing_memory_snapshot(
+        owner, '2026-09-15')['facts'] if f['kind'] == 'context')
+    assert final['status'] == 'hidden'
+    assert final['revision'] == (2 if first_operation == 'source_update' else 1)
+    assert final['source']['source_id'] == (
+        newer['gmail_id'] if first_operation == 'source_update' else old['gmail_id'])
+    assert len(final['parent_decision']) == 1
+    assert final['parent_decision'][0]['decision_id'] == 'concurrent-interleave-hide'
 
 
 @pytest.mark.parametrize('corruption', [

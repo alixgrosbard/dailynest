@@ -1,5 +1,7 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -350,6 +352,144 @@ def test_parent_control_after_snapshot_wins_without_revision_increment(
                     build="parent-race")
     assert result["rejected"][0]["reason"] == "parent_state_changed"
     assert result["applied"] == []
+
+
+@pytest.mark.parametrize("order", ["undo-first", "bridge-first"])
+def test_postgres_parent_undo_and_event_bridge_do_not_deadlock(memory_db,
+                                                               monkeypatch,
+                                                               order):
+    """A parent Undo and the private bridge must serialize without a lock cycle."""
+    if not hasattr(memory_db, "dsn"):
+        pytest.skip("real PostgreSQL interleaving only")
+
+    uid, snapshot = _seed_event(memory_db)
+    decision_id = memory_db.save_parent_item_correction(
+        uid, "event", "practice", new_child="Jack")
+    assert decision_id
+    raw = _valid_raw(snapshot)
+    undo_has_parent = Event()
+    bridge_has_event = Event()
+
+    import briefing_memory
+    from database_pg import PostgresDatabase
+
+    original_dict_cursor = PostgresDatabase._dict_cursor
+
+    class PausedCursor:
+        def __init__(self, cursor):
+            self._cursor = cursor
+
+        def execute(self, sql, params=None):
+            result = self._cursor.execute(sql, params)
+            if ("SELECT d.* FROM parent_item_decisions" in sql and
+                    "FOR UPDATE" in sql):
+                undo_has_parent.set()
+                if order == "undo-first":
+                    assert bridge_has_event.wait(10)
+            return result
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    def paused_dict_cursor(conn):
+        return PausedCursor(original_dict_cursor(conn))
+
+    original_execute = briefing_memory._execute
+
+    def observed_execute(conn, sql, params=()):
+        result = original_execute(conn, sql, params)
+        if ("SELECT * FROM pending_events" in sql and
+                "FOR UPDATE" in sql):
+            bridge_has_event.set()
+            if order == "bridge-first":
+                assert undo_has_parent.wait(10)
+        return result
+
+    monkeypatch.setattr(PostgresDatabase, "_dict_cursor",
+                        staticmethod(paused_dict_cursor))
+    monkeypatch.setattr(briefing_memory, "_execute", observed_execute)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        if order == "undo-first":
+            undo_future = pool.submit(
+                memory_db.undo_parent_decision, uid, decision_id,
+                "event", "practice")
+            assert undo_has_parent.wait(10)
+            bridge_future = pool.submit(
+                _apply, memory_db, uid, snapshot, raw, [_new_source()],
+                "parent-undo-interleave")
+            assert bridge_has_event.wait(10)
+        else:
+            bridge_future = pool.submit(
+                _apply, memory_db, uid, snapshot, raw, [_new_source()],
+                "parent-undo-interleave")
+            assert bridge_has_event.wait(10)
+            undo_future = pool.submit(
+                memory_db.undo_parent_decision, uid, decision_id,
+                "event", "practice")
+            assert undo_has_parent.wait(10)
+        undo_result = undo_future.result(timeout=10)
+        bridge_result = bridge_future.result(timeout=10)
+
+    assert undo_result is True
+    assert bridge_result["applied"] == []
+    assert bridge_result["rejected"][0]["reason"] == "parent_state_changed"
+    assert memory_db.get_pending_event("practice")["child_name"] is None
+
+
+def test_event_bridge_rechecks_series_parent_projection(memory_db):
+    uid = memory_db.create_user("series-bridge@example.com", "series-bridge-google")
+    series_key = "https://karate.example/series/bridge"
+    old_body = "Enrollment URL in source. Practice is September 24 from 6 PM to 8 PM"
+    for event_id, day, source_id in (
+            ("practice-1", "2026-09-24", "old-series-1"),
+            ("practice-2", "2026-10-01", "old-series-2")):
+        memory_db.add_pending_event(
+            event_id, "Practice", f"{day} 18:00:00",
+            end_time=f"{day} 20:00:00", user_id=uid, child_name="Avery",
+            source_email_id=source_id, source_series_key=series_key,
+            series_key_evidence="Enrollment URL in source",
+            source_mailbox_user_id="mailbox-a")
+        assert memory_db.register_briefing_item_source(uid, "event", event_id, {
+            "gmail_id": source_id,
+            "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-04 12:00:00",
+            "body": old_body,
+            "_schedule_field_evidence": {
+                "start_time": old_body,
+                "end_time": old_body,
+            },
+        })
+
+    snapshot = memory_db.get_briefing_memory_snapshot(uid, "2026-09-14")
+    first = next(f for f in snapshot["facts"] if f["item_id"] == "practice-1")
+    decision_id = memory_db.save_parent_item_correction(
+        uid, "event", "practice-1", new_child="Jack", scope="series")
+    assert decision_id
+
+    current = memory_db.get_briefing_memory_snapshot(uid, "2026-09-14")
+    current_series = [f for f in current["facts"] if f["kind"] == "event"]
+    assert {f["item_id"] for f in current_series if f["parent_decision"]} == {
+        "practice-1", "practice-2"}
+    assert all(f["parent_decision"][0]["decision_id"] == decision_id
+               for f in current_series)
+
+    source = dict(_new_source(), gmail_id="new-series-1")
+    raw = {
+        "memory_ref": first["memory_ref"], "item_id": "practice-1",
+        "kind": "event", "revision": first["revision"], "action": "update",
+        "reason": "new schedule confirmed",
+        "values": {"end_time": "2026-09-24 20:30:00"},
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"],
+        "evidence_quote": NEW_QUOTE,
+        "field_quotes": {"end_time": NEW_QUOTE},
+    }
+    result = _apply(memory_db, uid, snapshot, raw, [source],
+                    build="series-parent-guard")
+    assert result["applied"] == []
+    assert result["rejected"][0]["reason"] == "parent_state_changed"
 
 
 def test_competing_event_memory_updates_have_one_winner(memory_db):

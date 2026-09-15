@@ -6,6 +6,7 @@ Simple, scannable daily email grouped by child with emoji markers.
 import hashlib
 import hmac
 import html
+import json
 import os
 import re
 import uuid
@@ -1254,6 +1255,57 @@ def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> b
     payload = f"action_undismiss:{user_id}:{action_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
+
+
+def _context_parent_token(operation: str, user_id: str, context_id: str,
+                          decision_id: str) -> str:
+    if operation not in ('hide', 'undo') or not user_id or not context_id or not decision_id:
+        return ''
+    secret = os.environ.get(
+        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = json.dumps(
+        ['briefing_context', operation, 'context', str(user_id),
+         str(context_id), str(decision_id)],
+        ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_context_hide_url(base_url: str, user_id: str, context_id: str,
+                            decision_id: str) -> str:
+    """Sign a parent Hide for one exact private context fact."""
+    token = _context_parent_token('hide', user_id, context_id, decision_id)
+    if not token:
+        return ''
+    return (f'{base_url.rstrip("/")}/briefing/context/'
+            f'{url_quote(str(context_id), safe="")}/hide?'
+            f'u={url_quote(str(user_id), safe="")}&d={url_quote(str(decision_id), safe="")}&t={token}')
+
+
+def verify_context_hide_token(user_id: str, context_id: str,
+                              decision_id: str, token: str) -> bool:
+    expected = _context_parent_token('hide', user_id, context_id, decision_id)
+    return bool(expected and isinstance(token, str)
+                and re.fullmatch(r'[0-9a-f]{32}', token)
+                and hmac.compare_digest(expected, token))
+
+
+def signed_context_undo_url(base_url: str, user_id: str, context_id: str,
+                            decision_id: str) -> str:
+    """Sign Undo for the exact Hide decision that is shown to the parent."""
+    token = _context_parent_token('undo', user_id, context_id, decision_id)
+    if not token:
+        return ''
+    return (f'{base_url.rstrip("/")}/briefing/context/'
+            f'{url_quote(str(context_id), safe="")}/undo?'
+            f'u={url_quote(str(user_id), safe="")}&d={url_quote(str(decision_id), safe="")}&t={token}')
+
+
+def verify_context_undo_token(user_id: str, context_id: str,
+                              decision_id: str, token: str) -> bool:
+    expected = _context_parent_token('undo', user_id, context_id, decision_id)
+    return bool(expected and isinstance(token, str)
+                and re.fullmatch(r'[0-9a-f]{32}', token)
+                and hmac.compare_digest(expected, token))
 
 
 def _gcal_url_for_event(event: dict) -> str:
@@ -26169,6 +26221,148 @@ class DigestSender:
         except Exception:
             pass
         return row_html
+
+    def _v2_owned_context(self, item: Dict):
+        """Return the exact owner-scoped stored context, if it exists."""
+        if not isinstance(item, dict) or not self.db or not self.user_id:
+            return None
+        context_id = str(item.get('item_id') or '').strip()
+        if not context_id:
+            return None
+        # The supplied row is approved display content, but any explicit
+        # identity claims are capabilities.  A conflicting claim must never
+        # pivot the lookup to a guessed context or mint a Hide URL for the
+        # stored row that happens to share its item_id.
+        if any(
+                key in item and item.get(key) not in (None, '') and
+                str(item.get(key)).strip() != expected
+                for key, expected in (
+                    ('owner_id', self.user_id),
+                    ('kind', 'context'),
+                    ('item_kind', 'context'),
+                    ('context_kind', 'context'))):
+            return None
+        try:
+            snapshot = self.db.get_briefing_memory_snapshot(
+                self.user_id, date.today().isoformat())
+            if snapshot.get('owner_id') != self.user_id:
+                return None
+            stored = next((fact for fact in snapshot.get('facts', [])
+                         if isinstance(fact, dict)
+                         and fact.get('kind') == 'context'
+                         and str(fact.get('item_id') or '') == context_id), None)
+            if not stored:
+                return None
+            explicit_ref = str(item.get('memory_ref') or '').strip()
+            if explicit_ref and explicit_ref != str(stored.get('memory_ref') or '').strip():
+                return None
+            explicit_context_id = str(item.get('context_id') or '').strip()
+            if explicit_context_id and explicit_context_id != context_id:
+                return None
+            return stored
+        except Exception:
+            return None
+
+    def _v2_context_source_url(self, item: Dict, detail_fields) -> str:
+        """Sign one source only when stored proof covers displayed content."""
+        from source_email_links import authorized_mailbox
+        stored = self._v2_owned_context(item)
+        if not stored:
+            return ''
+        fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+        stored_fields = stored.get('fields') if isinstance(stored.get('fields'), dict) else {}
+        evidence = stored.get('evidence_records')
+        if not isinstance(evidence, dict):
+            return ''
+        displayed = []
+        title = str(item.get('title') or fields.get('title') or fields.get('name') or '').strip()
+        if title:
+            if fields.get('title'):
+                title_key = 'title'
+            elif fields.get('name'):
+                title_key = 'name'
+            elif stored_fields.get('title') == title:
+                title_key = 'title'
+            else:
+                title_key = 'name'
+            displayed.append((title_key, title))
+        displayed.extend(detail_fields)
+        child = str(item.get('child') or fields.get('child') or '').strip()
+        if child:
+            displayed.append(('child', child))
+        proofs = []
+        for key, value in displayed:
+            record = evidence.get(key)
+            stored_value = str(stored_fields.get(key) or '').strip()
+            if (not value or stored_value != value or not isinstance(record, dict)
+                    or record.get('evidence_status') != 'verified'):
+                return ''
+            source_id = str(record.get('source_email_id') or '').strip()
+            mailbox = str(record.get('source_mailbox_user_id') or '').strip()
+            if not source_id or not mailbox:
+                return ''
+            proofs.append((source_id, mailbox))
+        if not proofs or len(set(proofs)) != 1:
+            return ''
+        source_id, mailbox = proofs[0]
+        if not authorized_mailbox(self.db, self.user_id, mailbox):
+            return ''
+        # This probe deliberately carries no kind/item ID. The shared helper
+        # therefore signs only the exact authorized source, never dispatching
+        # a context ID through legacy event/action identity lookup.
+        probe = {'source_email_id': source_id,
+                 'source_mailbox_user_id': mailbox}
+        return self._v2_source_url(source_id, item=probe)
+
+    def _v2_render_context_row(self, item: Dict) -> str:
+        """Render one explicitly supplied, verified private context fact.
+
+        Context is neither an event nor a to-do: it has no date, Calendar or
+        Done affordance. Callers must deliberately invoke this helper; normal
+        section builders never insert context facts.
+        """
+        if not isinstance(item, dict):
+            return ''
+        context_id = str(item.get('item_id') or '').strip()
+        fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+        title = str(item.get('title') or fields.get('title') or
+                    fields.get('name') or '').strip()
+        detail_fields = [(key, str(fields.get(key) or '').strip()) for key in
+                         ('description', 'instructions', 'policy', 'contact')
+                         if str(fields.get(key) or '').strip()]
+        if not title and not detail_fields:
+            return ''
+        detail = ' · '.join(value for _, value in detail_fields)
+        child = str(item.get('child') or fields.get('child') or '').strip()
+        source_url = self._v2_context_source_url(item, detail_fields)
+        owned = self._v2_owned_context(item)
+        links = [('See email', source_url or None)]
+        if owned and self.user_id:
+            try:
+                hide_id = str(uuid.uuid4())
+                from digest_sender import signed_context_hide_url
+                hide_url = signed_context_hide_url(
+                    self.base_url, self.user_id,
+                    str(item.get('item_id') or ''), hide_id)
+            except Exception:
+                hide_url = ''
+        else:
+            hide_url = ''
+        links.append(('Hide', hide_url or None))
+        labels = ' · '.join(
+            (f'<a href="{_esc(href)}" class="dn-quiet-link">{_esc(label)}</a>'
+             if href else f'<span aria-disabled="true" style="color:gray" '
+                         f'title="Unavailable">{_esc(label)}</span>')
+            for label, href in links)
+        kid_html = (f'<span class="dn-kid">{_esc(child)}</span>' if child else '')
+        detail_html = ' &middot; '.join(_esc(value) for _, value in detail_fields)
+        return (
+            f'<table class="dn-row" data-dn-context-id="{_esc(str(item.get("item_id") or ""))}">'
+            '<tr><td class="dn-row-cell">'
+            f'<div class="dn-row-title">{_esc(title)}{kid_html}</div>'
+            f'{(f"<div class=\"dn-row-detail\">{detail_html}</div>" if detail_html else "")}'
+            f'<div class="dn-row-links">{labels}</div>'
+            '</td></tr></table>')
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:

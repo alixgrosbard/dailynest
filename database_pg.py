@@ -3684,6 +3684,24 @@ class PostgresDatabase:
                 conn, user_id, snapshot, accepted, current_sources, build_id,
                 acceptance_time=acceptance_time)
 
+    def hide_briefing_context(self, user_id: str, context_id: str, *,
+                              decision_id: str, applied_at: str) -> dict:
+        """Postgres twin for the explicit context parent Hide API."""
+        from briefing_memory import hide_briefing_context
+        with self._connection() as conn:
+            return hide_briefing_context(
+                conn, user_id, context_id, decision_id=decision_id,
+                applied_at=applied_at)
+
+    def undo_briefing_context_hide(self, user_id: str, context_id: str,
+                                   decision_id: str, *, applied_at: str) -> dict:
+        """Postgres twin for the exact context parent Undo API."""
+        from briefing_memory import undo_briefing_context_hide
+        with self._connection() as conn:
+            return undo_briefing_context_hide(
+                conn, user_id, context_id, decision_id,
+                applied_at=applied_at)
+
     def register_briefing_item_source(self, user_id: str, item_kind: str,
                                       item_id: str, source: dict) -> bool:
         """Mirror of database.py's register_briefing_item_source."""

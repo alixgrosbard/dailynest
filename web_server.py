@@ -13595,6 +13595,104 @@ def unhide_item_route(item_kind, item_id):
     )
 
 
+def _private_context_route_item(db, user_id, context_id):
+    """Resolve one exact private context row without title-based lookup."""
+    try:
+        snapshot = db.get_briefing_memory_snapshot(
+            user_id, datetime.now(pytz.utc).strftime('%Y-%m-%d'))
+        for fact in snapshot.get('facts') or []:
+            if (fact.get('kind') == 'context' and
+                    str(fact.get('item_id') or '') == str(context_id)):
+                return fact
+    except Exception as exc:
+        print(f'[context-control] read failed: {type(exc).__name__}')
+    return None
+
+
+_PRIVATE_CONTEXT_CONTROL_TEMPLATE = """
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>{{ heading }} - DailyNest</title></head>
+<body style="margin:0;padding:48px 18px;background:#FDF8F3;font-family:Nunito,-apple-system,sans-serif;color:#1A1A1F;">
+<main style="max-width:440px;margin:0 auto;padding:34px 28px;background:#FFFEFC;border:1px solid #E4DCD0;border-radius:14px;">
+<h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;font-size:28px;margin:0 0 14px;color:#1A1A1F;">{{ heading }}</h1>
+{% if detail %}<div style="background:#FDF8F3;border-left:3px solid #E8726A;padding:12px 16px;margin:0 0 20px;font-family:Fraunces,Georgia,serif;">{{ detail }}</div>{% endif %}
+{% if method == 'GET' %}<form method="post"><button type="submit" style="background:#4A7AE5;color:#fff;border:0;border-radius:999px;padding:12px 24px;font-weight:700;">{{ button }}</button></form>
+{% else %}<p style="color:#4A4A52;line-height:1.6;">{{ body }}</p>{% endif %}
+</main></body></html>
+"""
+
+
+@app.route('/briefing/context/<context_id>/hide', methods=['GET', 'POST'])
+def hide_briefing_context_route(context_id):
+    """Signed private context Hide: GET reads, POST applies the mutation."""
+    user_id = (request.args.get('u') or '').strip()
+    decision_id = (request.args.get('d') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_context_hide_token, signed_context_undo_url
+    if (not user_id or not decision_id or
+            not verify_context_hide_token(user_id, context_id, decision_id, token)):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    item = _private_context_route_item(db, user_id, context_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+    detail = str(item.get('title') or fields.get('title') or
+                 fields.get('name') or fields.get('description') or
+                 fields.get('instructions') or fields.get('policy') or '').strip()
+    if request.method == 'GET':
+        return render_template_string(
+            _PRIVATE_CONTEXT_CONTROL_TEMPLATE, heading='Hide this family note?',
+            detail=detail, method='GET', button='Hide')
+    stamp = datetime.now(pytz.utc).isoformat()
+    outcome = db.hide_briefing_context(
+        user_id, context_id, decision_id=decision_id, applied_at=stamp)
+    record = (outcome.get('applied') or outcome.get('reused') or [{}])[0]
+    if outcome.get('rejected'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    exact_decision = str(record.get('decision_id') or decision_id)
+    undo_url = signed_context_undo_url(
+        request.host_url.rstrip('/') or 'https://dailynest.io',
+        user_id, context_id, exact_decision)
+    return render_template_string(
+        DISMISS_CONFIRM_TEMPLATE, item_text=detail, undo_url=undo_url,
+        explanation='This exact family note is hidden. Nothing else was changed.')
+
+
+@app.route('/briefing/context/<context_id>/undo', methods=['GET', 'POST'])
+def undo_briefing_context_hide_route(context_id):
+    """Signed private context Undo: GET reads, POST applies the mutation."""
+    user_id = (request.args.get('u') or '').strip()
+    decision_id = (request.args.get('d') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    from digest_sender import verify_context_undo_token
+    if (not user_id or not decision_id or
+            not verify_context_undo_token(user_id, context_id, decision_id, token)):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    item = _private_context_route_item(db, user_id, context_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+    detail = str(item.get('title') or fields.get('title') or
+                 fields.get('name') or fields.get('description') or
+                 fields.get('instructions') or fields.get('policy') or '').strip()
+    if request.method == 'GET':
+        return render_template_string(
+            _PRIVATE_CONTEXT_CONTROL_TEMPLATE, heading='Restore this family note?',
+            detail=detail, method='GET', button='Restore')
+    stamp = datetime.now(pytz.utc).isoformat()
+    outcome = db.undo_briefing_context_hide(
+        user_id, context_id, decision_id, applied_at=stamp)
+    if outcome.get('rejected'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE, avatar_bg='#4A7AE5', initial='+',
+        headline='Back on your list.',
+        subhead='This note can appear in a future briefing again.',
+        item_text=detail)
+
+
 @app.route('/digest/hidden', methods=['GET'])
 def hidden_items_review_route():
     """Recovery surface behind the digest's collapsed 'Hidden' line.

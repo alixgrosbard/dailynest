@@ -35,6 +35,11 @@ _TARGET_ALLOWLIST = (
     "item_kind", "item_id", "old_dismissed_at", "applied_dismissed_at",
     "old_child", "applied_child", "baseline_dismiss_signal_id",
 )
+_CONTEXT_PARENT_ALLOWLIST = (
+    "decision_id", "context_id", "decision_action",
+    "prior_lifecycle_status", "applied_lifecycle_status",
+        "prior_revision", "applied_revision", "applied_at",
+    )
 
 _CONTEXT_FIELD_ALLOWLIST = frozenset({
     "context_type", "title", "name", "description", "instructions",
@@ -269,6 +274,35 @@ def _parent_decisions(conn, user_id):
     return by_item
 
 
+def _context_parent_decisions(conn, user_id):
+    """Project active parent Hide choices for exact context identities."""
+    columns = _columns(conn, "briefing_context_parent_decisions")
+    required = {"user_id", "decision_id", "context_id", "decision_action",
+                "sequence_id", "prior_lifecycle_status",
+                "applied_lifecycle_status", "prior_revision",
+                "applied_revision", "applied_at", "undone_at"}
+    if not columns or not required <= columns:
+        return {}
+    rows = _execute(
+        conn,
+        "SELECT * FROM briefing_context_parent_decisions "
+        "WHERE user_id=? AND undone_at IS NULL ORDER BY sequence_id",
+        (user_id,),
+    ).fetchall()
+    by_context = {}
+    for raw in rows:
+        row = dict(raw)
+        context_id = str(row.get("context_id") or "").strip()
+        if not context_id or row.get("decision_action") != "hide":
+            continue
+        decision = {key: row[key] for key in _CONTEXT_PARENT_ALLOWLIST
+                    if key in row}
+        decision["item_kind"] = "context"
+        decision["item_id"] = context_id
+        by_context.setdefault(context_id, []).append(decision)
+    return by_context
+
+
 def _state_value(state, row, name, *, default=None):
     # State columns are authoritative, including NULL for a deliberate clear.
     return state[name] if name in state else row.get(name, default)
@@ -297,6 +331,7 @@ def _context_facts(conn, user_id):
     if not _table_exists(conn, "briefing_context_facts"):
         return []
     facts = []
+    parent_decisions = _context_parent_decisions(conn, user_id)
     for row in _rows(conn, "briefing_context_facts", user_id):
         context_id = str(row.get("context_id") or "").strip()
         if not context_id:
@@ -336,7 +371,8 @@ def _context_facts(conn, user_id):
             revision = 0
         ref = "mem_" + hashlib.sha256(
             f"{user_id}\x1fcontext\x1f{context_id}".encode()).hexdigest()[:24]
-        title = _pick(fields, "title", "name", "context_type", default="")
+        # Context type is metadata, never a fabricated customer-facing title.
+        title = _pick(fields, "title", "name", default="")
         facts.append({
             "memory_ref": ref,
             "kind": "context",
@@ -364,7 +400,7 @@ def _context_facts(conn, user_id):
                 "evidence_records": projected_evidence,
             },
             "evidence_records": projected_evidence,
-            "parent_decision": [],
+            "parent_decision": parent_decisions.get(context_id, []),
             "relationships": relationships,
         })
     return facts
@@ -658,7 +694,13 @@ def _event_current_projection(target, state):
 
 
 def _locked_event_authority(conn, owner, item_id):
-    """Lock and reread the event, item state, and parent decisions."""
+    """Lock and reread the event and item state plus parent decisions.
+
+    The event row is the serialization point for this private bridge. Parent
+    decisions are reread after that lock, but are deliberately not locked here:
+    parent Undo locks the decision audit row before the event row, so locking
+    both rows in this path creates a PostgreSQL cycle.
+    """
     suffix = " FOR UPDATE" if not _is_sqlite(conn) else ""
     target = _fetchone_dict(_execute(
         conn, "SELECT * FROM pending_events WHERE user_id=? AND event_id=?" +
@@ -666,12 +708,6 @@ def _locked_event_authority(conn, owner, item_id):
     state = _fetchone_dict(_execute(
         conn, "SELECT * FROM briefing_item_state WHERE user_id=? "
         "AND item_kind='event' AND item_id=?" + suffix, (owner, item_id)))
-    if not _is_sqlite(conn):
-        # Parent rows are the other authoritative input that can change
-        # without incrementing item-state revision.
-        _execute(conn, "SELECT decision_id FROM parent_item_decisions "
-                       "WHERE user_id=? AND item_kind='event' AND item_id=? "
-                       "FOR UPDATE", (owner, item_id)).fetchall()
     parents = _parent_decisions(conn, owner).get(("event", item_id), [])
     return target, state, parents
 
@@ -1076,6 +1112,280 @@ def apply_memory_decisions(conn, user_id: str, snapshot: Dict[str, Any],
     finally:
         if _is_sqlite(conn):
             conn.row_factory = original_factory
+
+
+def _context_parent_record(row, *, outcome=None):
+    """Return the public, text-free identity and lifecycle receipt."""
+    record = {
+        "decision_id": str(row.get("decision_id") or ""),
+        "decision_action": row.get("decision_action") or "hide",
+        "prior_lifecycle_status": row.get("prior_lifecycle_status"),
+        "applied_lifecycle_status": row.get("applied_lifecycle_status"),
+        "prior_revision": int(row.get("prior_revision") or 0),
+        "applied_revision": int(row.get("applied_revision") or 0),
+        "applied_at": row.get("applied_at"),
+    }
+    if row.get("undone_at"):
+        record["undone_at"] = row.get("undone_at")
+    if row.get("undo_result"):
+        record["undo_result"] = row.get("undo_result")
+    if row.get("undo_applied_revision") is not None:
+        record["undo_applied_revision"] = int(row["undo_applied_revision"])
+    if outcome:
+        record["outcome"] = outcome
+    return record
+
+
+def _context_parent_undo_record(row, *, outcome=None):
+    """Return the canonical receipt for the original Undo operation."""
+    try:
+        hide_revision = int(row.get("applied_revision") or 0)
+        undo_revision = int(row.get("undo_applied_revision") or hide_revision + 1)
+    except (TypeError, ValueError):
+        hide_revision, undo_revision = 0, 1
+    record = {
+        "decision_id": str(row.get("decision_id") or ""),
+        "decision_action": row.get("decision_action") or "hide",
+        "prior_lifecycle_status": "hidden",
+        "applied_lifecycle_status": "active",
+        "prior_revision": hide_revision,
+        "applied_revision": undo_revision,
+        "applied_at": row.get("undone_at"),
+        "undone_at": row.get("undone_at"),
+        "undo_applied_revision": undo_revision,
+    }
+    if row.get("undo_result"):
+        record["undo_result"] = row.get("undo_result")
+    if outcome:
+        record["outcome"] = outcome
+    return record
+
+
+def _context_parent_result(bucket, context_id, reason=None, **extra):
+    row = {"context_id": str(context_id or "")}
+    if reason:
+        row["reason"] = reason
+    row.update(extra)
+    return {"applied": [] if bucket != "applied" else [row],
+            "reused": [] if bucket != "reused" else [row],
+            "rejected": [] if bucket != "rejected" else [row]}
+
+
+def _apply_context_parent_operation(conn, user_id, context_id, *,
+                                    decision_id, applied_at, undo=False):
+    """Apply one exact parent Hide or its matching Undo.
+
+    The context row is locked before any audit lookup. The caller owns the
+    outer connection transaction; this helper starts a SQLite IMMEDIATE
+    transaction only when called directly through a fresh connection.
+    """
+    owner = str(user_id or "").strip()
+    context = str(context_id or "").strip()
+    decision = str(decision_id or "").strip()
+    stamp = _source_clock(applied_at)
+    operation = "undo" if undo else "hide"
+    if not owner or not context or not decision or not stamp:
+        return _context_parent_result(
+            "rejected", context, "invalid_operation_identity")
+
+    started = False
+    savepoint = "dn_context_parent"
+    if _is_sqlite(conn) and not conn.in_transaction:
+        _execute(conn, "BEGIN IMMEDIATE")
+        started = True
+    else:
+        _execute(conn, "SAVEPOINT " + savepoint)
+    try:
+        lock_sql = ("SELECT * FROM briefing_context_facts "
+                    "WHERE user_id=? AND context_id=?")
+        if not _is_sqlite(conn):
+            lock_sql += " FOR UPDATE"
+        context_row = _fetchone_dict(_execute(conn, lock_sql, (owner, context)))
+        if context_row is None:
+            result = _context_parent_result("rejected", context,
+                                            "context_not_found")
+            if not started:
+                _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+            return result
+
+        existing = _fetchone_dict(_execute(
+            conn,
+            "SELECT * FROM briefing_context_parent_decisions "
+            "WHERE decision_id=?",
+            (decision,),
+        ))
+        if existing is not None and (
+                str(existing.get("user_id") or "") != owner or
+                str(existing.get("context_id") or "") != context or
+                str(existing.get("decision_action") or "") != "hide"):
+            result = _context_parent_result("rejected", context,
+                                            "decision_id_conflict",
+                                            decision_id=decision)
+            if not started:
+                _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+            return result
+
+        status = str(context_row.get("lifecycle_status") or "")
+        try:
+            revision = int(context_row.get("revision"))
+        except (TypeError, ValueError):
+            revision = -1
+
+        if not undo:
+            if existing is not None:
+                if (existing.get("undone_at") is None and status == "hidden"
+                        and revision == int(existing.get("applied_revision") or -1)):
+                    result = _context_parent_result(
+                        "reused", context,
+                        **_context_parent_record(existing, outcome="reused"))
+                else:
+                    result = _context_parent_result("rejected", context,
+                                                    "decision_id_reuse",
+                                                    decision_id=decision)
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            active = _fetchone_dict(_execute(
+                conn,
+                "SELECT * FROM briefing_context_parent_decisions "
+                "WHERE user_id=? AND context_id=? AND undone_at IS NULL "
+                "ORDER BY sequence_id DESC LIMIT 1",
+                (owner, context),
+            ))
+            if active is not None:
+                try:
+                    active_revision = int(active.get("applied_revision") or -1)
+                except (TypeError, ValueError):
+                    active_revision = -1
+                if status == "hidden" and revision == active_revision:
+                    result = _context_parent_result(
+                        "reused", context,
+                        **_context_parent_record(active, outcome="reused"))
+                    if not started:
+                        _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                    return result
+            if status != "active":
+                result = _context_parent_result("rejected", context,
+                                                "inactive_context")
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            next_revision = revision + 1
+            update_sql = ("UPDATE briefing_context_facts SET revision=?, "
+                          "lifecycle_status=?, updated_at=? "
+                          "WHERE user_id=? AND context_id=? AND revision=? "
+                          "AND lifecycle_status=?")
+            updated = _execute(conn, update_sql, (
+                next_revision, "hidden", stamp, owner, context, revision, "active"))
+            if updated.rowcount != 1:
+                result = _context_parent_result("rejected", context,
+                                                "context_state_changed")
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            _execute(conn, """INSERT INTO briefing_context_parent_decisions
+                (decision_id,user_id,context_id,decision_action,
+                 prior_lifecycle_status,applied_lifecycle_status,
+                 prior_revision,applied_revision,applied_at)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (decision, owner, context, "hide", status, "hidden",
+                 revision, next_revision, stamp))
+            record = {"decision_id": decision, "context_id": context,
+                      "decision_action": "hide",
+                      "applied_revision": next_revision,
+                      "prior_revision": revision,
+                      "prior_lifecycle_status": status,
+                      "applied_lifecycle_status": "hidden",
+                      "applied_at": stamp}
+        else:
+            if existing is None:
+                result = _context_parent_result("rejected", context,
+                                                "hide_decision_not_found",
+                                                decision_id=decision)
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            if existing.get("undone_at") is not None:
+                latest = _fetchone_dict(_execute(
+                    conn,
+                    "SELECT decision_id FROM briefing_context_parent_decisions "
+                    "WHERE user_id=? AND context_id=? AND undone_at IS NULL "
+                    "ORDER BY sequence_id DESC LIMIT 1",
+                    (owner, context),
+                ))
+                if latest is not None and latest.get("decision_id") != decision:
+                    result = _context_parent_result("rejected", context,
+                                                    "stale_hide",
+                                                    decision_id=decision)
+                else:
+                    result = _context_parent_result(
+                        "reused", context,
+                        **_context_parent_undo_record(existing, outcome="reused"))
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            expected_revision = int(existing.get("applied_revision") or -1)
+            if status != "hidden" or revision != expected_revision:
+                result = _context_parent_result("rejected", context,
+                                                "stale_hide",
+                                                decision_id=decision)
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            next_revision = revision + 1
+            update_sql = ("UPDATE briefing_context_facts SET revision=?, "
+                          "lifecycle_status=?, updated_at=? "
+                          "WHERE user_id=? AND context_id=? AND revision=? "
+                          "AND lifecycle_status=?")
+            updated = _execute(conn, update_sql, (
+                next_revision, "active", stamp, owner, context, revision, "hidden"))
+            if updated.rowcount != 1:
+                result = _context_parent_result("rejected", context,
+                                                "context_state_changed")
+                if not started:
+                    _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+                return result
+            _execute(conn, """UPDATE briefing_context_parent_decisions
+                SET undone_at=?, undo_applied_revision=?, undo_result=?
+                WHERE decision_id=? AND user_id=? AND context_id=?
+                  AND undone_at IS NULL""",
+                (stamp, next_revision, "applied", decision, owner, context))
+            record = {"decision_id": decision, "context_id": context,
+                      "decision_action": "hide",
+                      "applied_revision": next_revision,
+                      "prior_revision": revision,
+                      "prior_lifecycle_status": "hidden",
+                      "applied_lifecycle_status": "active",
+                      "applied_at": stamp, "undone_at": stamp,
+                      "undo_applied_revision": next_revision,
+                      "undo_result": "applied"}
+        if not started:
+            _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+        return {"applied": [record], "reused": [], "rejected": []}
+    except Exception:
+        if started and _is_sqlite(conn):
+            conn.rollback()
+        else:
+            try:
+                _execute(conn, "ROLLBACK TO SAVEPOINT " + savepoint)
+                _execute(conn, "RELEASE SAVEPOINT " + savepoint)
+            except Exception:
+                pass
+        raise
+
+
+def hide_briefing_context(conn, user_id: str, context_id: str, *,
+                          decision_id: str, applied_at: str) -> Dict[str, Any]:
+    return _apply_context_parent_operation(
+        conn, user_id, context_id, decision_id=decision_id,
+        applied_at=applied_at, undo=False)
+
+
+def undo_briefing_context_hide(conn, user_id: str, context_id: str,
+                               decision_id: str, *, applied_at: str) -> Dict[str, Any]:
+    return _apply_context_parent_operation(
+        conn, user_id, context_id, decision_id=decision_id,
+        applied_at=applied_at, undo=True)
 
 
 _MEMORY_DECISION_ACTIONS = frozenset({"keep", "update"})

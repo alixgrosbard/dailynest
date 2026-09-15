@@ -192,6 +192,7 @@ WRITE_METHODS = frozenset({
     'clear_user_sms_optin', 'complete_aggregator_run',
     'complete_digest_job',
     'confirm_event', 'consume_pending_form', 'deactivate_recipient',
+    'hide_briefing_context', 'undo_briefing_context_hide',
     'dedupe_child_history', 'delete_child', 'delete_learned_sender',
     'delete_recipient', 'delete_reparse_targets', 'delete_user',
     'delete_user_tokens', 'delete_waitlist_entry', 'delete_watched_sender',
@@ -308,11 +309,67 @@ class DualWriteDatabase:
             if dual_write_enabled():
                 if name == 'apply_memory_decisions':
                     self._mirror_memory_decisions(args, kwargs, result)
+                elif name in ('hide_briefing_context',
+                              'undo_briefing_context_hide'):
+                    self._mirror_context_parent(name, args, kwargs, result)
                 else:
                     self._mirror_to_secondary(name, args, kwargs)
             return result
 
         return wrapper
+
+    def _mirror_context_parent(self, name, args, kwargs, result):
+        """Mirror only a primary-applied/reused exact parent operation.
+
+        The primary result is the authority for both the server decision ID
+        and its normalized application timestamp. A retry with a different
+        request clock must therefore replay those recorded values, not the
+        caller's new timestamp. Logging is intentionally identity-free so a
+        divergence cannot expose context text.
+        """
+        if not isinstance(result, dict):
+            return
+        bucket = 'applied' if result.get('applied') else 'reused'
+        records = result.get(bucket) or []
+        if not records:
+            return
+        record = records[0] if isinstance(records[0], dict) else {}
+        decision_id = str(record.get('decision_id') or '').strip()
+        context_id = str(record.get('context_id') or '').strip()
+        stamp = str(record.get('applied_at') or '').strip()
+        if not decision_id or not context_id or not stamp:
+            self._log_divergence(name, (), {},
+                                 RuntimeError('primary context receipt missing identity'),
+                                 safe=True)
+            return
+        if len(args) >= 2:
+            mirror_args = list(args)
+            mirror_args[1] = context_id
+            mirror_args = tuple(mirror_args)
+            mirror_kwargs = dict(kwargs)
+            if len(mirror_args) >= 3:
+                mirror_args = list(mirror_args)
+                mirror_args[2] = decision_id
+                mirror_args = tuple(mirror_args)
+                mirror_kwargs.pop('decision_id', None)
+            else:
+                mirror_kwargs['decision_id'] = decision_id
+            mirror_kwargs['applied_at'] = stamp
+        else:
+            mirror_args = args
+            mirror_kwargs = dict(kwargs, context_id=context_id,
+                                 decision_id=decision_id, applied_at=stamp)
+        try:
+            secondary = self._get_secondary()
+            if secondary is None:
+                return
+            mirrored = getattr(secondary, name)(*mirror_args, **mirror_kwargs)
+            if isinstance(mirrored, dict) and mirrored.get('rejected'):
+                self._log_divergence(name, (), {},
+                                     RuntimeError('secondary rejected applied context operation'),
+                                     safe=True)
+        except Exception as exc:
+            self._log_divergence(name, (), {}, exc, safe=True)
 
     @staticmethod
     def _reject_ambiguous_memory_batch(args, kwargs):

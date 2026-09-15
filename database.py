@@ -1211,6 +1211,24 @@ class Database:
                 conn, user_id, snapshot, accepted, current_sources, build_id,
                 acceptance_time=acceptance_time)
 
+    def hide_briefing_context(self, user_id: str, context_id: str, *,
+                              decision_id: str, applied_at: str) -> dict:
+        """Apply an owner-scoped parent Hide to one exact context fact."""
+        from briefing_memory import hide_briefing_context
+        with self._connection() as conn:
+            return hide_briefing_context(
+                conn, user_id, context_id, decision_id=decision_id,
+                applied_at=applied_at)
+
+    def undo_briefing_context_hide(self, user_id: str, context_id: str,
+                                   decision_id: str, *, applied_at: str) -> dict:
+        """Undo only the specified active context Hide decision."""
+        from briefing_memory import undo_briefing_context_hide
+        with self._connection() as conn:
+            return undo_briefing_context_hide(
+                conn, user_id, context_id, decision_id,
+                applied_at=applied_at)
+
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
@@ -3710,6 +3728,33 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_briefing_memory_receipts_build "
                 "ON briefing_memory_receipts(user_id, build_id)")
 
+            # Parent authority for private context facts. This audit is
+            # deliberately separate from parent_item_decisions, whose CHECK
+            # and correction/Undo dispatch remain event/action-only.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS briefing_context_parent_decisions (
+                    sequence_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    decision_id TEXT NOT NULL UNIQUE,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    context_id TEXT NOT NULL,
+                    decision_action TEXT NOT NULL CHECK(decision_action IN ('hide')),
+                    prior_lifecycle_status TEXT NOT NULL,
+                    applied_lifecycle_status TEXT NOT NULL,
+                    prior_revision INTEGER NOT NULL,
+                    applied_revision INTEGER NOT NULL,
+                    applied_at TEXT NOT NULL,
+                    undone_at TEXT,
+                    undo_applied_revision INTEGER,
+                    undo_result TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_briefing_context_parent_item "
+                "ON briefing_context_parent_decisions(user_id, context_id, sequence_id)")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_briefing_context_parent_active "
+                "ON briefing_context_parent_decisions(user_id, context_id, undone_at)")
+
             # C1 — classification_outcomes: every email the Smart Scanner
             # sees gets one row. A nightly resolver fills in user_action 7
             # days after observation by joining against pending_events,
@@ -5841,6 +5886,7 @@ class Database:
         'judge_shadow_results',
         'briefing_context_facts',
         'briefing_memory_receipts',
+        'briefing_context_parent_decisions',
         # --- added 2026-08-04 B1 pre-flip cleanup gap (render_manifest rows
         # persist title/child/source_email_id per row; scan_dispositions
         # persists sender/subject) ---
