@@ -2670,6 +2670,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         job_id = db.create_digest_job(user_id, trigger_source='direct')
         _job_trigger_source = 'direct'
 
+    import job_liveness
+    job_liveness.mark_running(job_id, user_id)
+
     try:
         user = db.get_user(user_id)
         if not user:
@@ -5691,6 +5694,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         raise
 
+    finally:
+        job_liveness.mark_done(job_id)
+
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
                              job_id: str = None, force_saturday_recap: bool = False,
@@ -6124,6 +6130,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='initial_scan')
 
+    import job_liveness
+    job_liveness.mark_running(job_id, user_id)
+
     counts = {'emails_scanned': 0, 'events_persisted': 0,
               'action_items_persisted': 0, 'days_back': hours_back // 24}
 
@@ -6214,6 +6223,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         except Exception:
             pass
         raise
+
+    finally:
+        job_liveness.mark_done(job_id)
 
 
 def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = False):

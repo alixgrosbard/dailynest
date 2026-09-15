@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 import complimentary
+import job_liveness as _job_liveness
 
 # Pure-Python helpers with no DB dependency — reused directly from
 # database.py rather than duplicated. Translating a helper function that
@@ -3940,6 +3941,20 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.

@@ -3331,6 +3331,73 @@ def release_day(email, day, plain=False):
         return False
 
 
+def shadow_skip_reason(db, user):
+    """Why a shadow should NOT be attempted for this family today, or ''.
+
+    Two reads, both fail-open to '' (an unreadable answer runs the shadow
+    as before). First the fleet's own "this family is supposed to be
+    quiet" predicate -- `digest_recovery._intentionally_quiet`, imported
+    by name so the shadow and the recovery pass cannot drift on what
+    quiet means (account off, digests paused, vacation, stopped, marked
+    for reconnect). Then a direct look for a Gmail token row, because a
+    family whose tokens were DELETED rather than flagged carries no
+    reauth mark and still cannot be read.
+
+    Nora, 2026-09-14 and again 2026-09-15 (Render logs): her shadow was
+    claimed, failed on "No OAuth tokens found", handed the day back, and
+    was claimed again by the next 5-minute tick -- about 70 attempts a
+    night for the whole quiet window. It spent no model call (the fetch
+    failed first) but it is a broken loop, and the same release path
+    would also re-pay a Gmail fetch all night for an account whose token
+    refresh fails. The AI-cost plan's Step F: fix ownership defects where
+    the logs show them.
+    """
+    if not user:
+        return ''
+    try:
+        import digest_recovery
+        quiet = digest_recovery._intentionally_quiet(db, user)
+        if quiet:
+            return quiet
+    except Exception:
+        pass
+    try:
+        if user.get('id') and not db.get_user_tokens(user['id']):
+            return 'no Gmail tokens'
+    except Exception:
+        pass
+    return ''
+
+
+def shadow_failure_keeps_claim(error_text):
+    """True when a failed shadow run should KEEP its day claim rather than
+    hand it back for the next tick to retry.
+
+    The release-on-failure in `spawn_shadow_day` exists so one transient
+    Gmail hiccup does not cost a night of the proof. A missing, revoked or
+    unrefreshable token is not transient -- nothing about the next tick
+    changes it -- so retrying it every five minutes until the quiet window
+    closes buys nothing. The classification is `main._is_reauth_error`,
+    imported by name (measurement-parity rule); if that import is not
+    available the answer is False and the old release behaviour stands.
+    """
+    if not error_text:
+        return False
+    try:
+        from main import _is_reauth_error
+    except Exception:
+        return False
+    try:
+        return bool(_is_reauth_error(str(error_text)))
+    except Exception:
+        return False
+
+
+# (email, day) pairs whose quiet skip has already been logged this process,
+# so a 5-minute tick does not print the same sentence 70 times a night.
+_quiet_skip_logged = set()
+
+
 def daily_tick(db, now_utc=None):
     """One shadow day per family per day, in the quiet band. Never raises.
 
@@ -3345,7 +3412,7 @@ def daily_tick(db, now_utc=None):
     during the 7am ET wave. `digest_qa.quiet_window_state` is reused rather
     than reimplemented so there is one clock, not two.
     """
-    out = {'ran': [], 'skipped': ''}
+    out = {'ran': [], 'skipped': '', 'quiet': []}
     try:
         if not shadow_enabled():
             out['skipped'] = 'flag off'
@@ -3369,6 +3436,18 @@ def daily_tick(db, now_utc=None):
                     continue
                 user = db.get_user_by_email(email)
                 if not user:
+                    continue
+                # A family that cannot be read tonight is skipped BEFORE
+                # the claim, not claimed-failed-released every tick. No
+                # claim is taken, so a reconnect later in the window still
+                # gets its shadow. Logged once per (family, day).
+                quiet = shadow_skip_reason(db, user)
+                if quiet:
+                    out['quiet'].append((email, quiet))
+                    if (email, day) not in _quiet_skip_logged:
+                        _quiet_skip_logged.add((email, day))
+                        print(f'[letter-ledger] {day} shadow skipped for '
+                              f'{email}: {quiet}')
                     continue
                 # The claim lives inside spawn_shadow_day so every path
                 # to a run goes through it -- the tick AND the admin
@@ -4024,10 +4103,18 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
         # written, so hand the day back rather than burning a morning of
         # the proof on one transient Gmail error. Only ever hand back a
         # claim THIS call took: a forced run releasing one it never took
-        # is how a second run gets in.
-        if (claimed and day and not (report or {}).get('mode')
-                and not (report or {}).get('state_corrupt')):
-            release_day(user_email, day, plain=plain)
+        # is how a second run gets in. A reauth-class failure (no tokens,
+        # revoked, unrefreshable) KEEPS the claim: the next tick cannot
+        # fix it, and releasing is what made Nora's shadow retry every
+        # five minutes all night (2026-09-14/15).
+        report = report or {}
+        if (claimed and day and not report.get('mode')
+                and not report.get('state_corrupt')):
+            if shadow_failure_keeps_claim(report.get('error')):
+                print(f'[letter-ledger] {day} claim kept for {user_email}: '
+                      'Gmail needs reconnecting; no retry until tomorrow')
+            else:
+                release_day(user_email, day, plain=plain)
 
     name = f'letter-ledger-{user_email}{"-plain" if plain else ""}'
     t = threading.Thread(target=_run, name=name, daemon=True)
