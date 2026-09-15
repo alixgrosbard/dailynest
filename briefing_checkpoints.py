@@ -50,6 +50,10 @@ class LeaseLostError(RuntimeError):
     """The caller no longer owns a live lease for this build."""
 
 
+class FrozenCheckpointError(RuntimeError):
+    """A frozen bundle conflicts, is incomplete, or cannot be verified."""
+
+
 @dataclass(frozen=True)
 class ClaimResult:
     acquired: bool
@@ -83,6 +87,12 @@ class CheckpointContext:
 
     def save_many(self, entries) -> None:
         self.store.save_many(
+            self.build_id, self.lease_token,
+            [(stage, input_digest(inputs), version, payload)
+             for stage, inputs, payload, version in entries])
+
+    def freeze_many(self, entries):
+        return self.store.freeze_many(
             self.build_id, self.lease_token,
             [(stage, input_digest(inputs), version, payload)
              for stage, inputs, payload, version in entries])
@@ -302,6 +312,106 @@ class Checkpoints:
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (stamp, build_id))
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def freeze_many(self, build_id: str, lease_token: str, entries):
+        """Atomically save, then immutably reuse, a related checkpoint bundle."""
+        try:
+            raw_entries = list(entries)
+        except TypeError as exc:
+            raise FrozenCheckpointError("invalid frozen checkpoint bundle") from exc
+        if not raw_entries:
+            raise FrozenCheckpointError("frozen checkpoint bundle is empty")
+
+        encoded = []
+        stage_keys = set()
+        for entry in raw_entries:
+            try:
+                stage_key, digest, schema_version, payload = entry
+            except (TypeError, ValueError) as exc:
+                raise FrozenCheckpointError("invalid frozen checkpoint entry") from exc
+            if (not isinstance(stage_key, str) or not stage_key.strip() or
+                    not isinstance(digest, str) or not digest.strip() or
+                    not isinstance(schema_version, int) or
+                    isinstance(schema_version, bool) or schema_version <= 0 or
+                    stage_key in stage_keys):
+                raise FrozenCheckpointError("invalid frozen checkpoint entry")
+            stage_keys.add(stage_key)
+            try:
+                payload_text = canonical_json(payload)
+            except (TypeError, ValueError, OverflowError, RecursionError,
+                    UnicodeError) as exc:
+                raise FrozenCheckpointError("invalid frozen checkpoint payload") from exc
+            encoded.append((stage_key, digest, schema_version, payload_text,
+                            hashlib.sha256(payload_text.encode("utf-8")).hexdigest()))
+
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            # Capture time only once the transaction owns the write lock. This
+            # prevents a waiter from using a stale lease decision.
+            now = self._clock()
+            row = conn.execute(
+                "SELECT lease_token, lease_expires_at, status FROM briefing_builds "
+                "WHERE build_id = ?", (build_id,)).fetchone()
+            if not self._owns_live_lease(row, lease_token, now):
+                raise LeaseLostError("briefing build lease expired or was superseded")
+
+            persisted = []
+            for stage_key, _digest, _schema_version, _payload_text, _checksum in encoded:
+                rows = conn.execute(
+                    """SELECT input_digest, schema_version, payload, checksum
+                       FROM briefing_checkpoints
+                       WHERE build_id = ? AND stage_key = ?""",
+                    (build_id, stage_key),
+                ).fetchall()
+                if len(rows) > 1:
+                    raise FrozenCheckpointError("duplicate frozen checkpoint identity")
+                persisted.append(rows[0] if rows else None)
+
+            existing_count = sum(value is not None for value in persisted)
+            if existing_count and existing_count != len(encoded):
+                raise FrozenCheckpointError("incomplete frozen checkpoint bundle")
+
+            if not existing_count:
+                stamp = self._stamp(now)
+                for stage_key, digest, schema_version, payload_text, checksum in encoded:
+                    conn.execute(
+                        """INSERT INTO briefing_checkpoints
+                           (build_id, stage_key, input_digest, schema_version, payload,
+                            checksum, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (build_id, stage_key, digest, schema_version, payload_text,
+                         checksum, stamp),
+                    )
+                conn.execute(
+                    "UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
+                    (stamp, build_id),
+                )
+                conn.commit()
+                return [copy.deepcopy(json.loads(item[3])) for item in encoded]
+
+            values = []
+            for (stage_key, digest, schema_version, _payload_text, _checksum), row in zip(
+                    encoded, persisted):
+                saved_digest, saved_schema_version, payload_text, checksum = row
+                if saved_digest != digest or saved_schema_version != schema_version:
+                    raise FrozenCheckpointError("frozen checkpoint input changed")
+                try:
+                    actual = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
+                    if not isinstance(checksum, str) or not secrets.compare_digest(actual, checksum):
+                        raise FrozenCheckpointError("frozen checkpoint checksum is invalid")
+                    value = json.loads(payload_text)
+                except FrozenCheckpointError:
+                    raise
+                except (AttributeError, TypeError, ValueError, UnicodeError) as exc:
+                    raise FrozenCheckpointError("frozen checkpoint payload is invalid") from exc
+                values.append(copy.deepcopy(value))
+            conn.commit()
+            return values
         except Exception:
             conn.rollback()
             raise
