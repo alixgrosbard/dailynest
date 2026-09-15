@@ -329,7 +329,7 @@ def test_picture_pdf_pages_are_handed_to_ocr_as_a_supported_image():
     import sms_media
     seen = []
     client = _client()
-    client._ocr_image_bytes = lambda raw, ctype, allow_vision=False: (
+    client._ocr_image_bytes = lambda raw, ctype, allow_vision=False, **_kw: (
         seen.append((len(raw), ctype, allow_vision)) or YEAR_AT_A_GLANCE)
 
     out = client._ocr_pdf_page_images(_reader(_picture_pdf_bytes()), 'cal.pdf')
@@ -500,8 +500,11 @@ def test_an_attached_photo_of_a_calendar_reads_by_default(monkeypatch):
     the only copy. Inline body images stay on their own opt-in flag."""
     client = _client()
     seen = []
-    client._ocr_image_bytes = lambda raw, ctype, allow_vision=False: (
-        seen.append(allow_vision) or 'First Day of School: September 9, 2026')
+    import sms_media
+    client._ocr_image_outcome = lambda raw, ctype, allow_vision=False, **_kw: (
+        seen.append(allow_vision) or sms_media.OcrOutcome(
+            sms_media.STATUS_TEXT,
+            text='First Day of School: September 9, 2026', attempts=1))
     client._collect_image_parts = lambda payload, out: out.append(
         {'filename': 'calendar.jpg', 'mimeType': 'image/jpeg',
          'body': {'size': 400000, 'attachmentId': 'a'}})
