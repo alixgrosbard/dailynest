@@ -76,8 +76,9 @@ def parse_upload(file_bytes, filename, content_type='', child_hint=None,
         }
     ocr = image_ocr
     if ocr is None:
+        import functools
         from sms_media import ocr_image
-        ocr = ocr_image
+        ocr = functools.partial(ocr_image, caller='upload_ocr')
     ctype = (content_type or '').split(';')[0].strip().lower()
     if not ctype.startswith('image/'):
         ext = (filename or '').rsplit('.', 1)[-1].lower()
