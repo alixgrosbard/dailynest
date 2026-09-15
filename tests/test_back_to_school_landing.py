@@ -83,7 +83,7 @@ class TestBackToSchoolR2Layout:
         assert "Reminder: early pick up tomorrow for Ethan" in body
         # Texting cut to one mockup 2026-07-29 (founder), so no reply
         # bubble renders on any page sharing the R2 template.
-        assert "not by the AI providers that read it for you" in body
+        assert "on API terms that keep it out of their training by default" in body
         assert "Read-only by design" in body
         assert "<h3>Text it to us" not in body  # old third capture card dropped
         assert "timeline of their year" not in body  # replaced by texting demo
