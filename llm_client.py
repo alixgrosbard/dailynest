@@ -17,6 +17,7 @@ for two days nothing read anything at all).
 
 from __future__ import annotations
 
+import json
 import os
 
 DEFAULT_GROK_MODEL = 'grok-4.6'
@@ -77,6 +78,176 @@ def resolve_model(model):
 
 def is_grok_model(model):
     return (model or '').strip().lower().startswith('grok-')
+
+
+# Image-OCR reasoning-effort experiment (AI-cost plan, Step E). Grok's
+# native Chat Completions / Responses APIs take `reasoning_effort` in
+# low|medium|high|xhigh, default high, and it cannot be turned off. On the
+# Anthropic-shaped /v1/messages door this codebase actually calls, the
+# documented control is only `thinking: {type: enabled, budget_tokens: N}`
+# (third-party typings; xAI's own docs do not confirm), and whether a plain
+# body field `reasoning_effort` is even accepted there is UNKNOWN — that is
+# the whole reason `image_effort_bench.py` exists instead of just flipping
+# a flag. This env var only ever touches the OCR image-read call
+# (`sms_media.ocr_image_outcome`); the writer's own reasoning is untouched.
+IMAGE_REASONING_EFFORT_ENV = 'IMAGE_OCR_REASONING_EFFORT'
+_IMAGE_REASONING_LEVELS = ('low', 'medium', 'high')
+
+
+def image_reasoning_effort():
+    """Read-at-call-time env parse. Never raises.
+
+    Accepts `low` / `medium` / `high` (case-insensitive, whitespace
+    trimmed) or `budget:<int>` (an Anthropic-shaped thinking-token budget,
+    for probing the ONLY control xAI's own docs actually confirm on this
+    endpoint). Everything else — unset, blank, the literal `default`, or
+    garbage — returns None, which every caller reads as "ask the provider
+    for nothing; whatever effort it defaults to is what we get".
+    """
+    try:
+        raw = (os.environ.get(IMAGE_REASONING_EFFORT_ENV) or '').strip().lower()
+    except Exception:
+        return None
+    if not raw or raw == 'default':
+        return None
+    if raw in _IMAGE_REASONING_LEVELS:
+        return raw
+    if raw.startswith('budget:'):
+        tail = raw[len('budget:'):].strip()
+        try:
+            n = int(tail)
+        except (TypeError, ValueError):
+            return None
+        return f'budget:{n}'
+    return None
+
+
+def image_reasoning_scope():
+    """/admin/flags reporting helper. 'default' when nothing is asked for,
+    else the family of control in use. Never echoes the raw budget number
+    (that would leak an env value straight into a read-only status page)."""
+    effort = image_reasoning_effort()
+    if effort is None:
+        return 'default'
+    if effort.startswith('budget:'):
+        return 'budget'
+    return effort
+
+
+def reasoning_kwargs(effort, model):
+    """`messages.create` kwargs that ask the vendor for `effort`, or `{}`.
+
+    `{}` — a no-op merge, so a caller that always does
+    `request.update(reasoning_kwargs(...))` stays byte-identical to today
+    when nothing is asked for — for: `effort` unset/blank/'default';
+    `ONESHOT_XAI_ENABLED` off (this is a Grok-only experiment; the Claude
+    paths this codebase still uses for the writer, checker, scanner and
+    parser are never touched by it); or `model` resolving to a non-Grok
+    name (so a stray env value can never leak a `reasoning_effort` or
+    `thinking` field onto an Anthropic call, which would 400).
+
+    `low|medium|high` maps to `extra_body={'reasoning_effort': effort}` —
+    the field xAI's OWN docs document, but only on its native APIs, not on
+    this Anthropic-shaped one; this is the thing the bench exists to
+    verify actually lands. `budget:<N>` maps to the Anthropic-shaped
+    `thinking` control instead, clamped to a 1,024-token floor (the SDK's
+    own minimum) so a tiny requested budget cannot silently become an
+    invalid request.
+    """
+    if not effort or effort == 'default':
+        return {}
+    if not oneshot_xai_enabled():
+        return {}
+    if not is_grok_model(resolve_model(model)):
+        return {}
+    if effort in _IMAGE_REASONING_LEVELS:
+        return {'extra_body': {'reasoning_effort': effort}}
+    if effort.startswith('budget:'):
+        try:
+            n = int(effort.split(':', 1)[1])
+        except (TypeError, ValueError):
+            n = 1024
+        return {'thinking': {'type': 'enabled', 'budget_tokens': max(1024, n)}}
+    return {}
+
+
+def _usage_get(obj, name):
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def usage_summary(resp):
+    """One vendor-agnostic reading of `resp.usage`. Never raises.
+
+    `reasoning_tokens` is read from `usage.output_tokens_details
+    .reasoning_tokens` first, then `usage.reasoning_tokens`, else None —
+    None means "the provider did not report this field", never 0, so the
+    bench can tell "reported zero reasoning" apart from "reports nothing
+    at all here" (the answer to whether a lower effort was actually
+    applied depends on which of those two is true). `raw` is the whole
+    usage object, JSON-safe, for a report that wants to see everything a
+    caller did not think to ask for by name.
+    """
+    out = {'input_tokens': None, 'output_tokens': None,
+           'cache_read_input_tokens': None, 'reasoning_tokens': None,
+           'raw': None}
+    try:
+        usage = getattr(resp, 'usage', None)
+        if usage is None:
+            return out
+        out['input_tokens'] = _usage_get(usage, 'input_tokens')
+        out['output_tokens'] = _usage_get(usage, 'output_tokens')
+        out['cache_read_input_tokens'] = _usage_get(
+            usage, 'cache_read_input_tokens')
+        details = _usage_get(usage, 'output_tokens_details')
+        reasoning = (_usage_get(details, 'reasoning_tokens')
+                    if details is not None else None)
+        if reasoning is None:
+            reasoning = _usage_get(usage, 'reasoning_tokens')
+        out['reasoning_tokens'] = reasoning
+
+        raw = None
+        dump = getattr(usage, 'model_dump', None)
+        if callable(dump):
+            raw = dump()
+        elif isinstance(usage, dict):
+            raw = dict(usage)
+        else:
+            raw = {k: v for k, v in vars(usage).items()
+                  if not str(k).startswith('_')}
+        try:
+            raw = json.loads(json.dumps(raw, default=str))
+        except Exception:
+            raw = None
+        out['raw'] = raw
+    except Exception:
+        pass
+    return out
+
+
+def thinking_chars(resp) -> int:
+    """Total length of every `thinking`-block's `.thinking` text in
+    `resp.content`. 0 when there is none. Never raises — a malformed or
+    missing content list is the same as "no thinking shown"."""
+    total = 0
+    try:
+        for block in (getattr(resp, 'content', None) or []):
+            btype = getattr(block, 'type', None)
+            if btype is None and isinstance(block, dict):
+                btype = block.get('type')
+            if btype != 'thinking':
+                continue
+            text = getattr(block, 'thinking', None)
+            if text is None and isinstance(block, dict):
+                text = block.get('thinking')
+            if isinstance(text, str):
+                total += len(text)
+    except Exception:
+        return total
+    return total
 
 
 class _Messages:
