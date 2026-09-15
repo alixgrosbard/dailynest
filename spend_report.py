@@ -311,11 +311,14 @@ def build_report(daily_rows: List[Dict], letters_by_day: Dict[str, int],
     for day in sorted(all_days):
         letters_sent = int(letters_by_day.get(day) or 0)
         day_spend = bucket_by_day.get(day, {'usd': {}, 'unknown_calls': {}})
-        # "letter" bucket covers ordinary + first-letter combined per the
-        # spec's own label; first_letter is ALSO listed separately under
-        # buckets, so it is intentionally double-counted between the two
-        # views but not summed together here beyond what the label says.
-        relevant_buckets = ('letter', 'image', 'checker')
+        # classify_caller puts each call in exactly ONE bucket, so the
+        # ordinary-letter and first-letter callers (oneshot_digest.may1,
+        # first_double_check#N, ...) are disjoint sets. The per-letter
+        # figure is labelled "ordinary + first letters combined", so both
+        # are summed here, once each. first_letter is also shown on its
+        # own under `buckets`; that is a second view of the same dollars,
+        # not a second count inside this figure.
+        relevant_buckets = ('letter', 'first_letter', 'image', 'checker')
         relevant = sum(day_spend['usd'].get(b, 0.0) for b in relevant_buckets)
         relevant_unknown = sum(day_spend['unknown_calls'].get(b, 0)
                                for b in relevant_buckets)

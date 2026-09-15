@@ -766,6 +766,47 @@ def test_per_letter_mixes_billed_and_estimated_without_double_counting():
     assert 'floor; incomplete' in html
 
 
+def test_per_letter_includes_a_billed_first_letter_call():
+    # Codex re-review of 50a63855: classify_caller is exclusive, so a
+    # first-letter caller (oneshot_digest.may1, first_double_check#N) is
+    # NOT inside the 'letter' bucket. The figure is labelled "ordinary +
+    # first letters combined", so first_letter must be in the numerator.
+    assert llm_pricing.classify_caller('oneshot_digest.may1') == 'first_letter'
+    row = {
+        'day': '2026-09-15', 'provider': 'xai',
+        'caller': 'oneshot_digest.may1', 'model': 'grok-4.6',
+        'calls': 1, 'ok_calls': 1, 'billed_calls': 1,
+        'billed_usd': 0.12, 'input_tokens': 10000, 'output_tokens': 1000,
+        'unknown_calls': 0,
+    }
+    day = spend_report.build_report([row], {'2026-09-15': 1}, 1)['per_day']['2026-09-15']
+    assert day['estimate_per_letter_usd'] == pytest.approx(0.12)
+    assert day['known_usd'] == pytest.approx(0.12)
+    assert day['incomplete'] is False
+
+    # An ordinary letter call the same day adds to it exactly once.
+    ordinary = dict(row, caller='oneshot_digest')
+    day2 = spend_report.build_report(
+        [row, ordinary], {'2026-09-15': 2}, 1)['per_day']['2026-09-15']
+    assert day2['known_usd'] == pytest.approx(0.24)
+    assert day2['estimate_per_letter_usd'] == pytest.approx(0.12)
+
+
+def test_per_letter_counts_an_unknown_cost_first_letter_call():
+    row = {
+        'day': '2026-09-15', 'provider': 'xai',
+        'caller': 'oneshot_digest.first_double_check#1', 'model': 'grok-4.6',
+        'calls': 1, 'ok_calls': 0, 'failed_calls': 1, 'timeout_calls': 1,
+        'billed_calls': 0, 'billed_usd': None,
+        'input_tokens': 0, 'output_tokens': 0, 'unknown_calls': 1,
+    }
+    assert llm_pricing.classify_caller(row['caller']) == 'first_letter'
+    day = spend_report.build_report([row], {'2026-09-15': 1}, 1)['per_day']['2026-09-15']
+    assert day['unknown_calls'] == 1
+    assert day['incomplete'] is True
+    assert day['estimate_per_letter_usd'] == 0.0
+
+
 def test_per_letter_with_only_unknown_calls_is_zero_and_incomplete():
     # A day whose only relevant call has an unknown charge must not
     # read as a free letter without a warning.
