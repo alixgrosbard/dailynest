@@ -26356,11 +26356,13 @@ class DigestSender:
             for label, href in links)
         kid_html = (f'<span class="dn-kid">{_esc(child)}</span>' if child else '')
         detail_html = ' &middot; '.join(_esc(value) for _, value in detail_fields)
+        detail_block = (f'<div class="dn-row-detail">{detail_html}</div>'
+                        if detail_html else '')
         return (
             f'<table class="dn-row" data-dn-context-id="{_esc(str(item.get("item_id") or ""))}">'
             '<tr><td class="dn-row-cell">'
             f'<div class="dn-row-title">{_esc(title)}{kid_html}</div>'
-            f'{(f"<div class=\"dn-row-detail\">{detail_html}</div>" if detail_html else "")}'
+            f'{detail_block}'
             f'<div class="dn-row-links">{labels}</div>'
             '</td></tr></table>')
 
