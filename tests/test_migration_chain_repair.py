@@ -228,6 +228,66 @@ def test_stamped_0046_school_only_gets_checkpoint_branch(migration_schema):
     engine.dispose()
 
 
+def test_both_0046_payloads_survive_ambiguous_0046_stamp(migration_schema):
+    """A database with both payloads applied must be unchanged by repair."""
+    url, _ = migration_schema
+    from alembic import command
+    from sqlalchemy import text
+
+    # Apply both original 0046 payloads, but leave later revisions unapplied.
+    _upgrade(url, "0046_school_calendar_event_scope")
+    engine = _connect(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO users (id, email, google_id) "
+            "VALUES ('both-u', 'both@example.com', 'google-both')"
+        ))
+        conn.execute(text(
+            "INSERT INTO briefing_builds (build_id, owner_id, slot_key, purpose, "
+            "generation, input_manifest, input_digest, pipeline_version, status, "
+            "created_at, updated_at) VALUES "
+            "('both-build', 'both-u', 'slot', 'scheduled', 1, :manifest, "
+            "'both-digest', 'v1', 'complete', '2026-09-14 09:00', '2026-09-14 09:01')"
+        ), {"manifest": '{"source":"both"}'})
+        conn.execute(text(
+            "INSERT INTO briefing_checkpoints (build_id, stage_key, input_digest, "
+            "schema_version, payload, checksum, completed_at) VALUES "
+            "('both-build', 'gather', 'both-digest', 1, :payload, 'both-checksum', "
+            "'2026-09-14 09:00')"
+        ), {"payload": '{"items":["kept"]}'})
+        conn.execute(text(
+            "INSERT INTO pending_events (event_id, user_id, title, start_time, child_name, "
+            "school_calendar_key, school_calendar_audience) VALUES "
+            "('both-event', 'both-u', 'School closed', '2099-01-02 09:00', 'Jack', "
+            "'north', '[\"Jack\"]')"
+        ))
+        conn.execute(text("UPDATE alembic_version SET version_num = '0046'"))
+        before_builds = conn.execute(text(
+            "SELECT * FROM briefing_builds ORDER BY build_id"
+        )).all()
+        before_checkpoints = conn.execute(text(
+            "SELECT * FROM briefing_checkpoints ORDER BY build_id, stage_key"
+        )).all()
+        before_events = conn.execute(text(
+            "SELECT event_id, user_id, title, start_time, child_name, "
+            "school_calendar_key, school_calendar_audience "
+            "FROM pending_events ORDER BY event_id"
+        )).all()
+
+    command.upgrade(_alembic_config(url), "head")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
+        assert conn.execute(text("SELECT * FROM briefing_builds ORDER BY build_id")).all() == before_builds
+        assert conn.execute(text("SELECT * FROM briefing_checkpoints ORDER BY build_id, stage_key")).all() == before_checkpoints
+        after_events = conn.execute(text(
+            "SELECT event_id, user_id, title, start_time, child_name, "
+            "school_calendar_key, school_calendar_audience "
+            "FROM pending_events ORDER BY event_id"
+        )).all()
+        assert after_events == before_events
+    engine.dispose()
+
+
 @pytest.mark.parametrize("stamped_revision", ["0047", "0048", "0049"])
 def test_stamped_later_revision_gets_school_columns_before_0050(
     migration_schema, stamped_revision
@@ -278,6 +338,9 @@ def test_stamped_0050_reconciliation_adds_missing_branch_without_data_loss(
                 "ALTER TABLE pending_events ADD COLUMN school_calendar_audience TEXT"
             )
         )
+        conn.execute(text(
+            "ALTER TABLE pending_events ADD COLUMN source_mailbox_user_id TEXT"
+        ))
         conn.execute(
             text(
                 "INSERT INTO users (id, email, google_id) "
@@ -302,17 +365,25 @@ def test_stamped_0050_reconciliation_adds_missing_branch_without_data_loss(
                 "VALUES ('jack-10', 'u', 'Same title', '2099-01-01 10:00', 'Jack')"
             )
         )
-        conn.execute(
-            text(
-                "INSERT INTO pending_events (event_id, user_id, title, start_time, child_name, "
-                "school_calendar_key, school_calendar_audience) VALUES "
-                "('north-09', 'u', 'Same title', '2099-01-01 09:00', 'Jack', 'north', '[\"Jack\"]'), "
-                "('south-09', 'u', 'Same title', '2099-01-01 09:00', 'Jack', 'south', '[\"Jack\"]')"
-            )
-        )
+        conn.execute(text(
+            "INSERT INTO pending_events (event_id, user_id, title, start_time, child_name, "
+            "school_calendar_key, school_calendar_audience) VALUES "
+            "('north-09', 'u', 'Same title', '2099-01-01 09:00', 'Jack', 'north', '[\"Jack\"]'), "
+            "('north-other-audience', 'u', 'Same title', '2099-01-01 09:00', 'Jack', 'north', '[\"Lucie\"]'), "
+            "('south-09', 'u', 'Same title', '2099-01-01 09:00', 'Jack', 'south', '[\"Jack\"]')"
+        ))
+        conn.execute(text("UPDATE alembic_version SET version_num = '0050'"))
+    with engine.connect() as conn:
+        before_events = conn.execute(text(
+            "SELECT * FROM pending_events ORDER BY event_id"
+        )).all()
     command.upgrade(_alembic_config(url), "head")
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM pending_events")).scalar() == 5
+        after_events = conn.execute(text(
+            "SELECT * FROM pending_events ORDER BY event_id"
+        )).all()
+        assert len(after_events) == 6
+        assert after_events == before_events
         assert conn.execute(text("SELECT count(*) FROM briefing_builds")).scalar() == 0
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0051"
         assert conn.execute(
@@ -385,6 +456,12 @@ def test_stamped_0050_preserves_existing_checkpoint_payload_during_repair(
 
     command.upgrade(_alembic_config(url), "head")
     with engine.connect() as conn:
+        before_builds = conn.execute(text(
+            "SELECT * FROM briefing_builds ORDER BY build_id"
+        )).all()
+        before_checkpoints = conn.execute(text(
+            "SELECT * FROM briefing_checkpoints ORDER BY build_id, stage_key"
+        )).all()
         build = conn.execute(text(
             "SELECT build_id, owner_id, slot_key, purpose, generation, "
             "input_manifest, input_digest, pipeline_version, status "
@@ -407,8 +484,8 @@ def test_stamped_0050_preserves_existing_checkpoint_payload_during_repair(
     # reconciliation revision itself a second time, not Alembic's no-op path.
     command.upgrade(_alembic_config(url), "head")
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM briefing_builds")).scalar() == 1
-        assert conn.execute(text("SELECT count(*) FROM briefing_checkpoints")).scalar() == 1
+        assert conn.execute(text("SELECT * FROM briefing_builds ORDER BY build_id")).all() == before_builds
+        assert conn.execute(text("SELECT * FROM briefing_checkpoints ORDER BY build_id, stage_key")).all() == before_checkpoints
     engine.dispose()
 
 
@@ -439,6 +516,15 @@ def test_conflicting_identity_rolls_back_reconciliation_without_deleting_rows(
             "VALUES ('one', 'u', 'Same title', '2099-01-01 09:00', 'Jack'), "
             "('two', 'u', 'Same title', '2099-01-01 09:00', 'Jack')"
         ))
+        conn.execute(text(
+            """CREATE INDEX idx_pending_events_dedup ON pending_events
+            (user_id, substr(coalesce(start_time, ''), 1, 10),
+             lower(replace(replace(replace(title, '''', ''), '"', ''), '  ', ' ')))"""
+        ))
+        legacy_indexdef = conn.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND indexname = 'idx_pending_events_dedup'"
+        )).scalar()
         conn.execute(text("UPDATE alembic_version SET version_num = '0050'"))
 
     with pytest.raises(IntegrityError):
@@ -451,6 +537,10 @@ def test_conflicting_identity_rolls_back_reconciliation_without_deleting_rows(
         assert conn.execute(text(
             "SELECT version_num FROM alembic_version"
         )).scalar() == "0050"
+        assert conn.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND indexname = 'idx_pending_events_dedup'"
+        )).scalar() == legacy_indexdef
         assert conn.execute(text(
             "SELECT 1 FROM information_schema.tables "
             "WHERE table_schema = current_schema() "
