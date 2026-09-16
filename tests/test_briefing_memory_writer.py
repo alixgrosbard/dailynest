@@ -1682,6 +1682,79 @@ def test_actual_daily_writer_accounts_malformed_proposal_container(monkeypatch):
         'malformed_proposal_container')
 
 
+def test_nested_malformed_proposal_error_is_privacy_bounded():
+    import oneshot_digest
+
+    leak = 'DO_NOT_RETAIN_PROVIDER_BODY'
+    parsed = oneshot_digest._normalize_parsed({
+        'new_context_proposals': [{
+            'response_ref': {'nested': leak},
+            'source_email_id': [leak],
+            'source_mailbox_user_id': {'nested': leak},
+            'fields': {'instructions': {'nested': leak}, leak: 42},
+        }],
+    }, [], one_brain=True)
+
+    errors = parsed['_memory_proposal_errors']
+    assert len(errors) == 1
+    assert errors[0]['response_ref'] == ''
+    assert 'source_email_id' not in errors[0]
+    assert 'source_mailbox_user_id' not in errors[0]
+    assert errors[0]['fields'] == ['instructions']
+    assert leak not in str(errors)
+
+    oneshot_digest._validate_memory_accounting(
+        parsed, _snapshot(owner='u1'), [])
+    assert leak not in str(parsed['_memory_admission_accounting'])
+
+
+def test_union_sanitizes_nested_malformed_proposal_error_metadata():
+    import oneshot_digest
+
+    leak = 'DO_NOT_RETAIN_UNION_BODY'
+    merged = oneshot_digest._union_parsed([{
+        'summary': '', 'events': [], 'action_items': [],
+        '_memory_proposal_errors': [{
+            'reason': 'malformed_proposal',
+            'source_status': {'nested': leak},
+            'proposal_index': 3,
+            'response_ref': {'nested': leak},
+            'response_scope': {'nested': leak},
+            'source_email_id': [leak],
+            'source_mailbox_user_id': {'nested': leak},
+            'fields': [{'nested': leak}, 'instructions'],
+        }],
+    }], one_brain=True, children=[], today_iso='2026-09-14')
+
+    error = merged['_memory_proposal_errors'][0]
+    assert error['proposal_index'] == 3
+    assert error['response_ref'] == ''
+    assert error['response_scope'] == 'unscoped'
+    assert error['source_status'] == 'unknown'
+    assert 'source_email_id' not in error
+    assert 'source_mailbox_user_id' not in error
+    assert error['fields'] == ['instructions']
+    assert leak not in str(error)
+
+
+def test_accounting_keeps_distinct_malformed_sibling_indexes():
+    import oneshot_digest
+
+    parsed = {
+        'summary': '', 'events': [], 'action_items': [],
+        '_memory_proposal_errors': [{
+            'reason': 'malformed_proposal', 'source_status': 'unknown',
+            'proposal_index': index, 'response_ref': '',
+            'response_scope': 'scope-a',
+        } for index in (0, 1)],
+    }
+    oneshot_digest._validate_memory_accounting(
+        parsed, _snapshot(owner='u1'), [])
+
+    rejected = parsed['_memory_admission_accounting']['rejected']
+    assert [item['proposal_index'] for item in rejected] == [0, 1]
+
+
 def test_actual_oversized_daily_writer_receives_typed_memory_snapshot(
         temp_db, monkeypatch):
     import digest_controls_config

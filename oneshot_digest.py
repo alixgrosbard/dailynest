@@ -3956,6 +3956,39 @@ def _normalize_new_context_proposal(raw):
     return out
 
 
+_MEMORY_PROPOSAL_ID_MAX_CHARS = 128
+_MEMORY_PROPOSAL_ID_RE = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9._:/+=@-]{0,127}\Z')
+_MEMORY_PROPOSAL_REASON_RE = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z')
+
+
+def _safe_memory_proposal_identity(value):
+    """Accept only bounded, opaque scalar identity tokens."""
+    if not isinstance(value, str):
+        return ''
+    value = value.strip()
+    if (not value or len(value) > _MEMORY_PROPOSAL_ID_MAX_CHARS or
+            not _MEMORY_PROPOSAL_ID_RE.fullmatch(value)):
+        return ''
+    return value
+
+
+def _safe_memory_proposal_index(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value < 100000 else None
+
+
+def _safe_memory_proposal_fields(value):
+    if not isinstance(value, (list, tuple)):
+        return []
+    from briefing_memory import _CONTEXT_FIELD_ALLOWLIST
+    return sorted({field for field in value
+                   if isinstance(field, str)
+                   and field in _CONTEXT_FIELD_ALLOWLIST})
+
+
 def _compact_memory_proposal_error(raw=None, *, reason,
                                    proposal_index=None):
     """Return the lossless, provider-safe error transport for one proposal.
@@ -3967,20 +4000,29 @@ def _compact_memory_proposal_error(raw=None, *, reason,
     """
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get('fields')
+    from briefing_memory import _CONTEXT_FIELD_ALLOWLIST
     invalid_fields = []
     if isinstance(fields, dict):
-        invalid_fields = sorted(str(key) for key, value in fields.items()
-                                if not isinstance(value, str) or not value.strip())
-    response_ref = str(raw.get('response_ref') or
-                       raw.get('proposal_ref') or '').strip()
-    source_email_id = _real_gmail_id(
-        raw.get('source_email_id') or raw.get('source_id'))
-    source_mailbox = str(raw.get('source_mailbox_user_id') or
-                         raw.get('mailbox_user_id') or '').strip()
+        invalid_fields = sorted(key for key, value in fields.items()
+                                if isinstance(key, str)
+                                and key in _CONTEXT_FIELD_ALLOWLIST
+                                and (not isinstance(value, str)
+                                     or not value.strip()))
+    response_ref = _safe_memory_proposal_identity(
+        raw.get('response_ref') or raw.get('proposal_ref'))
+    source_email_id = _real_gmail_id(_safe_memory_proposal_identity(
+        raw.get('source_email_id') or raw.get('source_id')))
+    source_mailbox = _safe_memory_proposal_identity(
+        raw.get('source_mailbox_user_id') or raw.get('mailbox_user_id'))
+    safe_reason = (reason if isinstance(reason, str) else
+                   'malformed_proposal')
+    if (not _MEMORY_PROPOSAL_REASON_RE.fullmatch(safe_reason) or
+            len(safe_reason) > 80):
+        safe_reason = 'malformed_proposal'
     marker = {
-        'reason': str(reason),
+        'reason': safe_reason,
         'source_status': 'unknown',
-        'proposal_index': proposal_index,
+        'proposal_index': _safe_memory_proposal_index(proposal_index),
         'response_ref': response_ref,
         'response_scope': 'unscoped',
     }
@@ -3993,9 +4035,55 @@ def _compact_memory_proposal_error(raw=None, *, reason,
     return marker
 
 
+def _canonical_memory_proposal_error(error):
+    """Sanitize an internal marker before union or durable accounting."""
+    if not isinstance(error, dict):
+        return None
+    compact = _compact_memory_proposal_error(
+        error, reason=error.get('reason') or 'malformed_proposal',
+        proposal_index=error.get('proposal_index'))
+    response_scope = _safe_memory_proposal_identity(
+        error.get('response_scope'))
+    if response_scope:
+        compact['response_scope'] = response_scope
+    source_status = error.get('source_status')
+    if source_status in ('known', 'unknown'):
+        compact['source_status'] = source_status
+    compact['fields'] = _safe_memory_proposal_fields(error.get('fields'))
+    if not compact['fields']:
+        compact.pop('fields', None)
+    return compact
+
+
+def _memory_proposal_error_key(error):
+    compact = _canonical_memory_proposal_error(error)
+    if compact is None:
+        return None
+    return tuple((key, compact.get(key)) for key in (
+        'reason', 'source_status', 'proposal_index', 'response_ref',
+        'response_scope', 'source_email_id', 'source_mailbox_user_id')) + (
+            ('fields', tuple(compact.get('fields') or [])),)
+
+
+def _sanitize_memory_admission_errors(admission):
+    """Keep validator error transport compact even for malformed proposals."""
+    if not isinstance(admission, dict):
+        return admission
+    for bucket in ('rejected', 'pending', 'conflicts'):
+        records = admission.get(bucket)
+        if not isinstance(records, list):
+            continue
+        admission[bucket] = [compact for record in records
+                             if (compact :=
+                                 _canonical_memory_proposal_error(record))]
+    return admission
+
+
 def _memory_proposal_source_is_known(marker, emails):
-    source_id = str(marker.get('source_email_id') or '').strip()
-    mailbox = str(marker.get('source_mailbox_user_id') or '').strip()
+    source_id = _safe_memory_proposal_identity(
+        marker.get('source_email_id'))
+    mailbox = _safe_memory_proposal_identity(
+        marker.get('source_mailbox_user_id'))
     if not source_id or not mailbox:
         return False
     for email in emails or []:
@@ -4023,8 +4111,9 @@ def _stamp_memory_proposal_errors(parsed, emails, scope=None):
     for error in errors:
         if not isinstance(error, dict):
             continue
-        if scope:
-            error['response_scope'] = str(scope)
+        safe_scope = _safe_memory_proposal_identity(scope)
+        if safe_scope:
+            error['response_scope'] = safe_scope
         error['source_status'] = (
             'known' if _memory_proposal_source_is_known(error, emails)
             else 'unknown')
@@ -14117,26 +14206,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                     item for item in (memory_data.get('mutations') or [])
                     if isinstance(item, dict))
             for error in parsed.get('_memory_proposal_errors') or []:
-                if not isinstance(error, dict):
+                compact = _canonical_memory_proposal_error(error)
+                if compact is None:
                     continue
-                compact = _compact_memory_proposal_error(
-                    error, reason=error.get('reason') or
-                    'malformed_proposal',
-                    proposal_index=error.get('proposal_index'))
-                for key in ('response_scope', 'source_status',
-                            'response_ref', 'source_email_id',
-                            'source_mailbox_user_id'):
-                    if error.get(key):
-                        compact[key] = error[key]
-                if isinstance(error.get('fields'), list):
-                    compact['fields'] = sorted(
-                        str(field) for field in error['fields'])
-                error_key = tuple(
-                    (key, str(compact.get(key) or ''))
-                    for key in ('reason', 'source_status', 'proposal_index',
-                                'response_ref', 'response_scope',
-                                'source_email_id', 'source_mailbox_user_id')
-                ) + (('fields', tuple(compact.get('fields') or [])),)
+                error_key = _memory_proposal_error_key(compact)
                 if error_key not in memory_proposal_error_keys:
                     memory_proposal_error_keys.add(error_key)
                     memory_proposal_errors.append(compact)
@@ -14294,24 +14367,37 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
             build_id=None, acceptance_time=None,
             require_application_binding=False)
         admission = parsed['_memory_admission_accounting']
+        _sanitize_memory_admission_errors(admission)
         if proposal_conflicts:
             admission['conflicts'] = list(proposal_conflicts)
         if proposal_errors:
-            existing = {(str(item.get('reason') or ''),
-                         str(item.get('response_scope') or ''),
-                         str(item.get('response_ref') or ''),
-                         tuple(item.get('fields') or []))
+            existing = {_memory_proposal_error_key(item)
                         for item in admission.get('rejected') or []
                         if isinstance(item, dict)}
             for error in proposal_errors:
-                if not isinstance(error, dict):
+                compact = _canonical_memory_proposal_error(error)
+                if compact is None:
                     continue
-                key = (str(error.get('reason') or ''),
-                       str(error.get('response_scope') or ''),
-                       str(error.get('response_ref') or ''),
-                       tuple(error.get('fields') or []))
+                key = _memory_proposal_error_key(compact)
                 if key not in existing:
-                    admission.setdefault('rejected', []).append(dict(error))
+                    matched = next(
+                        (item for item in admission.get('rejected') or []
+                         if isinstance(item, dict)
+                         and item.get('reason') == compact.get('reason')
+                         and item.get('response_scope') ==
+                             compact.get('response_scope')
+                         and item.get('response_ref') ==
+                             compact.get('response_ref')
+                         and item.get('proposal_index') is None
+                         and compact.get('proposal_index') is not None),
+                        None)
+                    if matched is not None:
+                        matched['proposal_index'] = compact['proposal_index']
+                        matched['source_status'] = compact['source_status']
+                        if compact.get('fields'):
+                            matched['fields'] = list(compact['fields'])
+                        continue
+                    admission.setdefault('rejected', []).append(compact)
                     existing.add(key)
         if proposal_conflicts or proposal_errors:
             admission['incomplete'] = True
