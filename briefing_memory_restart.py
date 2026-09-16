@@ -8,6 +8,7 @@ mutation to the existing memory adapter.
 import copy
 import hashlib
 import json
+import re
 import secrets
 import uuid
 from datetime import date
@@ -38,6 +39,13 @@ from briefing_memory_admissions import (
     freeze_briefing_context_admission,
     get_briefing_context_admission,
 )
+from briefing_memory_composition import (
+    ContextCompositionError,
+    apply_context_update_chain,
+    compose_context_update_chain,
+    validate_frozen_context_update_chain,
+)
+from briefing_memory_composition import _projection as _composition_projection
 from briefing_state import _source_clock
 from database import Database
 
@@ -47,6 +55,109 @@ RESPONSE_STAGE = "memory-stage-response-v1"
 SUMMARY_STAGE = "memory-stage-summary-v1"
 SCHEMA_VERSION = 1
 ADMISSION_APPLICATION_VERSION = 2
+
+
+_SAFE_MEMORY_ERROR_FIELDS = frozenset({
+    "memory_ref", "item_id", "context_id", "decision_key", "reason",
+    "response_scope", "response_ref", "source_status", "step_index",
+    "missing_step_index", "fields",
+})
+_SAFE_MEMORY_FIELD_NAMES = frozenset({
+    "context_type", "title", "name", "description", "instructions",
+    "policy", "contact", "audience", "school", "program", "child",
+})
+_SAFE_MEMORY_MARKER_FIELDS = frozenset({
+    "reason", "source_status", "proposal_index", "response_ref",
+    "response_scope", "source_email_id", "source_mailbox_user_id",
+    "source_timestamp", "source_version", "fields",
+})
+
+
+def _safe_memory_identity(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if (not value or len(value) > 128 or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/+=@-]{0,127}", value)):
+        return None
+    return value
+
+
+def _sanitize_memory_error(value):
+    """Keep accounting compact and never echo arbitrary provider objects."""
+    if not isinstance(value, dict):
+        return {"reason": "malformed_memory_error", "source_status": "unknown"}
+    result = {}
+    for key in _SAFE_MEMORY_ERROR_FIELDS:
+        if key not in value:
+            continue
+        if key in {"memory_ref", "item_id", "context_id", "decision_key",
+                   "response_scope", "response_ref"}:
+            safe = _safe_memory_identity(value[key])
+            if safe is not None:
+                result[key] = safe
+        elif key in {"step_index", "missing_step_index"}:
+            if isinstance(value[key], int) and not isinstance(value[key], bool):
+                result[key] = value[key]
+        elif key == "fields":
+            fields = value[key]
+            if isinstance(fields, (list, tuple)):
+                safe_fields = sorted({field for field in fields
+                                      if isinstance(field, str) and
+                                      field in _SAFE_MEMORY_FIELD_NAMES})
+                if safe_fields:
+                    result[key] = safe_fields
+        elif key == "source_status":
+            if isinstance(value[key], str) and value[key] in {"known", "unknown"}:
+                result[key] = value[key]
+        elif key == "reason":
+            reason = _safe_memory_identity(value[key])
+            if reason is not None and len(reason) <= 96:
+                result[key] = reason
+    result.setdefault("reason", "memory_decision_rejected")
+    return result
+
+
+def _sanitize_memory_marker(value):
+    """Preserve the established compact source-admission marker contract."""
+    if not isinstance(value, dict):
+        return {"reason": "malformed_memory_proposal_error",
+                "source_status": "unknown"}
+    result = {}
+    for key in _SAFE_MEMORY_MARKER_FIELDS:
+        if key not in value:
+            continue
+        if key in {"response_ref", "response_scope", "source_email_id",
+                   "source_mailbox_user_id"}:
+            safe = _safe_memory_identity(value[key])
+            if safe is not None:
+                result[key] = safe
+        elif key in {"source_timestamp", "source_version"}:
+            safe = value[key]
+            if isinstance(safe, str) and safe.strip() and len(safe) <= 128 and not any(
+                    ord(char) < 32 for char in safe):
+                result[key] = safe.strip()
+        elif key == "proposal_index":
+            if value[key] is None or (isinstance(value[key], int) and
+                                      not isinstance(value[key], bool) and value[key] >= 0):
+                result[key] = value[key]
+        elif key == "source_status":
+            result[key] = (value[key] if isinstance(value[key], str) and
+                           value[key] in {"known", "unknown"} else "unknown")
+        elif key == "fields" and isinstance(value[key], (list, tuple)):
+            fields = sorted({field for field in value[key]
+                             if isinstance(field, str) and field in _SAFE_MEMORY_FIELD_NAMES})
+            result[key] = fields
+        elif key == "reason":
+            safe = _safe_memory_identity(value[key])
+            if safe is not None and len(safe) <= 96:
+                result[key] = safe
+    result.setdefault("reason", "memory_proposal_rejected")
+    result.setdefault("source_status", "unknown")
+    result.setdefault("proposal_index", None)
+    result.setdefault("response_ref", "")
+    result.setdefault("response_scope", "unscoped")
+    return result
 
 
 def _required_json_dict(value, label):
@@ -372,6 +483,150 @@ def _validate_saved_application(application):
             any(not isinstance(item, dict) for item in application["decisions"]) or
             any(not isinstance(item, dict) for item in application["rejected"])):
         raise FrozenCheckpointError("frozen memory response application is invalid")
+    chains = application.get("composition_chains")
+    if "composition_chains" in application and (not isinstance(chains, list) or
+                               any(not isinstance(chain, dict) for chain in chains)):
+        raise FrozenCheckpointError("frozen memory composition chains are invalid")
+
+
+def _composition_groups(snapshot, mutations):
+    """Group original raw updates before ordinary validation can discard siblings."""
+    facts = {str(fact.get("memory_ref") or ""): fact for fact in
+             snapshot.get("facts") or [] if isinstance(fact, dict)}
+    context_refs = {ref for ref, fact in facts.items()
+                    if fact.get("kind") == "context" and ref}
+    groups = {}
+    for raw_index, raw in enumerate(mutations):
+        if not isinstance(raw, dict):
+            continue
+        ref = raw.get("memory_ref")
+        if not isinstance(ref, str) or not ref.strip() or ref.strip() not in context_refs:
+            continue
+        # A known context target with a malformed kind/action is still part of
+        # the target's raw group. It must not let a valid sibling certify alone.
+        if str(raw.get("action") or "").strip().casefold() == "keep":
+            continue
+        groups.setdefault(ref.strip(), []).append((raw_index, raw))
+    return {ref: group for ref, group in groups.items() if len(group) > 1}
+
+
+def _unknown_raw_target_errors(snapshot, mutations):
+    known = {str(fact.get("memory_ref") or "") for fact in snapshot.get("facts") or []
+             if isinstance(fact, dict) and fact.get("memory_ref")}
+    errors = []
+    for raw in mutations:
+        if not isinstance(raw, dict):
+            errors.append({"reason": "malformed_memory_target", "source_status": "unknown"})
+            continue
+        ref = raw.get("memory_ref")
+        if not isinstance(ref, str) or not ref.strip():
+            errors.append({"reason": "malformed_memory_target", "source_status": "unknown"})
+        elif ref.strip() not in known:
+            errors.append({"memory_ref": ref, "reason": "unknown_memory_ref",
+                           "source_status": "unknown"})
+    return errors
+
+
+def _same_memory_error(item, ref, context_id):
+    if not isinstance(item, dict):
+        return False
+    return (item.get("memory_ref") == ref or item.get("context_id") == context_id or
+            item.get("item_id") == context_id)
+
+
+def _freeze_compositions(snapshot, mutations, accounting, *, owner_id, build_id,
+                         sources, acceptance_time):
+    """Freeze complete same-target raw groups and conservatively block partial ones."""
+    chains = []
+    groups = _composition_groups(snapshot, mutations)
+    blocked_refs = set()
+    for ref, indexed in groups.items():
+        raw_group = [raw for _index, raw in indexed]
+        try:
+            outcome = compose_context_update_chain(
+                snapshot, raw_group, sources, owner_id=owner_id,
+                build_id=build_id, acceptance_time=acceptance_time,
+                target_memory_ref=ref)
+        except (ContextCompositionError, TypeError, ValueError) as exc:
+            outcome = {"chain": None, "complete": False, "accepted": [],
+                       "rejected": [{"memory_ref": ref, "reason": str(exc)}],
+                       "remaining": []}
+        fact = next((fact for fact in snapshot.get("facts") or []
+                     if isinstance(fact, dict) and fact.get("memory_ref") == ref), {})
+        context_id = str(fact.get("item_id") or fact.get("context_id") or "")
+        # Remove all ordinary accounting for this target. The raw group owns
+        # the target even when the validator accepted only one sibling.
+        accounting["accepted"] = [item for item in accounting.get("accepted") or []
+                                   if not _same_memory_error(item, ref, context_id)]
+        accounting["rejected"] = [item for item in accounting.get("rejected") or []
+                                   if not _same_memory_error(item, ref, context_id)]
+        accounting["reviewed_refs"] = [item for item in accounting.get("reviewed_refs") or []
+                                        if item != ref]
+        if outcome.get("complete") and outcome.get("chain") is not None:
+            chains.append(outcome["chain"])
+            continue
+        blocked_refs.add(ref)
+        if ref not in accounting.setdefault("unaccounted", []):
+            accounting["unaccounted"].append(ref)
+        errors = outcome.get("rejected") or [{"memory_ref": ref,
+                                                "reason": "composition_incomplete"}]
+        for error in errors:
+            compact = _sanitize_memory_error(error)
+            compact.setdefault("memory_ref", ref)
+            accounting["rejected"].append(compact)
+        if (len({str(raw.get("source_timestamp") or "") for raw in raw_group}) == 1 and
+                not any(item.get("reason") == "multiple_updates_require_composition"
+                        for item in accounting["rejected"])):
+            accounting["rejected"].append({
+                "memory_ref": ref, "reason": "multiple_updates_require_composition"})
+    return chains, blocked_refs
+
+
+def _validate_saved_compositions(application, snapshot, *, owner_id, build_id,
+                                 acceptance_time):
+    chains = application.get("composition_chains") or []
+    if not chains:
+        return []
+    facts = {fact.get("memory_ref"): fact for fact in snapshot.get("facts") or []
+             if isinstance(fact, dict)}
+    ordinary_keys = {item.get("decision_key") for item in application.get("decisions") or []
+                     if isinstance(item, dict) and item.get("decision_key")}
+    ordinary_refs = {item.get("memory_ref") for item in application.get("decisions") or []
+                     if isinstance(item, dict) and item.get("memory_ref")}
+    ordinary_context_ids = {str(item.get("context_id") or item.get("item_id") or "")
+                            for item in application.get("decisions") or []
+                            if isinstance(item, dict) and item.get("kind") == "context"}
+    seen_refs, seen_keys = set(), set()
+    for chain in chains:
+        try:
+            normalized = validate_frozen_context_update_chain(chain)
+        except (ContextCompositionError, TypeError, ValueError) as exc:
+            raise FrozenCheckpointError("frozen memory composition chain is invalid") from exc
+        if (normalized["owner_id"] != owner_id or normalized["build_id"] != build_id or
+                normalized["acceptance_time"] != acceptance_time):
+            raise FrozenCheckpointError("frozen memory composition binding changed")
+        target = normalized["target"]
+        ref = target["memory_ref"]
+        fact = facts.get(ref)
+        if fact is None or fact.get("kind") != "context":
+            raise FrozenCheckpointError("frozen memory composition target changed")
+        if (ref in seen_refs or ref in ordinary_refs or
+                target["context_id"] in ordinary_context_ids or
+                any(step["decision_key"] in ordinary_keys
+                                    for step in normalized["steps"]) or
+                any(step["decision_key"] in seen_keys for step in normalized["steps"])):
+            raise FrozenCheckpointError("duplicate frozen memory composition target")
+        # The helper's target snapshot is the exact compact source/field/parent
+        # projection. Compare it to the frozen input, not mutable live state.
+        try:
+            expected = _composition_projection(fact)
+        except (ContextCompositionError, TypeError, ValueError) as exc:
+            raise FrozenCheckpointError("frozen memory composition snapshot changed") from exc
+        if target.get("snapshot") != expected:
+            raise FrozenCheckpointError("frozen memory composition snapshot changed")
+        seen_refs.add(ref)
+        seen_keys.update(step["decision_key"] for step in normalized["steps"])
+    return chains
 
 
 def _source_key(source):
@@ -779,6 +1034,9 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
             raise FrozenCheckpointError("frozen memory response changed")
         _validate_saved_application(payload.get("application"))
         application = payload["application"]
+        _validate_saved_compositions(
+            application, snapshot, owner_id=user_id, build_id=context.build_id,
+            acceptance_time=payload["acceptance_time"])
         creates = [item for item in application["decisions"]
                    if item.get("kind") == "context" and
                    item.get("action") == "create"]
@@ -788,6 +1046,8 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                  not isinstance(application_version, int) or
                  application_version not in {1, ADMISSION_APPLICATION_VERSION})):
             raise FrozenCheckpointError("frozen response application version is incompatible")
+        if application.get("composition_chains") and application_version != ADMISSION_APPLICATION_VERSION:
+            raise FrozenCheckpointError("frozen composition chains require application version 2")
         if creates and application_version != ADMISSION_APPLICATION_VERSION:
             raise FrozenCheckpointError("frozen response predates source-admission application")
         if application_version == ADMISSION_APPLICATION_VERSION:
@@ -822,7 +1082,42 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
     mutations, reviewed, proposals, envelope_errors = _decision_parts(parsed)
     accounting = validate_memory_decisions(
         snapshot, mutations, sources, reviewed_refs=reviewed)
-    accounting.setdefault("rejected", []).extend(envelope_errors)
+    accounting["rejected"] = [_sanitize_memory_error(item)
+                                for item in accounting.get("rejected") or []]
+    safe_envelope_errors = [(_sanitize_memory_marker(item)
+                             if isinstance(item, dict) and
+                             ("source_status" in item or "proposal_index" in item)
+                             else _sanitize_memory_error(item))
+                            for item in envelope_errors]
+    marker_errors = [item for item in safe_envelope_errors
+                     if "proposal_index" in item]
+    accounting.setdefault("rejected", []).extend(
+        item for item in safe_envelope_errors if "proposal_index" not in item)
+    explicit_target_errors = _unknown_raw_target_errors(snapshot, mutations)
+    if any(error["reason"] == "malformed_memory_target"
+           for error in explicit_target_errors):
+        accounting["rejected"] = [item for item in accounting["rejected"]
+                                   if not (item.get("reason") == "unknown_memory_ref" and
+                                           not item.get("memory_ref"))]
+    existing_target_errors = {(item.get("reason"), item.get("memory_ref"))
+                              for item in accounting["rejected"]}
+    accounting["rejected"].extend(
+        error for error in explicit_target_errors
+        if (error["reason"], error.get("memory_ref")) not in existing_target_errors)
+    if explicit_target_errors:
+        # An unknown or malformed target makes the whole context mutation set
+        # uncertifiable. Preserve unrelated event decisions, but do not apply
+        # a known context sibling as a supposedly complete response.
+        affected_refs = {str(item.get("memory_ref") or "") for item in
+                         accounting.get("accepted") or []
+                         if item.get("kind") == "context" and
+                         item.get("action") == "update"}
+        accounting["accepted"] = [item for item in accounting.get("accepted") or []
+                                   if not (item.get("kind") == "context" and
+                                           item.get("action") == "update")]
+        accounting["unaccounted"] = list(dict.fromkeys(
+            list(accounting.get("unaccounted") or []) +
+            [ref for ref in affected_refs if ref]))
 
     # The validators intentionally know about broader memory wire formats.
     # This private stage only applies context and supported event schedule
@@ -841,26 +1136,33 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                  "reason": "unsupported_mutation_shape"})
     accounting["accepted"] = supported
 
+    event_counts = {}
+    for item in accounting.get("accepted") or []:
+        if item.get("kind") == "event" and item.get("action") == "update":
+            ref = str(item.get("memory_ref") or "")
+            event_counts[ref] = event_counts.get(ref, 0) + 1
+    event_conflict_refs = {ref for ref, count in event_counts.items() if count > 1}
+    if event_conflict_refs:
+        accounting["accepted"] = [item for item in accounting.get("accepted") or []
+                                   if not (item.get("kind") == "event" and
+                                           str(item.get("memory_ref") or "") in
+                                           event_conflict_refs)]
+        accounting["rejected"].extend(
+            {"memory_ref": ref, "reason": "multiple_updates_require_composition"}
+            for ref in sorted(event_conflict_refs))
+
     source_admissions = _freeze_source_admissions(
         context.store, context, user_id, snapshot, sources, proposals,
         envelope_errors, discovery, acceptance_time)
     bindings = source_admissions["bindings"]
 
-    # Composition is intentionally not implemented for multiple updates to
-    # one item. Keep all affected proposals visible as rejected accounting.
-    counts = {}
-    for item in accounting.get("accepted") or []:
-        if str(item.get("action") or "") == "update":
-            ref = str(item.get("memory_ref") or "")
-            counts[ref] = counts.get(ref, 0) + 1
-    conflict_refs = {ref for ref, count in counts.items() if count > 1}
-    if conflict_refs:
-        accounting["accepted"] = [
-            item for item in accounting.get("accepted") or []
-            if str(item.get("memory_ref") or "") not in conflict_refs]
-        accounting.setdefault("rejected", []).extend(
-            {"memory_ref": ref, "reason": "multiple_updates_require_composition"}
-            for ref in sorted(conflict_refs))
+    if explicit_target_errors:
+        composition_chains = []
+    else:
+        composition_chains, _ = _freeze_compositions(
+            snapshot, mutations, accounting, owner_id=user_id,
+            build_id=context.build_id, sources=sources,
+            acceptance_time=acceptance_time)
 
     normalized = []
     normalized_rejected = []
@@ -890,8 +1192,11 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
 
     normalized.extend(source_admissions["decisions"])
 
-    rejected = list(accounting.get("rejected") or []) + normalized_rejected
-    rejected.extend(source_admissions["rejected"])
+    rejected = [_sanitize_memory_error(item)
+                for item in (list(accounting.get("rejected") or []) +
+                             normalized_rejected)]
+    rejected.extend(copy.deepcopy(marker_errors))
+    rejected.extend(copy.deepcopy(source_admissions["rejected"]))
     application = {
         "application_version": ADMISSION_APPLICATION_VERSION,
         "decisions": normalized,
@@ -903,6 +1208,8 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
         "incomplete": bool(rejected or accounting.get("unaccounted") or
                             source_admissions["incomplete"]),
     }
+    if composition_chains:
+        application["composition_chains"] = composition_chains
     payload = {
         "user_id": user_id,
         "as_of": as_of,
@@ -934,6 +1241,27 @@ def _apply_one(store, context, user_id, snapshot, decision, sources):
                              (context.build_id,)).fetchone(),
                 context.lease_token, store._clock()):
             raise LeaseLostError("briefing build lease expired or was superseded")
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _apply_composition_step(store, context, user_id, chain, step_index, sources):
+    """Apply or replay one frozen chain step in a fresh lease-checked tx."""
+    conn = store._connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
+        result = apply_context_update_chain(
+            conn, chain, copy.deepcopy(sources), step_index=step_index,
+            owner_id=user_id, build_id=context.build_id)
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
         conn.commit()
         return result
     except Exception:
@@ -980,6 +1308,29 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         applied.extend(result.get("applied") or [])
         reused.extend(result.get("reused") or [])
         rejected.extend(result.get("rejected") or [])
+    composition_applied, composition_reused = [], []
+    composition_rejected, composition_remaining = [], []
+    for chain in application.get("composition_chains") or []:
+        chain_applied, chain_reused = [], []
+        chain_rejected, chain_remaining = [], []
+        for step_index in range(len(chain["steps"])):
+            result = _apply_composition_step(
+                store, checkpoint_context, owner, chain, step_index, sources)
+            chain_applied.extend(result.get("applied") or [])
+            chain_reused.extend(result.get("reused") or [])
+            step_rejected = result.get("rejected") or []
+            chain_rejected.extend(_sanitize_memory_error(item)
+                                  for item in step_rejected)
+            if step_rejected:
+                chain_remaining.extend(result.get("remaining") or [])
+                break
+        composition_applied.extend(chain_applied)
+        composition_reused.extend(chain_reused)
+        composition_rejected.extend(chain_rejected)
+        composition_remaining.extend(chain_remaining)
+        applied.extend(chain_applied)
+        reused.extend(chain_reused)
+        rejected.extend(chain_rejected)
     for ref in admission_refs:
         result = _apply_admission_one(
             store, checkpoint_context, owner, ref, sources)
@@ -995,11 +1346,17 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
                    if item.get("decision_key") in recovery_keys],
         "unresolved": list(discovery.get("unresolved") or []),
     }
-    incomplete = bool(rejected or application.get("unaccounted") or
+    incomplete = bool(rejected or composition_remaining or application.get("unaccounted") or
                       application.get("incomplete") or recovery["unresolved"])
     memory = {
         "applied": applied, "reused": reused, "rejected": rejected,
         "recovery": recovery,
+        "composition": {
+            "applied": composition_applied,
+            "reused": composition_reused,
+            "rejected": composition_rejected,
+            "remaining": composition_remaining,
+        },
         "unaccounted": list(application.get("unaccounted") or []),
         "reviewed_refs": list(application.get("reviewed_refs") or []),
         "incomplete": incomplete,

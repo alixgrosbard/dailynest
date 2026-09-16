@@ -6960,10 +6960,12 @@ class DigestSender:
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
-                _item_n += 1
                 if kind == 'context':
-                    lines.extend(self._render_context_text_row(item))
+                    if self._v2_context_row_has_content(item):
+                        _item_n += 1
+                        lines.extend(self._render_context_text_row(item))
                     continue
+                _item_n += 1
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
                 lines.append(title)
@@ -7009,6 +7011,9 @@ class DigestSender:
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
         ])
         self._v2_text_item_count = _item_n
+        self._v2_text_context_item_count = sum(
+            1 for _section, rows in sections for kind, item in rows
+            if kind == 'context' and self._v2_context_row_has_content(item))
         return '\n'.join(lines)
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
@@ -7284,11 +7289,14 @@ class DigestSender:
                     child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
                     lines.append(f"  {title}: {date}{child_str}")
 
+        _legacy_context_count = 0
         for _context_section, _context_rows in self._memory_context_sections(
                 parsed_data):
             lines.append(_context_section.upper())
             for _context_row in _context_rows:
-                lines.extend(self._render_context_text_row(_context_row))
+                if self._v2_context_row_has_content(_context_row):
+                    _legacy_context_count += 1
+                    lines.extend(self._render_context_text_row(_context_row))
 
         # Surface discovered kid suggestions in plain text too. Same
         # hybrid threshold as the HTML render: Surface A only.
@@ -7333,13 +7341,15 @@ class DigestSender:
             # block above. Empty truth + no changes = 0.
             total_items = (
                 len(_truth_items)
-                + len(parsed_data.get('schedule_changes', []) or []))
+                + len(parsed_data.get('schedule_changes', []) or [])
+                + _legacy_context_count)
         else:
             total_items = (
                 len(parsed_data.get('events', [])) +
                 len(parsed_data.get('action_items', [])) +
                 len(parsed_data.get('schedule_changes', [])) +
-                len(parsed_data.get('items_to_bring', []))
+                len(parsed_data.get('items_to_bring', [])) +
+                _legacy_context_count
             )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
         lines.append("")
@@ -7370,6 +7380,7 @@ class DigestSender:
         except Exception as _sid_e:
             print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
         self._v2_text_item_count = total_items
+        self._v2_text_context_item_count = _legacy_context_count
         return _text_out
 
     # === V2 layout methods =====================================================
@@ -20566,6 +20577,7 @@ class DigestSender:
             _rc_saved_items = (
                 list(getattr(self, '_v2_rendered_op_items', None) or [])
                 if _rc_restore else None)
+            _ctx_saved = self._v2_context_ledger_snapshot()
             self._v2_compact_mode = True
             # B1 MANIFEST LEDGER SAVE/RESTORE (2026-08-07). The recursive
             # _generate_html_v2 below RESETS self._manifest_rows (and mints a
@@ -20592,6 +20604,7 @@ class DigestSender:
                 if _rc_restore:
                     self._v2_rendered_op_rows = _rc_saved_rows
                     self._v2_rendered_op_items = _rc_saved_items
+                self._v2_context_ledger_restore(_ctx_saved)
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
                 self._manifest_tray_items = _mf_saved_tray
@@ -20609,6 +20622,7 @@ class DigestSender:
                 if _rc_restore:
                     self._v2_rendered_op_rows = _rc_saved_rows
                     self._v2_rendered_op_items = _rc_saved_items
+                self._v2_context_ledger_restore(_ctx_saved)
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
                 self._manifest_tray_items = _mf_saved_tray
@@ -20687,6 +20701,7 @@ class DigestSender:
             _rc_saved_items = (
                 list(getattr(self, '_v2_rendered_op_items', None) or [])
                 if _rc_restore else None)
+            _ctx_saved = self._v2_context_ledger_snapshot()
             # Hard-fit implies compact: set BOTH so the recursive tail skips
             # tier 4 AND tier 5 (recursion guards), and rows render compact
             # (no descriptions, capped sub-lines) + affordance-stripped.
@@ -20720,6 +20735,7 @@ class DigestSender:
                 if _rc_restore:
                     self._v2_rendered_op_rows = _rc_saved_rows
                     self._v2_rendered_op_items = _rc_saved_items
+                self._v2_context_ledger_restore(_ctx_saved)
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
                 self._manifest_tray_items = _mf_saved_tray
@@ -20740,6 +20756,7 @@ class DigestSender:
                 if _rc_restore:
                     self._v2_rendered_op_rows = _rc_saved_rows
                     self._v2_rendered_op_items = _rc_saved_items
+                self._v2_context_ledger_restore(_ctx_saved)
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
                 self._manifest_tray_items = _mf_saved_tray
@@ -20756,6 +20773,10 @@ class DigestSender:
     # ladder call site describes for the keep-the-original branch).
     _ADAPTIVE_LEDGER_ATTRS = (
         '_v2_rendered_op_rows', '_v2_rendered_op_items',
+        '_v2_rendered_context_rows', '_v2_rendered_context_items',
+        '_v2_rendered_context_markers', '_v2_context_occurrence_next',
+        '_v2_context_truth', '_v2_context_visible_count',
+        '_v2_context_count_available', '_memory_context_rejections',
         '_manifest_rows', '_manifest_render_id', '_manifest_tray_items',
         '_v2_last_buckets', '_render_horizon_days',
         '_v2_deferred_camp_event_count', '_v2_last_la_row_sink',
@@ -25607,7 +25628,7 @@ class DigestSender:
             return None
         if item.get('_memory_context_identity_rejected'):
             return None
-        context_id = str(item.get('item_id') or '').strip()
+        context_id = self._v2_context_identity(item.get('item_id'))
         if not context_id:
             return None
         # The supplied row is approved display content, but any explicit
@@ -25616,7 +25637,7 @@ class DigestSender:
         # stored row that happens to share its item_id.
         if any(
                 key in item and item.get(key) not in (None, '') and
-                str(item.get(key)).strip() != expected
+                self._v2_context_identity(item.get(key)) != expected
                 for key, expected in (
                     ('owner_id', self.user_id),
                     ('kind', 'context'),
@@ -25626,10 +25647,14 @@ class DigestSender:
         stored = self._v2_context_fact_for_identity(item)
         if not stored:
             return None
-        explicit_ref = str(item.get('memory_ref') or '').strip()
+        explicit_ref = self._v2_context_identity(item.get('memory_ref'))
+        if explicit_ref is None:
+            return None
         if explicit_ref != str(stored.get('memory_ref') or '').strip():
             return None
-        explicit_context_id = str(item.get('context_id') or '').strip()
+        explicit_context_id = self._v2_context_identity(item.get('context_id'))
+        if item.get('context_id') not in (None, '') and explicit_context_id is None:
+            return None
         if explicit_context_id and explicit_context_id != context_id:
             return None
         return stored
@@ -25638,7 +25663,7 @@ class DigestSender:
         """Read a context by this sender's owner and the supplied item ID."""
         if not isinstance(item, dict) or not self.db or not self.user_id:
             return None
-        context_id = str(item.get('item_id') or '').strip()
+        context_id = self._v2_context_identity(item.get('item_id'))
         if not context_id:
             return None
         try:
@@ -25653,6 +25678,50 @@ class DigestSender:
         except Exception:
             return None
 
+    @staticmethod
+    def _v2_context_identity(value, limit=128):
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        if (not value or len(value) > limit
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            return None
+        return value
+
+    @staticmethod
+    def _v2_context_scalar(value, limit=128):
+        if isinstance(value, str):
+            value = value.strip()
+        elif isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        else:
+            return None
+        return value[:limit] if value else None
+
+    @staticmethod
+    def _v2_context_row_has_content(item: Dict) -> bool:
+        if not isinstance(item, dict):
+            return False
+        fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+        title = str(item.get('title') or fields.get('title') or
+                    fields.get('name') or '').strip()
+        return bool(title or any(str(fields.get(key) or '').strip() for key in (
+            'description', 'instructions', 'policy', 'contact')))
+
+    def _v2_record_context_rejection(self, row, reason):
+        """Keep only bounded context identity/reason diagnostics."""
+        if not isinstance(getattr(self, '_memory_context_rejections', None), list):
+            self._memory_context_rejections = []
+        record = {
+            'item_id': (self._v2_context_scalar(row.get('item_id'))
+                        if isinstance(row, dict) else None),
+            'memory_ref': (self._v2_context_scalar(row.get('memory_ref'))
+                           if isinstance(row, dict) else None),
+            'reason': str(reason)[:80],
+        }
+        if record not in self._memory_context_rejections:
+            self._memory_context_rejections.append(record)
+
     def _memory_context_rows_for_render(self, parsed_data: Dict):
         """Return only explicitly bound, current context rows for rendering.
 
@@ -25661,43 +25730,47 @@ class DigestSender:
         the current owner-scoped snapshot.  Identity failures remain readable
         with disabled controls, while stale or parent-hidden rows are omitted.
         """
-        self._memory_context_rejections = []
-        raw_rows = (parsed_data or {}).get('_memory_context_rows')
+        if not isinstance(getattr(self, '_memory_context_rejections', None), list):
+            self._memory_context_rejections = []
+        if not isinstance(parsed_data, dict) or '_memory_context_rows' not in parsed_data:
+            return []
+        raw_rows = parsed_data.get('_memory_context_rows')
         if not isinstance(raw_rows, list):
+            self._v2_record_context_rejection(None, 'invalid_input_container')
             return []
         accepted = []
         for row in raw_rows:
             if not isinstance(row, dict):
-                self._memory_context_rejections.append('malformed_row')
+                self._v2_record_context_rejection(None, 'malformed_row')
                 continue
             section = row.get('section')
             if section not in ('Today', 'Tomorrow', 'Later'):
-                self._memory_context_rejections.append('invalid_section')
+                self._v2_record_context_rejection(row, 'invalid_section')
                 continue
             canonical = self._v2_context_fact_for_identity(row)
             stored = self._v2_owned_context(row)
             if canonical and str(canonical.get('status') or '').strip().lower() != 'active':
-                self._memory_context_rejections.append('inactive_parent_state')
+                self._v2_record_context_rejection(row, 'inactive_parent_state')
                 continue
             if canonical and any(isinstance(decision, dict)
                                  and not decision.get('undone_at')
                                  and str(decision.get('decision_action') or '').lower() == 'hide'
                                  for decision in canonical.get('parent_decision') or []):
-                self._memory_context_rejections.append('active_parent_hide')
+                self._v2_record_context_rejection(row, 'active_parent_hide')
                 continue
             if canonical:
                 supplied_revision = row.get('revision')
                 if (isinstance(supplied_revision, bool)
                         or not isinstance(supplied_revision, int)):
-                    self._memory_context_rejections.append('invalid_revision')
+                    self._v2_record_context_rejection(row, 'invalid_revision')
                     continue
                 if supplied_revision != canonical.get('revision'):
-                    self._memory_context_rejections.append('stale_revision')
+                    self._v2_record_context_rejection(row, 'stale_revision')
                     continue
             if not stored:
                 # Preserve approved wording, but the row helper will disable
                 # both controls because identity cannot be proven.
-                self._memory_context_rejections.append('unknown_identity')
+                self._v2_record_context_rejection(row, 'unknown_identity')
                 safe_row = dict(row)
                 safe_row['_memory_context_identity_rejected'] = True
                 accepted.append((section, safe_row))
@@ -25705,24 +25778,24 @@ class DigestSender:
             supplied_revision = row.get('revision')
             if (isinstance(supplied_revision, bool)
                     or not isinstance(supplied_revision, int)):
-                self._memory_context_rejections.append('invalid_revision')
+                self._v2_record_context_rejection(row, 'invalid_revision')
                 safe_row = dict(row)
                 safe_row['_memory_context_identity_rejected'] = True
                 accepted.append((section, safe_row))
                 continue
             current_revision = stored.get('revision')
             if supplied_revision != current_revision:
-                self._memory_context_rejections.append('stale_revision')
+                self._v2_record_context_rejection(row, 'stale_revision')
                 continue
             if str(stored.get('status') or '').strip().lower() != 'active':
-                self._memory_context_rejections.append('inactive_parent_state')
+                self._v2_record_context_rejection(row, 'inactive_parent_state')
                 continue
             parent_decisions = stored.get('parent_decision') or []
             if any(isinstance(decision, dict)
                    and not decision.get('undone_at')
                    and str(decision.get('decision_action') or '').lower() == 'hide'
                    for decision in parent_decisions):
-                self._memory_context_rejections.append('active_parent_hide')
+                self._v2_record_context_rejection(row, 'active_parent_hide')
                 continue
             accepted.append((section, row))
         return accepted
@@ -25846,14 +25919,13 @@ class DigestSender:
         """
         if not isinstance(item, dict):
             return ''
-        context_id = str(item.get('item_id') or '').strip()
         fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
         title = str(item.get('title') or fields.get('title') or
                     fields.get('name') or '').strip()
         detail_fields = [(key, str(fields.get(key) or '').strip()) for key in
                          ('description', 'instructions', 'policy', 'contact')
                          if str(fields.get(key) or '').strip()]
-        if not title and not detail_fields:
+        if not self._v2_context_row_has_content(item):
             return ''
         detail = ' · '.join(value for _, value in detail_fields)
         child = str(item.get('child') or fields.get('child') or '').strip()
@@ -25871,13 +25943,163 @@ class DigestSender:
         detail_html = ' &middot; '.join(_esc(value) for _, value in detail_fields)
         detail_block = (f'<div class="dn-row-detail">{detail_html}</div>'
                         if detail_html else '')
-        return (
-            f'<table class="dn-row" data-dn-context-id="{_esc(str(item.get("item_id") or ""))}">'
+        occurrence = int(getattr(self, '_v2_context_occurrence_next', 0) or 0)
+        self._v2_context_occurrence_next = occurrence + 1
+        occurrence_marker = f'context-{occurrence}'
+        row_html = (
+            f'<table class="dn-row" data-dn-context-row="{occurrence_marker}" '
+            f'data-dn-context-id="{_esc(self._v2_context_identity(item.get("item_id")) or "")}">'
             '<tr><td class="dn-row-cell">'
             f'<div class="dn-row-title">{_esc(title)}{kid_html}</div>'
             f'{detail_block}'
             f'<div class="dn-row-links">{labels}</div>'
             '</td></tr></table>')
+        try:
+            rows = getattr(self, '_v2_rendered_context_rows', None)
+            items = getattr(self, '_v2_rendered_context_items', None)
+            if isinstance(rows, list) and isinstance(items, list):
+                rows.append(row_html)
+                items.append(dict(item))
+                markers = getattr(self, '_v2_rendered_context_markers', None)
+                if isinstance(markers, list):
+                    markers.append(occurrence_marker)
+        except Exception:
+            pass
+        return row_html
+
+    _V2_CONTEXT_LEDGER_ATTRS = (
+        '_v2_rendered_context_rows', '_v2_rendered_context_items',
+        '_v2_rendered_context_markers', '_v2_context_occurrence_next',
+        '_v2_context_truth', '_v2_context_visible_count',
+        '_v2_context_count_available', '_memory_context_rejections',
+    )
+
+    def _v2_context_ledger_snapshot(self):
+        return {
+            name: (list(value) if isinstance(value, list) else value)
+            for name in self._V2_CONTEXT_LEDGER_ATTRS
+            for value in [getattr(self, name, None)]
+        }
+
+    def _v2_context_ledger_restore(self, snapshot):
+        for name, value in (snapshot or {}).items():
+            setattr(self, name, list(value) if isinstance(value, list) else value)
+
+    def _v2_finalize_context_accounting(self, html):
+        rows = getattr(self, '_v2_rendered_context_rows', None)
+        items = getattr(self, '_v2_rendered_context_items', None)
+        markers = getattr(self, '_v2_rendered_context_markers', None)
+        if (not isinstance(rows, list) or not isinstance(items, list)
+                or not isinstance(markers, list)
+                or len(rows) != len(items) or len(items) != len(markers)):
+            self._v2_context_truth = []
+            self._v2_context_visible_count = 0
+            self._v2_context_count_available = False
+            return
+        truth = []
+        for occurrence_marker, item in zip(markers, items):
+            marker = f'data-dn-context-row="{_esc(occurrence_marker)}"'
+            if marker in (html or ''):
+                truth.append(item)
+        self._v2_context_truth = truth
+        self._v2_context_visible_count = len(truth)
+        self._v2_context_count_available = True
+
+    def _v2_renderer_accounting(self, parsed_data=None):
+        raw = (parsed_data or {}).get('_memory_context_rows') if isinstance(
+            parsed_data, dict) else None
+        if not isinstance(parsed_data, dict) or '_memory_context_rows' not in parsed_data:
+            context_input_status = 'absent'
+            context_input_count = 0
+        elif isinstance(raw, list) and not raw:
+            context_input_status = 'empty'
+            context_input_count = 0
+        elif isinstance(raw, list):
+            context_input_status = 'supplied'
+            context_input_count = len(raw)
+        else:
+            context_input_status = 'invalid'
+            context_input_count = 0
+
+        def _truth_id(item):
+            if not isinstance(item, dict):
+                return None
+            for key in ('event_id', '_event_id', 'action_id', '_action_id',
+                        '_state_item_id', '_ledger_id', 'item_id', 'id'):
+                value = item.get(key)
+                if value not in (None, ''):
+                    return self._v2_context_scalar(value)
+            return None
+
+        operational_truth = [
+            {'kind': str(kind)[:32], 'item_id': _truth_id(item)}
+            for kind, item in (getattr(self, '_v2_truth_items', None) or [])
+            if isinstance(item, dict)]
+        context_truth = [
+            {'item_id': self._v2_context_scalar(item.get('item_id')),
+             'memory_ref': self._v2_context_scalar(item.get('memory_ref')),
+             'revision': (item.get('revision')
+                          if isinstance(item.get('revision'), int)
+                          and not isinstance(item.get('revision'), bool)
+                          else None),
+             'section': self._v2_context_scalar(item.get('section'), 32) or ''}
+            for item in (getattr(self, '_v2_context_truth', None) or [])
+            if isinstance(item, dict)]
+        rejections = []
+        for record in (getattr(self, '_memory_context_rejections', None) or []):
+            if not isinstance(record, dict):
+                continue
+            rejections.append({
+                'item_id': self._v2_context_scalar(record.get('item_id')),
+                'memory_ref': self._v2_context_scalar(record.get('memory_ref')),
+                'reason': str(record.get('reason') or '')[:80],
+            })
+        context_available = bool(getattr(
+            self, '_v2_context_count_available', False))
+        op_available = bool(getattr(
+            self, '_v2_rendered_count_available', False))
+        context_count = (int(self._v2_context_visible_count)
+                         if context_available and isinstance(
+                             getattr(self, '_v2_context_visible_count', None), int)
+                         else None)
+        op_count = (int(self._v2_rendered_op_row_count)
+                    if op_available and isinstance(
+                        getattr(self, '_v2_rendered_op_row_count', None), int)
+                    else None)
+        text_count = getattr(self, '_v2_text_item_count', None)
+        text_available = isinstance(text_count, int) and not isinstance(
+            text_count, bool)
+        text_context_count = getattr(self, '_v2_text_context_item_count', None)
+        text_context_available = isinstance(text_context_count, int) and not isinstance(
+            text_context_count, bool)
+        context_text_parity = ('match' if context_available
+                               and text_context_available
+                               and context_count == text_context_count
+                               else 'mismatch' if context_available
+                               and text_context_available else 'unavailable')
+        visible_available = context_available and op_available
+        visible_count = (op_count + context_count
+                         if visible_available else None)
+        counts_coherent = (visible_count == text_count
+                           if visible_available and text_available else None)
+        return {
+            'context_input_status': context_input_status,
+            'context_input_count': context_input_count,
+            'operational_count_available': op_available,
+            'context_count_available': context_available,
+            'visible_count_available': visible_available,
+            'operational_visible_count': op_count,
+            'context_visible_count': context_count,
+            'visible_row_count': visible_count,
+            'text_visible_row_count': text_count if text_available else None,
+            'context_text_visible_count': (text_context_count
+                                           if text_context_available else None),
+            'context_text_parity': context_text_parity,
+            'visible_counts_coherent': counts_coherent,
+            'operational_truth': operational_truth,
+            'context_truth': context_truth,
+            'context_rejections': rejections,
+        }
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
@@ -25887,6 +26109,14 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
         self._v2_truth_items = None
+        self._v2_rendered_context_rows = []
+        self._v2_rendered_context_items = []
+        self._v2_rendered_context_markers = []
+        self._v2_context_occurrence_next = 0
+        self._v2_context_truth = []
+        self._v2_context_visible_count = 0
+        self._v2_context_count_available = False
+        self._memory_context_rejections = []
         # This letter has no opening paragraph by design; its text twin does
         # not print one either. Reset so a prior render's paragraph cannot
         # leak into either surface.
@@ -26095,7 +26325,9 @@ class DigestSender:
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
-        return self._briefing_changes_finalize(one_brain_html)[0]
+        one_brain_html = self._briefing_changes_finalize(one_brain_html)[0]
+        self._v2_finalize_context_accounting(one_brain_html)
+        return one_brain_html
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # 2.0 format lock: the 7am letter, even if this caller forgot the
@@ -26173,6 +26405,14 @@ class DigestSender:
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
+        self._v2_rendered_context_rows = []
+        self._v2_rendered_context_items = []
+        self._v2_rendered_context_markers = []
+        self._v2_context_occurrence_next = 0
+        self._v2_context_truth = []
+        self._v2_context_visible_count = 0
+        self._v2_context_count_available = False
+        self._memory_context_rejections = []
         # TRUTH SNAPSHOT (TRUTH_LIST_TEXT_ENABLED). Reset to None every render
         # so a prior render's survivor list never leaks into this render's
         # text part; set at the finalize point below (right where the rendered
@@ -28383,4 +28623,5 @@ class DigestSender:
                 log_format_drift(html_out, where='v2')
             except Exception as _fd_e:
                 print(f"[oneshot-format] check skipped (non-fatal): {_fd_e}")
+        self._v2_finalize_context_accounting(html_out)
         return html_out

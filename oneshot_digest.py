@@ -13552,7 +13552,7 @@ def list_shadow_artifacts(limit=40):
     return out
 
 
-def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
+def _render_oneshot_artifact_internal(db, user_id, parsed, base_url='https://dailynest.io',
                         now=None, strict_shadow=False):
     """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
 
@@ -13589,7 +13589,27 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
         subject = sender._generate_subject(parsed)
     except Exception:
         subject = 'DailyNest'
+    return html, text, subject, sender._v2_renderer_accounting(parsed)
+
+
+def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
+                        now=None, strict_shadow=False):
+    """Render the existing read-only 2.0 tuple without changing its API."""
+    html, text, subject, _accounting = _render_oneshot_artifact_internal(
+        db, user_id, parsed, base_url=base_url, now=now,
+        strict_shadow=strict_shadow)
     return html, text, subject
+
+
+def render_oneshot_artifact(db, user_id, parsed,
+                            base_url='https://dailynest.io', now=None,
+                            strict_shadow=False):
+    """Return a read-only artifact plus bounded renderer accounting."""
+    html, text, subject, accounting = _render_oneshot_artifact_internal(
+        db, user_id, parsed, base_url=base_url, now=now,
+        strict_shadow=strict_shadow)
+    return {'html': html, 'text': text, 'subject': subject,
+            'accounting': accounting}
 
 
 def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
