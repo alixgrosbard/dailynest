@@ -7087,8 +7087,7 @@ def coming_up_correct_attribution(item_kind, item_id):
             return {'changed': False, 'reason': 'already this kid'}, 200
 
         # Apply the UPDATE. kid_write_source='user': this is the parent's
-        # own tap, and the door-kid restamp sweep must never undo it
-        # (0027 lesson, Alembic 0034).
+        # own tap, and the door-kid restamp sweep must never undo it.
         if item_kind == 'event':
             cur.execute(
                 "UPDATE pending_events SET child_name = ?, "
@@ -7155,8 +7154,8 @@ def coming_up_edit(item_kind, item_id):
         with db._connection() as conn:
             cur = conn.cursor()
             # A DELIBERATE kid change stamps kid_write_source='user' so the
-            # door-kid restamp sweep never undoes it (0027 lesson, Alembic
-            # 0034). A title-only save leaves the stamp alone — re-saving
+            # door-kid restamp sweep never undoes it. A title-only save leaves
+            # the stamp alone — re-saving
             # the form must not freeze a machine guess as hers.
             cur.execute(
                 "SELECT child_name FROM pending_events "
@@ -36845,7 +36844,7 @@ def admin_edit_item():
                 sets.append('description = ?'); vals.append(changes['description'])
             if 'child_name' in changes:
                 # A deliberate single-row hand-fix counts as 'user' (0027
-                # lesson, Alembic 0034): the door-kid restamp sweep must
+                # migration lesson): the door-kid restamp sweep must
                 # not undo a human's explicit correction.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
                 sets.append("kid_write_source = 'user'")
@@ -46715,11 +46714,6 @@ _KNOWN_FLAGS = (
     # demotion (digest_sender._pill_evidence_bar_retired).
     ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),
     ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
-    # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
-    # docs/postgres/CHARTER.md -- does not enable before the fall capture
-    # window closes (target: after the September class audit is green,
-    # realistically October) and never without Checkpoint 3 sign-off.
-    ('DUAL_WRITE_ENABLED', 'bool', None),
     # Post-payment confirmation email (2026-07-31). Default OFF. Transactional,
     # so it deliberately does NOT honor CRM_EMAILS_PAUSED and is not chained to
     # it -- chaining would report 'effective: false' for a send that still
@@ -46961,7 +46955,7 @@ _KNOWN_FLAGS = (
     # shipped unregistered in the same session whose whole theme was that an
     # unregistered flag lets absence be misread as "off" on /admin/flags.
     #   PRESERVE_UNREACHABLE_ACTIONS  database.cleanup_old_records (+ the
-    #     Postgres twin): the 30-day DELETE stops destroying undated rows that
+    #     cleanup path): the 30-day DELETE stops destroying undated rows that
     #     were never shown to the customer and never hidden with a reason.
     #     Provably zero customer-visible change -- those rows render nowhere
     #     today, so preserving them alters no digest. Safe to flip alone.

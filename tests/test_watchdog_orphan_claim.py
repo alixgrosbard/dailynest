@@ -199,35 +199,29 @@ def test_two_sweeps_that_both_read_running_claim_it_once(db):
         'letter per overlapping sweep')
 
 
-def test_the_claim_is_conditional_in_both_backends():
-    """Measurement-parity: SQLite and the dark Postgres twin must both
-    refuse to act on a job another sweep already moved out of 'running'."""
-    for path in ('database.py', 'database_pg.py'):
-        text = open(path, encoding='utf-8').read()
-        body = text.split('def expire_stale_digest_jobs', 1)[1]
-        body = body.split('\n    def ', 1)[0]
-        transitions = body.count('UPDATE digest_jobs SET status =')
-        claims = (body.count("WHERE id = ? AND status = 'running'")
-                  + body.count("WHERE id = %s AND status = 'running'"))
-        assert transitions > 0, f'{path}: watchdog has no state transitions'
-        assert claims == transitions, (
-            f"{path}: every state transition in the watchdog must carry "
-            f"the atomic claim ({claims} claims for {transitions} transitions)")
-        assert 'success_check_window_min' not in body, (
-            f"{path}: the fixed success-check window is the defect")
-        assert 'newer letter is already being written' in body, (
-            f"{path}: a live gather must block a retry of a dead row")
+def test_the_claim_is_conditional():
+    """A sweep must refuse to act on a job another sweep already moved."""
+    path = 'database.py'
+    text = open(path, encoding='utf-8').read()
+    body = text.split('def expire_stale_digest_jobs', 1)[1]
+    body = body.split('\n    def ', 1)[0]
+    transitions = body.count('UPDATE digest_jobs SET status =')
+    claims = body.count("WHERE id = ? AND status = 'running'")
+    assert transitions > 0, f'{path}: watchdog has no state transitions'
+    assert claims == transitions, (
+        f"{path}: every state transition in the watchdog must carry "
+        f"the atomic claim ({claims} claims for {transitions} transitions)")
+    assert 'success_check_window_min' not in body
+    assert 'newer letter is already being written' in body
 
 
-def test_neither_backend_bounds_the_success_check():
+def test_success_check_has_no_upper_bound():
     """The upper bound is what hid a real send from the watchdog."""
-    for path in ('database.py', 'database_pg.py'):
-        text = open(path, encoding='utf-8').read()
-        body = text.split('def expire_stale_digest_jobs', 1)[1]
-        body = body.split('\n    def ', 1)[0]
-        assert 'FROM digest_history' in body
-        assert "+{} minutes" not in body
-        assert "INTERVAL '{} minutes'" not in body
+    text = open('database.py', encoding='utf-8').read()
+    body = text.split('def expire_stale_digest_jobs', 1)[1]
+    body = body.split('\n    def ', 1)[0]
+    assert 'FROM digest_history' in body
+    assert "+{} minutes" not in body
 
 
 def test_a_dead_row_is_not_retried_while_a_newer_gather_is_live(db):
@@ -286,12 +280,11 @@ def test_an_established_family_keeps_the_ordinary_patience(db):
     assert [r['user_id'] for r in retries] == [uid]
 
 
-def test_first_letter_patience_is_in_both_backends():
+def test_first_letter_patience_is_in_database():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for name in ('database.py', 'database_pg.py'):
-        src = open(os.path.join(root, name)).read()
-        assert '_inside_first_letters(cursor, user_id' in src, name
-        assert 'FIRST_LETTERS_JOB_MINUTES' in src, name
+    src = open(os.path.join(root, 'database.py')).read()
+    assert '_inside_first_letters(cursor, user_id' in src
+    assert 'FIRST_LETTERS_JOB_MINUTES' in src
 
 
 def test_a_first_letter_that_already_sent_still_resolves(db):
@@ -358,10 +351,7 @@ def test_a_registered_job_past_the_ceiling_is_treated_as_hung(db, monkeypatch):
     assert _status(db, job) == 'failed'
 
 
-def test_job_liveness_check_is_in_both_backends():
-    """Measurement-parity: both backends must call the same predicate,
-    never re-implement it."""
+def test_job_liveness_check_is_in_database():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for name in ('database.py', 'database_pg.py'):
-        src = open(os.path.join(root, name)).read()
-        assert '_job_liveness.watchdog_leaves_running(job_id)' in src, name
+    src = open(os.path.join(root, 'database.py')).read()
+    assert '_job_liveness.watchdog_leaves_running(job_id)' in src

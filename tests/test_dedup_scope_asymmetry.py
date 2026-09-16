@@ -17,10 +17,7 @@ footer, never rendered — the cardinal-sin class.
 This matters more after PROMOTION_RESPECTS_ABSTENTION, which deliberately
 enlarges the unattributed population. Hence the flip order: this guard first.
 
-Every assertion below is run against BOTH backends' predicate
-(`database._dedup_scope_asymmetry_blocks`, which `database_pg` imports by name
-rather than re-implementing) so SQLite and Postgres cannot drift on an
-invariant whose entire failure mode is invisibility.
+Every assertion below runs against database._dedup_scope_asymmetry_blocks.
 """
 import uuid
 
@@ -100,33 +97,6 @@ def test_generic_labels_all_yield_empty_scope():
         assert _kid_scope_set(generic) == set()
 
 
-# ---- database_pg parity ----------------------------------------------------
-
-def test_database_pg_imports_the_same_predicate():
-    """Parity is by IMPORT, not by re-implementation, so the two backends
-    cannot drift. If someone forks the logic, this test is the tripwire."""
-    import database_pg
-    import database
-    assert database_pg._dedup_scope_asymmetry_blocks \
-        is database._dedup_scope_asymmetry_blocks
-
-
-def test_database_pg_selects_dismissed_at_at_all_three_stages():
-    """The guard needs `dismissed_at` in each stage's SELECT list. A silent
-    KeyError there would be caught by the outer fail-open and the guard would
-    quietly never fire, which is exactly the failure this pins."""
-    import inspect
-    import database_pg
-    import database
-    for mod in (database_pg, database):
-        cls = (database_pg.PostgresDatabase
-               if mod is database_pg else database.Database)
-        src = inspect.getsource(cls.add_action_item)
-        selects = [ln for ln in src.splitlines()
-                   if 'item_id, task, child_name' in ln]
-        assert len(selects) == 3, f"{mod.__name__}: expected 3 dedup SELECTs"
-        for ln in selects:
-            assert 'dismissed_at' in ln, f"{mod.__name__}: {ln.strip()!r}"
 
 
 # ---- end-to-end, SQLite ----------------------------------------------------

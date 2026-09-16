@@ -124,7 +124,7 @@ def _verified_same_source_end(db, user_id, row, stored):
     return None
 
 
-def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
+def persist_control_row(db, user_id, kind, row, proposed_id):
     """Return a verified row, atomically reusing an exact identity or inserting.
 
     This bypasses fuzzy matching altogether, including its updates to the
@@ -149,19 +149,13 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
     evidence = row.get('series_key_evidence')
     if not _valid_source_series_key(series, evidence):
         series = evidence = None
-    placeholder = '%s' if postgres else '?'
     with db._connection() as conn:
-        if postgres:
-            cur = db._dict_cursor(conn)
-            cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',
-                        ('digest-controls:' + str(user_id),))
-        else:
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute('BEGIN IMMEDIATE')
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute('BEGIN IMMEDIATE')
 
         def execute(sql, params=()):
-            return cur.execute(sql.replace('?', placeholder), params)
+            return cur.execute(sql, params)
 
         series_decision = None
         original_child = child

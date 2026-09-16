@@ -3,7 +3,6 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -325,24 +324,3 @@ def test_foreign_key_cascade_removes_checkpoints_with_the_build(store):
             (lease.build_id,),
         ).fetchone()[0]
     assert count == 0
-
-
-def test_migration_0046_statements_execute_on_sqlite(tmp_path):
-    sql_path = (Path(__file__).parents[1] / "migrations" / "sql" /
-                "0046_briefing_checkpoints.sql")
-    sql = "".join(line.split("--", 1)[0] + "\n"
-                  for line in sql_path.read_text().splitlines())
-    statements = [statement.strip() for statement in sql.split(";")
-                  if statement.strip()]
-    conn = sqlite3.connect(tmp_path / "migration.db")
-    try:
-        conn.execute("CREATE TABLE digest_jobs (id TEXT PRIMARY KEY)")
-        for statement in statements:
-            conn.execute(statement)
-        columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(digest_jobs)").fetchall()
-        }
-    finally:
-        conn.close()
-
-    assert {"checkpoint_build_id", "checkpoint_lease_token"} <= columns

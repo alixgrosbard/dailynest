@@ -479,7 +479,7 @@ class MultiUserScheduler:
         unfiltered latest job is one of those non-sending shapes.
 
         2026-09-09: was inline SQL against a raw SQLite handle (a
-        SQLite-only row_factory); now database.py/database_pg.py's
+        SQLite-only row_factory); now database.py's
         get_latest_sending_digest_job, which deliberately skips
         get_latest_digest_job's expire_stale_digest_jobs side effect --
         that sweep already ran when the caller fetched the unfiltered

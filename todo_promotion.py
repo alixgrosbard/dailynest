@@ -518,7 +518,7 @@ def on_your_list_member(row) -> bool:
 #     claude_parser.apply_availability_deadline_guard and
 #     family_filters.apply_conditional_policy_demotion.
 #   * DURABLE (stored rows): database.demote_action_dateless / its
-#     database_pg twin, which do both in a single UPDATE statement. Its callers
+#     database.demote_action_dateless, which does both in one UPDATE. Its callers
 #     are radar_critic_sweep's DEMOTE_DATELESS verdict and
 #     /admin/repair-availability-deadlines.
 # tests/test_deadline_strip_invariant.py scans the repo and FAILS the moment an
@@ -617,7 +617,7 @@ def strip_action_deadline(item, reason=None) -> bool:
 #     the instrument keeps measuring what ships. The in-memory dict is what the
 #     CURRENT digest renders, so a durable-only fix would delay every row by a
 #     day and leave the stored row disagreeing with the sent email.
-#   * DURABLE (stored rows): database.add_action_item / its database_pg twin
+#   * DURABLE (stored rows): database.add_action_item
 #     apply the same rule inside the INSERT, which is what covers the producers
 #     that never go through parse_emails — the items_to_bring persist loops, the
 #     forward-in/SMS ingest, the initial scan, the reparse endpoint.
