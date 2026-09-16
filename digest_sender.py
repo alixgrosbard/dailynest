@@ -6296,17 +6296,6 @@ class DigestSender:
 </td></tr>
 """
 
-        # In-digest survey card. Same helper used by the v2 layout — the
-        # card itself is layout-agnostic. Renders only when the user has
-        # neither answered nor dismissed; suppressed forever after either.
-        # Wrapped in a v1-style table row so it slots into the existing
-        # 560px inner table layout.
-        _survey_card_inner = self._render_survey_card()
-        if _survey_card_inner:
-            html += (
-                f'<tr><td style="padding: 0 16px 16px 16px;">{_survey_card_inner}</td></tr>\n'
-            )
-
         html += f"""
 <!-- Summary -->
 <tr><td style="padding: 0 16px 24px 16px;">
@@ -11879,38 +11868,6 @@ class DigestSender:
             # No else: unassigned items are skipped from the top strip
             # so it stays focused on "who's got what today" only.
 
-        # Top-strip partner nudge: if no co-parent recipient AND nudge wasn't
-        # dismissed in the last 14 days, append a small line. Otherwise skip.
-        # RETIRED 2026-06-26 (founder: "remove the top tip banners — they've all
-        # seen them long enough"). Forced off; to restore, drop the `and False`.
-        nudge_html = ''
-        if (not self._v2_has_recipient_co_parent()) and False:
-            should_nudge = True
-            try:
-                u = self.db.get_user(self.user_id) or {}
-                dismissed = u.get('partner_nudge_dismissed_at')
-                if dismissed:
-                    from datetime import datetime as _dt
-                    try:
-                        dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
-                        days_since = (_dt.now() - dt).days
-                        if days_since < 14:
-                            should_nudge = False
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            if should_nudge:
-                nudge_html = (
-                    f'<tr><td colspan="3" style="padding:10px 0 2px 0;border-top:1px solid #E4DCD0;">'
-                    f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-                    f'font-size:12px;color:#4a4a52;">Sharing next week with someone?</span> '
-                    f'<a href="{self.base_url}/settings/recipients" '
-                    f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
-                    f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;margin-left:6px;">'
-                    f'→ Add a partner</a></td></tr>'
-                )
-
         eyebrow = (
             f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
             f'color:#E8726A;letter-spacing:1.8px;text-transform:uppercase;margin:0 0 8px 0;">'
@@ -11921,7 +11878,7 @@ class DigestSender:
             f'border-radius:10px;padding:14px 16px;margin:6px 0 22px 0;">'
             f'{eyebrow}'
             f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">'
-            f'{"".join(assigned_rows)}{nudge_html}</table></div>'
+            f'{"".join(assigned_rows)}</table></div>'
         )
 
     # Positive evidence that a sender display name is an ORGANIZATION, not a
@@ -20241,76 +20198,6 @@ class DigestSender:
             print(f"[v2 coming-up promote] failed, plain cap: {_e}")
             return list(coming_up)[:cap]
 
-    def _v2_byte_cap_coming_up(self, coming_up_capped, used_bytes, budget=72000):
-        """NEVER-CLIP: trim far-future Coming Up rows so the rendered email stays
-        under Gmail's ~102KB clip threshold.
-
-        The fixed per-section caps (REST_EVENTS_CAP/COMING_UP_CAP=30) can sum
-        past 102KB on high-volume households — Becky's 29-row digest hit ~120KB
-        because context-subtitle rows run ~3-4KB each, so a row COUNT cap can't
-        guarantee the byte ceiling. coming_up_capped is chronological (soonest
-        first), so trimming from the END drops the farthest-future, lowest-value
-        "nice to know" rows first. Always keeps at least one row. Returns
-        (kept_list, trimmed_count); trimmed_count feeds the "+N more on your
-        family timeline" overflow link, and near-term (<=14d) items are re-added
-        by the completeness floor regardless, so this never costs a real
-        near-term event. Fail-open: any error returns the input unchanged.
-
-        NEUTRALIZED 2026-06-10 — superseded by the final byte-budget pass
-        (_v2_enforce_final_byte_budget) after a reviewer caught this soft cap
-        trimming NEAR-TERM (~5 days out) coming-up rows with NO signpost: when
-        today+rest bytes alone exceeded the 72KB budget it trimmed all but the
-        first coming-up row, the "+N more" overflow link had been retired
-        (_v2_overflow_link returns ''), and the completeness floor only rescues
-        items mirrored in parsed_data['coming_up']. The docstring's promises
-        above were no longer true. The final pass measures the REAL shipped
-        bytes, protects everything <=14d, trims farthest-first with an accurate
-        signpost, and fails open — making this earlier guess-based pass
-        redundant and unsafe. Kept as a no-op (function + call sites intact)
-        for one release as the rollback seam; the legacy body is preserved
-        unreachable below. Retire fully next release."""
-        return (list(coming_up_capped) if coming_up_capped else []), 0
-        try:
-            if not coming_up_capped:
-                return list(coming_up_capped), 0
-            used = used_bytes
-            kept = []
-            # Camp protection (Fix #1, confirmed live 2026-06-04): a camp's soonest
-            # dates (start date, first bus) must survive even when they fall in the
-            # far-future tail that this cap trims and the <=14d completeness floor
-            # below cannot recover. Reserve up to PER_CAMP_RESERVE rows per camp,
-            # keyed on the trustworthy camp-SENDER signal (never activity_type).
-            # Bounded by HARD_CEIL so the reservation can NEVER push the body past
-            # Gmail's ~102KB clip (which would silently truncate the bottom — a new
-            # drop). The list is chronological, so "soonest per camp" falls out
-            # naturally, and a day-camp's far-future theme-day flood still overflows
-            # to the "+N more" link.
-            PER_CAMP_RESERVE = 3
-            HARD_CEIL = 98000
-            camp_kept = {}
-            for e in coming_up_capped:
-                row_bytes = len(self._v2_render_event_row(e))
-                key = _camp_group_key(e)
-                if kept and used + row_bytes > budget:
-                    # Over the soft budget: keep ONLY the soonest reservable camp
-                    # rows (under the per-camp cap and the hard byte ceiling); all
-                    # other far-future rows overflow. Keep scanning — do not break —
-                    # so a camp row sitting behind trimmed non-camp rows survives.
-                    if (key and camp_kept.get(key, 0) < PER_CAMP_RESERVE
-                            and used + row_bytes <= HARD_CEIL):
-                        used += row_bytes
-                        kept.append(e)
-                        camp_kept[key] = camp_kept.get(key, 0) + 1
-                    continue
-                used += row_bytes
-                kept.append(e)
-                if key:
-                    camp_kept[key] = camp_kept.get(key, 0) + 1
-            return kept, max(0, len(coming_up_capped) - len(kept))
-        except Exception as _e:
-            print(f"[v2 never-clip byte cap] failed, no trim: {_e}")
-            return list(coming_up_capped), 0
-
     # Final hard target for the fully-assembled email. Defined once in
     # digest_qa_checks so the pre-send gate's MAJOR tier measures this exact
     # contract instead of a second copy of the number.
@@ -20323,13 +20210,9 @@ class DigestSender:
         assembled email and trim only far-future Looking Ahead rows until it
         fits under the budget.
 
-        The earlier _v2_byte_cap_coming_up is a soft first pass: it measures
-        only today + rest-of-week row bytes, so the shell, tips, schoolwide
-        block, hidden footer, completeness-floor re-adds and — critically —
-        far-future to-dos (late_actions, which it neither counts nor caps)
-        could still push the FINAL render past Gmail's ~102KB clip (3 accounts
-        clipped on 2026-06-10). This pass closes that gap: it operates on the
-        real output bytes.
+        This pass measures the fully assembled output so the shell, tips,
+        schoolwide block, hidden footer, and far-future to-dos cannot push the
+        shipped email past Gmail's clip threshold unnoticed.
 
         la_rows is the list of (date_key, exact_rendered_row_html) captured at
         Looking Ahead render time. Trim ladder (2026-06-11, after 3 accounts
@@ -23228,71 +23111,6 @@ class DigestSender:
 
         return (coral_part, closer)
 
-    def _render_survey_card(self) -> str:
-        """One-shot in-digest survey card: 'Do you receive a weekly recap
-        email from your kid's school?' Renders only when the user has
-        neither answered nor dismissed. Lives at the very top of the
-        digest body — above the hero — so it's the first thing the
-        parent sees and a single click resolves it.
-
-        Once survey_answered_at OR survey_dismissed_at is set, this
-        returns '' and never appears in the user's digests again.
-
-        Suppressed entirely when self._v2_skip_survey_card is True —
-        used by marketing mock-up endpoints so the survey doesn't
-        appear in screenshots / ads.
-
-        RETIRED 2026-05-13. Survey card is no longer shown in any
-        digest. Function preserved as dead-but-parked (same pattern as
-        the *_ALLOWLIST constants documented in CLAUDE.md) so the
-        survey can be revived later by removing the early return below
-        and restoring the call sites' behavior. The two call sites
-        (v1 layout at line ~1029 and v2 layout at line ~5763) still
-        invoke this function; they just get '' and skip rendering.
-        """
-        return ''
-        if getattr(self, '_v2_skip_survey_card', False):
-            return ''
-        if not self.user_id or not self.db:
-            return ''
-        try:
-            state = self.db.get_survey_state(self.user_id)
-        except Exception as e:
-            print(f"[digest survey] get_survey_state failed: {e}")
-            return ''
-        if state.get('answered_at') or state.get('dismissed_at'):
-            return ''
-
-        try:
-            answer_url = signed_survey_url(self.base_url, self.user_id, '/survey/recap-cadence')
-            skip_url = signed_survey_url(self.base_url, self.user_id, '/survey/recap-cadence')
-            # Skip lives at /survey/skip but uses the SAME signing payload
-            # (path='/survey/recap-cadence') so the token round-trips.
-            skip_url = skip_url.replace('/survey/recap-cadence?', '/survey/skip?')
-        except Exception as e:
-            print(f"[digest survey] URL signing failed: {e}")
-            return ''
-
-        return (
-            '<div style="background:#F8F0E6;border:1px solid #E4DCD0;border-radius:14px;'
-            'padding:18px 22px;margin:0 0 24px 0;">'
-            '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
-            'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
-            'text-transform:uppercase;margin-bottom:8px;">DailyNest is asking</div>'
-            '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:17px;'
-            'line-height:1.5;color:#1a1a1f;margin:0 0 14px 0;">'
-            'Quick question. We\'re building something new and your answer will help shape it. '
-            'Takes 10 seconds.</p>'
-            f'<a href="{answer_url}" style="display:inline-block;background:#4A7AE5;color:white;'
-            'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:9px 18px;'
-            'border-radius:100px;text-decoration:none;margin-right:10px;">'
-            'Answer in 10 seconds →</a>'
-            f'<a href="{skip_url}" style="display:inline-block;'
-            'font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#8a8a94;'
-            'text-decoration:none;padding:9px 6px;">Skip</a>'
-            '</div>'
-        )
-
     def _v2_render_recap_block(self, class_life: list, media_links: list,
                                 magazine_headline: str = '') -> str:
         """Magazine-style 'From this week' hero block. Replaces the
@@ -23451,87 +23269,6 @@ class DigestSender:
             f'{headline_html}'
             f'{album_callout_html}'
             f'{kids_html}'
-        )
-
-    def _v2_render_notable_announcements_block(self, announcements: list) -> str:
-        """Year-shaping school broadcasts that don't fit events/actions —
-        calendar releases, registration windows, major policy changes,
-        archive links. Renders above the schedule changes block.
-
-        Visual treatment: cream-deep card, coral 'Heads up' eyebrow,
-        Fraunces title, italic Fraunces description, blue primary CTA.
-        Same chrome family as the schedule-changes block but a softer
-        accent (the urgency is informational, not red-flag).
-        """
-        # ============================================================
-        # PAUSED 2026-05-13 — block suppressed for ALL users.
-        #
-        # Why: only 2 of 31 sampled users produced notable_announcements
-        # data; the one render we could confirm (alixgrosbard@gmail.com,
-        # 2026-05-13 7am digest) classified a Fieldston Fashion Show
-        # livestream as type=archive_link and surfaced it after the
-        # event was over. Two structural problems behind that single
-        # bad render:
-        #   (1) the schema has no `livestream` type, so the parser
-        #       stretches `archive_link` to cover live broadcasts.
-        #   (2) the data model has no date field on a notable_announcement,
-        #       so the renderer can't suppress past-event entries.
-        # Continuing to ship potentially-wrong cards while the proper
-        # fix is in flight is the wrong call.
-        #
-        # Unpause condition: livestream type + past-event suppression
-        # both shipped. Tracked at:
-        #   https://www.notion.so/35f4f2f99ec581598ae2d20561302683
-        #
-        # Parser is intentionally NOT paused. claude_parser.py continues
-        # tagging notable_announcements into parsed_data so the data
-        # keeps flowing; only the renderer is dark. When the proper fix
-        # ships, no backfill gap.
-        # ============================================================
-        return ''
-
-        if not announcements:
-            return ''
-        rows = []
-        for na in announcements:
-            title = (na.get('title') or '').strip()
-            if not title:
-                continue
-            desc = (na.get('description') or '').strip()
-            url = (na.get('url') or '').strip()
-            cta_label = (na.get('cta_label') or 'Open link').strip()
-            kid = na.get('child') or 'Family'
-
-            cta_html = ''
-            if url:
-                cta_html = (
-                    f'<a href="{url}" style="display:inline-block;background:#4A7AE5;color:white;'
-                    f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
-                    f'padding:9px 18px;border-radius:100px;text-decoration:none;'
-                    f'margin-top:14px;">{_esc(cta_label)} →</a>'
-                )
-            desc_html = (
-                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-                f'font-weight:400;font-size:15px;line-height:1.55;color:#4a4a52;'
-                f'margin:8px 0 0 0;">{_esc(desc)}</p>'
-            ) if desc else ''
-            rows.append(
-                f'<div style="margin-bottom:14px;">'
-                f'<div style="margin-bottom:4px;">{self._v2_kid_pill(kid)}</div>'
-                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-                f'line-height:1.35;color:#1a1a1f;font-weight:500;">{_esc(title)}</div>'
-                f'{desc_html}'
-                f'{cta_html}'
-                f'</div>'
-            )
-        rows_html = ''.join(rows)
-        return (
-            f'<div style="background:#F8F0E6;border:1px solid #E4DCD0;border-radius:10px;'
-            f'padding:18px 22px;margin:24px 0 0 0;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
-            f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:12px;">'
-            f'Heads up</div>'
-            f'{rows_html}</div>'
         )
 
     def _v2_school_calendar_assurance(self, parsed_data: dict) -> str:
@@ -26600,20 +26337,6 @@ class DigestSender:
         rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
         rest_overflow_count = rest_actions_overflow + rest_events_overflow
 
-        # NEVER-CLIP byte cap. The per-section caps above can sum past Gmail's
-        # ~102KB clip on high-volume households, silently dropping the BOTTOM
-        # items of a long digest. Measure the already-rendered near-term content
-        # (today + rest-of-week, which we never trim) and trim only far-future
-        # Coming Up rows to stay under budget — those are the lowest-priority
-        # "nice to know" items and route to the "+N more" timeline link. Near-
-        # term (<=14d) items are re-added by the completeness floor below, so
-        # this never costs a real near-term event. Gated: the 'old' A/B baseline
-        # keeps the pre-cap (clip-prone) behavior visible next to 'new'.
-        if getattr(self, '_render_variant', 'prod') != 'old':
-            coming_up_capped, _cu_clip_trim = self._v2_byte_cap_coming_up(
-                coming_up_capped, len(today_rows_html) + len(rest_html))
-            coming_up_overflow += _cu_clip_trim
-
         # Section: looking ahead (events beyond this week).
         # Critically: route coming_up through _lup_filter_for_render
         # so the same hide-rules apply across every section of the
@@ -27585,56 +27308,6 @@ class DigestSender:
         except Exception:
             pass
 
-        # In-digest survey card: 'Do you receive a weekly recap email
-        # from your kid's school?' Renders at the very top of the digest
-        # body (above hero/recap) for users who haven't answered or
-        # dismissed. Suppressed forever once they do either.
-        survey_card_html = self._render_survey_card()
-
-        # ONE-SHOT APOLOGY (May 3, 2026 only). Renders only on tonight's
-        # Sunday send for users who actually received the retired 6 PM
-        # Week Ahead duplicate. Skip-listed accounts (whose 6 PM 429'd
-        # and never delivered) get a clean send. Auto-deactivates.
-        apology_html_v2 = ''
-        try:
-            APOLOGY_SKIP_EMAILS = {
-                'alixgrosbard@gmail.com',
-                'anne.s.bruder@gmail.com',
-                'nehaleelaruch@gmail.com',
-            }
-            if (getattr(self, '_is_sunday_send', False)
-                    and self.user_id and self.db):
-                _u = self.db.get_user(self.user_id) or {}
-                _email = (_u.get('email') or '').strip().lower()
-                try:
-                    import pytz as _pytz
-                    _tz = _pytz.timezone(_u.get('timezone') or 'America/New_York')
-                except Exception:
-                    import pytz as _pytz
-                    _tz = _pytz.timezone('America/New_York')
-                _now_user = datetime.now(_tz)
-                if (_now_user.strftime('%Y-%m-%d') == '2026-05-03'
-                        and _email not in APOLOGY_SKIP_EMAILS):
-                    settings_url = f'{self.base_url.rstrip("/")}/settings'
-                    apology_html_v2 = (
-                        f'<div style="margin:0 0 24px 0;background:#FFFFFF;'
-                        f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
-                        f'border-radius:0 12px 12px 0;padding:14px 18px;">'
-                        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
-                        f'font-weight:800;color:#E8726A;letter-spacing:2px;'
-                        f'text-transform:uppercase;margin:0 0 6px 0;">A quick apology</div>'
-                        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
-                        f'line-height:1.55;color:#2A2A33;margin:0;">'
-                        f'You may have received an extra email from us earlier today. '
-                        f'That was a mistake on our end. Your briefings will arrive at '
-                        f'the time you scheduled going forward. You can change your delivery '
-                        f'time anytime in your '
-                        f'<a href="{settings_url}" style="color:#4A7AE5;font-weight:700;'
-                        f'text-decoration:none;">settings</a>.</p></div>'
-                    )
-        except Exception as e:
-            print(f"[v2 apology] render failed (non-fatal): {e}")
-
         # Phase 1 classification overhaul — announcement banner (May 9-11
         # 2026 only). Tells users about the Dismiss + Edit affordances now
         # that classification is more inclusive, so they have a clear path
@@ -27687,9 +27360,6 @@ class DigestSender:
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
-        notable_announcements_html = self._v2_render_notable_announcements_block(
-            parsed_data.get('notable_announcements') or []
-        )
         schedule_changes_html = self._v2_render_schedule_changes_block(schedule_changes)
 
         # Memory hook footer (per-kid timeline links)
@@ -28077,8 +27747,6 @@ class DigestSender:
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
-            f'{apology_html_v2}\n'
-            f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{first_briefing_banner_html}'
             f'{top_block_html}\n'
@@ -28096,7 +27764,6 @@ class DigestSender:
             # introduce the sections (founder design, brief items 1 + 4).
             f'{week_header_html}\n'
             f'{new_names_html}\n'
-            f'{notable_announcements_html}\n'
             f'{schedule_changes_html}\n'
             # Pre-sections divider only renders when there ARE operational
             # sections to introduce. Saturday recap suppresses it (sections

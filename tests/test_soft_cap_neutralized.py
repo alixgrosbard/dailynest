@@ -2,7 +2,7 @@
 NEAR-TERM Coming Up rows.
 
 Reviewer repro: with the today/rest sections already past the soft cap's 72KB
-budget, `_v2_byte_cap_coming_up` trimmed 6 of 8 coming-up events dated only
+budget, the former soft cap trimmed 6 of 8 coming-up events dated only
 days out — with NO signpost ('_v2_overflow_link' returns '' since 2026-06-05)
 and no rescue (the completeness floor only re-adds items mirrored in
 parsed_data['coming_up'], and these came in via parsed_data['events']).
@@ -10,8 +10,8 @@ parsed_data['coming_up'], and these came in via parsed_data['events']).
 Since 3ca04c9 the FINAL byte-budget pass (`_v2_enforce_final_byte_budget`)
 measures the real shipped bytes, protects everything <=14d, trims
 farthest-first and signposts accurately. The old soft cap is therefore
-redundant AND unsafe — fix under test: it is a no-op that returns its input
-unchanged, and the final pass alone keeps oversized renders under budget
+redundant AND unsafe. It has now been deleted; the final pass alone keeps
+oversized renders under budget
 (tests/test_final_byte_budget.py).
 """
 import os
@@ -81,20 +81,5 @@ def test_near_term_coming_up_rows_all_render_in_oversized_prod_digest():
             f'trimmed from the prod render: {missing}')
         # nothing >14d exists, so no "+N more" signpost should appear either
         assert 'more coming up' not in html
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def test_soft_byte_cap_is_a_no_op():
-    """The neutralized soft cap returns its input unchanged (trimmed=0) even
-    when used_bytes is absurdly over its old 72KB budget."""
-    tmp = tempfile.mkdtemp()
-    try:
-        s = _sender_with_db(tmp)
-        rows = [{'title': f'Event {i}', 'date': '2026-07-01', 'child': 'Jack'}
-                for i in range(10)]
-        kept, trimmed = s._v2_byte_cap_coming_up(rows, used_bytes=10_000_000)
-        assert kept == rows
-        assert trimmed == 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
