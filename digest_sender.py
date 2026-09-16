@@ -6955,7 +6955,7 @@ class DigestSender:
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
             lines.extend([opening_text, ''])
-        sections = self._one_brain_chronological_sections(parsed_data)
+        sections = self._one_brain_sections_with_context(parsed_data)
         lines.extend(self._one_brain_sunday_planning_text(parsed_data))
         lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
@@ -6972,6 +6972,9 @@ class DigestSender:
             lines.append(label)
             for kind, item in rows:
                 _item_n += 1
+                if kind == 'context':
+                    lines.extend(self._render_context_text_row(item))
+                    continue
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
                 lines.append(title)
@@ -7291,6 +7294,12 @@ class DigestSender:
                     child = event.get('child_name') or ''
                     child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
                     lines.append(f"  {title}: {date}{child_str}")
+
+        for _context_section, _context_rows in self._memory_context_sections(
+                parsed_data):
+            lines.append(_context_section.upper())
+            for _context_row in _context_rows:
+                lines.extend(self._render_context_text_row(_context_row))
 
         # Surface discovered kid suggestions in plain text too. Same
         # hybrid threshold as the HTML render: Surface A only.
@@ -26225,6 +26234,8 @@ class DigestSender:
         """Return the exact owner-scoped stored context, if it exists."""
         if not isinstance(item, dict) or not self.db or not self.user_id:
             return None
+        if item.get('_memory_context_identity_rejected'):
+            return None
         context_id = str(item.get('item_id') or '').strip()
         if not context_id:
             return None
@@ -26241,26 +26252,160 @@ class DigestSender:
                     ('item_kind', 'context'),
                     ('context_kind', 'context'))):
             return None
+        stored = self._v2_context_fact_for_identity(item)
+        if not stored:
+            return None
+        explicit_ref = str(item.get('memory_ref') or '').strip()
+        if explicit_ref != str(stored.get('memory_ref') or '').strip():
+            return None
+        explicit_context_id = str(item.get('context_id') or '').strip()
+        if explicit_context_id and explicit_context_id != context_id:
+            return None
+        return stored
+
+    def _v2_context_fact_for_identity(self, item: Dict):
+        """Read a context by this sender's owner and the supplied item ID."""
+        if not isinstance(item, dict) or not self.db or not self.user_id:
+            return None
+        if ('owner_id' in item and item.get('owner_id') not in (None, '')
+                and str(item.get('owner_id')).strip() != self.user_id):
+            return None
+        context_id = str(item.get('item_id') or '').strip()
+        if not context_id:
+            return None
         try:
             snapshot = self.db.get_briefing_memory_snapshot(
-                self.user_id, date.today().isoformat())
+                self.user_id, self._v2_now_local().strftime('%Y-%m-%d'))
             if snapshot.get('owner_id') != self.user_id:
                 return None
-            stored = next((fact for fact in snapshot.get('facts', [])
+            return next((fact for fact in snapshot.get('facts', [])
                          if isinstance(fact, dict)
                          and fact.get('kind') == 'context'
                          and str(fact.get('item_id') or '') == context_id), None)
-            if not stored:
-                return None
-            explicit_ref = str(item.get('memory_ref') or '').strip()
-            if explicit_ref and explicit_ref != str(stored.get('memory_ref') or '').strip():
-                return None
-            explicit_context_id = str(item.get('context_id') or '').strip()
-            if explicit_context_id and explicit_context_id != context_id:
-                return None
-            return stored
         except Exception:
             return None
+
+    def _memory_context_rows_for_render(self, parsed_data: Dict):
+        """Return only explicitly bound, current context rows for rendering.
+
+        The writer/coordinator owns this list.  Rendering never discovers or
+        selects context facts; it only checks the supplied identity against
+        the current owner-scoped snapshot.  Identity failures remain readable
+        with disabled controls, while stale or parent-hidden rows are omitted.
+        """
+        self._memory_context_rejections = []
+        raw_rows = (parsed_data or {}).get('_memory_context_rows')
+        if not isinstance(raw_rows, list):
+            return []
+        accepted = []
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                self._memory_context_rejections.append('malformed_row')
+                continue
+            section = row.get('section')
+            if section not in ('Today', 'Tomorrow', 'Later'):
+                self._memory_context_rejections.append('invalid_section')
+                continue
+            canonical = self._v2_context_fact_for_identity(row)
+            stored = self._v2_owned_context(row)
+            if canonical and str(canonical.get('status') or '').strip().lower() != 'active':
+                self._memory_context_rejections.append('inactive_parent_state')
+                continue
+            if canonical and any(isinstance(decision, dict)
+                                 and not decision.get('undone_at')
+                                 and str(decision.get('decision_action') or '').lower() == 'hide'
+                                 for decision in canonical.get('parent_decision') or []):
+                self._memory_context_rejections.append('active_parent_hide')
+                continue
+            if not stored:
+                # Preserve approved wording, but the row helper will disable
+                # both controls because identity cannot be proven.
+                self._memory_context_rejections.append('unknown_identity')
+                safe_row = dict(row)
+                safe_row['_memory_context_identity_rejected'] = True
+                accepted.append((section, safe_row))
+                continue
+            supplied_revision = row.get('revision')
+            if (isinstance(supplied_revision, bool)
+                    or not isinstance(supplied_revision, int)):
+                self._memory_context_rejections.append('invalid_revision')
+                safe_row = dict(row)
+                safe_row['_memory_context_identity_rejected'] = True
+                accepted.append((section, safe_row))
+                continue
+            current_revision = stored.get('revision')
+            if supplied_revision != current_revision:
+                self._memory_context_rejections.append('stale_revision')
+                continue
+            if str(stored.get('status') or '').strip().lower() != 'active':
+                self._memory_context_rejections.append('inactive_parent_state')
+                continue
+            parent_decisions = stored.get('parent_decision') or []
+            if any(isinstance(decision, dict)
+                   and not decision.get('undone_at')
+                   and str(decision.get('decision_action') or '').lower() == 'hide'
+                   for decision in parent_decisions):
+                self._memory_context_rejections.append('active_parent_hide')
+                continue
+            accepted.append((section, row))
+        return accepted
+
+    def _one_brain_sections_with_context(self, parsed_data: Dict):
+        if '_memory_context_rows' not in (parsed_data or {}):
+            return self._one_brain_chronological_sections(parsed_data)
+        grouped = {title: list(rows) for title, rows in
+                   self._one_brain_chronological_sections(parsed_data)}
+        for section, row in self._memory_context_rows_for_render(parsed_data):
+            grouped.setdefault(section, []).append(('context', row))
+        return [(title, grouped[title]) for title in
+                ('Earlier', 'Today', 'Tomorrow', 'Later',
+                 'Date to confirm', 'To do') if grouped.get(title)]
+
+    def _memory_context_sections(self, parsed_data: Dict):
+        grouped = {}
+        for section, row in self._memory_context_rows_for_render(parsed_data):
+            grouped.setdefault(section, []).append(row)
+        return [(section, grouped[section]) for section in
+                ('Today', 'Tomorrow', 'Later') if grouped.get(section)]
+
+    def _render_context_text_row(self, item: Dict) -> list:
+        fields = item.get('fields') if isinstance(item.get('fields'), dict) else {}
+        title = str(item.get('title') or fields.get('title') or
+                    fields.get('name') or '').strip()
+        detail = [str(fields.get(key) or '').strip() for key in
+                  ('description', 'instructions', 'policy', 'contact')
+                  if str(fields.get(key) or '').strip()]
+        lines = [title] if title else []
+        child = str(item.get('child') or fields.get('child') or '').strip()
+        if child:
+            lines.append('  ' + child)
+        if detail:
+            lines.append('  ' + ' · '.join(detail))
+        source_url = self._v2_context_source_url(item,
+                                                 [(key, str(fields.get(key) or '').strip())
+                                                  for key in ('description', 'instructions',
+                                                              'policy', 'contact')
+                                                  if str(fields.get(key) or '').strip()])
+        lines.append('  See email' + (': ' + source_url if source_url
+                                      else ' (unavailable)'))
+        hide_url = self._v2_context_hide_url(item)
+        lines.append('  Hide: ' + hide_url if hide_url
+                     else '  Hide (unavailable)')
+        lines.append('')
+        return lines
+
+    def _v2_context_hide_url(self, item: Dict) -> str:
+        owned = self._v2_owned_context(item)
+        if not owned or not self.user_id:
+            return ''
+        try:
+            hide_id = str(uuid.uuid4())
+            from digest_sender import signed_context_hide_url
+            return signed_context_hide_url(
+                self.base_url, self.user_id,
+                str(item.get('item_id') or ''), hide_id)
+        except Exception:
+            return ''
 
     def _v2_context_source_url(self, item: Dict, detail_fields) -> str:
         """Sign one source only when stored proof covers displayed content."""
@@ -26336,17 +26481,7 @@ class DigestSender:
         source_url = self._v2_context_source_url(item, detail_fields)
         owned = self._v2_owned_context(item)
         links = [('See email', source_url or None)]
-        if owned and self.user_id:
-            try:
-                hide_id = str(uuid.uuid4())
-                from digest_sender import signed_context_hide_url
-                hide_url = signed_context_hide_url(
-                    self.base_url, self.user_id,
-                    str(item.get('item_id') or ''), hide_id)
-            except Exception:
-                hide_url = ''
-        else:
-            hide_url = ''
+        hide_url = self._v2_context_hide_url(item) if owned else ''
         links.append(('Hide', hide_url or None))
         labels = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">{_esc(label)}</a>'
@@ -26397,8 +26532,10 @@ class DigestSender:
                     f'letter-spacing:0;text-transform:none;">'
                     f'{len(rows)} open</span>')
             rendered = ''.join(
-                self._v2_one_brain_row(
-                    item, kind, todo=(title == 'To do'))
+                (self._v2_render_context_row(item)
+                 if kind == 'context' else
+                 self._v2_one_brain_row(
+                     item, kind, todo=(title == 'To do')))
                 for kind, item in rows)
             return (
                 '<!--dn-eyebrow-->'
@@ -26410,7 +26547,7 @@ class DigestSender:
 
         sections = ''.join(
             _section(title, rows)
-            for title, rows in self._one_brain_chronological_sections(
+            for title, rows in self._one_brain_sections_with_context(
                 parsed_data))
         # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
         # letter opens with Monday-to-Sunday at a glance, built from the
@@ -27913,6 +28050,18 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{_legacy_la_rows}</table>'
                 )
                 sections.append(_overflow_link(coming_up_overflow))
+
+        # Explicitly bound memory context rows are kept separate from the
+        # event/action buckets.  Their writer-selected section is the only
+        # placement authority; no date or title inference is performed here.
+        for _context_section, _context_rows in self._memory_context_sections(
+                parsed_data):
+            _context_html = ''.join(
+                self._v2_render_context_row(_row)
+                for _row in _context_rows)
+            if _context_html:
+                sections.append(self._v2_eyebrow(_context_section))
+                sections.append(_context_html)
 
         # Flagged-for-review bucket — items where validators second-
         # guessed the parser. Renders at the very bottom of the body so
