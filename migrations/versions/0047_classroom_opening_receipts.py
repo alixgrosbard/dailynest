@@ -8,7 +8,7 @@ import os
 from alembic import op
 
 revision = '0047'
-down_revision = '0046'
+down_revision = '0046_school_calendar_event_scope'
 branch_labels = None
 depends_on = None
 

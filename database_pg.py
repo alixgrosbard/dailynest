@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 import complimentary
+import job_liveness as _job_liveness
 
 # Pure-Python helpers with no DB dependency — reused directly from
 # database.py rather than duplicated. Translating a helper function that
@@ -3940,6 +3941,20 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.
@@ -4317,7 +4332,18 @@ class PostgresDatabase:
 
     def record_claude_call(self, caller: str, model: str,
                             input_tokens: int = 0, output_tokens: int = 0,
-                            user_id: str = None) -> None:
+                            user_id: str = None, *,
+                            provider: str = None, requested_model: str = None,
+                            outcome: str = 'ok', duration_ms: int = None,
+                            cache_read_tokens: int = 0,
+                            cache_write_tokens: int = 0,
+                            reasoning_tokens: int = 0,
+                            billed_usd: float = None, job_id: str = None,
+                            attempt: int = None, source_kind: str = None,
+                            error_class: str = None) -> None:
+        """See database.py's record_claude_call docstring — same
+        positional signature, same keyword-only accounting-accuracy
+        fields (cost plan Step G, 2026-09-15), same fail-soft contract."""
         if not caller:
             return
         try:
@@ -4325,36 +4351,156 @@ class PostgresDatabase:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO claude_calls
-                       (caller, model, input_tokens, output_tokens, user_id)
-                       VALUES (%s, %s, %s, %s, %s)""",
+                       (caller, model, input_tokens, output_tokens, user_id,
+                        provider, requested_model, outcome, duration_ms,
+                        cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, billed_usd, job_id, attempt,
+                        source_kind, error_class)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (caller, model or '', int(input_tokens or 0),
-                     int(output_tokens or 0), user_id)
+                     int(output_tokens or 0), user_id,
+                     provider or '', requested_model or (model or ''),
+                     outcome or 'ok', duration_ms,
+                     int(cache_read_tokens or 0), int(cache_write_tokens or 0),
+                     int(reasoning_tokens or 0), billed_usd,
+                     job_id, attempt, source_kind, error_class)
                 )
         except Exception as e:
             print(f"[claude_call] log failed: {e}")
 
     def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
         """§2.4 catalog: datetime('now', '-N days') (inlined interval) ->
-        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'."""
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'. Same NULL-outcome-
+        is-ok convention and column set as database.py's version."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT caller, model,
+                    f"""SELECT COALESCE(provider, '') AS provider,
+                              caller, model,
                               COUNT(*) AS calls,
                               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
                        FROM claude_calls
                        WHERE called_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
-                       GROUP BY caller, model
+                       GROUP BY provider, caller, model
                        ORDER BY (COALESCE(SUM(input_tokens), 0) +
                                 COALESCE(SUM(output_tokens), 0)) DESC""",
                 )
                 cols = [c[0] for c in cursor.description]
-                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    r['ok_calls'] = int(r.get('ok_calls') or 0)
+                    r['failed_calls'] = int(r.get('failed_calls') or 0)
+                    r['billed_calls'] = int(r.get('billed_calls') or 0)
+                    r['unknown_calls'] = int(r.get('unknown_calls') or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
             return []
+
+    def get_claude_spend_daily(self, days: int = 30) -> List[Dict]:
+        """See database.py's version. `day` is a 'YYYY-MM-DD' string via
+        to_char, not a raw date object, so both backends return the same
+        Python type."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT to_char(called_at, 'YYYY-MM-DD') AS day,
+                              COALESCE(provider, '') AS provider,
+                              caller, model,
+                              COUNT(*) AS calls,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(CASE WHEN outcome = 'timeout'
+                                   THEN 1 ELSE 0 END) AS timeout_calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              COALESCE(SUM(duration_ms), 0) AS duration_ms_total,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
+                       FROM claude_calls
+                       WHERE called_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                       GROUP BY day, provider, caller, model
+                       ORDER BY day, provider, caller""",
+                )
+                cols = [c[0] for c in cursor.description]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    for k in ('ok_calls', 'failed_calls', 'timeout_calls',
+                              'billed_calls', 'unknown_calls'):
+                        r[k] = int(r.get(k) or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
+        except Exception as e:
+            print(f"[claude_spend] daily failed: {e}")
+            return []
+
+    def count_letters_sent_by_day(self, days: int = 30) -> Dict[str, int]:
+        """See database.py's version."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT to_char(sent_at, 'YYYY-MM-DD') AS day, COUNT(*) AS n
+                       FROM digest_history
+                       WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                       GROUP BY day""",
+                )
+                return {row[0]: row[1] for row in cursor.fetchall()}
+        except Exception as e:
+            print(f"[claude_spend] letters-by-day failed: {e}")
+            return {}
 
     # ============ EMAIL_EVENTS (Resend webhook) ============
 

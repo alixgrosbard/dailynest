@@ -27,6 +27,8 @@ import inapp_browser
 import signup_link
 import kids_first
 import signup_v2
+import spend_report
+import llm_pricing
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -1493,6 +1495,29 @@ def _start_scheduler():
             replace_existing=True,
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
+
+        # Stored picture transcriptions (attachment_transcripts.py) age out
+        # after RETENTION_DAYS without a hit; dead claims are swept too.
+        # 3:30am ET, after the two writes above, inside the quiet window.
+        def _attachment_transcripts_cleanup_tick():
+            try:
+                import attachment_transcripts as _att
+                _att.run_cleanup()
+            except Exception as _e:
+                print(f"[Scheduler] attachment transcript cleanup failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_attachment_transcripts_cleanup_tick,
+                           'attachment_transcripts_cleanup'),
+            trigger=CronTrigger(
+                hour=3, minute=30,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='attachment_transcripts_cleanup',
+            name='Nightly stored picture-transcription TTL purge',
+            replace_existing=True,
+        )
+        print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
 
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
@@ -25141,6 +25166,124 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/image-effort-bench')
+def admin_image_effort_bench():
+    """AI-cost plan Step E: does the SAME Grok model at LOW reasoning
+    effort transcribe pictures as well as today's default (high), for
+    less money? `image_effort_bench.py` builds twelve invented images
+    (flyer, calendar, newsletter, invitation, low-res, correction,
+    decorative, tiny logo, schedule table, permission slip, photographed
+    flyer, multi-kid roster) and reads each one at every requested effort.
+
+    Usage: /admin/image-effort-bench?key=$ADMIN_KEY
+           optional: &execute=1   actually call the image reader (and the
+                                  writer, with &letter=1) instead of just
+                                  reporting the planned call count
+                     &arms=default,low
+                                  comma list, filtered to known arms
+                                  (default, low, medium, budget)
+                     &repeats=2   1-3, how many times to read each image
+                                  at each arm (noise vs. a stable miss)
+                     &letter=1   also run the image_calendar and
+                                  correction transcripts through the real
+                                  writer and compare the dates each arm's
+                                  letter would have shown
+
+    Cost with execute=1 and the default arms/repeats: 12 images x 2 arms
+    x 2 repeats = 48 image reads, each a few cents at grok-4.6 list price
+    (ESTIMATE). &letter=1 adds 2 writer calls per arm. Without execute,
+    this call is free. Nothing is emailed and nothing is written to any
+    customer table; with execute=1 the route starts a background thread
+    and returns immediately — read the JSON artifact at
+    /admin/oneshot-shadows when it finishes.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import image_effort_bench
+
+    execute = request.args.get('execute') == '1'
+    letter = request.args.get('letter') == '1'
+    arms_raw = (request.args.get('arms') or '').strip()
+    if arms_raw:
+        arms = tuple(a for a in
+                     (p.strip() for p in arms_raw.split(','))
+                     if a in image_effort_bench.ARMS) or None
+    else:
+        arms = None
+    try:
+        repeats = int(request.args.get('repeats', 2) or 2)
+    except (TypeError, ValueError):
+        repeats = 2
+    repeats = max(1, min(3, repeats))
+
+    kwargs = {'repeats': repeats, 'letter': letter}
+    if arms:
+        kwargs['arms'] = arms
+
+    if not execute:
+        return jsonify(image_effort_bench.run(execute=False, **kwargs))
+
+    image_effort_bench.spawn(**kwargs)
+    return jsonify({
+        'status': 'started',
+        'arms': list(arms) if arms else list(image_effort_bench.DEFAULT_ARMS),
+        'repeats': repeats,
+        'letter': letter,
+        'note': ('read the JSON artifact at /admin/oneshot-shadows when it '
+                'finishes.'),
+    })
+
+
+@app.route('/admin/prompt-cache-bench')
+def admin_prompt_cache_bench():
+    """AI-cost plan Step D pass check: does the writer prompt cache-prefix
+    layout (WRITER_PROMPT_CACHE_PREFIX) actually get cache reuse and lower
+    cost on a representative repeated request.
+
+    Usage: /admin/prompt-cache-bench?key=$ADMIN_KEY
+           optional: &execute=1   make real writer calls (4 per run) and
+                                   measure cache reuse; without it this is
+                                   a dry run naming the planned call count
+                     &runs=N      1-3, only with execute=1
+                     &model=...   override the resolved writer model
+
+    No execute: returns the layout sizes and planned call count, no model
+    call, no cost. With execute=1: runs in the background and saves one
+    JSON artifact under /admin/oneshot-shadows when it finishes — read it
+    there, this route returns immediately. All data is an invented family
+    (prompt_cache_bench.py); nothing here touches a customer table or
+    sends a customer-facing email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import prompt_cache_bench
+    try:
+        runs = int(request.args.get('runs', 1) or 1)
+    except (TypeError, ValueError):
+        runs = 1
+    runs = max(1, min(runs, 3))
+    model = (request.args.get('model') or '').strip() or None
+
+    if request.args.get('execute', '') == '1':
+        prompt_cache_bench.spawn(runs=runs, model=model)
+        return jsonify({
+            'status': 'started',
+            'runs': runs,
+            'model': model,
+            'note': ('read the JSON artifact at /admin/oneshot-shadows '
+                     'when it finishes.'),
+        })
+
+    return jsonify(prompt_cache_bench.run(execute=False, runs=runs,
+                                          model=model))
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -27725,54 +27868,20 @@ def admin_dashboard():
         print(f"[admin] per_user_engagement load failed: {e}")
         per_user_engagement = {}
 
-    # Anthropic API spend rollup — last 7 days. Cost is computed at
-    # read-time from the published per-token price for each model so a
-    # price-list change is a one-line update here, not a migration over
-    # historical claude_calls rows. Prices in $ per million tokens
-    # (input, output). Defaults to (3, 15) for unrecognized models.
-    PRICE_PER_MTOK = {
-        'claude-opus-4-7':              (15.0, 75.0),
-        'claude-opus-4-7[1m]':          (15.0, 75.0),
-        'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-6':     (3.0,  15.0),
-        'claude-haiku-4-5-20251001':    (1.0,  5.0),
-        'claude-haiku-4-5':             (1.0,  5.0),
-    }
+    # AI API spend rollup — last 7 days, across every vendor (Anthropic,
+    # xAI, OpenAI). Cost is computed at read-time via llm_pricing.py so a
+    # price-list change is a one-line update there, not a migration over
+    # historical claude_calls rows. An unrecognized model renders as
+    # "unknown", never priced as Sonnet (the old (3, 15) fallback did
+    # exactly that for any unrecognized model, including Grok/GPT
+    # traffic before this table knew about them). See
+    # spend_report.build_admin_spend and /admin/spend-report for the
+    # deeper daily trend.
     try:
         spend_rows_raw = db.get_claude_spend_rollup(days=7)
     except Exception as e:
         spend_rows_raw = []
-    spend_rows = []
-    spend_total = 0.0
-    spend_input_tokens = 0
-    spend_output_tokens = 0
-    spend_calls = 0
-    for r in spend_rows_raw:
-        m = (r.get('model') or '').strip()
-        in_price, out_price = PRICE_PER_MTOK.get(m, (3.0, 15.0))
-        in_tok = int(r.get('input_tokens') or 0)
-        out_tok = int(r.get('output_tokens') or 0)
-        cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
-        spend_rows.append({
-            'caller': r.get('caller') or '',
-            'model': m,
-            'calls': int(r.get('calls') or 0),
-            'input_tokens': in_tok,
-            'output_tokens': out_tok,
-            'cost_usd': cost,
-        })
-        spend_total += cost
-        spend_input_tokens += in_tok
-        spend_output_tokens += out_tok
-        spend_calls += int(r.get('calls') or 0)
-    spend = {
-        'rows': spend_rows,
-        'total_usd': spend_total,
-        'total_calls': spend_calls,
-        'total_input_tokens': spend_input_tokens,
-        'total_output_tokens': spend_output_tokens,
-        'window_days': 7,
-    }
+    spend = spend_report.build_admin_spend(spend_rows_raw, window_days=7)
 
     return render_template(
         'admin_dashboard.html',
@@ -27792,6 +27901,45 @@ def admin_dashboard():
         per_user_engagement=per_user_engagement,
         claude_spend=spend,
     )
+
+
+@app.route('/admin/spend-report')
+def admin_spend_report():
+    """Daily AI spend trend across every vendor, deeper than the /admin
+    card: per provider per day, per-provider window totals, spend by
+    cost category (classify_caller bucket), and a rough estimate of
+    spend per letter sent. Pure math lives in spend_report.py so it's
+    unit-testable without a Flask app; this route only fetches rows and
+    wires them through.
+
+    /admin/spend-report?key=...&days=30[&format=json]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', 30))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(90, days))
+
+    db = Database()
+    try:
+        daily_rows = db.get_claude_spend_daily(days=days)
+    except Exception as e:
+        daily_rows = []
+    try:
+        letters_by_day = db.count_letters_sent_by_day(days=days)
+    except Exception as e:
+        letters_by_day = {}
+
+    report = spend_report.build_report(daily_rows, letters_by_day, days)
+
+    if request.args.get('format') == 'json':
+        return jsonify(report)
+    return spend_report.render_html(report)
 
 
 def _safe_pipeline_summary():
@@ -45483,6 +45631,16 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # AI-cost plan Step E (image_effort_bench.py): how hard Grok thinks
+    # when transcribing a texted or attached picture. Grok only -- Claude
+    # paths (writer, checker, scanner, parser) never read this.
+    'IMAGE_OCR_REASONING_EFFORT': (
+        'llm_client', 'image_reasoning_scope',
+        ('default', 'low', 'medium', 'high', 'budget'), 'default',
+        'how hard Grok thinks when transcribing a picture: default = '
+        'provider default (high), low/medium/high = ask for that effort, '
+        'budget = an Anthropic-shaped thinking budget; Grok only, Claude '
+        'paths untouched'),
     # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
     # a comma-separated list of accounts (the seven dead-Gmail families).
     # 'named' = list set, only they get it; 'fleet' = unset, every eligible
@@ -45923,6 +46081,17 @@ _KNOWN_FLAGS = (
     # Default OFF while restart and delivery evidence is gathered.
     # SUNSET: remove after broad rollout has clean restart and delivery proof.
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
+    # A finished picture read is reused across days per mailbox instead of
+    # paid for again (attachment_transcripts.py, AI-cost plan Step C).
+    # Default OFF. SUNSET: make unconditional after two clean fleet weeks.
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
+     'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
+    # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
+    # rides as a cacheable system prefix. Default OFF. SUNSET: make
+    # unconditional and delete the flag after two clean fleet weeks.
+    ('WRITER_PROMPT_CACHE_PREFIX', 'bool', None),
+    ('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS', 'csv', 'WRITER_PROMPT_CACHE_PREFIX'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -46471,6 +46640,13 @@ _KNOWN_FLAGS = (
     ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
+    # AI-cost plan Step E: how hard Grok thinks when transcribing a texted
+    # or attached picture. Default unset = provider default (today's
+    # behavior, byte-identical). SUNSET: delete this flag once
+    # /admin/image-effort-bench proves a lower effort is at least as good
+    # and cheaper and that becomes the only setting, or if the endpoint is
+    # shown to ignore the control entirely (keep the current effort forever).
+    ('IMAGE_OCR_REASONING_EFFORT', 'enum', None),
     ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went

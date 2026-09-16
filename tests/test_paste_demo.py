@@ -630,7 +630,10 @@ class TestOffThread:
         other = client.get('/')
         elapsed = time.time() - started
         assert other.status_code < 500, other.status_code
-        assert elapsed < 1.0, f'other route waited {elapsed:.2f}s on a paste'
+        # The parse stalls for 5s; a blocked worker would wait all of it.
+        # 3s leaves room for a loaded CI box (xdist runs 4 workers) while
+        # still proving the request was not serialised behind the parse.
+        assert elapsed < 3.0, f'other route waited {elapsed:.2f}s on a paste'
         assert paste_demo.inflight_count() == 1
         release.set()
         _drain()
