@@ -7418,7 +7418,8 @@ class PostgresDatabase:
     def get_users_with_dead_tokens(self) -> List[Dict]:
         """Active, not-yet-paused users in the dead-token state. Dead = no
         user_tokens row, OR their LATEST digest_jobs row failed with the
-        re-auth error class. Fail-safe -> []."""
+        re-auth error class. A ``pending:`` Google identity is an unfinished
+        email-first signup, not a disconnected customer. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
@@ -7426,6 +7427,9 @@ class PostgresDatabase:
                     SELECT u.id, u.email, u.display_name FROM users u
                     WHERE u.is_active = 1
                       AND u.reauth_required_at IS NULL
+                      AND u.google_id IS NOT NULL
+                      AND u.google_id != ''
+                      AND u.google_id NOT LIKE 'pending:%'
                       AND (
                         NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
                         OR EXISTS (

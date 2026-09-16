@@ -3127,6 +3127,15 @@ def test_get_users_with_dead_tokens_excludes_users_with_tokens(db):
     assert user_id not in {u['id'] for u in dead}
 
 
+def test_get_users_with_dead_tokens_excludes_unclaimed_email_first_users(db):
+    user_id = _make_user(db, google_id=f"pending:{uuid.uuid4().hex}")
+    db.update_user(user_id, onboarding_complete=1)
+
+    dead = db.get_users_with_dead_tokens()
+
+    assert user_id not in {u['id'] for u in dead}
+
+
 def test_pause_lifecycle(db):
     user_id = _make_user(db)
     assert db.get_pause_until(user_id) is None

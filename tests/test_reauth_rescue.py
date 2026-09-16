@@ -125,6 +125,21 @@ def test_dead_tokens_backfill_detects_missing_tokens_and_failed_job(db):
     assert stamped not in found
 
 
+def test_dead_tokens_backfill_excludes_never_connected_email_first_account(db):
+    """No Google identity means signup is unfinished, not disconnected."""
+    pending = db.create_user(
+        'unfinished@outlook.com',
+        'pending:' + uuid.uuid4().hex,
+    )
+    # Email-first signup saves kids and schedule before Gmail is connected,
+    # so onboarding_complete cannot distinguish this account from a customer.
+    db.update_user(pending, onboarding_complete=1)
+
+    found = {u['id'] for u in db.get_users_with_dead_tokens()}
+
+    assert pending not in found
+
+
 # ----------------------------------------------------------- pause handler
 
 def test_handle_reauth_pause_stamps_job_and_single_alert(db):

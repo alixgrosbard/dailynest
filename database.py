@@ -19577,8 +19577,11 @@ class Database:
     def get_users_with_dead_tokens(self) -> List[Dict]:
         """Active, NOT-yet-paused users in the dead-token state — the backfill
         set for the live incident. Dead = NO user_tokens row, OR their LATEST
-        digest_jobs row failed with the re-auth error class. Read-only; the
-        caller stamps + alerts. Fail-safe -> []."""
+        digest_jobs row failed with the re-auth error class. Email-first
+        accounts whose Google identity is still a ``pending:`` placeholder
+        have never connected a mailbox, so they are unfinished signups rather
+        than re-auth candidates. Read-only; the caller stamps + alerts.
+        Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -19587,6 +19590,9 @@ class Database:
                     SELECT u.id, u.email, u.display_name FROM users u
                     WHERE u.is_active = 1
                       AND u.reauth_required_at IS NULL
+                      AND u.google_id IS NOT NULL
+                      AND u.google_id != ''
+                      AND u.google_id NOT LIKE 'pending:%'
                       AND (
                         NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
                         OR EXISTS (
