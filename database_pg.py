@@ -3684,6 +3684,40 @@ class PostgresDatabase:
                 conn, user_id, snapshot, accepted, current_sources, build_id,
                 acceptance_time=acceptance_time)
 
+    def get_briefing_context_admission(self, user_id: str, source: dict):
+        from briefing_memory_admissions import get_briefing_context_admission
+        with self._connection() as conn:
+            return get_briefing_context_admission(conn, user_id, source)
+
+    def freeze_briefing_context_admission(
+            self, user_id: str, snapshot: dict, proposals, current_sources,
+            *, source_id: str, source_mailbox_user_id: str,
+            frozen_mapping, build_id: str, acceptance_time: str):
+        from briefing_memory_admissions import freeze_briefing_context_admission
+        with self._connection() as conn:
+            return freeze_briefing_context_admission(
+                conn, user_id, snapshot, proposals, current_sources,
+                source_id=source_id,
+                source_mailbox_user_id=source_mailbox_user_id,
+                frozen_mapping=frozen_mapping, build_id=build_id,
+                acceptance_time=acceptance_time)
+
+    def apply_briefing_context_admission(
+            self, user_id: str, source: dict, current_sources, *,
+            decision_key: str):
+        from briefing_memory_admissions import apply_briefing_context_admission
+        with self._connection() as conn:
+            return apply_briefing_context_admission(
+                conn, user_id, source, current_sources,
+                decision_key=decision_key)
+
+    def _import_briefing_context_admission(self, user_id: str, record: dict,
+                                           current_sources):
+        from briefing_memory_admissions import import_briefing_context_admission
+        with self._connection() as conn:
+            return import_briefing_context_admission(
+                conn, user_id, record, current_sources)
+
     def hide_briefing_context(self, user_id: str, context_id: str, *,
                               decision_id: str, applied_at: str) -> dict:
         """Postgres twin for the explicit context parent Hide API."""

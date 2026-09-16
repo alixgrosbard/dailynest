@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     script = ScriptDirectory.from_config(_alembic_config())
 
-    assert script.get_heads() == ["0053"]
+    assert script.get_heads() == ["0054"]
     assert script.get_revision("0046").down_revision == "0045"
     assert script.get_revision(
         "0046_school_calendar_event_scope"
@@ -161,7 +161,15 @@ def test_fresh_upgrade_reaches_final_schema_and_is_repeat_safe(migration_schema)
     _upgrade(url)
     engine = _connect(url)
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0053"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0054"
+        admission_columns = {
+            row[0] for row in conn.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND "
+                "table_name='briefing_memory_source_admissions'"))
+        }
+        assert {"source_version", "manifest_checksum", "manifest_digest",
+                "manifest_schema"} <= admission_columns
     _assert_final_schema(engine)
     _upgrade(url)
     engine.dispose()

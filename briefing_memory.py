@@ -573,10 +573,17 @@ def _context_source(decision, current_sources):
                 decision.get("source_quote") or "").strip()
     if not quote or not _source_quote_is_present(source, quote):
         return None, "source_quote_not_found"
-    source_version = hashlib.sha256(json.dumps({
+    source_version = _context_source_version(source)
+    return (source, stamp, quote, source_version), None
+
+
+def _context_source_version(source):
+    """Return the canonical source-content digest used by memory bindings."""
+    if not isinstance(source, dict):
+        return ""
+    return hashlib.sha256(json.dumps({
         "subject": source.get("subject"), "body": source.get("body"),
     }, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
-    return (source, stamp, quote, source_version), None
 
 
 def _context_source_identity(source):

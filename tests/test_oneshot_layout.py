@@ -307,7 +307,8 @@ def test_oneshot_html_shows_the_phase_in_days():
             'events': _phase_in_events(),
             'action_items': [],
         }
-        html, text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        html, text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
         for needle in ('Sep 10', 'Sep 11', 'Sep 14', 'Sep 15',
                        'Sep 16', 'Sep 17', 'Sep 18', 'Sep 22'):
             assert needle in html, needle

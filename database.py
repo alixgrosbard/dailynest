@@ -1211,6 +1211,40 @@ class Database:
                 conn, user_id, snapshot, accepted, current_sources, build_id,
                 acceptance_time=acceptance_time)
 
+    def get_briefing_context_admission(self, user_id: str, source: dict):
+        from briefing_memory_admissions import get_briefing_context_admission
+        with self._connection() as conn:
+            return get_briefing_context_admission(conn, user_id, source)
+
+    def freeze_briefing_context_admission(
+            self, user_id: str, snapshot: dict, proposals, current_sources,
+            *, source_id: str, source_mailbox_user_id: str,
+            frozen_mapping, build_id: str, acceptance_time: str):
+        from briefing_memory_admissions import freeze_briefing_context_admission
+        with self._connection() as conn:
+            return freeze_briefing_context_admission(
+                conn, user_id, snapshot, proposals, current_sources,
+                source_id=source_id,
+                source_mailbox_user_id=source_mailbox_user_id,
+                frozen_mapping=frozen_mapping, build_id=build_id,
+                acceptance_time=acceptance_time)
+
+    def apply_briefing_context_admission(
+            self, user_id: str, source: dict, current_sources, *,
+            decision_key: str):
+        from briefing_memory_admissions import apply_briefing_context_admission
+        with self._connection() as conn:
+            return apply_briefing_context_admission(
+                conn, user_id, source, current_sources,
+                decision_key=decision_key)
+
+    def _import_briefing_context_admission(self, user_id: str, record: dict,
+                                           current_sources):
+        from briefing_memory_admissions import import_briefing_context_admission
+        with self._connection() as conn:
+            return import_briefing_context_admission(
+                conn, user_id, record, current_sources)
+
     def hide_briefing_context(self, user_id: str, context_id: str, *,
                               decision_id: str, applied_at: str) -> dict:
         """Apply an owner-scoped parent Hide to one exact context fact."""
@@ -3755,6 +3789,34 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_briefing_context_parent_active "
                 "ON briefing_context_parent_decisions(user_id, context_id, undone_at)")
 
+            # Durable cross-build source admission for private new-context
+            # proposals. This identity intentionally does not reference a
+            # build or checkpoint: terminal-build cleanup must not remint a
+            # source's server-owned context IDs.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS briefing_memory_source_admissions (
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    source_email_id TEXT NOT NULL,
+                    source_mailbox_user_id TEXT NOT NULL,
+                    source_timestamp TEXT NOT NULL,
+                    source_version TEXT NOT NULL,
+                    original_build_id TEXT NOT NULL,
+                    manifest_json TEXT NOT NULL,
+                    manifest_checksum TEXT NOT NULL,
+                    manifest_digest TEXT NOT NULL,
+                    manifest_schema INTEGER NOT NULL,
+                    accepted_at TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending', 'complete')),
+                    completed_at TEXT,
+                    PRIMARY KEY (user_id, source_email_id,
+                                source_mailbox_user_id, source_timestamp,
+                                source_version)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_briefing_memory_admissions_user "
+                "ON briefing_memory_source_admissions(user_id, state)")
+
             # C1 — classification_outcomes: every email the Smart Scanner
             # sees gets one row. A nightly resolver fills in user_action 7
             # days after observation by joining against pending_events,
@@ -5886,6 +5948,7 @@ class Database:
         'judge_shadow_results',
         'briefing_context_facts',
         'briefing_memory_receipts',
+        'briefing_memory_source_admissions',
         'briefing_context_parent_decisions',
         # --- added 2026-08-04 B1 pre-flip cleanup gap (render_manifest rows
         # persist title/child/source_email_id per row; scan_dispositions

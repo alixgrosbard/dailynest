@@ -137,6 +137,7 @@ stand today (Alembic head 0041). Two changes below are the direct result:
 """
 
 import json
+import copy
 import os
 
 
@@ -260,6 +261,8 @@ WRITE_METHODS = frozenset({
     'upsert_learned_marketing_sender', 'upsert_learned_sender',
     'upsert_school_calendar', 'upsert_user_tokens',
     'apply_memory_decisions',
+    'freeze_briefing_context_admission',
+    'apply_briefing_context_admission',
 })
 
 
@@ -309,6 +312,10 @@ class DualWriteDatabase:
             if dual_write_enabled():
                 if name == 'apply_memory_decisions':
                     self._mirror_memory_decisions(args, kwargs, result)
+                elif name == 'freeze_briefing_context_admission':
+                    self._mirror_context_admission_freeze(args, kwargs, result)
+                elif name == 'apply_briefing_context_admission':
+                    self._mirror_context_admission_apply(args, kwargs, result)
                 elif name in ('hide_briefing_context',
                               'undo_briefing_context_hide'):
                     self._mirror_context_parent(name, args, kwargs, result)
@@ -441,6 +448,62 @@ class DualWriteDatabase:
                     RuntimeError('secondary rejected applied decision'), safe=True)
         except Exception as e:
             self._log_divergence('apply_memory_decisions', (), {}, e, safe=True)
+
+    def _mirror_context_admission_freeze(self, args, kwargs, result):
+        """Mirror the primary's canonical manifest, never the losing candidate."""
+        if not isinstance(result, dict) or not isinstance(result.get('record'), dict):
+            return
+        record = result['record']
+        user_id = args[0] if args else kwargs.get('user_id')
+        current_sources = (kwargs.get('current_sources') if 'current_sources' in kwargs
+                           else (args[3] if len(args) >= 4 else ()))
+        try:
+            secondary = self._get_secondary()
+            if secondary is None:
+                return
+            mirrored = secondary._import_briefing_context_admission(
+                user_id, record, current_sources)
+            if mirrored != record:
+                self._log_divergence(
+                    'freeze_briefing_context_admission', (), {},
+                    RuntimeError('secondary admission does not match primary canonical record'),
+                    safe=True)
+        except Exception as exc:
+            self._log_divergence('freeze_briefing_context_admission', (), {}, exc, safe=True)
+
+    def _mirror_context_admission_apply(self, args, kwargs, result):
+        if not isinstance(result, dict):
+            return
+        if not (result.get('applied') or result.get('reused')):
+            return
+        user_id = args[0] if args else kwargs.get('user_id')
+        source = args[1] if len(args) >= 2 else kwargs.get('source')
+        current_sources = args[2] if len(args) >= 3 else kwargs.get('current_sources')
+        decision_key = kwargs.get('decision_key')
+        if decision_key is None and len(args) >= 4:
+            decision_key = args[3]
+        try:
+            secondary = self._get_secondary()
+            if secondary is None:
+                return
+            mirrored = secondary.apply_briefing_context_admission(
+                user_id, source, current_sources, decision_key=decision_key)
+            expected = next(iter(result.get('applied') or result.get('reused') or ()), {})
+            mirrored_records = (mirrored.get('applied') or []) + (mirrored.get('reused') or []) \
+                if isinstance(mirrored, dict) else []
+            identity_ok = any(
+                str(item.get('decision_key') or '') == str(expected.get('decision_key') or '') and
+                str(item.get('context_id') or '') == str(expected.get('context_id') or '')
+                for item in mirrored_records if isinstance(item, dict))
+            if (not identity_ok or (isinstance(mirrored, dict) and mirrored.get('rejected')) or
+                    not isinstance(mirrored, dict) or
+                    mirrored.get('source_complete') != result.get('source_complete') or
+                    mirrored.get('remaining_decision_keys') != result.get('remaining_decision_keys')):
+                self._log_divergence(
+                    'apply_briefing_context_admission', (), {},
+                    RuntimeError('secondary admission result diverges from primary'), safe=True)
+        except Exception as exc:
+            self._log_divergence('apply_briefing_context_admission', (), {}, exc, safe=True)
 
     def _log_divergence(self, name, args, kwargs, exc, *, safe=False):
         entry = {

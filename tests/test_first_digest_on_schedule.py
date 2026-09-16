@@ -79,7 +79,8 @@ def _job_rows(db, uid):
         return [dict(r) for r in rows]
 
 
-def _add_job(db, uid, trigger_source, status, minutes_ago=0):
+def _add_job(db, uid, trigger_source, status, minutes_ago=0,
+             created_at_utc=None):
     jid = db.create_digest_job(uid, trigger_source=trigger_source)
     with db._connection() as conn:
         if status != 'running':
@@ -91,6 +92,10 @@ def _add_job(db, uid, trigger_source, status, minutes_ago=0):
                 "UPDATE digest_jobs SET created_at = "
                 f"datetime('now', '-{int(minutes_ago)} minutes') WHERE id = ?",
                 (jid,))
+        if created_at_utc is not None:
+            conn.execute(
+                "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
+                (created_at_utc.strftime('%Y-%m-%d %H:%M:%S'), jid))
     return jid
 
 
@@ -683,7 +688,8 @@ class TestWatchdogFirstDigestPending:
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd1@example.com', 'g-wd1')
         # The gap shape: backfill done, scheduled run gate-skipped.
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
+        _add_job(temp_db, uid, 'initial_scan', 'success',
+                 created_at_utc=self._noon() - timedelta(minutes=90))
         jid = _add_job(temp_db, uid, 'scheduled', 'running', minutes_ago=60)
         temp_db.complete_digest_job(jid, status='skipped',
                                     error='first_digest_backfill_pending')

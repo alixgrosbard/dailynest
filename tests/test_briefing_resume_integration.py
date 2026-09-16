@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -6,7 +7,7 @@ from database import Database
 from briefing_checkpoints import CheckpointContext, Checkpoints
 
 
-ROOT = '/Users/alixanfang/Documents/GitHub/dailynest/.worktrees/codex-briefing-autosave'
+ROOT = str(Path(__file__).resolve().parents[1])
 
 
 def test_checkpoint_survives_worker_termination(tmp_path):

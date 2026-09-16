@@ -698,7 +698,7 @@ def test_ingest_document_dry_does_not_store(tmp_path):
     assert db.get_school_calendar_by_key(sc.school_key('Horace Mann School')) is None
 
 
-def test_horace_mann_pdf_ingest_reaches_active(tmp_path):
+def test_horace_mann_pdf_ingest_reaches_active(tmp_path, monkeypatch):
     """Gap C acceptance: a school other than the ECFS preset reaches active."""
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-hm', 'Alix')
@@ -714,6 +714,12 @@ def test_horace_mann_pdf_ingest_reaches_active(tmp_path):
     assert cal['source'] == 'pdf'
     assert cal['school_key'] == sc.school_key('Horace Mann School')
     assert cal['school_key'] != sc.school_key('ECFS')
+    class _CoverageClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = cls(2026, 9, 1)
+            return value.replace(tzinfo=tz) if tz is not None else value
+    monkeypatch.setattr(sc, 'datetime', _CoverageClock)
     rows = db.school_calendar_coverage()
     match = [r for r in rows if r['school_key'] == cal['school_key']]
     assert match and match[0]['covered'] is True

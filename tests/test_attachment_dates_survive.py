@@ -500,7 +500,8 @@ def test_an_attached_photo_of_a_calendar_reads_by_default(monkeypatch):
     the only copy. Inline body images stay on their own opt-in flag."""
     client = _client()
     seen = []
-    client._ocr_image_bytes = lambda raw, ctype, allow_vision=False: (
+    client._ocr_image_bytes = lambda raw, ctype, allow_vision=False, \
+                                      _raise_errors=False: (
         seen.append(allow_vision) or 'First Day of School: September 9, 2026')
     client._collect_image_parts = lambda payload, out: out.append(
         {'filename': 'calendar.jpg', 'mimeType': 'image/jpeg',

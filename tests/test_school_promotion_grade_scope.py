@@ -29,6 +29,7 @@ import os
 import shutil
 import sys
 import tempfile
+from datetime import date, timedelta
 
 import pytest
 
@@ -253,6 +254,8 @@ def _parser_with_fake_event(db, uid, children, monkeypatch, title):
     from claude_parser import ClaudeParser
     p = ClaudeParser(user_name="Heather", known_children=children,
                       user_id=uid, db=db)
+    event_date = date.fromisoformat("2026-09-08")
+    p.as_of_date = (event_date - timedelta(days=1)).isoformat()
 
     def fake_parse_batch(batch):
         return {

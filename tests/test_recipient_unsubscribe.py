@@ -15,6 +15,8 @@ RECIPIENT_UNSUBSCRIBE_ENABLED is a kill switch (unset = ON). Tests that
 need the old dead footer set it to 0.
 """
 
+from datetime import date, timedelta
+
 import pytest
 
 
@@ -43,16 +45,17 @@ def _capture_sends(monkeypatch):
 
 
 def _parsed():
+    future_day = (date.today() + timedelta(days=1)).isoformat()
     return {
         'summary': 'Two events and one action item this week.',
         'events': [{
-            'title': 'Spring Concert', 'date': '2026-08-15', 'child': 'Jack',
+            'title': 'Spring Concert', 'date': future_day, 'child': 'Jack',
             'location': 'School Auditorium', 'all_day': False,
             'source_subject': 'Spring Concert Reminder',
         }],
         'action_items': [{
             'task': 'Sign permission slip', 'child': 'Jack',
-            'deadline': '2026-08-10', 'urgency': 'high',
+            'deadline': future_day, 'urgency': 'high',
             'source_subject': 'Field Trip Permission',
         }],
         'schedule_changes': [],

@@ -9,6 +9,7 @@ and the promise that a default run changes nothing.
 import os
 import sys
 import time
+from datetime import datetime
 
 import pytest
 
@@ -83,6 +84,20 @@ def _reader(mailbox, log=None):
     return factory
 
 
+def _run_cleanup(*args, **kwargs):
+    """Keep the run tests inside the cleanup quiet window.
+
+    Budget exposes a clock seam specifically for this boundary. Pin only the
+    budget passed by these tests, retaining each test's real assertions about
+    caps and explicit clock behavior.
+    """
+    kwargs.setdefault(
+        'budget',
+        slc.Budget(clock=lambda: datetime.utcnow().replace(
+            hour=3, minute=0, second=0, microsecond=0)))
+    return slc.run_cleanup(*args, **kwargs)
+
+
 # ---------------------------------------------------------------------------
 # scope
 # ---------------------------------------------------------------------------
@@ -125,7 +140,7 @@ def test_a_default_run_reports_and_writes_nothing(monkeypatch):
                              'g1')]})
     mailbox = {'g1': _mail('2nd Grade News', 'Field trip drivers needed.')}
 
-    result = slc.run_cleanup(db, _reader(mailbox), save_cursor=False)
+    result = _run_cleanup(db, _reader(mailbox), save_cursor=False)
 
     assert result['executed'] is False
     fam = result['families'][0]
@@ -144,7 +159,7 @@ def test_execute_is_its_own_flag(monkeypatch):
                         lambda db, uid, actions, execute: seen.append(execute))
     db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
                 {'u1': [_row(1, 'Squishy Dumpling Birthday Party', 'g1')]})
-    slc.run_cleanup(db, _reader({'g1': _mail('Yearbook Presale', 'Order now')}),
+    _run_cleanup(db, _reader({'g1': _mail('Yearbook Presale', 'Order now')}),
                     save_cursor=False)
     assert seen == [True]
 
@@ -155,7 +170,7 @@ def test_a_link_the_email_supports_is_left_alone():
     mailbox = {'g1': _mail('Afterschool Enrichment',
                            'Junior Mystery Adventures begins its first class '
                            'on Tuesday.')}
-    fam = slc.run_cleanup(db, _reader(mailbox),
+    fam = _run_cleanup(db, _reader(mailbox),
                           save_cursor=False)['families'][0]
     assert fam['cleared'] == 0
     assert fam['supported'] == 1
@@ -175,7 +190,7 @@ def test_one_family_cannot_spend_the_whole_night():
     log = []
     budget = slc.Budget(max_calls=3, max_seconds=600)
 
-    result = slc.run_cleanup(db, _reader(mailbox, log), budget=budget,
+    result = _run_cleanup(db, _reader(mailbox, log), budget=budget,
                              save_cursor=False)
 
     assert len(log) <= 3, 'every fetch must be charged before it happens'
@@ -199,7 +214,7 @@ def test_a_family_cut_off_by_its_own_cap_stays_in_the_queue(monkeypatch):
     mailbox = {'g1': _mail('Alpha headline words', 'Alpha headline words here'),
                'g2': _mail('Beta headline words', 'Beta headline words here')}
     cursor = {'done': [], 'completed_at': ''}
-    result = slc.run_cleanup(db, _reader(mailbox), cursor=cursor,
+    result = _run_cleanup(db, _reader(mailbox), cursor=cursor,
                              save_cursor=False)
     fam = result['families'][0]
     assert fam['left_for_next_time'] == 1
@@ -222,7 +237,7 @@ def test_the_cursor_resumes_at_the_next_family():
 def test_it_stops_itself_when_every_family_has_been_read():
     db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}])
     slc.write_cursor({'done': ['u1'], 'completed_at': ''})
-    result = slc.run_cleanup(db, _reader({}))
+    result = _run_cleanup(db, _reader({}))
     assert result['fleet_complete'] is True
     assert result['families'] == []
     assert slc.read_cursor()['completed_at']
@@ -239,7 +254,7 @@ def test_a_dead_gmail_is_a_skip_not_a_stopped_pass():
             return None
         return lambda gid: _mail('Yearbook Presale', 'Order today')
 
-    result = slc.run_cleanup(db, factory, save_cursor=False)
+    result = _run_cleanup(db, factory, save_cursor=False)
     assert result['families'][0]['skipped'] == 'no Gmail connection'
     # The next family was still read.
     assert result['families'][1]['cleared'] == 1
@@ -343,7 +358,7 @@ def test_a_family_we_cannot_open_does_not_hold_the_pass_open():
     keep the pass unfinished and mail a report about it every night."""
     db = FakeDB([{'id': 'u1', 'email': 'dead@x.com'}],
                 {'u1': [_row(1, 'Anything at all here', 'g1')]})
-    result = slc.run_cleanup(db, lambda uid: None)
+    result = _run_cleanup(db, lambda uid: None)
     assert result['families'][0]['skipped'] == 'no Gmail connection'
     assert result['fleet_complete'] is True
 
@@ -409,7 +424,7 @@ def test_an_attachment_stub_is_never_cleared_end_to_end():
                              '(8:30am-11:30am, No Lunch)', 'g1')]})
     mailbox = {'g1': _mail('Kindergarten 2026 Transition Schedule',
                            'The schedule is attached.', stub=True)}
-    out = slc.run_cleanup(db, _reader(mailbox), save_cursor=False)
+    out = _run_cleanup(db, _reader(mailbox), save_cursor=False)
     assert sum(f['cleared'] for f in out['families']) == 0
 
 
@@ -435,7 +450,7 @@ def test_a_run_that_acts_stamps_the_cursor(monkeypatch):
                         lambda db, uid, actions, execute: None)
     db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
                 {'u1': [_row(1, 'Squishy Dumpling Birthday Party', 'g1')]})
-    slc.run_cleanup(db, _reader({'g1': _mail('Yearbook Presale',
+    _run_cleanup(db, _reader({'g1': _mail('Yearbook Presale',
                                              'Order today')}), execute=True)
     assert slc.read_cursor()['executed'] is True
 

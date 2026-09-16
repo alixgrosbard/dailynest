@@ -62,6 +62,8 @@ def _parse():
         user_email='alixgrosbard@gmail.com',
         timezone='America/New_York',
     )
+    parser.as_of_date = min(
+        event['date'][:10] for event in MODEL_RESPONSE['events'])
     parser.client = types.SimpleNamespace(messages=_FakeMessages())
     return parser.parse_emails([dict(SPECIMEN_EMAIL)])
 

@@ -82,6 +82,8 @@ def _demo_parser(model_payload):
 
 def _run(model_payload, text=None):
     parser = _demo_parser(model_payload)
+    parser.as_of_date = min(
+        event['date'][:10] for event in MODEL_RESPONSE['events'])
     return paste_demo.parse_pasted_text(
         text if text is not None else SPECIMEN_EMAIL['body'],
         parser_factory=lambda: parser)

@@ -29,7 +29,9 @@ from claude_parser import ClaudeParser
 
 
 def _parser(children=None):
-    return ClaudeParser(model='claude-sonnet-4-6', known_children=children or [])
+    p = ClaudeParser(model='claude-sonnet-4-6', known_children=children or [])
+    p.as_of_date = '2026-09-01'
+    return p
 
 
 def _empty():
