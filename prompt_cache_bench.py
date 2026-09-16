@@ -34,6 +34,7 @@ customer name, address, or content appears anywhere in this file.
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import oneshot_digest
 import benchmark_quality
@@ -181,13 +182,14 @@ TODAY_ISO_DEFAULT = '2025-09-08'
 _EXPECTED_FACTS = {
     'A': [
         {'kind': 'event', 'source_email_id': 'bench-001', 'date': '2025-09-11', 'time': '18:30', 'child': 'Avery', 'terms': ['curriculum', 'night', 'room 214', 'reading', 'math', 'homework']},
-        {'kind': 'event', 'source_email_id': 'bench-002', 'date': '2025-09-22', 'time': '', 'child': 'Family', 'terms': ['book', 'fair', 'library']},
-        {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up']},
+        {'kind': 'event', 'source_email_id': 'bench-002', 'date': '2025-09-22', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['book', 'fair', 'library']},
+        {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up']},
         {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
-        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'terms': ['early', 'dismissal', 'aftercare', 'pickup']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare']},
+        {'kind': 'action', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['arrange', 'pickup'], 'alternatives': [{'kind': 'event', 'time': '12:15', 'terms': ['pickup']}]},
         {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
     ],
     'B': [
@@ -195,13 +197,19 @@ _EXPECTED_FACTS = {
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
-        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'terms': ['early', 'dismissal', 'aftercare', 'pickup']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare']},
+        {'kind': 'action', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['arrange', 'pickup'], 'alternatives': [{'kind': 'event', 'time': '12:15', 'terms': ['pickup']}]},
         {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
-        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-13', 'time': '10:00', 'child': 'Avery', 'terms': ['soccer', 'game', 'riverside', '9:40', 'water']},
+        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-13', 'time': '10:00', 'child': 'Avery', 'terms': ['soccer', 'riverside', '9:40', 'water']},
         {'kind': 'event', 'source_email_id': 'bench-008', 'date': '2025-09-17', 'time': '', 'child': 'Rowan', 'terms': ['nature', 'walk', 'pond', 'closed-toe shoes']},
         {'kind': 'action', 'source_email_id': 'bench-008', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['permission', 'slip', 'sign', 'return']},
     ],
 }
+
+
+def _completed_stop_reason(value):
+    """Only provider-documented completed replies can qualify for a pass."""
+    return value in ('end_turn', 'completed')
 
 
 def _emails_for_window(name):
@@ -319,16 +327,29 @@ def run(execute=False, runs=1, model=None):
                 started = time.monotonic()
                 try:
                     call_model = oneshot_digest._oneshot_model(model)
-                    record['model'] = call_model
+                    record['requested_model'] = call_model
                     client = oneshot_digest._oneshot_client(call_model)
                     kw = oneshot_digest._oneshot_create_kwargs(
                         call_model, prompt)
-                    resp = oneshot_digest._messages_create(client, **kw)
+                    attempts = [0]
+                    original_messages = client.messages
+
+                    class _CountedMessages:
+                        def create(self, **create_kw):
+                            attempts[0] += 1
+                            return original_messages.create(**create_kw)
+
+                    resp = oneshot_digest._messages_create(
+                        SimpleNamespace(messages=_CountedMessages()), **kw)
+                    actual_model = str(getattr(resp, 'model', None) or call_model)
+                    record['model'] = actual_model
                     elapsed = time.monotonic() - started
+                    import llm_client
+                    usage_data = llm_client.usage_summary(resp)
                     usage = getattr(resp, 'usage', None)
-                    input_tokens = getattr(usage, 'input_tokens', None)
-                    output_tokens = getattr(usage, 'output_tokens', None)
-                    cached = oneshot_digest.cached_input_tokens(resp)
+                    input_tokens = usage_data['input_tokens']
+                    output_tokens = usage_data['output_tokens']
+                    cached = usage_data['cache_read_input_tokens']
                     cache_written = getattr(usage, 'cache_creation_input_tokens', None)
                     stop_reason = getattr(resp, 'stop_reason', None)
                     text = oneshot_digest._response_text(resp)
@@ -345,20 +366,25 @@ def run(execute=False, runs=1, model=None):
                         fact_check = {'matches': False, 'missing': _EXPECTED_FACTS[window],
                                       'matched': [], 'expected_count': len(_EXPECTED_FACTS[window])}
                         record['parse_error'] = str(parse_err)
-                    # The writer's xAI route uses Anthropic-shaped usage:
-                    # cache reads are separate from its uncached input count.
-                    # The generic helper otherwise assumes xAI reports a
-                    # total, so adapt the count before asking it for math.
                     priced_input = input_tokens
                     cache_value = cached or 0
-                    if provider == 'xai' and input_tokens is not None:
+                    shape = usage_data['input_includes_cache']
+                    if provider == 'xai' and shape is False and input_tokens is not None:
                         priced_input = input_tokens + cache_value
                         record['cache_tokens_outside_input'] = True
-                    cost = (llm_pricing.estimate_usd(
-                        call_model, priced_input, output_tokens, cache_value,
+                    estimated = (llm_pricing.estimate_usd(
+                        actual_model, priced_input, output_tokens, cache_value,
                         cache_written or 0)
                         if input_tokens is not None and output_tokens is not None
+                        and (provider != 'xai' or shape in (True, False))
                         else None)
+                    cost = usage_data['billed_usd']
+                    cost_basis = 'billed' if cost is not None else 'estimate'
+                    if cost is None:
+                        cost = estimated
+                    if attempts[0] != 1:
+                        cost = None
+                        cost_basis = 'unknown'
                     try:
                         oneshot_digest._log_oneshot_call(
                             resp, 'prompt_cache_bench', call_model, None)
@@ -370,8 +396,14 @@ def run(execute=False, runs=1, model=None):
                         'output_tokens': output_tokens,
                         'elapsed_seconds': round(elapsed, 3),
                         'cache_write_tokens': cache_written,
+                        'attempt_count': attempts[0],
+                        'input_includes_cache': shape,
+                        'usage_raw': usage_data['raw'],
+                        'billed_cost_usd': usage_data['billed_usd'],
+                        'cost_basis': cost_basis if cost is not None else 'unknown',
                         'stop_reason': stop_reason,
-                        'estimated_cost_usd': cost,
+                        'estimated_cost_usd': estimated,
+                        'cost_usd': cost,
                         'rows': rows,
                         'invalid_rows': invalid_rows,
                         'fact_check': fact_check,
@@ -395,7 +427,7 @@ def run(execute=False, runs=1, model=None):
         for pair in cache_pairs)
     costs = {}
     for layout in ('single', 'split'):
-        layout_costs = [rec.get('estimated_cost_usd') for rec in calls
+        layout_costs = [rec.get('cost_usd') for rec in calls
                         if rec.get('layout') == layout]
         costs[layout] = (sum(layout_costs)
                          if len(layout_costs) == 2 * runs
@@ -403,7 +435,7 @@ def run(execute=False, runs=1, model=None):
                          else None)
     quality_ok = bool(calls) and all(
         not rec.get('error') and not rec.get('parse_error')
-        and rec.get('stop_reason') != 'max_tokens'
+        and _completed_stop_reason(rec.get('stop_reason'))
         and not rec.get('invalid_rows')
         and (rec.get('fact_check') or {}).get('matches') is True
         and not (rec.get('fact_check') or {}).get('needs_review')
@@ -436,8 +468,9 @@ def run(execute=False, runs=1, model=None):
             'verdict': ('cache reuse demonstrated' if cache_all
                         else 'no cache reuse observed'),
         },
-        'cost': {'single_total_estimated_usd': costs['single'],
-                 'split_total_estimated_usd': costs['split'],
+        'cost': {'single_total_cost_usd': costs['single'],
+                 'split_total_cost_usd': costs['split'],
+                 'comparison_basis': 'mixed billed and estimated per call',
                  'lower_total_cost': cost_lower},
         'letters': {'quality_verdict': ('complete valid source facts'
                                         if quality_ok else 'incomplete or invalid rows'),

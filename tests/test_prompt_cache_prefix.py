@@ -460,6 +460,9 @@ class TestPromptCacheBench:
 
         class _Resp:
             def __init__(self, cached):
+                self.model = 'grok-4.6-native'
+                self.input_includes_cache = True
+                self.stop_reason = 'end_turn'
                 self.content = [types.SimpleNamespace(
                     type='text', text=good_json)]
                 self.usage = types.SimpleNamespace(
@@ -484,6 +487,47 @@ class TestPromptCacheBench:
         assert report['cache']['all_runs_reuse'] is True
         assert report['letters']['quality_verdict'] == 'incomplete or invalid rows'
         assert report['verdict'] == 'not demonstrated'
+        assert report['models_observed'] == ['grok-4.6-native']
+        assert all(call['input_includes_cache'] is True
+                   for call in report['calls'])
+        assert all(call['attempt_count'] == 1 for call in report['calls'])
+
+    def test_temperature_retry_marks_call_cost_unknown(self, monkeypatch):
+        good_json = '{"events": [], "action_items": []}'
+
+        class _Resp:
+            model = 'claude-sonnet-4-6'
+            stop_reason = 'end_turn'
+            usage = types.SimpleNamespace(input_tokens=100, output_tokens=10,
+                                          cache_read_input_tokens=0)
+            content = [types.SimpleNamespace(type='text', text=good_json)]
+
+        class _Messages:
+            def __init__(self):
+                self.calls = 0
+            def create(self, **kw):
+                self.calls += 1
+                if self.calls % 2:
+                    raise TypeError('temperature is not accepted')
+                return _Resp()
+
+        class _Client:
+            def __init__(self):
+                self.messages = _Messages()
+
+        monkeypatch.setattr(od, '_oneshot_client', lambda model: _Client())
+        monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+        report = pcb.run(execute=True, runs=1)
+
+        assert all(call['attempt_count'] == 2 for call in report['calls'])
+        assert all(call['cost_usd'] is None for call in report['calls'])
+        assert report['cost']['lower_total_cost'] is False
+
+    def test_only_completed_stop_reasons_qualify(self):
+        assert pcb._completed_stop_reason('end_turn') is True
+        assert pcb._completed_stop_reason('completed') is True
+        assert pcb._completed_stop_reason('max_tokens') is False
+        assert pcb._completed_stop_reason(None) is False
 
 
 class TestBenchmarkQuality:
@@ -564,14 +608,14 @@ class TestBenchmarkQuality:
         assert rows[0]['source_email_id'] == 'source-1'
         assert rows[0]['detail'] == 'bring cleats'
 
-    def test_rejects_unknown_child_inside_group_before_normalization(self):
+    def test_rejects_blank_child_inside_group_before_normalization(self):
         from oneshot_source_binding import build_registry
         emails = [{'gmail_id': 'source-1', 'subject': 'Soccer practice moved',
                    'body': 'Avery soccer practice is Wednesday September 18 at 5:00 pm.'}]
         ref = build_registry(emails, 'bench@example.com').entries[0].source_ref
         data = {'source_groups': [{'source_ref': ref, 'events': [{
             'title': 'Soccer practice', 'date': '2025-09-18',
-            'time': '5:00 pm', 'child': 'Unknown',
+            'time': '5:00 pm', 'child': '',
             'source_evidence': {'identity': 'Avery soccer practice',
                                 'date': 'Wednesday September 18',
                                 'time': '5:00 pm'},
@@ -581,7 +625,7 @@ class TestBenchmarkQuality:
             data, emails, [{'name': 'Avery'}], scope='bench@example.com')
 
         assert rows == []
-        assert invalid[0]['reason'] == 'missing or unknown child'
+        assert invalid[0]['reason'] == 'missing child'
 
     def test_compare_counts_duplicate_rows_and_reports_missing_fact(self):
         expected = [
@@ -617,6 +661,48 @@ class TestBenchmarkQuality:
         comparison = bq.compare_expected_facts(expected, extra)
         assert comparison['unexpected']
         assert comparison['needs_review'] is True
+
+    def test_unknown_alias_is_limited_to_the_explicit_schoolwide_fact(self):
+        row = {'kind': 'event', 'source_email_id': 'source-1',
+               'title': 'book fair', 'detail': '', 'date': '2025-09-18',
+               'time': '', 'child': 'Unknown'}
+        schoolwide = {'kind': 'event', 'source_email_id': 'source-1',
+                      'date': '2025-09-18', 'time': '', 'child': 'Family',
+                      'child_any_of': ['Family', 'Unknown'], 'terms': ['book']}
+        named_child = {'kind': 'event', 'source_email_id': 'source-1',
+                       'date': '2025-09-18', 'time': '', 'child': 'Avery',
+                       'terms': ['book']}
+        assert bq.compare_expected_facts([schoolwide], [row])['matches'] is True
+        assert bq.compare_expected_facts([named_child], [row])['missing'] == [named_child]
+
+    def test_schoolwide_event_and_pickup_action_can_satisfy_separate_facts(self):
+        facts = [
+            {'kind': 'event', 'source_email_id': 'source-1',
+             'date': '2025-09-18', 'time': '12:15', 'child': 'Family',
+             'child_any_of': ['Family', 'Unknown'],
+             'row_group': 'early_pickup',
+             'terms': ['early', 'dismissal', 'aftercare']},
+            {'kind': 'action', 'source_email_id': 'source-1',
+             'date': '2025-09-18', 'time': '', 'child': 'Family',
+             'child_any_of': ['Family', 'Unknown'],
+             'row_group': 'early_pickup',
+             'terms': ['arrange', 'pickup'],
+             'alternatives': [{'kind': 'event', 'time': '12:15',
+                               'terms': ['pickup']}]},
+        ]
+        rows = [
+            {'kind': 'event', 'source_email_id': 'source-1',
+             'title': 'early dismissal', 'detail': 'aftercare unavailable',
+             'date': '2025-09-18', 'time': '12:15', 'child': 'Unknown'},
+            {'kind': 'action', 'source_email_id': 'source-1',
+             'title': 'arrange pickup', 'detail': '',
+             'date': '2025-09-18', 'time': '', 'child': 'Unknown'},
+        ]
+        assert bq.compare_expected_facts(facts, rows)['matches'] is True
+        combined = [dict(rows[0], detail='aftercare unavailable; arrange pickup')]
+        assert bq.compare_expected_facts(facts, combined)['matches'] is True
+        missing_pickup = [dict(rows[0], detail='aftercare unavailable')]
+        assert len(bq.compare_expected_facts(facts, missing_pickup)['missing']) == 1
 
 
 # --------------------------------------------------------------------------

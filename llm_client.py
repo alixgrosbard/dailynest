@@ -425,6 +425,89 @@ def make_image_client(effort, model, timeout=120.0, api_key=None, **kwargs):
     return _ImageResponsesClient(openai.OpenAI(**native_kwargs), effort)
 
 
+def _writer_native_request(kwargs):
+    headers = kwargs.get('extra_headers') or {}
+    key = headers.get('x-grok-conv-id')
+    system = kwargs.get('system')
+    return (isinstance(key, str) and key.startswith('dn-writer-')
+            and isinstance(system, str) and bool(system.strip()))
+
+
+def _writer_input(system, messages):
+    out = [{'role': 'system', 'content': [
+        {'type': 'input_text', 'text': system}]}]
+    for message in messages or []:
+        content = message.get('content', '')
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                kind = _usage_get(block, 'type')
+                text = _usage_get(block, 'text')
+                if kind in ('text', 'input_text') and isinstance(text, str):
+                    parts.append({'type': 'input_text', 'text': text})
+                else:
+                    raise ValueError('unsupported writer content block')
+        else:
+            parts = [{'type': 'input_text', 'text': str(content)}]
+        out.append({'role': message.get('role', 'user'), 'content': parts})
+    return out
+
+
+class _WriterMessages:
+    def __init__(self, legacy, timeout, api_key):
+        self._legacy = legacy
+        self._timeout = timeout
+        self._api_key = api_key
+        self._native = None
+
+    def create(self, **kwargs):
+        if not _writer_native_request(kwargs):
+            return self._legacy.messages.create(**kwargs)
+        if self._native is None:
+            import openai
+            key = (self._api_key or os.environ.get('XAI_API_KEY') or '').strip()
+            if not key:
+                raise RuntimeError('split Grok writer needs XAI_API_KEY')
+            self._native = openai.OpenAI(
+                api_key=key, base_url=DEFAULT_XAI_RESPONSES_BASE_URL,
+                timeout=self._timeout, max_retries=0)
+        response = self._native.responses.create(
+            model=resolve_model(kwargs.get('model')),
+            input=_writer_input(kwargs['system'], kwargs.get('messages')),
+            max_output_tokens=kwargs.get('max_tokens'),
+            prompt_cache_key=kwargs['extra_headers']['x-grok-conv-id'],
+            store=False,
+        )
+        reply = _ImageResponsesReply(response)
+        # A writer must never parse a partial/refused native reply as a
+        # complete letter. Raise through the established caller error path.
+        if reply.failure_reason or reply.stop_reason == 'max_tokens':
+            raise RuntimeError('native writer response incomplete: ' +
+                               (reply.failure_reason or 'max_tokens'))
+        return reply
+
+
+class _WriterClient:
+    def __init__(self, legacy, timeout, api_key):
+        self._inner = legacy
+        self.messages = _WriterMessages(legacy, timeout, api_key)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def make_writer_client(model, timeout=180.0, api_key=None, **kwargs):
+    """Writer client whose marked split Grok calls use Responses caching."""
+    legacy_kwargs = {'timeout': timeout}
+    if api_key:
+        legacy_kwargs['api_key'] = api_key
+    legacy_kwargs.update(kwargs)
+    legacy = make_client(**legacy_kwargs)
+    if not (oneshot_xai_enabled() and is_grok_model(resolve_model(model))):
+        return legacy
+    return _WriterClient(legacy, timeout, api_key)
+
+
 # A vendor swap changes how long a call takes, and every timeout in this
 # codebase was tuned against Anthropic. On 2026-08-30 the parser moved onto
 # Grok keeping its 120s ceiling and started timing out on the big inbox

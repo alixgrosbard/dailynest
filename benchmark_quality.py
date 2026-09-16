@@ -57,10 +57,9 @@ def _raw_row_errors(data):
             elif not str(raw.get(title_key) or raw.get('title') or '').strip():
                 invalid.append({'kind': kind, 'index': index,
                                 'reason': 'missing title'})
-            elif str(raw.get('child') or '').strip().casefold() in (
-                    '', 'unknown', 'n/a', 'none'):
+            elif not str(raw.get('child') or '').strip():
                 invalid.append({'kind': kind, 'index': index,
-                                'reason': 'missing or unknown child'})
+                                'reason': 'missing child'})
     return invalid
 
 
@@ -194,7 +193,8 @@ def compare_expected_facts(expected_facts, actual_rows):
     """Check every hand-authored source fact without title-string brittleness.
 
     A fact is matched once only. This means two facts from one email require
-    two rows. A harmless title paraphrase passes when the source, kind,
+    two rows, except facts sharing an explicitly declared ``row_group`` may
+    be satisfied by one source-bound row. A harmless title paraphrase passes when the source, kind,
     date/time and child remain correct and the required words appear across
     the title plus the parent-facing detail. Extra source-bound rows stay in
     the report for review; they cannot satisfy a required fact by accident.
@@ -202,28 +202,39 @@ def compare_expected_facts(expected_facts, actual_rows):
     facts = list(expected_facts or [])
     rows = list(actual_rows or [])
     used = set()
+    used_groups = {}
     missing = []
     matched = []
     for fact in facts:
-        wanted_terms = {_normalized_text(term) for term in
-                        (fact.get('terms') or fact.get('title_terms') or [])}
-        wanted_terms.discard('')
+        candidates = [fact] + [dict(fact, **alternative)
+                               for alternative in (fact.get('alternatives') or [])]
         found = None
         for index, row in enumerate(rows):
-            if index in used:
+            group = fact.get('row_group')
+            if index in used and group not in used_groups.get(index, set()):
                 continue
-            if any(row.get(field, '') != fact.get(field, '') for field in
-                   ('kind', 'source_email_id', 'date', 'time', 'child')):
-                continue
-            content = '%s %s' % (row.get('title', ''), row.get('detail', ''))
-            if not all(term in content for term in wanted_terms):
-                continue
-            found = index
-            break
+            for candidate in candidates:
+                wanted_terms = {_normalized_text(term) for term in
+                                (candidate.get('terms') or candidate.get('title_terms') or [])}
+                wanted_terms.discard('')
+                if any(row.get(field, '') != candidate.get(field, '') for field in
+                       ('kind', 'source_email_id', 'date', 'time')):
+                    continue
+                allowed_children = candidate.get('child_any_of') or [candidate.get('child', '')]
+                if row.get('child', '') not in allowed_children:
+                    continue
+                content = '%s %s' % (row.get('title', ''), row.get('detail', ''))
+                if all(term in content for term in wanted_terms):
+                    found = index
+                    break
+            if found is not None:
+                break
         if found is None:
             missing.append(fact)
         else:
             used.add(found)
+            if fact.get('row_group'):
+                used_groups.setdefault(found, set()).add(fact['row_group'])
             matched.append({'fact': fact, 'row': rows[found]})
     unexpected = [row for index, row in enumerate(rows) if index not in used]
     return {

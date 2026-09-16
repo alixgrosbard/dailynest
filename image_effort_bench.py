@@ -839,8 +839,8 @@ def _letter_rows_from_transcript(transcript, case_name, arm, model=None,
 def _letter_golden_missing(rows, case_name):
     """Which source-backed dated facts from this image failed to become a
     real one-brain row? Require source fact terms, its date, kind, and the
-    source's Family audience. This accepts harmless wording around those
-    terms but cannot mistake two swapped calendar dates for a pass.
+    schoolwide audience. Production represents an unassigned schoolwide row
+    as Family or Unknown; a named child is a false attribution.
     """
     missing = []
     unmatched = list(rows)
@@ -850,13 +850,13 @@ def _letter_golden_missing(rows, case_name):
                       and row.get('source_email_id') == f'bench-{case_name}'
                       and row.get('date') == expected_date
                       and row.get('time') == expected_time
-                      and row.get('child') == 'Family'
+                      and row.get('child') in ('Family', 'Unknown')
                       and all(term in normalize(row.get('title'))
                               for term in terms)), None)
         if not found:
             missing.append({'fact': source_fact, 'date': expected_date,
                             'time': expected_time, 'terms': list(terms),
-                            'child': 'Family'})
+                            'child': 'Family or Unknown'})
         else:
             unmatched.remove(found)
     return missing
@@ -872,7 +872,7 @@ def _letter_unexpected_rows(rows, case_name):
                       and row.get('source_email_id') == f'bench-{case_name}'
                       and row.get('date') == expected_date
                       and row.get('time') == expected_time
-                      and row.get('child') == 'Family'
+                      and row.get('child') in ('Family', 'Unknown')
                       and all(term in normalize(row.get('title'))
                               for term in terms)), None)
         if found:

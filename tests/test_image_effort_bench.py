@@ -939,6 +939,23 @@ def test_letter_golden_rejects_extra_same_date_wrong_title_or_child():
     assert len(extras) == 1
 
 
+def test_letter_golden_accepts_unknown_schoolwide_audience():
+    rows = [
+        {'kind': 'event', 'title': 'picture day', 'date': '2025-10-03',
+         'time': '', 'child': 'Unknown', 'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'early dismissal', 'date': '2025-10-10',
+         'time': '', 'child': 'Unknown', 'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'board game night', 'date': '2025-10-17',
+         'time': '', 'child': 'Unknown', 'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'fall festival', 'date': '2025-10-24',
+         'time': '', 'child': 'Unknown', 'source_email_id': 'bench-image_calendar'},
+    ]
+    assert image_effort_bench._letter_golden_missing(
+        rows, 'image_calendar') == []
+    assert image_effort_bench._letter_unexpected_rows(
+        rows, 'image_calendar') == []
+
+
 # ---------------------------------------------------------------------------
 # 11. spawn(): background thread + shadow artifact
 # ---------------------------------------------------------------------------

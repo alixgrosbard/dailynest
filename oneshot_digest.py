@@ -721,9 +721,10 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
 
     A prompt carrying PROMPT_SPLIT_MARKER (build_oneshot_prompt with the
     cache-prefix flag on) is sent as system=rulebook + one user message.
-    xAI's Anthropic-shaped door takes `system` as a plain string and does
-    not accept cache_control; Anthropic proper needs the explicit
-    ephemeral breakpoint to cache anything, so it gets the block form.
+    Marked xAI split calls are translated by the writer adapter to native
+    Responses input with `prompt_cache_key`; the Messages-shaped kwargs here
+    preserve the existing writer and retry seam. Anthropic proper needs the
+    explicit ephemeral breakpoint, so it gets the block form.
     """
     stable, body = split_cached_prompt(prompt)
     kw = {
@@ -1903,7 +1904,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     source_binding_rule = (
         ' Put every current-email row inside source_groups under the exact '
         'SOURCE ref whose own words support it; leave top-level events and '
-        'action_items for MEMORY rows only. In each grouped row copy exact '
+        'action_items for MEMORY rows only. Never mirror a grouped '
+        'current-email row in a top-level list; when there are no MEMORY '
+        'rows, top-level events and action_items are []. In each grouped row copy exact '
         'identifying words into source_evidence.identity and exact date/time '
         'words when the row has them. When a date or time comes from another '
         'offered email, use {source_ref, quote} for that field; the group ref '
@@ -1983,8 +1986,8 @@ Rules:{classroom_rule}
 1. Calendar first: today, tomorrow, later. Dated homework (reply, RSVP,
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
-   form, pay, schedule, watch-for). Skip "if interested", optional,
-   donate, photos. Keep "if you have not already" registration when
+   form, pay, schedule, watch-for). Skip optional interest-only offers,
+   donations, photo galleries, and promotional photo offers; keep school photo dates, retakes, and genuine conditional order/form deadlines. Keep "if you have not already" registration when
    that email names a registered kid. RSVP with no due date uses the
    matching event's date. Never nest a to-do under an event. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
@@ -2018,7 +2021,7 @@ Rules:{classroom_rule}
    Family ONLY for both/all kids, family night, both children, or the whole family.
    A school-wide or synagogue-wide event is Unknown, not Family. Never guess
    from the sender, a camp, or "this family usually." Adult services, High
-   Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
+   Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out. Keep a real signup or volunteer request supporting a child's named school event when the source states a date, time, shift, deadline, or sign-up ask.
 4. Ignore marketing, promotions, newsletter filler,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -2052,8 +2055,7 @@ Rules:{classroom_rule}
    Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
    Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
-   item. Put each in its own list. Do not copy the to-do into the event
-   as extra sentences.
+   item. Put each in its own list. Do not copy the to-do into the event as extra sentences. A distinct retake, deadline, or follow-up date is its own row, never merely an event description.
 8. Past events (before {past_text}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
@@ -2068,7 +2070,7 @@ its body -- it proves the link; never paraphrase.
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
-    a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
+   a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
 {evidence_rule_text}{source_rule_text}
 {extra_rules}
 """
@@ -3751,10 +3753,10 @@ def _oneshot_client(model):
     and re-spawned into a duplicate send (Lauren F got two identical
     letters that way this morning).
     """
-    from llm_client import make_client
+    from llm_client import make_writer_client
     if _model_rejects_temperature(model):
-        return make_client(timeout=600.0, max_retries=0)
-    return make_client(timeout=180.0)
+        return make_writer_client(model, timeout=600.0, max_retries=0)
+    return make_writer_client(model, timeout=180.0)
 
 
 # Lean-window fallback: when the provider cannot finish the full window
@@ -5233,6 +5235,13 @@ def cached_input_tokens(resp):
     value = getattr(usage, 'cache_read_input_tokens', None)
     if value is None and isinstance(usage, dict):
         value = usage.get('cache_read_input_tokens')
+    if value is None:
+        details = getattr(usage, 'input_tokens_details', None)
+        if details is None and isinstance(usage, dict):
+            details = usage.get('input_tokens_details')
+        value = getattr(details, 'cached_tokens', None)
+        if value is None and isinstance(details, dict):
+            value = details.get('cached_tokens')
     try:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
