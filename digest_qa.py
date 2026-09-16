@@ -1802,14 +1802,13 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] persist findings skipped (fail-open): {e}")
 
-    # Email only when the same narrow founder-action list that drives the
-    # subject and verdict is non-empty. Routine findings remain in the durable
-    # QA worklist and the returned summary without training the founder to
-    # ignore a routine daily review summary.
+    # Email only for confirmed priority customer problems. Technical findings
+    # remain in the durable QA worklist and returned summary, where an
+    # engineering session can act on them without sending the founder a report
+    # that explicitly says no decision is requested.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
-    # A self-check system that could not run AT ALL is itself a reason to
-    # send. Without this, the outage stayed silent on an otherwise clean
-    # night — the exact "no email, so everything must be fine" failure.
+    # A self-check system that could not run AT ALL remains a technical item in
+    # the durable report. It no longer generates founder email by itself.
     reg_error = None
     if _selfcheck_reporting_fix_enabled():
         reg_error = str((regression_summary or {}).get("error") or "").strip() or None
@@ -1822,7 +1821,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     founder_items = _founder_action_items(
         reg_failing, novel, known, coverage, stale_users, repair_stats,
         reg_error=reg_error, regression_summary=regression_summary)
-    should_send = bool(founder_items)
+    priority_kinds = {'catastrophic', 'never_onboarded'}
+    should_send = any(item.get('kind') in priority_kinds
+                      for item in founder_items)
     sent = False
     if should_send:
         try:

@@ -650,7 +650,7 @@ def _notify_new_signup(user_id: str):
         origin = 'Organic / direct (no paid attribution)'
 
     when = datetime.now().strftime('%b %d, %-I:%M %p')
-    subject = f"New signup: {name or email}"
+    subject = f"New customer ready for first briefing: {name or email}"
     details = (
         f"Who:    {name or '(no name)'} <{email}>\n"
         f"Came from: {origin}\n"
@@ -667,7 +667,8 @@ def _notify_new_signup(user_id: str):
                 '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
                 'padding:20px;max-width:520px;">'
                 '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
+                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">'
+                'Ready for first briefing</p>'
                 f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
                 f'{name or email}</h2>'
                 '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
@@ -1543,8 +1544,8 @@ def _start_scheduler():
 
         # ============ MORNING QA REPORT ============
         # The founder's ONE merged morning email: what the evening spot-check
-        # found, what the overnight fixer handled (Production Log), and the
-        # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
+        # found and what the overnight fixer handled (Production Log). Runs
+        # daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
         # logged its work. Threaded like every other interval/cron job so the
         # assembly + Notion read + Resend send never hold APScheduler's
@@ -1558,7 +1559,8 @@ def _start_scheduler():
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import build_morning_report
+                from morning_report import (build_morning_report,
+                                            should_send_morning_report)
                 notion = None
                 try:
                     from notion_api import NotionClient
@@ -1566,6 +1568,9 @@ def _start_scheduler():
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
                 subject, html, text = build_morning_report(Database(), notion)
+                if not should_send_morning_report(subject):
+                    print("[Scheduler] morning QA report quiet (all clear)")
+                    return
                 from email_service import send_email
                 to = (os.environ.get('NOTIFY_EMAIL')
                       or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
@@ -29849,9 +29854,9 @@ def admin_qa_morning_report():
     """The founder's ONE merged morning QA email (see morning_report.py).
 
     Combines yesterday's quality topline + digest-health deltas, the QA
-    findings persisted overnight, the Production Log rows a fixer agent handled
-    overnight (via Notion), and the hub-curated 'waiting on you' list. Reporter
-    only — reads state, never touches a send pipeline.
+    findings persisted overnight and the Production Log rows a fixer agent
+    handled overnight (via Notion). Reporter only — reads state, never touches
+    a send pipeline.
 
     Default (dry): returns the assembled subject + text as JSON so a preview
     never emails. Pass &send=1 to actually email NOTIFY_EMAIL. The scheduled

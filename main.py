@@ -2510,13 +2510,14 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
         try:
             from web_server import _send_admin_alert
             _send_admin_alert(
-                f"Digest paused for re-auth: {email}",
-                f"User {email} ({user_id}) has revoked or expired Google "
-                f"tokens. The digest is now PAUSED (reauth_required_at stamped) "
-                f"so the scheduler + catch-up skip this user instead of "
-                f"retrying and alerting every 30 minutes. A one-click reconnect "
-                f"email is queued (sends when REAUTH_RESCUE_ENABLED is on). "
-                f"This alert fires once per episode.")
+                f"Customer must reconnect Gmail: {email}",
+                f"What happened: DailyNest can no longer read {email}'s Gmail.\n\n"
+                f"What DailyNest did: Paused briefings and stopped automatic "
+                f"retries. The approved reconnect sequence will contact the "
+                f"customer when enabled.\n\n"
+                f"What you need to do: Nothing right now. If the customer does "
+                f"not reconnect, follow up from the admin page.\n\n"
+                f"Customer ID: {user_id}")
         except Exception as _ae:
             print(f"[reauth-pause] founder alert failed (non-fatal): {_ae}")
     try:

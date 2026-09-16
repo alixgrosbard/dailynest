@@ -473,6 +473,10 @@ def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
     assert db.is_reauth_required(user['id']) is True
     assert len(rec.calls) == 1
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
+    assert alerts[0][0] == 'Customer must reconnect Gmail: now@example.com'
+    assert 'What happened:' in alerts[0][1]
+    assert 'What DailyNest did:' in alerts[0][1]
+    assert 'What you need to do: Nothing right now.' in alerts[0][1]
 
 
 # ---------------------------------------------------------------------------

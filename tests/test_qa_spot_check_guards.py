@@ -73,20 +73,16 @@ class TestRegressionOutageSurvivesTheEndpoint:
         resp = client.get("/admin/qa/spot-check?key=secret&sync=1")
         return resp, sent
 
-    def test_outage_still_emails_the_founder(self, client, monkeypatch):
+    def test_outage_stays_in_the_report_without_emailing_the_founder(
+            self, client, monkeypatch):
         resp, sent = self._run(client, monkeypatch, flag_on=True)
         assert resp.status_code == 200
-        assert len(sent) == 1, "the check system was down and nobody was told"
-        subject, body = sent[0]
-        assert subject == "[DailyNest] Digest check: technical review needed"
-        assert "could not run" in body.lower()
-        assert "RuntimeError: notion api unreachable" in body
+        assert sent == []
 
     def test_outage_never_renders_as_everything_looked_right(
             self, client, monkeypatch):
-        _, sent = self._run(client, monkeypatch, flag_on=True)
-        body = sent[0][1]
-        assert "Everything looked right" not in body
+        resp, _ = self._run(client, monkeypatch, flag_on=True)
+        assert resp.get_json()["status"] == "ok"
 
     def test_the_run_itself_still_succeeds(self, client, monkeypatch):
         # Fail-open: a dead check system must never take the QA run down

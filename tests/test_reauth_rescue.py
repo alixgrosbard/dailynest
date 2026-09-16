@@ -188,6 +188,10 @@ def test_process_reauth_rescue_backfills_and_alerts(db, monkeypatch):
     assert db.is_reauth_required(dead) is True   # backfilled + paused
     assert len(alerts) == 1                       # one founder alert
     assert len(sends) == 1                        # reconnect email sent (flag on)
+    assert alerts[0][0] == 'Customer must reconnect Gmail: jsedlis@x.com'
+    assert 'What happened:' in alerts[0][1]
+    assert 'What DailyNest did:' in alerts[0][1]
+    assert 'What you need to do: Nothing right now.' in alerts[0][1]
 
 
 def test_process_reauth_rescue_flag_off_no_email(db, monkeypatch):

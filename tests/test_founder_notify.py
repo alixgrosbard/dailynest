@@ -240,6 +240,6 @@ def test_new_signup_still_emails_the_founder(monkeypatch):
     monkeypatch.setattr(web_server, 'Database', lambda: FakeDB())
     web_server._notify_new_signup('u-1')
     assert len(sent) == 1
-    assert sent[0]['subject'] == 'New signup: Sam'
+    assert sent[0]['subject'] == 'New customer ready for first briefing: Sam'
     assert 'Mia at PS 1' in sent[0]['html_body']
     assert 'Organic' in sent[0]['html_body']
