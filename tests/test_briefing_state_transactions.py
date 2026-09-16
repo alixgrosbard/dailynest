@@ -12,16 +12,13 @@ SEED_BODY = QUOTE + '. Please sign and submit the field trip slip.'
 
 
 def _raw_connection(db):
-    if isinstance(db, Database):
-        conn = db._get_connection()
-        conn.row_factory = sqlite3.Row
-        return conn, conn.close
-    conn = db._pool.getconn()
-    return conn, lambda: db._pool.putconn(conn)
+    conn = db._get_connection()
+    conn.row_factory = sqlite3.Row
+    return conn, conn.close
 
 
 def _sql_parts(db):
-    return ('?',) if isinstance(db, Database) else ('%s',)
+    return ('?',)
 
 
 def _seed(db):
@@ -83,10 +80,7 @@ def _complete_update():
 
 def _apply(db, conn, uid, updates, sources, *, schedule_only=False,
            commit=False, applied_at='2026-09-15 03:00:00+00:00'):
-    if isinstance(db, Database):
-        from briefing_state import apply_state_updates
-    else:
-        from briefing_state_pg import apply_state_updates
+    from briefing_state import apply_state_updates
     return apply_state_updates(
         conn, uid, updates, sources, schedule_only=schedule_only,
         commit=commit, applied_at=applied_at)
@@ -104,18 +98,14 @@ def _receipt_insert(db, conn, uid, key='synthetic'):
 
 
 def _integrity_error(db):
-    if isinstance(db, Database):
-        return sqlite3.IntegrityError
-    from psycopg2.errors import UniqueViolation
-    return UniqueViolation
+    return sqlite3.IntegrityError
 
 
 def _scalar(db, query, params=()):
-    placeholder = '?' if isinstance(db, Database) else '%s'
     conn, release = _raw_connection(db)
     try:
         cursor = conn.cursor()
-        cursor.execute(query.replace('?', placeholder), params)
+        cursor.execute(query, params)
         return cursor.fetchone()[0]
     finally:
         release()
@@ -169,12 +159,7 @@ def test_caller_owned_state_and_schedule_changes_rollback_with_outer_work(
             f'SELECT count(*) FROM briefing_schedule_changes '
             f'WHERE user_id={placeholder}', (uid,))
         assert cursor.fetchone()[0] == 1
-        if isinstance(memory_db, Database):
-            assert conn.in_transaction
-        else:
-            import psycopg2.extensions
-            assert conn.get_transaction_status() == \
-                psycopg2.extensions.TRANSACTION_STATUS_INTRANS
+        assert conn.in_transaction
         conn.rollback()
     finally:
         release()
@@ -286,8 +271,7 @@ def test_caller_owned_mode_rejects_missing_or_invalid_timestamp_before_mutation(
             _apply(memory_db, conn, uid, [_cancel_update()], [
                 _source(memory_db, 'cancel-mail', '2026-09-07 12:00:00',
                         'Practice is canceled today')], applied_at=bad_timestamp)
-        if isinstance(memory_db, Database):
-            assert not conn.in_transaction
+        assert not conn.in_transaction
     finally:
         release()
     assert memory_db.get_pending_event('practice')['start_time'] == \
@@ -296,10 +280,7 @@ def test_caller_owned_mode_rejects_missing_or_invalid_timestamp_before_mutation(
 
 def test_default_call_still_commits_authoritative_update(memory_db):
     uid = _seed(memory_db)
-    if isinstance(memory_db, Database):
-        from briefing_state import apply_state_updates
-    else:
-        from briefing_state_pg import apply_state_updates
+    from briefing_state import apply_state_updates
     conn, release = _raw_connection(memory_db)
     try:
         result = apply_state_updates(

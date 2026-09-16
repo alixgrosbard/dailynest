@@ -786,10 +786,7 @@ def _apply_event_memory_decision(conn, owner, snapshot, raw, current_sources,
         "source_timestamp": source[1],
         "evidence_quote": raw.get("evidence_quote") or raw.get("source_quote"),
     }
-    if _is_sqlite(conn):
-        from briefing_state import apply_state_updates
-    else:
-        from briefing_state_pg import apply_state_updates
+    from briefing_state import apply_state_updates
     event_savepoint = "dn_memory_event_apply"
     _execute(conn, f"SAVEPOINT {event_savepoint}")
     try:

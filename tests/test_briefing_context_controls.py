@@ -1,6 +1,5 @@
 import re
 import uuid
-import os
 
 import pytest
 
@@ -439,40 +438,11 @@ def test_context_route_rejects_cross_owner_kind_and_invalid_tokens(app, client):
     assert client.post(path).status_code == 200
 
 
-@pytest.fixture(params=(
-    "sqlite",
-    pytest.param("postgres", marks=pytest.mark.skipif(
-        not os.environ.get("DAILYNEST_MEMORY_PG_ADMIN_DSN"),
-        reason="set DAILYNEST_MEMORY_PG_ADMIN_DSN for real route cases")),
-))
-def route_memory_db(request, app, tmp_path, monkeypatch):
-    """Run the signed context Flask routes against each real backend."""
+@pytest.fixture
+def route_memory_db(app):
+    """Run the signed context Flask routes against the SQLite backend."""
     from database import Database
-    if request.param == "sqlite":
-        db = Database()
-        yield db
-        return
-
-    from alembic import command
-    from alembic.config import Config
-    from database_pg import PostgresDatabase, _POOLS
-    from tests.test_briefing_memory_persistence import (
-        _REPO_ROOT, _drop_postgres_case, _fresh_postgres_case)
-
-    name, dsn = _fresh_postgres_case()
-    try:
-        config = Config(os.path.join(_REPO_ROOT, "alembic.ini"))
-        config.set_main_option("sqlalchemy.url", dsn)
-        command.upgrade(config, "head")
-        db = PostgresDatabase(dsn=dsn)
-        import web_server
-        monkeypatch.setattr(web_server, "Database", lambda: db)
-        yield db
-    finally:
-        pool = _POOLS.pop(dsn, None)
-        if pool is not None:
-            pool.closeall()
-        _drop_postgres_case(name)
+    yield Database()
 
 
 def test_signed_context_routes_are_real_backend_scoped_and_idempotent(
@@ -566,60 +536,3 @@ def test_context_signatures_are_delimiter_safe():
     assert first_token != second_token
     assert verify_context_hide_token("a", "b:c", "d", first_token)
     assert not verify_context_hide_token("a:b", "c", "d", first_token)
-
-
-def test_dual_write_mirrors_only_primary_context_parent_receipts(tmp_path, monkeypatch):
-    from database import Database
-    from dual_write import DualWriteDatabase
-
-    primary = Database(db_path=str(tmp_path / "primary.db"))
-    secondary = Database(db_path=str(tmp_path / "secondary.db"))
-    owner = "mirror-context-owner"
-    for db in (primary, secondary):
-        with db._connection() as conn:
-            conn.execute("INSERT INTO users (id,email,google_id) VALUES (?,?,?)",
-                         (owner, owner + "@example.com", owner + "-google"))
-    _create_context(primary, owner)
-    _create_context(secondary, owner)
-    monkeypatch.setenv("DUAL_WRITE_ENABLED", "1")
-    wrapper = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
-    first = wrapper.hide_briefing_context(owner, "ctx-pickup",
-                                          decision_id="mirror-hide",
-                                          applied_at="2026-09-15 03:00:00")
-    assert first["applied"]
-    assert not wrapper.divergences
-    repeated = wrapper.hide_briefing_context(owner, "ctx-pickup",
-                                             decision_id="mirror-hide",
-                                             applied_at="2026-09-15 03:01:00")
-    assert repeated["reused"]
-    assert not wrapper.divergences
-    undone = wrapper.undo_briefing_context_hide(
-        owner, "ctx-pickup", "mirror-hide", applied_at="2026-09-15 04:00:00")
-    assert undone["applied"]
-    assert not wrapper.divergences
-    with secondary._connection() as conn:
-        row = conn.execute(
-            "SELECT lifecycle_status,revision FROM briefing_context_facts "
-            "WHERE user_id=? AND context_id=?", (owner, "ctx-pickup")).fetchone()
-        assert row == ("active", 2)
-
-
-def test_dual_write_primary_rejection_does_not_call_secondary(tmp_path, monkeypatch):
-    from database import Database
-    from dual_write import DualWriteDatabase
-
-    primary = Database(db_path=str(tmp_path / "primary-reject.db"))
-    calls = []
-
-    class Secondary:
-        def hide_briefing_context(self, *args, **kwargs):
-            calls.append((args, kwargs))
-
-    owner = primary.create_user("mirror-reject@example.com", "mirror-reject-google")
-    monkeypatch.setenv("DUAL_WRITE_ENABLED", "1")
-    wrapper = DualWriteDatabase(primary, secondary_factory=Secondary)
-    result = wrapper.hide_briefing_context(owner, "missing-context",
-                                           decision_id="reject-hide",
-                                           applied_at="2026-09-15 03:00:00")
-    assert result["rejected"]
-    assert calls == []

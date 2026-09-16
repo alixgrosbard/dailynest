@@ -21,19 +21,13 @@ INTERMEDIATE_QUOTE = "Practice is September 24 from 6 PM to 8:15 PM"
 
 
 def _raw_connection(db):
-    if hasattr(db, "_get_connection"):
-        conn = db._get_connection()
-        conn.row_factory = sqlite3.Row
-        return conn, conn.close
-    conn = db._pool.getconn()
-    return conn, lambda: db._pool.putconn(conn)
+    conn = db._get_connection()
+    conn.row_factory = sqlite3.Row
+    return conn, conn.close
 
 
 def _legacy_apply(db, conn, uid, update, source, *, commit=True):
-    if hasattr(db, "_get_connection"):
-        from briefing_state import apply_state_updates
-    else:
-        from briefing_state_pg import apply_state_updates
+    from briefing_state import apply_state_updates
     return apply_state_updates(
         conn, uid, [update], [source], schedule_only=True,
         commit=commit, applied_at=ACCEPTANCE)
@@ -66,7 +60,7 @@ def _state_row(db, uid):
     conn, release = _raw_connection(db)
     try:
         cur = conn.cursor()
-        placeholder = "%s" if hasattr(db, "dsn") else "?"
+        placeholder = "?"
         cur.execute(
             "SELECT revision, source_email_id, source_timestamp, provenance_json "
             "FROM briefing_item_state WHERE user_id=" + placeholder +
@@ -92,7 +86,7 @@ def test_legacy_read_then_write_cannot_overwrite_newer_bridge(
         conn, release = _raw_connection(memory_db)
         try:
             cur = conn.cursor()
-            placeholder = "%s" if hasattr(memory_db, "dsn") else "?"
+            placeholder = "?"
             cur.execute(
                 "SELECT provenance_json FROM briefing_item_state WHERE user_id="
                 + placeholder + " AND item_kind='event' AND item_id="
@@ -109,13 +103,9 @@ def test_legacy_read_then_write_cannot_overwrite_newer_bridge(
         finally:
             release()
 
-    state_module = (
-        __import__("briefing_state_pg")
-        if hasattr(memory_db, "dsn") else __import__("briefing_state")
-    )
+    state_module = __import__("briefing_state")
     original_conflict = state_module._parent_date_conflict
     original_supports = state_module._quote_supports_schedule_value
-    original_locked_target = getattr(state_module, "_locked_target", None)
     legacy_thread_id = {"value": None}
 
     def pause_after_read(result):
@@ -140,20 +130,10 @@ def test_legacy_read_then_write_cannot_overwrite_newer_bridge(
             return pause_after_read(result)
         return result
 
-    def observed_locked_target(*args, **kwargs):
-        # PostgreSQL's FOR UPDATE is the first locking SQL in the corrected
-        # helper. Signal immediately before it, then let the database block
-        # until the newer bridge commits.
-        if threading.get_ident() == legacy_thread_id["value"]:
-            legacy_lock_attempted.set()
-        return original_locked_target(*args, **kwargs)
-
     monkeypatch.setattr(state_module, "_parent_date_conflict", paused_conflict)
     if operation == "proof":
         monkeypatch.setattr(state_module,
                             "_quote_supports_schedule_value", paused_supports)
-    if hasattr(memory_db, "dsn") and original_locked_target is not None:
-        monkeypatch.setattr(state_module, "_locked_target", observed_locked_target)
 
     original_state_apply = state_module.apply_state_updates
 
@@ -170,10 +150,9 @@ def test_legacy_read_then_write_cannot_overwrite_newer_bridge(
         conn, release = _raw_connection(memory_db)
         try:
             legacy_thread_id["value"] = threading.get_ident()
-            if not hasattr(memory_db, "dsn"):
-                conn.set_trace_callback(
-                    lambda sql: legacy_lock_attempted.set()
-                    if sql.upper().startswith("BEGIN IMMEDIATE") else None)
+            conn.set_trace_callback(
+                lambda sql: legacy_lock_attempted.set()
+                if sql.upper().startswith("BEGIN IMMEDIATE") else None)
             if operation == "proof":
                 return state_module.register_item_source(
                     conn, uid, "event", "practice", {
@@ -261,7 +240,7 @@ def test_legacy_then_newer_serial_order_preserves_newer_state(memory_db,
         conn, release = _raw_connection(memory_db)
         try:
             cur = conn.cursor()
-            placeholder = "%s" if hasattr(memory_db, "dsn") else "?"
+            placeholder = "?"
             cur.execute(
                 "SELECT provenance_json FROM briefing_item_state "
                 "WHERE user_id=" + placeholder + " AND item_kind='event' "
@@ -276,10 +255,7 @@ def test_legacy_then_newer_serial_order_preserves_newer_state(memory_db,
             conn.commit()
         finally:
             release()
-    if hasattr(memory_db, "dsn"):
-        import briefing_state_pg as state_module
-    else:
-        import briefing_state as state_module
+    import briefing_state as state_module
     conn, release = _raw_connection(memory_db)
     try:
         if operation == "proof":
@@ -333,7 +309,7 @@ def test_newer_bridge_then_legacy_cannot_overwrite_fresh_state(memory_db,
         conn, release = _raw_connection(memory_db)
         try:
             cur = conn.cursor()
-            placeholder = "%s" if hasattr(memory_db, "dsn") else "?"
+            placeholder = "?"
             cur.execute(
                 "SELECT provenance_json FROM briefing_item_state "
                 "WHERE user_id=" + placeholder + " AND item_kind='event' "
@@ -367,10 +343,7 @@ def test_newer_bridge_then_legacy_cannot_overwrite_fresh_state(memory_db,
     conn, release = _raw_connection(memory_db)
     try:
         if operation == "proof":
-            if hasattr(memory_db, "dsn"):
-                import briefing_state_pg as state_module
-            else:
-                import briefing_state as state_module
+            import briefing_state as state_module
             result = _original_source_registration(state_module, conn, uid)
         else:
             result = _legacy_apply(
@@ -396,41 +369,24 @@ def test_newer_bridge_then_legacy_cannot_overwrite_fresh_state(memory_db,
 def test_commit_false_sql_error_stays_with_outer_caller(memory_db):
     uid, snapshot = _seed_event(memory_db)
     conn, release = _raw_connection(memory_db)
-    placeholder = "%s" if hasattr(memory_db, "dsn") else "?"
+    placeholder = "?"
     try:
         cur = conn.cursor()
         cur.execute(
             "INSERT INTO pending_events (event_id,user_id,title,start_time) "
             "VALUES (" + ",".join([placeholder] * 4) + ")",
             ("caller-unrelated", uid, "Caller event", "2026-09-30 08:00:00"))
-        if hasattr(memory_db, "dsn"):
-            from psycopg2 import errors
-            cur.execute(
-                "CREATE FUNCTION reject_concurrency_schedule_fn() RETURNS trigger "
-                "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION "
-                "'state write failed'; END; $$")
-            cur.execute(
-                "CREATE TRIGGER reject_concurrency_schedule BEFORE INSERT ON "
-                "briefing_schedule_changes FOR EACH ROW EXECUTE FUNCTION "
-                "reject_concurrency_schedule_fn()")
-            expected = errors.RaiseException
-        else:
-            cur.execute(
-                "CREATE TRIGGER reject_concurrency_schedule BEFORE INSERT ON "
-                "briefing_schedule_changes BEGIN SELECT RAISE(ABORT, "
-                "'state write failed'); END")
-            expected = sqlite3.IntegrityError
+        cur.execute(
+            "CREATE TRIGGER reject_concurrency_schedule BEFORE INSERT ON "
+            "briefing_schedule_changes BEGIN SELECT RAISE(ABORT, "
+            "'state write failed'); END")
+        expected = sqlite3.IntegrityError
         with pytest.raises(expected, match="state write failed"):
             _legacy_apply(
                 memory_db, conn, uid,
                 _intermediate_update(snapshot, _intermediate_source()),
                 _intermediate_source(), commit=False)
-        if hasattr(memory_db, "dsn"):
-            import psycopg2.extensions
-            assert conn.get_transaction_status() == \
-                psycopg2.extensions.TRANSACTION_STATUS_INERROR
-        else:
-            assert conn.in_transaction
+        assert conn.in_transaction
         # The caller, rather than the helper, decides the outcome.
         conn.rollback()
     finally:
@@ -447,46 +403,24 @@ def test_fresh_commit_false_sql_error_stays_with_caller(memory_db):
     setup_conn, setup_release = _raw_connection(memory_db)
     try:
         cur = setup_conn.cursor()
-        if hasattr(memory_db, "dsn"):
-            from psycopg2 import errors
-            cur.execute(
-                "CREATE FUNCTION reject_fresh_schedule_fn() RETURNS trigger "
-                "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION "
-                "'fresh state write failed'; END; $$")
-            cur.execute(
-                "CREATE TRIGGER reject_fresh_schedule BEFORE INSERT ON "
-                "briefing_schedule_changes FOR EACH ROW EXECUTE FUNCTION "
-                "reject_fresh_schedule_fn()")
-            expected = errors.RaiseException
-            setup_conn.commit()
-        else:
-            cur.execute(
-                "CREATE TRIGGER reject_fresh_schedule BEFORE INSERT ON "
-                "briefing_schedule_changes BEGIN SELECT RAISE(ABORT, "
-                "'fresh state write failed'); END")
-            expected = sqlite3.IntegrityError
-            setup_conn.commit()
+        cur.execute(
+            "CREATE TRIGGER reject_fresh_schedule BEFORE INSERT ON "
+            "briefing_schedule_changes BEGIN SELECT RAISE(ABORT, "
+            "'fresh state write failed'); END")
+        expected = sqlite3.IntegrityError
+        setup_conn.commit()
     finally:
         setup_release()
 
     conn, release = _raw_connection(memory_db)
     try:
-        if hasattr(memory_db, "dsn"):
-            import psycopg2.extensions
-            assert conn.get_transaction_status() == \
-                psycopg2.extensions.TRANSACTION_STATUS_IDLE
-        else:
-            assert not conn.in_transaction
+        assert not conn.in_transaction
         with pytest.raises(expected, match="fresh state write failed"):
             _legacy_apply(
                 memory_db, conn, uid,
                 _intermediate_update(snapshot, _intermediate_source()),
                 _intermediate_source(), commit=False)
-        if hasattr(memory_db, "dsn"):
-            assert conn.get_transaction_status() == \
-                psycopg2.extensions.TRANSACTION_STATUS_INERROR
-        else:
-            assert conn.in_transaction
+        assert conn.in_transaction
         # The helper leaves rollback to this caller even though it started the
         # fresh SQLite transaction to serialize its authoritative reads.
         conn.rollback()

@@ -463,6 +463,24 @@ def test_writer_boundary_does_not_restore_deliberately_stripped_date():
     assert '_memory_original' not in prepared['facts'][0]
 
 
+def test_writer_boundary_does_not_localize_nested_all_day_date():
+    import oneshot_digest
+
+    snapshot = _snapshot(_fact())
+    fact = snapshot['facts'][0]
+    fact['date'] = '2026-09-15'
+    fact['time'] = None
+    fact['fields']['all_day'] = 1
+    fact['fields']['start_time'] = '2026-09-15T00:30:00Z'
+
+    prepared = oneshot_digest._prepare_memory_snapshot(
+        snapshot, 'America/New_York')
+
+    assert prepared['facts'][0]['date'] == '2026-09-15'
+    assert prepared['facts'][0]['time'] is None
+    assert '_memory_original' not in prepared['facts'][0]
+
+
 def test_memory_pages_keep_bounded_identity_index_for_later_source_chunk(
         monkeypatch):
     import oneshot_digest

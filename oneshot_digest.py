@@ -1618,11 +1618,14 @@ def _required_one_brain_prompt_replace(prompt, old, new, label):
 
 
 def _typed_memory_prose(remember_block):
+    """Keep only the human continuity portions beside typed memory."""
     kept = []
     skip = False
-    headers = ('SHARED STATE', 'OPEN TO-DOS', 'FUTURE STORED ITEMS', 'DISMISSED')
+    duplicate_headers = (
+        'SHARED STATE', 'OPEN TO-DOS', 'FUTURE STORED ITEMS', 'DISMISSED')
     for line in str(remember_block or '').splitlines():
-        if line.strip().upper().startswith(headers):
+        upper = line.strip().upper()
+        if upper.startswith(duplicate_headers):
             skip = True
             continue
         if skip and not line.strip():
@@ -1634,44 +1637,84 @@ def _typed_memory_prose(remember_block):
 
 
 def _private_memory_source_registry(emails):
+    """Expose exact current-source bindings only in the private memory pass.
+
+    The ordinary email rows intentionally keep their historical source
+    contract.  A memory proposal needs the provider identity and source clock
+    that the model can copy into its validation envelope, though, so expose a
+    compact registry beside typed memory whenever that private pass is active.
+    """
     lines = [
-        'PRIVATE CURRENT SOURCE REGISTRY (memory validation only; not a customer-visible row):',
-        'Copy source_email_id, source_mailbox_user_id, and source_timestamp exactly from the matching current email.',
+        'PRIVATE CURRENT SOURCE REGISTRY (memory validation only; not a '
+        'customer-visible row):',
+        'Copy source_email_id, source_mailbox_user_id, and source_timestamp '
+        'exactly from the matching current email. Do not use an EMAIL number '
+        'as a source ID, and do not borrow an older memory source clock.',
     ]
     from briefing_memory import _context_source_clock, _context_source_identity
     for number, source in enumerate(emails or [], 1):
         if not isinstance(source, dict):
             continue
         source_id = _real_gmail_id(_context_source_identity(source)[0])
-        mailbox = str(source.get('source_mailbox_user_id') or source.get('mailbox_user_id') or source.get('source_mailbox_id') or '').strip()
+        mailbox = str(
+            source.get('source_mailbox_user_id') or
+            source.get('mailbox_user_id') or
+            source.get('source_mailbox_id') or '').strip()
         clock = _context_source_clock(source)
-        if source_id and mailbox and clock:
-            lines.append(f'- current email {number}: source_email_id={source_id}; source_mailbox_user_id={mailbox}; source_timestamp={clock}')
+        if not source_id or not mailbox or not clock:
+            # An incomplete binding is not useful evidence and must not be
+            # silently presented as an exact source the model can cite.
+            continue
+        lines.append(
+            f'- current email {number}: source_email_id={source_id}; '
+            f'source_mailbox_user_id={mailbox}; source_timestamp={clock}')
     return '\n'.join(lines)
 
 
 def _typed_memory_block(snapshot):
     if not isinstance(snapshot, dict):
         return ''
-    manifest = snapshot.get('manifest') or {}
     empty = not snapshot.get('facts') and not snapshot.get('_memory_index')
+    manifest = snapshot.get('manifest') or {}
     page = manifest.get('page_index')
     pages = manifest.get('page_count')
-    page_label = f' page {int(page) + 1} of {int(pages)}' if page is not None and pages else ''
-    contract = ('TYPED MEMORY%s%s (structured stored facts, not current email evidence). '
-                'For every fact on this page, either list its exact memory_ref in '
-                'memory_decisions.reviewed_refs or emit one sparse memory_decisions.mutations record. '
-                'Omitted refs are unaccounted, never done, deleted, or dismissed. '
-                'For a MEMORY row copy memory_ref, item_id, revision and stored source identity exactly. '
-                'This private proposal slice allows only keep and update.' %
-                (page_label, ' EMPTY SNAPSHOT: a current source may support remembering a pickup policy, contact, or instruction as private context.' if empty else ''))
+    page_label = (f' page {int(page) + 1} of {int(pages)}'
+                  if page is not None and pages else '')
+    contract = (
+        'TYPED MEMORY%s%s (structured stored facts, not current email evidence). '
+        'For every fact on this page, either list its exact memory_ref in '
+        'memory_decisions.reviewed_refs or emit one sparse memory_decisions.'
+        'mutations record. Omitted refs are unaccounted, never done, deleted, '
+        'or dismissed. Keep preferences and yesterday continuity separate. '
+        'For a MEMORY row copy memory_ref, item_id, revision and stored source '
+        'identity exactly; never borrow a current EMAIL ref or quote. This '
+        'private proposal slice allows only keep and update. Resolve and merge '
+        'are deferred to Task 3 transactional semantics. Each decision '
+        'has memory_ref, revision, action and reason.' % (
+            page_label,
+            ' EMPTY SNAPSHOT: this is the first context admission pass. '
+            'A current source may support remembering a pickup policy, '
+            'contact, or instruction as private context without inventing a '
+            'date, event, task, or customer-visible row.' if empty else ''))
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
-              '"mutations": [{"memory_ref": "exact memory_ref", "revision": int, "action": "keep|update", "reason": str, "values": {}, "source_email_id": str, "source_mailbox_user_id": str, "evidence_quote": str, "source_timestamp": str, "field_quotes": {}}], '
-              '"new_context_proposals": [{"response_ref": "local ref", "reason": str, "fields": {"context_type|title|name|description|instructions|policy|contact|audience|school|program|child": str}, "source_email_id": str, "source_mailbox_user_id": str, "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}]}\n')
-    return '\n' + contract + schema + json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':')) + '\n'
+              '"mutations": [{"memory_ref": "exact memory_ref", '
+              '"revision": int, "action": "keep|update", '
+              '"reason": str, "values": {}, "source_email_id": str, '
+              '"source_mailbox_user_id": str, "evidence_quote": str, '
+              '"source_timestamp": str, '
+              '"field_quotes": {}}], '
+              '"new_context_proposals": [{"response_ref": "local ref", '
+              '"reason": str, "fields": {"context_type|title|name|'
+              'description|instructions|policy|contact|audience|school|'
+              'program|child": str}, "source_email_id": str, '
+              '"source_mailbox_user_id": str, "source_timestamp": str, '
+              '"evidence_quote": str, "field_quotes": {}}]}\n')
+    payload = json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':'))
+    return '\n' + contract + schema + payload + '\n'
 
 
 def _prepare_memory_snapshot(snapshot, timezone_name=None):
+    """Copy a private snapshot and localize offset-bearing stored clocks."""
     if not isinstance(snapshot, dict):
         return None
     from copy import deepcopy
@@ -1682,17 +1725,27 @@ def _prepare_memory_snapshot(snapshot, timezone_name=None):
     except Exception:
         zone = None
     for fact in out.get('facts') or []:
-        if not isinstance(fact, dict) or fact.get('date_stripped') or fact.get('all_day'):
+        if not isinstance(fact, dict):
             continue
         fields = fact.get('fields') if isinstance(fact.get('fields'), dict) else {}
-        raw = fields.get('start_time') or fields.get('deadline') or fact.get('raw_start_time') or fact.get('raw_datetime')
+        stripped = fact.get('date_stripped') or fields.get('date_stripped')
+        all_day = fact.get('all_day') or fields.get('all_day')
+        if stripped or all_day:
+            # The adapter intentionally removes unsupported dates and keeps
+            # all-day dates as dates.  An offset-bearing raw value must not
+            # resurrect or shift either representation at the writer edge.
+            continue
+        raw = (fields.get('start_time') or fields.get('deadline') or
+               fact.get('raw_start_time') or fact.get('raw_datetime'))
         if not raw or not zone or not isinstance(raw, str):
             continue
         try:
+            from datetime import datetime
             parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
             if parsed.tzinfo is None:
                 continue
-            original = {'date': fact.get('date'), 'time': fact.get('time'), 'raw': raw}
+            original = {'date': fact.get('date'), 'time': fact.get('time'),
+                        'raw': raw}
             local = parsed.astimezone(zone)
             fact['date'] = local.date().isoformat()
             if fact.get('time') is not None:
@@ -1706,35 +1759,84 @@ def _prepare_memory_snapshot(snapshot, timezone_name=None):
 def _memory_pages(snapshot, page_size=24):
     if not isinstance(snapshot, dict):
         return []
-    facts = [fact for fact in snapshot.get('facts') or [] if isinstance(fact, dict) and fact.get('memory_ref')]
+    facts = [fact for fact in snapshot.get('facts') or []
+             if isinstance(fact, dict) and fact.get('memory_ref')]
     if not facts:
+        # An explicitly supplied empty snapshot is a meaningful first
+        # admission pass.  Keep one empty page so the writer receives the
+        # context contract and can propose a source-backed fact.
         page = dict(snapshot)
         manifest = dict(snapshot.get('manifest') or {})
-        manifest.update({'page_index': 0, 'page_count': 1, 'page_refs': [], 'supplied_refs': list(manifest.get('supplied_refs') or [])})
-        page.update({'facts': [], '_memory_index': [], 'manifest': manifest})
-        page['_memory_index_capacity'] = {'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
-        chars = len(json.dumps(page, sort_keys=True, default=str, separators=(',', ':')))
-        page['_memory_capacity'] = {'status': 'complete' if chars <= 32768 else 'exceeded', 'chars': chars, 'max_chars': 32768, 'index_status': 'complete'}
-        if chars > 32768:
+        manifest.update({'page_index': 0, 'page_count': 1,
+                         'page_refs': [],
+                         'supplied_refs': list(manifest.get('supplied_refs') or [])})
+        page['facts'] = []
+        page['_memory_index'] = []
+        page['manifest'] = manifest
+        page['_memory_index_capacity'] = {
+            'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
+        serialized_chars = len(json.dumps(
+            page, sort_keys=True, default=str, separators=(',', ':')))
+        page['_memory_capacity'] = {
+            'status': ('complete' if serialized_chars <= 32768 else 'exceeded'),
+            'chars': serialized_chars, 'max_chars': 32768,
+            'index_status': 'complete'}
+        if serialized_chars > 32768:
             page['_memory_capacity_error'] = True
         return [page]
     size = max(1, int(page_size or 24))
     pages = [facts[i:i + size] for i in range(0, len(facts), size)]
     refs = [str(fact['memory_ref']) for fact in facts]
-    index = [{'memory_ref': str(f.get('memory_ref') or ''), 'kind': f.get('kind'), 'item_id': f.get('item_id'), 'revision': f.get('revision'), 'title': f.get('title'), 'child': f.get('child'), 'date': f.get('date'), 'time': f.get('time'), 'status': f.get('status'), 'source_email_id': ((f.get('source') or {}).get('source_id') if isinstance(f.get('source'), dict) else f.get('source_email_id')), 'source_mailbox_user_id': ((f.get('source') or {}).get('source_mailbox_user_id') if isinstance(f.get('source'), dict) else f.get('source_mailbox_user_id')), 'source_timestamp': ((f.get('source') or {}).get('source_timestamp') if isinstance(f.get('source'), dict) else f.get('source_timestamp'))} for f in facts]
-    index_json = json.dumps(index, sort_keys=True, default=str, separators=(',', ':'))
+    memory_index = [{
+        'memory_ref': str(fact.get('memory_ref') or ''),
+        'kind': fact.get('kind'), 'item_id': fact.get('item_id'),
+        'revision': fact.get('revision'), 'title': fact.get('title'),
+        'child': fact.get('child'), 'date': fact.get('date'),
+        'time': fact.get('time'), 'status': fact.get('status'),
+        'source_email_id': ((fact.get('source') or {}).get('source_id')
+                            if isinstance(fact.get('source'), dict) else
+                            fact.get('source_email_id')),
+        'source_mailbox_user_id': ((fact.get('source') or {}).get(
+            'source_mailbox_user_id') if isinstance(fact.get('source'), dict)
+            else fact.get('source_mailbox_user_id')),
+        'source_timestamp': ((fact.get('source') or {}).get(
+            'source_timestamp') if isinstance(fact.get('source'), dict)
+            else fact.get('source_timestamp')),
+    } for fact in facts]
+    index_json = json.dumps(memory_index, sort_keys=True, default=str,
+                            separators=(',', ':'))
+    # The index is a compact identity/context bridge for later source chunks,
+    # not a second copy of the memory page.  Keep a finite budget and report
+    # overflow explicitly rather than silently dropping arbitrary refs.
+    index_capacity = 16000
+    index_ok = len(index_json) <= index_capacity
+    page_capacity = 32768
     result = []
     for page_index, page_facts in enumerate(pages):
         page = dict(snapshot)
         page['facts'] = page_facts
-        page['_memory_index'] = list(index) if len(index_json) <= 16000 else []
-        page['_memory_index_capacity'] = {'status': 'complete' if len(index_json) <= 16000 else 'exceeded', 'chars': len(index_json), 'max_chars': 16000, 'refs': len(index) if len(index_json) <= 16000 else 0}
+        page['_memory_index'] = list(memory_index) if index_ok else []
+        page['_memory_index_capacity'] = {
+            'status': 'complete' if index_ok else 'exceeded',
+            'chars': len(index_json), 'max_chars': index_capacity,
+            'refs': len(memory_index) if index_ok else 0,
+        }
         page_manifest = dict(snapshot.get('manifest') or {})
-        page_manifest.update({'page_index': page_index, 'page_count': len(pages), 'page_refs': [str(f['memory_ref']) for f in page_facts], 'supplied_refs': refs})
+        page_manifest.update({
+            'page_index': page_index, 'page_count': len(pages),
+            'page_refs': [str(fact['memory_ref']) for fact in page_facts],
+            'supplied_refs': refs,
+        })
         page['manifest'] = page_manifest
-        chars = len(json.dumps(page, sort_keys=True, default=str, separators=(',', ':')))
-        page['_memory_capacity'] = {'status': 'complete' if len(index_json) <= 16000 and chars <= 32768 else 'exceeded', 'chars': chars, 'max_chars': 32768, 'index_status': 'complete' if len(index_json) <= 16000 else 'exceeded'}
-        if len(index_json) > 16000 or chars > 32768:
+        serialized_chars = len(json.dumps(
+            page, sort_keys=True, default=str, separators=(',', ':')))
+        page['_memory_capacity'] = {
+            'status': ('complete' if index_ok and
+                       serialized_chars <= page_capacity else 'exceeded'),
+            'chars': serialized_chars, 'max_chars': page_capacity,
+            'index_status': 'complete' if index_ok else 'exceeded',
+        }
+        if not index_ok or serialized_chars > page_capacity:
             page['_memory_capacity_error'] = True
         result.append(page)
     return result
@@ -1744,10 +1846,12 @@ def _memory_checkpoint_key(snapshot):
     if not isinstance(snapshot, dict):
         return ''
     manifest = snapshot.get('manifest') or {}
-    return '%s:%s' % (manifest.get('input_digest') or '', manifest.get('page_index', 'all'))
+    return '%s:%s' % (manifest.get('input_digest') or '',
+                      manifest.get('page_index', 'all'))
 
 
 def _memory_context_for_chunk(memory_pages, index):
+    """Give every source chunk the page's facts or the trusted identity index."""
     if not memory_pages:
         return None
     if index < len(memory_pages):
@@ -1764,13 +1868,35 @@ def _memory_context_for_chunk(memory_pages, index):
 
 
 def _memory_response_scope(emails, memory_snapshot=None, caller=''):
+    """Return a deterministic server scope for response-local proposal refs.
+
+    A model may call every local proposal ``ctx1``.  Source IDs and the
+    memory page distinguish a genuine split/chunk response without inventing
+    a UUID during retry-sensitive normalization.  The scope is transport
+    metadata only and never becomes a persisted context identity.
+    """
     manifest = (memory_snapshot or {}).get('manifest') or {}
     source_ids = []
     for email in emails or []:
-        if isinstance(email, dict):
-            source_ids.append({'mailbox': str(email.get('source_mailbox_user_id') or email.get('mailbox_user_id') or email.get('source_mailbox_id') or '').strip(), 'id': str(email.get('gmail_id') or email.get('id') or email.get('source_email_id') or email.get('email_id') or '').strip()})
-    material = {'caller': str(caller or ''), 'source_ids': source_ids, 'memory_input_digest': str(manifest.get('input_digest') or ''), 'memory_page': manifest.get('page_index', 'all')}
-    return 'scope_' + hashlib.sha256(json.dumps(material, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()[:24]
+        if not isinstance(email, dict):
+            continue
+        source_ids.append({
+            'mailbox': str(email.get('source_mailbox_user_id') or
+                           email.get('mailbox_user_id') or
+                           email.get('source_mailbox_id') or '').strip(),
+            'id': str(email.get('gmail_id') or email.get('id') or
+                      email.get('source_email_id') or
+                      email.get('email_id') or '').strip(),
+        })
+    material = {
+        'caller': str(caller or ''),
+        'source_ids': source_ids,
+        'memory_input_digest': str(manifest.get('input_digest') or ''),
+        'memory_page': manifest.get('page_index', 'all'),
+    }
+    return 'scope_' + hashlib.sha256(json.dumps(
+        material, sort_keys=True, default=str,
+        separators=(',', ':')).encode()).hexdigest()[:24]
 
 
 def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
@@ -1780,6 +1906,8 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
     parsed['_memory_response_scope'] = scope
     for proposal in parsed.get('_memory_new_context_proposals') or []:
         if isinstance(proposal, dict):
+            # Scope is derived from the admitted source/page, never selected
+            # by the model or copied from a retry response.
             proposal['_memory_response_scope'] = scope
             proposal.pop('response_scope', None)
     return parsed
@@ -1787,7 +1915,9 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
 
 def _memory_sources(snapshot):
     result = {}
-    source_facts = list((snapshot or {}).get('facts') or []) + list((snapshot or {}).get('_memory_index') or [])
+    source_facts = list((snapshot or {}).get('facts') or [])
+    source_facts.extend((snapshot or {}).get('_memory_index') or [])
+    seen = set()
     for fact in source_facts:
         if not isinstance(fact, dict):
             continue
@@ -1795,16 +1925,37 @@ def _memory_sources(snapshot):
         ref = str(fact.get('memory_ref') or '').strip()
         if not item_id or not ref:
             continue
+        if (item_id, ref) in seen:
+            continue
+        seen.add((item_id, ref))
         source = fact.get('source') if isinstance(fact.get('source'), dict) else {}
-        result.setdefault(item_id, {'memory_ref': ref, 'source_email_id': str(source.get('source_id') or fact.get('source_email_id') or '').strip(), 'source_mailbox_user_id': str(source.get('source_mailbox_user_id') or fact.get('source_mailbox_user_id') or '').strip()})
+        result[item_id] = {
+            'memory_ref': ref,
+            'source_email_id': str(source.get('source_id') or
+                                   fact.get('source_email_id') or '').strip(),
+            'source_mailbox_user_id': str(
+                source.get('source_mailbox_user_id') or
+                fact.get('source_mailbox_user_id') or '').strip(),
+        }
     return result
 
 
 def _bind_typed_memory_rows(parsed, snapshot):
-    source_facts = list((snapshot or {}).get('facts') or []) + list((snapshot or {}).get('_memory_index') or [])
-    facts = {str(f.get('memory_ref') or '').strip(): f for f in source_facts if isinstance(f, dict) and f.get('memory_ref')}
-    def clear(row):
-        for field in ('source_kind', 'source_ref', 'source_email_id', 'source_subject', 'source_sender', 'source_mailbox_user_id', 'source_quote', 'source_evidence', 'gmail_id', '_source_email_id_claim', '_source_mailbox_user_id_claim', '_source_grouped_input', '_source_binding_ref', '_source_quote_proof', '_source_quote_proof_source', '_stored_memory_identity', '_state_item_id'):
+    """Stamp only exact stored identities; invalid claims remain readable."""
+    source_facts = list((snapshot or {}).get('facts') or [])
+    source_facts.extend((snapshot or {}).get('_memory_index') or [])
+    facts = {str(f.get('memory_ref') or '').strip(): f
+             for f in source_facts
+             if isinstance(f, dict) and f.get('memory_ref')}
+    def _clear_claims(row):
+        for field in (
+                'source_kind', 'source_ref', 'source_email_id', 'source_subject',
+                'source_sender', 'source_mailbox_user_id', 'source_quote',
+                'source_evidence', 'gmail_id', '_source_email_id_claim',
+                '_source_mailbox_user_id_claim', '_source_grouped_input',
+                '_source_binding_ref', '_source_quote_proof',
+                '_source_quote_proof_source', '_stored_memory_identity',
+                '_state_item_id'):
             row.pop(field, None)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
@@ -1813,18 +1964,26 @@ def _bind_typed_memory_rows(parsed, snapshot):
             ref = str(row.get('_memory_ref') or '').strip()
             fact = facts.get(ref)
             expected_id = str(fact.get('item_id') or '').strip() if fact else ''
-            if (not fact or not expected_id or str(fact.get('kind') or '') != ('event' if key == 'events' else 'action') or str(row.get('_state_item_id') or '').strip() != expected_id or row.get('_memory_revision') in (None, '') or str(row.get('_memory_revision')) != str(fact.get('revision'))):
-                clear(row)
+            row_id = str(row.get('_state_item_id') or '').strip()
+            expected_rev = fact.get('revision') if fact else None
+            claimed_rev = row.get('_memory_revision')
+            expected_kind = 'event' if key == 'events' else 'action'
+            if (not fact or not expected_id or
+                    str(fact.get('kind') or '') != expected_kind or
+                    row_id != expected_id or claimed_rev in (None, '') or
+                    str(claimed_rev) != str(expected_rev)):
+                _clear_claims(row)
                 row['_memory_binding_error'] = 'memory_identity_mismatch'
                 continue
             expected = _memory_sources({'facts': [fact]}).get(expected_id, {})
             claimed = str(row.get('_source_email_id_claim') or '').strip()
             if claimed and claimed != expected.get('source_email_id', ''):
-                clear(row)
+                _clear_claims(row)
                 row['_memory_binding_error'] = 'memory_source_mismatch'
                 continue
             row['source_email_id'] = expected.get('source_email_id', '')
-            row['source_mailbox_user_id'] = expected.get('source_mailbox_user_id', '')
+            row['source_mailbox_user_id'] = expected.get(
+                'source_mailbox_user_id', '')
             row['_memory_ref'] = ref
             row['_stored_memory_identity'] = True
     return parsed
