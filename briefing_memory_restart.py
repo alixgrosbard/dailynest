@@ -1373,6 +1373,11 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         bindings=response_payload.get("bindings"),
         untrusted_rows=response_payload["parsed"].get("_memory_context_rows"),
         response_scope=response_payload["parsed"].get("_memory_response_scope"),
+        transport_errors=response_payload["parsed"].get(
+            "_memory_context_display_errors"),
+        transport_conflicts=response_payload["parsed"].get(
+            "_memory_context_display_conflicts"),
+        snapshot_digest=response_payload.get("snapshot_manifest_digest"),
     )
     memory["display"] = display
     memory["incomplete"] = bool(memory["incomplete"] or display["incomplete"])
@@ -1384,6 +1389,7 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
             "_memory_context_rows" in parsed):
         parsed["_memory_context_rows"] = display["rows"]
         parsed["_memory_context_display_errors"] = display["errors"]
+        parsed["_memory_context_binding"] = display["binding"]
     summary_inputs = {
         "source_config_fingerprint": source_fingerprint,
         "snapshot_manifest_digest": response_payload["snapshot_manifest_digest"],

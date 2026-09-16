@@ -1,6 +1,8 @@
 """Server-owned binding of explicitly requested context display rows."""
 
 import copy
+import json
+import types
 
 import pytest
 
@@ -8,6 +10,7 @@ from briefing_checkpoints import CheckpointContext, Checkpoints
 from briefing_memory_display import bind_memory_context_display
 from briefing_memory_restart import run_memory_stage
 from database import Database
+from oneshot_digest import render_oneshot_artifact
 
 
 def _fact(*, revision=0, memory_ref="mem-pickup", context_id="ctx-pickup",
@@ -81,14 +84,34 @@ def test_new_request_requires_successfully_applied_admission_and_preserves_ident
                                                 "owner_id": "owner-a", "kind": "context",
                                                 "revision": 0}}}
     result = bind_memory_context_display(
-        [request], _snap(), app, _memory(applied=[{"decision_key": "admit-key",
+        [dict(request, response_scope="scope-a")], _snap(), app, _memory(applied=[{"decision_key": "admit-key",
                                                    "context_id": "ctx-new", "revision": 0,
                                                    "action": "create"}]),
-        _snap(fact), "owner-a", bindings=bindings, response_scope="scope-a")
+        _snap(fact), "owner-a", bindings=bindings)
     assert result["errors"] == []
     assert result["rows"][0]["item_id"] == "ctx-new"
     assert result["rows"][0]["memory_ref"] == "mem-new"
     assert result["rows"][0]["revision"] == 0
+
+
+def test_reused_admission_allows_current_scope_alias_for_original_receipt_binding():
+    fact = _fact(memory_ref="mem-new", context_id="ctx-new")
+    app = _app(admission_refs=[{
+        "decision_key": "admit-key", "context_id": "ctx-new",
+        "response_ref": "old-local", "response_scope": "old-build-scope",
+    }])
+    bindings = {"current-build-scope": {"current-local": {
+        "context_id": "ctx-new", "decision_key": "admit-key",
+        "owner_id": "owner-a", "kind": "context", "revision": 0,
+    }}}
+    result = bind_memory_context_display(
+        [_request(memory_ref=None, revision=None, response_ref="current-local")],
+        _snap(), app, _memory(reused=[{"decision_key": "admit-key",
+                                      "context_id": "ctx-new", "revision": 0,
+                                      "action": "create"}]), _snap(fact), "owner-a",
+        bindings=bindings, response_scope="current-build-scope")
+    assert result["errors"] == []
+    assert result["rows"][0]["item_id"] == "ctx-new"
 
 
 def test_partial_chain_and_current_parent_state_are_explicit_stale_rejections():
@@ -116,8 +139,10 @@ def test_complete_composition_chain_binds_only_its_final_receipt_revision():
              "chain_key": "chain-1"}
     app = _app(composition_chains=[chain])
     memory = _memory(composition={
-        "applied": [{"decision_key": "step-1", "memory_ref": "mem-pickup", "revision": 1},
-                    {"decision_key": "step-2", "memory_ref": "mem-pickup", "revision": 2}],
+        "applied": [{"decision_key": "step-1", "memory_ref": "mem-pickup",
+                     "context_id": "ctx-pickup", "revision": 1},
+                    {"decision_key": "step-2", "memory_ref": "mem-pickup",
+                     "context_id": "ctx-pickup", "revision": 2}],
         "reused": [], "rejected": [], "remaining": []})
     result = bind_memory_context_display(
         [_request()], _snap(original), app, memory, _snap(current), "owner-a")
@@ -135,7 +160,7 @@ def test_malformed_or_forged_requests_are_bounded_and_replace_untrusted_rows(bad
     result = bind_memory_context_display(
         [request], _snap(), _app(), _memory(), _snap(), "owner-a",
         untrusted_rows=[{"item_id": "forged", "title": "Do not accept"}])
-    assert result["rows"] == [] or result["rows"][0].get("item_id") == "ctx-pickup"
+    assert not any("item_id" in row for row in result["rows"])
     assert result["incomplete"] is True
     assert result["errors"]
     assert "payload" not in repr(result["errors"])
@@ -151,8 +176,8 @@ def test_hidden_current_fact_never_overridden_by_display_request():
 def test_existing_request_allows_coordinator_scope_stamp_and_child_is_not_content():
     fact = _fact()
     result = bind_memory_context_display(
-        [_request()], _snap(fact), _app(), _memory(), _snap(fact), "owner-a",
-        response_scope="server-scope")
+        [_request(response_scope="server-scope")], _snap(fact), _app(), _memory(),
+        _snap(fact), "owner-a")
     assert result["errors"] == []
     assert result["rows"][0]["memory_ref"] == "mem-pickup"
     child_only = bind_memory_context_display(
@@ -166,11 +191,33 @@ def test_conflicting_repeat_identity_is_explicit_and_not_selected():
     fact = _fact()
     first = _request(title="First wording")
     second = _request(title="Second wording")
+    third = _request(title="Third wording")
     result = bind_memory_context_display(
-        [first, second], _snap(fact), _app(), _memory(), _snap(fact), "owner-a")
+        [first, second, third], _snap(fact), _app(), _memory(), _snap(fact), "owner-a")
     assert result["rows"] == []
-    assert [item["request_index"] for item in result["errors"]] == [0, 1]
+    assert [item["request_index"] for item in result["errors"]] == [0, 1, 2]
     assert all(item["reason"] == "conflicting_repeat" for item in result["errors"])
+
+
+def test_exact_repeat_is_canonicalized_with_explicit_accounting():
+    fact = _fact()
+    result = bind_memory_context_display(
+        [_request(), _request()], _snap(fact), _app(), _memory(), _snap(fact), "owner-a")
+    assert len(result["rows"]) == 1
+    assert result["errors"][0]["reason"] == "duplicate_display_request"
+
+
+def test_transport_errors_and_conflicts_survive_server_binding_without_payloads():
+    result = bind_memory_context_display(
+        [], _snap(), _app(), _memory(), _snap(), "owner-a",
+        transport_errors=[{"reason": "invalid_memory_ref", "request_index": 3,
+                           "response_ref": "bad", "body": "private"}],
+        transport_conflicts=[{"reason": "conflicting_duplicate_display_request",
+                              "request_index": 4, "response_scope": "scope-a"}])
+    assert [item["reason"] for item in result["errors"]] == [
+        "invalid_memory_ref", "conflicting_duplicate_display_request"]
+    assert result["incomplete"] is True
+    assert "private" not in repr(result["errors"])
 
 
 def test_run_memory_stage_binds_after_sqlite_application_and_replaces_writer_rows(tmp_path):
@@ -279,3 +326,95 @@ def test_run_memory_stage_binds_the_receipted_revision_after_an_update(tmp_path)
     assert result["memory"]["display"]["errors"] == []
     assert result["parsed"]["_memory_context_rows"][0]["revision"] == 1
     assert result["parsed"]["_memory_context_rows"][0]["section"] == "Later"
+
+
+def test_actual_gathered_provider_union_binds_and_renders_artifact(tmp_path):
+    import oneshot_digest as od
+
+    db = Database(str(tmp_path / "display-gathered.db"))
+    owner = db.create_user("display-gathered@example.com", "display-gathered-google")
+    seed_source = {"gmail_id": "mail-seed", "source_mailbox_user_id": "mailbox-a",
+                   "source_timestamp": "2026-09-12 09:00:00",
+                   "subject": "Pickup", "body": "Pickup plan."}
+    db.apply_memory_decisions(
+        owner, {"owner_id": owner, "facts": [], "manifest": {}}, [{
+            "kind": "context", "action": "create", "context_id": "ctx-gathered",
+            "decision_key": "seed-gathered", "revision": 0,
+            "fields": {"context_type": "pickup", "title": "Pickup plan",
+                       "description": "Pickup plan."},
+            "source_email_id": seed_source["gmail_id"],
+            "source_mailbox_user_id": seed_source["source_mailbox_user_id"],
+            "source_timestamp": seed_source["source_timestamp"],
+            "evidence_quote": seed_source["body"],
+            "field_quotes": {"title": seed_source["body"],
+                             "description": seed_source["body"]},
+        }], [seed_source], "seed-gathered-build", acceptance_time="2026-09-12 12:00:00")
+    snapshot = db.get_briefing_memory_snapshot(owner, "2026-09-15")
+    ref = snapshot["facts"][0]["memory_ref"]
+    user = {"id": owner, "email": "display-gathered@example.com",
+            "display_name": "Pat"}
+    emails = [{"gmail_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+               "source_timestamp": "2026-09-13 09:00:00", "subject": "One",
+               "body": "First note."},
+              {"gmail_id": "mail-2", "source_mailbox_user_id": "mailbox-a",
+               "source_timestamp": "2026-09-14 09:00:00", "subject": "Two",
+               "body": "Second note."}]
+
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+            outer = self
+            class Messages:
+                def create(self, **kwargs):
+                    del kwargs
+                    outer.calls += 1
+                    request = {"section": "Today", "memory_ref": ref,
+                               "revision": 0, "title": "Pickup plan",
+                               "fields": {"description": "Pickup plan."}}
+                    if outer.calls == 1:
+                        request["owner_id"] = "provider-payload-must-not-survive"
+                    payload = {"summary": "Pickup is covered.", "events": [],
+                               "action_items": [], "context_display_requests": [request],
+                               "memory_decisions": {
+                                   "reviewed_refs": [ref], "mutations": []}}
+                    return types.SimpleNamespace(content=[types.SimpleNamespace(
+                        type="text", text=json.dumps(payload))], usage=None)
+            self.messages = Messages()
+
+    client = Client()
+
+    def writer(stage_snapshot, current_sources):
+        return od._brief_gathered(
+            user, [{"name": "Sam"}], current_sources, "2026-09-15", client,
+            "test-model", owner, caller="test.display.gathered", one_brain=True,
+            chunk_size=1, memory_snapshot=stage_snapshot)
+
+    checkpoints = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    user_row = db.get_user(owner)
+    claim = checkpoints.claim(user_row["household_id"], "2026-09-15T07:00:00-04:00", "daily", 1,
+                             "display-gathered-worker", input_manifest={"source": "mail-1"},
+                             pipeline_version="briefing-pipeline-v1")
+    assert claim.acquired
+    result = run_memory_stage(
+        db, CheckpointContext(checkpoints, claim.build_id, claim.lease_token), owner,
+        "2026-09-15", emails, {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert client.calls == 2
+    assert result["memory"]["display"]["errors"][0]["reason"] == \
+        "forbidden_metadata"
+    assert len(result["parsed"]["_memory_context_rows"]) == 1
+    marker = result["parsed"]["_memory_context_binding"]
+    assert marker["schema_version"] == 1
+    assert marker["owner_id"] == owner
+    assert marker["snapshot_digest"]
+    assert marker["rows"] == [{"row_index": 0, "section": "Today",
+                               "item_id": "ctx-gathered", "memory_ref": ref,
+                               "expected_revision": 0}]
+    assert marker["error_count"] == 1
+    assert marker["incomplete"] is True
+    artifact = render_oneshot_artifact(
+        db, owner, result["parsed"], base_url="https://dailynest.io",
+        strict_shadow=True)
+    assert "Pickup plan" in artifact["html"]
+    assert "Pickup plan" in artifact["text"]

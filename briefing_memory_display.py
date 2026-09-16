@@ -26,7 +26,7 @@ _SOURCE_FIELDS = frozenset({
     "source_timestamp", "source_version", "evidence_status",
 })
 _REQUEST_FIELDS = frozenset({
-    "section", "memory_ref", "revision", "response_ref",
+    "section", "memory_ref", "revision", "response_ref", "response_scope",
     "title", "child", "fields",
 })
 
@@ -44,13 +44,35 @@ def _revision(value: Any) -> int | None:
     return value
 
 
-def _error(reason: str, index: int, request: dict | None = None) -> dict:
+def _error(reason: str, index: int, request: dict | None = None,
+           response_scope: Any = None) -> dict:
     result = {"reason": reason, "request_index": index}
     if isinstance(request, dict):
         for key in ("memory_ref", "response_scope", "response_ref"):
             safe = _identity(request.get(key))
             if safe is not None:
                 result[key] = safe
+    if "response_scope" not in result:
+        safe = _identity(response_scope)
+        if safe is not None:
+            result["response_scope"] = safe
+    return result
+
+
+def _transport_error(value: Any, *, default_reason: str = "display_transport_error") -> dict:
+    """Retain only the compact public display-error contract."""
+    if not isinstance(value, dict):
+        return {"reason": "malformed_display_error", "request_index": None}
+    reason = _identity(value.get("reason")) or default_reason
+    result = {"reason": reason[:96]}
+    index = value.get("request_index")
+    result["request_index"] = (index if isinstance(index, int)
+                                and not isinstance(index, bool) and 0 <= index < 100000
+                                else None)
+    for key in ("memory_ref", "response_ref", "response_scope"):
+        safe = _identity(value.get(key))
+        if safe is not None:
+            result[key] = safe
     return result
 
 
@@ -116,6 +138,32 @@ def _words(request: dict) -> tuple[dict, str | None]:
     return output, None
 
 
+def _readable_fallback(words: dict) -> dict:
+    """Keep valid writer wording while making both identity controls inert."""
+    result = copy.deepcopy(words)
+    result["_memory_context_identity_rejected"] = True
+    return result
+
+
+def _binding_marker(rows: list[dict], errors: list[dict], owner_id: str,
+                    snapshot_digest: Any) -> dict:
+    safe_owner = _identity(owner_id) or ""
+    safe_digest = _identity(snapshot_digest) or ""
+    bound_rows = []
+    for index, row in enumerate(rows):
+        item_id = _identity(row.get("item_id"))
+        memory_ref = _identity(row.get("memory_ref"))
+        revision = _revision(row.get("revision"))
+        section = row.get("section")
+        if item_id and memory_ref and revision is not None and section in _SECTIONS:
+            bound_rows.append({"row_index": index, "section": section,
+                               "item_id": item_id, "memory_ref": memory_ref,
+                               "expected_revision": revision})
+    return {"schema_version": 1, "owner_id": safe_owner,
+            "snapshot_digest": safe_digest, "rows": bound_rows,
+            "error_count": len(errors), "incomplete": bool(errors)}
+
+
 def _successes(memory: Any) -> list[dict]:
     values: list[dict] = []
     for container in (memory,):
@@ -134,6 +182,7 @@ def _successes(memory: Any) -> list[dict]:
 
 def _advances(memory: Any, memory_ref: str, application: Any) -> tuple[int | None, bool]:
     decision_keys = set()
+    target_context_ids = set()
     if isinstance(application, dict):
         for item in application.get("decisions") or []:
             if isinstance(item, dict) and item.get("kind") == "context" and item.get("action") == "update":
@@ -141,28 +190,43 @@ def _advances(memory: Any, memory_ref: str, application: Any) -> tuple[int | Non
                     key = _identity(item.get("decision_key"))
                     if key:
                         decision_keys.add(key)
+                    context_id = _identity(item.get("item_id", item.get("context_id")))
+                    if context_id:
+                        target_context_ids.add(context_id)
         for chain in application.get("composition_chains") or []:
             if not isinstance(chain, dict):
                 continue
             target = chain.get("target")
             if isinstance(target, dict) and target.get("memory_ref") == memory_ref:
+                context_id = _identity(target.get("context_id"))
+                if context_id:
+                    target_context_ids.add(context_id)
                 for step in chain.get("steps") or []:
                     if isinstance(step, dict):
                         key = _identity(step.get("decision_key"))
                         if key:
                             decision_keys.add(key)
     successes = [item for item in _successes(memory)
-                 if item.get("decision_key") in decision_keys]
+                 if item.get("decision_key") in decision_keys
+                 and item.get("context_id", item.get("item_id")) in target_context_ids]
+    successful_keys = {item.get("decision_key") for item in successes}
+    if decision_keys and not decision_keys.issubset(successful_keys):
+        return None, True
     rejected = []
     if isinstance(memory, dict):
         rejected.extend(item for item in memory.get("rejected") or [] if isinstance(item, dict))
         composition = memory.get("composition")
         if isinstance(composition, dict):
             rejected.extend(item for item in composition.get("rejected") or [] if isinstance(item, dict))
-            if any(item.get("memory_ref") == memory_ref for item in composition.get("remaining") or []
+            if any((item.get("memory_ref") == memory_ref or
+                    item.get("context_id") in target_context_ids)
+                   for item in composition.get("remaining") or []
                    if isinstance(item, dict)):
                 return None, True
-    if any(item.get("memory_ref") == memory_ref for item in rejected):
+    if any((item.get("memory_ref") == memory_ref or
+            item.get("context_id") in target_context_ids or
+            item.get("decision_key") in decision_keys)
+           for item in rejected):
         return None, True
     revisions = [_revision(item.get("revision")) for item in successes]
     revisions = [value for value in revisions if value is not None]
@@ -186,8 +250,6 @@ def _admission_success(memory: Any, application: Any, scope: str,
     if not isinstance(refs, list) or not any(
             isinstance(ref, dict) and ref.get("decision_key") == decision_key
             and ref.get("context_id") == context_id
-            and ref.get("response_scope") == scope
-            and ref.get("response_ref") == response_ref
             for ref in refs):
         return None
     for item in _successes(memory):
@@ -208,23 +270,43 @@ def bind_memory_context_display(
     bindings: Any = None,
     untrusted_rows: Any = None,
     response_scope: Any = None,
+    transport_errors: Any = None,
+    transport_conflicts: Any = None,
+    snapshot_digest: Any = None,
 ) -> dict:
     """Return only explicitly requested, currently valid context display rows."""
     del untrusted_rows  # deliberately never accepted as an input authority
     errors: list[dict] = []
     rows: list[dict] = []
+    if transport_errors is not None:
+        if isinstance(transport_errors, list):
+            errors.extend(_transport_error(item) for item in transport_errors)
+        else:
+            errors.append(_transport_error(None, default_reason="invalid_display_error_container"))
+    if transport_conflicts is not None:
+        if isinstance(transport_conflicts, list):
+            errors.extend(_transport_error(item, default_reason="conflicting_display_request")
+                          for item in transport_conflicts)
+        else:
+            errors.append(_transport_error(None, default_reason="invalid_display_conflict_container"))
     if requests is None:
-        return {"rows": rows, "errors": errors, "incomplete": False}
+        incomplete = bool(errors)
+        return {"rows": rows, "errors": errors, "incomplete": incomplete,
+                "binding": _binding_marker(rows, errors, owner_id, snapshot_digest)}
     if not isinstance(requests, list):
-        return {"rows": rows, "errors": [_error("invalid_request_container", 0)],
-                "incomplete": True}
+        errors.append(_error("invalid_request_container", 0, response_scope=response_scope))
+        return {"rows": rows, "errors": errors,
+                "incomplete": True,
+                "binding": _binding_marker(rows, errors, owner_id, snapshot_digest)}
     frozen = _facts(original_snapshot, owner_id)
     current = _facts(current_snapshot, owner_id)
     seen_identity: dict[tuple[str, str], tuple[dict, dict, int, dict]] = {}
+    ambiguous_identity: set[tuple[str, str]] = set()
     for index, request in enumerate(requests):
         safe_words, word_error = _words(request)
         if word_error:
-            errors.append(_error(word_error, index, request if isinstance(request, dict) else None))
+            errors.append(_error(word_error, index, request if isinstance(request, dict) else None,
+                                 response_scope))
             continue
         has_existing = "memory_ref" in request and request.get("memory_ref") is not None
         # The coordinator stamps response_scope on every normalized request.
@@ -239,6 +321,7 @@ def bind_memory_context_display(
             expected_revision = _revision(request.get("revision"))
             if expected_ref is None:
                 errors.append(_error("unknown_identity", index, request))
+                rows.append(_readable_fallback(safe_words))
                 continue
             if expected_revision is None:
                 errors.append(_error("invalid_revision", index, request))
@@ -246,12 +329,17 @@ def bind_memory_context_display(
             matches = [fact for fact in frozen if fact.get("memory_ref") == expected_ref]
             if len(matches) != 1:
                 errors.append(_error("unknown_identity", index, request))
+                rows.append(_readable_fallback(safe_words))
                 continue
             frozen_fact = matches[0]
             if frozen_fact.get("revision") != expected_revision:
                 errors.append(_error("stale_revision", index, request))
                 continue
             context_id = _identity(frozen_fact.get("item_id"))
+            if context_id is None:
+                errors.append(_error("unknown_identity", index, request))
+                rows.append(_readable_fallback(safe_words))
+                continue
             advanced, partial = _advances(memory_accounting, expected_ref, application)
             if partial:
                 errors.append(_error("partial_application", index, request))
@@ -260,32 +348,42 @@ def bind_memory_context_display(
                 expected_revision = advanced
         elif has_new:
             response_ref = _identity(request.get("response_ref"))
-            scope = _identity(response_scope)
-            if response_ref is None or scope is None:
+            scope = _identity(request.get("response_scope")) or _identity(response_scope)
+            if scope is None:
                 errors.append(_error("unknown_identity", index, request))
+                rows.append(_readable_fallback(safe_words))
+                continue
+            if response_ref is None or scope is None:
+                errors.append(_error("unknown_identity", index, request, scope))
+                rows.append(_readable_fallback(safe_words))
                 continue
             binding = _binding_for(bindings, scope, response_ref)
             if binding is None:
-                errors.append(_error("scope_mismatch", index, request))
+                errors.append(_error("scope_mismatch", index, request, scope))
+                rows.append(_readable_fallback(safe_words))
                 continue
             context_id = _identity(binding.get("context_id"))
             decision_key = _identity(binding.get("decision_key"))
             if not context_id or not decision_key or binding.get("owner_id") != owner_id or binding.get("kind") != "context":
-                errors.append(_error("unknown_identity", index, request))
+                errors.append(_error("unknown_identity", index, request, scope))
+                rows.append(_readable_fallback(safe_words))
                 continue
             receipt = _admission_success(
                 memory_accounting, application, scope, response_ref, decision_key,
                 context_id)
             if receipt is None:
-                errors.append(_error("admission_not_applied", index, request))
+                errors.append(_error("admission_not_applied", index, request, scope))
+                rows.append(_readable_fallback(safe_words))
                 continue
             expected_revision = _revision(receipt.get("revision", binding.get("revision")))
             if expected_revision is None:
-                errors.append(_error("invalid_receipt", index, request))
+                errors.append(_error("invalid_receipt", index, request, scope))
+                rows.append(_readable_fallback(safe_words))
                 continue
             expected_ref = None
         else:
             errors.append(_error("unknown_identity", index, request))
+            rows.append(_readable_fallback(safe_words))
             continue
         matches = [fact for fact in current if
                    _identity(fact.get("item_id")) == context_id and
@@ -302,6 +400,10 @@ def bind_memory_context_display(
             continue
         identity_key = (("existing", expected_ref) if expected_ref is not None else
                         ("new", f"{scope}\x1f{response_ref}"))
+        if identity_key in ambiguous_identity:
+            errors.append(_error("conflicting_repeat", index, request,
+                                 request.get("response_scope") or response_scope))
+            continue
         prior = seen_identity.get(identity_key)
         if prior is not None:
             prior_row, prior_words, prior_index, prior_request = prior
@@ -311,7 +413,11 @@ def bind_memory_context_display(
                 errors.append(_error("conflicting_repeat", prior_index, prior_request))
                 errors.append(_error("conflicting_repeat", index, request))
                 seen_identity.pop(identity_key, None)
+                ambiguous_identity.add(identity_key)
                 continue
+            errors.append(_error("duplicate_display_request", index, request,
+                                 request.get("response_scope") or response_scope))
+            continue
         row = dict(safe_words)
         row.update({"item_id": context_id, "revision": expected_revision,
                     "source": _source(fact)})
@@ -321,4 +427,6 @@ def bind_memory_context_display(
             row["memory_ref"] = fact.get("memory_ref")
         rows.append(row)
         seen_identity.setdefault(identity_key, (row, safe_words, index, request))
-    return {"rows": rows, "errors": errors, "incomplete": bool(errors)}
+    incomplete = bool(errors)
+    return {"rows": rows, "errors": errors, "incomplete": incomplete,
+            "binding": _binding_marker(rows, errors, owner_id, snapshot_digest)}
