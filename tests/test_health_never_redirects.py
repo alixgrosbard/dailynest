@@ -20,27 +20,47 @@ be Render's exact behavior. This file pins that exemption so it can't quietly
 regress the next time someone touches the join-subdomain redirect or adds a
 new host-based rule.
 """
+import sys
+from pathlib import Path
+
+import pytest
 import web_server as ws
 
 
-_APP_CONFIG_BEFORE_FIXTURE = {
-    key: ws.app.config.get(key)
-    for key in ('TESTING', 'SECRET_KEY', 'SERVER_NAME')
-}
+test_conftest = next(
+    module
+    for module in list(sys.modules.values())
+    if getattr(module, '__file__', None) == str(Path(__file__).with_name('conftest.py'))
+)
 
 
 def _client():
     return ws.app.test_client()
 
 
-def test_app_fixture_restores_all_mutated_global_config(app):
+def test_app_fixture_restores_all_mutated_global_config(tmp_path):
     """The shared app fixture must not poison later host-based requests."""
-    assert app.config['SERVER_NAME'] == 'localhost'
+    config_keys = ('TESTING', 'SECRET_KEY', 'SERVER_NAME')
+    before = {
+        key: (key in ws.app.config, ws.app.config.get(key))
+        for key in config_keys
+    }
 
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        fixture = test_conftest.app.__wrapped__(tmp_path, monkeypatch)
+        try:
+            configured_app = next(fixture)
+            assert configured_app is ws.app
+            assert all(ws.app.config[key] for key in ('TESTING', 'SECRET_KEY'))
+            assert ws.app.config['SERVER_NAME'] == 'localhost'
+        finally:
+            fixture.close()
 
-def test_app_fixture_config_is_restored_before_health_checks():
-    for key, value in _APP_CONFIG_BEFORE_FIXTURE.items():
-        assert ws.app.config.get(key) == value
+    after = {
+        key: (key in ws.app.config, ws.app.config.get(key))
+        for key in config_keys
+    }
+    assert after == before
 
 
 def test_health_never_redirects_for_join_subdomain_host():
