@@ -60,6 +60,77 @@ def _request(**values):
     return result
 
 
+def _composition_source_for_display(source_id, timestamp, body):
+    return {"gmail_id": source_id, "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": timestamp, "subject": "Family context",
+            "body": body}
+
+
+def _composition_sources_for_display():
+    return [
+        _composition_source_for_display(
+            "mail-1", "2026-09-13 09:00:00", "Title: Pickup plan."),
+        _composition_source_for_display(
+            "mail-2", "2026-09-14 09:00:00", "Contact: 555-0199."),
+        _composition_source_for_display(
+            "mail-3", "2026-09-15 09:00:00", "Policy: Pickup ends at six."),
+    ]
+
+
+def _composition_stage_for_display(tmp_path):
+    db = Database(str(tmp_path / "display-composition.db"))
+    owner = db.create_user("display-composition@example.com",
+                           "display-composition-google")
+    original = _composition_source_for_display(
+        "mail-0", "2026-09-12 09:00:00",
+        "Pickup policy: Maya may pick up Jack. Contact: 555-0100.")
+    seed = {"kind": "context", "action": "create", "context_id": "ctx-pickup",
+            "decision_key": "seed-display-composition", "revision": 0,
+            "fields": {"context_type": "pickup",
+                        "description": "Maya may pick up Jack.",
+                        "contact": "555-0100"},
+            "source_email_id": original["gmail_id"],
+            "source_mailbox_user_id": original["source_mailbox_user_id"],
+            "source_timestamp": original["source_timestamp"],
+            "evidence_quote": original["body"],
+            "field_quotes": {"description": original["body"],
+                             "contact": original["body"]}}
+    assert db.apply_memory_decisions(
+        owner, {"owner_id": owner, "facts": [], "manifest": {}}, [seed], [original],
+        "seed-display-composition-build", acceptance_time="2026-09-12 12:00:00")["applied"]
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = store.claim(
+        db.get_user(owner)["household_id"], "2026-09-15T07:00:00-04:00", "daily", 1,
+        "display-composition-worker", input_manifest={"source": "context"},
+        pipeline_version="briefing-pipeline-v1")
+    assert claim.acquired
+    return db, owner, CheckpointContext(store, claim.build_id, claim.lease_token)
+
+
+def _composition_writer_for_display(snapshot, sources):
+    ref = snapshot["facts"][0]["memory_ref"]
+    values = {
+        "mail-1": ({"title": "Pickup plan"}, "title from source"),
+        "mail-2": ({"contact": "555-0199"}, "contact from source"),
+        "mail-3": ({"policy": "Pickup ends at six"}, "policy from source"),
+    }
+    mutations = []
+    for source in sources:
+        fields, reason = values[source["gmail_id"]]
+        field = next(iter(fields))
+        mutations.append({
+            "kind": "context", "action": "update", "memory_ref": ref,
+            "revision": 0, "reason": reason, "fields": fields,
+            "source_email_id": source["gmail_id"],
+            "source_mailbox_user_id": source["source_mailbox_user_id"],
+            "source_timestamp": source["source_timestamp"],
+            "evidence_quote": source["body"],
+            "field_quotes": {field: source["body"]},
+        })
+    return {"summary": "Pickup is covered.", "events": [], "action_items": [],
+            "_memory_decisions": {"reviewed_refs": [], "mutations": mutations}}
+
+
 def test_existing_request_binds_exact_frozen_identity_and_writer_words():
     fact = _fact()
     result = bind_memory_context_display(
@@ -522,3 +593,186 @@ def test_cross_build_admission_reuse_binds_current_scope_alias(tmp_path):
     assert next(row for row in second["memory"]["display"]["rows"]
                 if "item_id" in row)["item_id"] == context_id
     assert second["memory"]["display"]["rows"][0]["section"] == "Tomorrow"
+
+
+def test_actual_gathered_provider_double_admits_and_displays_new_context(tmp_path):
+    """The new-context path must work through the real gathered transport."""
+    import oneshot_digest as od
+
+    db = Database(str(tmp_path / "display-gathered-admission.db"))
+    owner = db.create_user("display-admission@example.com", "display-admission-google")
+    sources = [
+        {"gmail_id": "mail-admit-1", "source_mailbox_user_id": "mailbox-a",
+         "source_timestamp": "2026-09-13 09:00:00", "subject": "Pickup",
+         "body": "Aunt Maya picks up Jack at dismissal."},
+        {"gmail_id": "mail-admit-2", "source_mailbox_user_id": "mailbox-a",
+         "source_timestamp": "2026-09-14 09:00:00", "subject": "Reminder",
+         "body": "Please keep the pickup note on file."},
+    ]
+    user = {"id": owner, "email": "display-admission@example.com",
+            "display_name": "Pat"}
+    proposal = {
+        "response_ref": "pickup-local",
+        "reason": "Remember pickup.",
+        "fields": {"context_type": "pickup", "instructions": sources[0]["body"]},
+        "source_email_id": sources[0]["gmail_id"],
+        "source_mailbox_user_id": sources[0]["source_mailbox_user_id"],
+        "source_timestamp": sources[0]["source_timestamp"],
+        "evidence_quote": sources[0]["body"],
+        "field_quotes": {"instructions": sources[0]["body"]},
+    }
+
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+            outer = self
+            class Messages:
+                def create(self, **kwargs):
+                    del kwargs
+                    outer.calls += 1
+                    payload = {
+                        "summary": "Pickup is covered.", "events": [],
+                        "action_items": [],
+                        "memory_decisions": {"reviewed_refs": [], "mutations": []},
+                    }
+                    if outer.calls == 1:
+                        payload["new_context_proposals"] = [proposal]
+                        payload["context_display_requests"] = [{
+                            "section": "Today", "response_ref": "pickup-local",
+                            "title": "Pickup plan",
+                            "fields": {"description": sources[0]["body"]},
+                        }]
+                    return types.SimpleNamespace(content=[types.SimpleNamespace(
+                        type="text", text=json.dumps(payload))], usage=None)
+            self.messages = Messages()
+
+    client = Client()
+
+    def writer(stage_snapshot, current_sources):
+        return od._brief_gathered(
+            user, [{"name": "Sam"}], current_sources, "2026-09-15", client,
+            "test-model", owner, caller="test.display.admission", one_brain=True,
+            chunk_size=1, memory_snapshot=stage_snapshot)
+
+    checkpoints = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = checkpoints.claim(
+        db.get_user(owner)["household_id"], "2026-09-15T07:00:00-04:00", "daily", 1,
+        "display-admission-worker", input_manifest={"source": "mail-admit-1"},
+        pipeline_version="briefing-pipeline-v1")
+    assert claim.acquired
+    context = CheckpointContext(checkpoints, claim.build_id, claim.lease_token)
+    empty_snapshot = db.get_briefing_memory_snapshot(owner, "2026-09-15")
+    assert empty_snapshot["facts"] == []
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", sources, {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+
+    assert client.calls == 2
+    assert result["memory"]["incomplete"] is False, result["memory"]
+    rows = result["memory"]["display"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["section"] == "Today"
+    assert rows[0]["title"] == "Pickup plan"
+    assert rows[0]["memory_ref"]
+    assert rows[0]["revision"] == 0
+    assert result["memory"]["display"]["errors"] == []
+    artifact = render_oneshot_artifact(
+        db, owner, result["parsed"], base_url="https://dailynest.io",
+        strict_shadow=True)
+    assert "Pickup plan" in artifact["html"]
+    assert "Pickup plan" in artifact["text"]
+
+
+def test_display_binds_after_composition_crash_and_resume(tmp_path, monkeypatch):
+    """A frozen display request appears only after every chain step resumes."""
+    db, owner, context = _composition_stage_for_display(tmp_path)
+    sources = _composition_sources_for_display()
+    import briefing_memory_restart as restart
+
+    ref = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["memory_ref"]
+
+    def writer(snapshot, frozen_sources):
+        payload = _composition_writer_for_display(snapshot, frozen_sources)
+        payload["_memory_context_display_requests"] = [{
+            "section": "Today", "memory_ref": ref, "revision": 0,
+            "title": "Pickup plan", "fields": {
+                "description": "Pickup plan is covered.",
+            },
+        }]
+        return payload
+
+    original_apply = restart._apply_composition_step
+
+    def crash_after_first(store, stage_context, stage_owner, chain, step_index,
+                          current_sources):
+        if step_index == 1:
+            raise RuntimeError("display crash after first composition step")
+        return original_apply(store, stage_context, stage_owner, chain, step_index,
+                              current_sources)
+
+    monkeypatch.setattr(restart, "_apply_composition_step", crash_after_first)
+    with pytest.raises(RuntimeError, match="display crash after first"):
+        run_memory_stage(
+            db, context, owner, "2026-09-15", sources, {"provider": "test"},
+            writer, acceptance_time="2026-09-15 12:00:00")
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 1
+    with db._connection() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM briefing_memory_receipts WHERE build_id=?",
+            (context.build_id,)).fetchone()[0] == 1
+
+    monkeypatch.setattr(restart, "_apply_composition_step", original_apply)
+    resumed = CheckpointContext(
+        Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600),
+        context.build_id, context.lease_token)
+    result = run_memory_stage(
+        db, resumed, owner, "2026-09-15", sources, {"provider": "test"},
+        lambda *_: pytest.fail("writer must not run during display resume"),
+        acceptance_time="2026-09-15 13:00:00")
+
+    rows = result["memory"]["display"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["memory_ref"] == ref
+    assert rows[0]["revision"] == 3
+    assert result["memory"]["display"]["errors"] == []
+    assert result["memory"]["incomplete"] is False
+
+
+def test_hide_written_after_response_freeze_blocks_display_binding(tmp_path, monkeypatch):
+    """Parent Hide wins if it lands after the response is frozen."""
+    db, owner, context = _composition_stage_for_display(tmp_path)
+    source = _composition_sources_for_display()[0]
+    ref = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["memory_ref"]
+    original_freeze = CheckpointContext.freeze_many
+    hidden = []
+
+    def freeze_then_hide(checkpoint_context, entries):
+        result = original_freeze(checkpoint_context, entries)
+        if entries and entries[0][0] == "memory-stage-response-v1" and not hidden:
+            hidden.append(True)
+            assert db.hide_briefing_context(
+                owner, "ctx-pickup", decision_id="hide-after-freeze",
+                applied_at="2026-09-15 12:01:00")["applied"]
+        return result
+
+    monkeypatch.setattr(CheckpointContext, "freeze_many", freeze_then_hide)
+
+    def writer(_snapshot, _sources):
+        return {
+            "summary": "Pickup is covered.", "events": [], "action_items": [],
+            "_memory_context_display_requests": [{
+                "section": "Today", "memory_ref": ref, "revision": 0,
+                "title": "Pickup plan", "fields": {"description": source["body"]},
+            }],
+            "_memory_decisions": {"reviewed_refs": [ref], "mutations": []},
+        }
+
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", [source], {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert hidden == [True]
+    assert result["memory"]["display"]["rows"] == []
+    assert result["memory"]["display"]["errors"][0]["reason"] == \
+        "inactive_parent_state"
+    assert result["memory"]["incomplete"] is True
