@@ -8,6 +8,7 @@ and that first letter still has no school item, look back again (Sept 1,
 then May 1). Do not flip everyone. Do not turn daily auto-move back on.
 """
 import json
+import inspect
 import os
 import sys
 from datetime import date
@@ -120,12 +121,12 @@ def live_path(monkeypatch):
     return calls
 
 
-def _run(graded=None):
+def _run():
     db = MagicMock()
     user = {'id': 'u1', 'email': 'x@y.com'}
     return main._run_oneshot_live_digest(
         db, user, 'u1', 'x@y.com', 'job1', ['x@y.com'],
-        {'web_server': {}}, graded=graded)
+        {'web_server': {}})
 
 
 def _brief_kwargs(calls):
@@ -154,17 +155,9 @@ def test_flag_off_keeps_two_day_and_background_spawn(live_path, monkeypatch):
     assert kw.get('may1_first') is False
 
 
-def test_graded_new_user_letter_never_rebuilds(live_path, monkeypatch):
-    """The dual-trial letter is already built. Do not run May 1 again
-    on the send path — that would be a second inbox slice."""
-    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    graded = dict(PARSED)
-    out = _run(graded=graded)
-    assert out is not None
-    assert 'spawn' in live_path
-    kw = _brief_kwargs(live_path)
-    assert kw.get('may1_first') is False
-    assert kw.get('parsed') is graded
+def test_live_20_entry_cannot_accept_a_prebuilt_legacy_letter():
+    signature = inspect.signature(main._run_oneshot_live_digest)
+    assert 'graded' not in signature.parameters
 
 
 def test_flag_default_off():

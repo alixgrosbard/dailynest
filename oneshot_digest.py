@@ -1315,6 +1315,7 @@ def user_on_live_path(email, user=None, db=None, strict=False):
             LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
 
 
+
 def in_shadow_allowlist(email):
     """Hard allowlist (env may only narrow). Flag-independent so an admin
     run can fire a copy without waiting on ONESHOT_SHADOW_ENABLED."""
@@ -14799,9 +14800,9 @@ def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
 
 
 def maybe_spawn_cutover_deep_scan(user_id, user_email):
-    """Live-path helper. Background, persist=True. Never raises."""
+    """Background May 1 refresh for any customer account. Never raises."""
     try:
-        if user_on_live_path(user_email):
+        if _norm_email(user_email):
             spawn_cutover_deep_scan(user_id, user_email, persist=True)
             return True
     except Exception as e:

@@ -494,13 +494,12 @@ def test_new_layout_fleet_ramp(monkeypatch):
 
 
 def test_auto_resolved_layout_has_no_subject_prefix():
-    """The scheduled-path auto-resolution must not leak the 'NEW version'
-    preview prefix into real 7am subjects. Source-contract check."""
+    """The only live engine stamps the production 2.0 format directly."""
     import inspect
     import main
-    src = inspect.getsource(main.run_digest_for_user)
-    assert '_auto_new_layout' in src
-    assert "'' if _auto_new_layout else" in src
+    src = inspect.getsource(main._run_oneshot_live_digest)
+    assert 'stamp_live_format(sender)' in src
+    assert '_subject_prefix' not in src
 
 
 # ===========================================================================

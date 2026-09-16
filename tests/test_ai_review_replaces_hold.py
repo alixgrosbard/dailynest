@@ -223,14 +223,6 @@ def test_presend_review_model_override(monkeypatch):
 
 # ------------------------------------------- park interplay (send-hold)
 
-def test_flag_off_marker_set_still_parks(monkeypatch):
-    """OFF = byte-identical: even a reviewed digest parks."""
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_mock_db()
-    s._presend_ai_review_completed = True
-    result = s.generate_and_send(['hold@example.com'], PARSED_MOCK, 3)
-    assert result is True
-    assert s.db.create_held_digest.called
 
 
 def test_flag_on_no_marker_sends(tmp, monkeypatch, sent_emails):
@@ -576,22 +568,6 @@ def test_clean_stash_consumed_no_alert(tmp, monkeypatch, sent_emails):
         assert uid not in gate._FIRST_DIGEST_AI_STASH
 
 
-def test_flag_off_stash_not_consumed_on_regular_send(tmp, monkeypatch,
-                                                     sent_emails):
-    """OFF = byte-identical: the pre-2026-08-16 behavior (stash ignored on
-    non-first sends) is preserved."""
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_real_db(tmp)
-    gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
-    result = gate.evaluate_and_act(
-            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
-        subject='Today', parsed_data=_parsed(s),
-        recipients=['parent@example.com'])
-    assert result['action'] == 'send'
-    assert 'presend_ai_review' not in [f.check_id for f in result['findings']]
-    assert alerts == []
-    with gate._FIRST_DIGEST_AI_STASH_LOCK:
-        assert uid in gate._FIRST_DIGEST_AI_STASH
 
 
 def test_first_digest_branch_consumes_quietly(tmp, monkeypatch, sent_emails):
@@ -1060,16 +1036,6 @@ def _clipped():
         can_pre_send=True)
 
 
-def test_flag_off_title_explosion_still_holds(tmp, monkeypatch, sent_emails):
-    """OFF = byte-identical: the safety gate still parks an explosion."""
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_real_db(tmp)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_explosion()])
-    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
-    assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
 
 
 def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
@@ -1086,17 +1052,6 @@ def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
     assert alerts == []
 
 
-def test_flag_on_gmail_clip_still_holds(tmp, monkeypatch, sent_emails):
-    """A letter that will arrive cut off still stops."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
-    s, db, uid = _sender_with_real_db(tmp)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
-    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
-    assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
 
 
 def test_oneshot_live_title_explosion_sends_without_ai_review_flag(

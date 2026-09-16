@@ -114,26 +114,8 @@ def test_one_brain_flag_is_default_off_and_fleet_wide_when_on(monkeypatch):
     assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
 
 
-def test_one_brain_fail_closed_boundary_stays_founder_only(monkeypatch):
-    """A widened engine must not turn a new family's failed trial into
-    no letter at all. The strict boundary is the hardcoded founder set."""
-    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
-    assert oneshot_digest.one_brain_strict_for(FOUNDER) is True
-    assert oneshot_digest.one_brain_strict_for(OUTSIDER) is False
-
-    import main as main_mod
-    assert main_mod._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
-    assert main_mod._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
-
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
-    assert oneshot_digest.one_brain_strict_for(FOUNDER) is False
 
 
-def test_source_binding_failure_is_fail_closed_for_a_new_family():
-    error = oneshot_source_binding.SourceBindingError('missing source_ref')
-    assert main._source_binding_trial_must_fail_closed(error) is True
-    assert main._source_binding_trial_must_fail_closed(RuntimeError('down')) is False
 
 
 def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
@@ -2094,15 +2076,12 @@ def test_one_brain_render_error_never_falls_back_to_legacy(monkeypatch):
         sender._generate_html({'_one_brain_two_layer': True}, 1)
 
 
-def test_one_brain_dual_trial_error_never_falls_into_legacy(monkeypatch):
-    """Catches the new-user send wrapper swallowing a render failure."""
-    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
-    assert main._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
-    assert main._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
+def test_customer_send_has_no_legacy_fallback(monkeypatch):
     source = inspect.getsource(main.run_digest_for_user)
-    assert '_one_brain_dual_trial_must_fail_closed(user_email)' in source
-    assert 'raise\n            print(f"[Digest] dual trial skipped' in source
+    assert 'return _run_oneshot_live_digest(' in source
+    assert 'ClaudeParser(' not in source
+    assert 'SmartScanner(' not in source
+    assert 'dual trial' not in source
 
 
 def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):

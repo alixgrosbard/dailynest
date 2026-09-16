@@ -29,21 +29,16 @@ item. When you're weighing a fix, the question is which direction the failure ru
 
 ---
 
-## 2. Two engines, mid-cutover
+## 2. One customer engine
 
-This is the single most important thing to hold. There are **two ways a letter gets
-written**, and which one a family is on changes what code even runs.
+Every customer letter uses **Digest 2.0, "oneshot."** The family allowlist, parked
+accounts, nightly cutover decision, new-user dual trial, and 1.0 fallback were removed
+on 16 September 2026. A source or model failure stops the send instead of falling back
+to 1.0.
 
-### 1.0 — the filter pile (legacy, shrinking)
-
-A classifier decides if each email is kid-related, a parser extracts events and to-dos,
-then a long chain of promoters, guards and filters shapes the result before a renderer
-builds the HTML.
-
-It works, but it accreted about thirty behavior switches. The rule moratorium in
-`docs/CONVERGENCE_PLAN.md` is still in force for it: **do not add a new scanner tier.**
-
-### 2.0 — "oneshot" (the future, most families now)
+The old classifier/parser modules remain temporarily for non-letter maintenance tools.
+They must not be reintroduced into a customer send. Their remaining callers are the
+next deletion target.
 
 One model call reads a window of the actual inbox and writes the whole briefing. No
 parser, no promoters, no filter chain. Then a second model from a *different vendor*
@@ -55,7 +50,7 @@ reads the letter back before it sends.
 | **Write** | Grok writes the briefing (`grok-4.6`, via `ONESHOT_XAI_ENABLED`). **Not deterministic** — two runs 8 minutes apart produced 16 rows and 15. |
 | **Check** | A different house reads it back. ChatGPT `gpt-5.6-sol` by default (`CHECK_VENDOR`). Runs inline, in seconds, before persist. Grok must never grade Grok. |
 | **Act** | Each finding carries its own action: relabel · fold · undate · hide-recoverably · demote. **Never delete.** |
-| **Grade** | Score it, repair it, then promote the family. Nightly waves move families 1.0 → 2.0, capped at 12/day, targeting 2 September. |
+| **Grade** | Score and repair the letter before it sends. There is no family promotion decision. |
 
 Two properties of the checker are load-bearing and easy to break:
 
@@ -76,7 +71,7 @@ verify with `wc -l` before quoting a number, it grows weekly.
 | File | What it does |
 |---|---|
 | `oneshot_digest.py` | Digest 2.0. The writer prompt, the checker, the rubric. **Start here.** |
-| `digest_sender.py` | Builds the letter HTML. The renderer 1.0 and 2.0 share. |
+| `digest_sender.py` | Builds the customer letter HTML for Digest 2.0. |
 | `main.py` | Per-user pipeline entry (`run_digest_for_user`). Where the two engines fork. |
 | `web_server.py` | Every Flask route — dashboard, onboarding, billing, and all admin tooling. |
 | `database.py` | SQLite schema and access. Migrations live inline in `_init_db()`. |
@@ -86,8 +81,8 @@ verify with `wc -l` before quoting a number, it grows weekly.
 | `oneshot_cutover.py` | The nightly grade-then-promote waves. |
 | `digest_policy_gate.py` | Compare four downstream policies on one frozen real-mail letter, without sending. |
 | `wrong_hide_audit.py` | Measures what we *miss*, not what's wrong in the letter. |
-| `claude_parser.py` | 1.0 extraction. Legacy, but still live for un-migrated families. |
-| `smart_scanner.py` | 1.0 first-pass classifier. Under the rule moratorium. |
+| `claude_parser.py` | Retired 1.0 extraction. No customer-letter caller remains. Pending maintenance-tool migration and deletion. |
+| `smart_scanner.py` | Retired 1.0 classifier. No customer-letter caller remains. Pending maintenance-tool migration and deletion. |
 | `CLAUDE.md` | The long-form contract. Every flag, every sunset, every scar. |
 
 ---
