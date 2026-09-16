@@ -137,6 +137,40 @@ def test_public_legacy_dispatch_renders_explicit_context_without_event_layout_ch
     assert "Did it" not in html + text
 
 
+def test_bound_context_does_not_change_event_and_action_controls(temp_db):
+    owner = temp_db.create_user("normal-controls-context@example.com", "normal-controls-context-google")
+    _context(temp_db, owner, "ctx-controls", "mail-controls", "Keep this context.")
+    fact = temp_db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
+    parsed = _parsed([_row(fact, "Today")])
+    from oneshot_digest import persist_one_brain_letter
+    persisted = persist_one_brain_letter(
+        temp_db, owner, {
+            "events": [{
+                "title": "Soccer practice", "date": "2026-09-15",
+                "time": "4:00 PM", "child": "Jack", "location": "Field",
+                "description": "Practice", "gmail_id": "controls-mail",
+            }],
+            "action_items": [{
+                "task": "Pack cleats", "deadline": "2026-09-15",
+                "child": "Jack", "gmail_id": "controls-mail",
+            }],
+            "_one_brain_two_layer": True,
+        },
+        "https://dailynest.io",
+    )
+    parsed["events"] = persisted["events"]
+    parsed["action_items"] = persisted["action_items"]
+
+    html, text, _ = _render(temp_db, owner, parsed)
+
+    assert "+Calendar" in html
+    assert html.count("+Calendar") == 2
+    assert html.index("+Calendar") < html.index("See email") < html.index("Hide")
+    assert "Soccer practice" in text and "Pack cleats" in text
+    context_html = html[html.index('data-dn-context-id="ctx-controls"'):]
+    assert "Did it" not in context_html
+
+
 def test_context_source_proof_failure_preserves_wording_but_only_disables_see_email(temp_db):
     owner = temp_db.create_user("normal-proof-context@example.com", "normal-proof-context-google")
     _context(temp_db, owner, "ctx-proof", "mail-proof", "Maya may pick up Jack.")
@@ -217,7 +251,8 @@ def test_non_integer_context_revision_is_not_a_bound_row(temp_db, revision):
 
     html, text, _ = _render(temp_db, owner, _parsed([prepared]))
 
-    assert "Keep this readable." in html + text
+    assert "Keep this readable." not in html + text
+    assert 'data-dn-context-id="ctx-revision"' not in html
     assert "/briefing/context/ctx-revision/hide?" not in html
     assert "Hide: https://dailynest.io/briefing/context/" not in text
 
@@ -251,6 +286,51 @@ def test_hidden_context_with_forged_memory_ref_is_not_resurrected(temp_db):
 
     assert "Do not resurrect this." not in html + text
     assert 'data-dn-context-id="ctx-hidden-ref"' not in html
+
+
+@pytest.mark.parametrize("state", ["hidden", "stale"])
+@pytest.mark.parametrize("claim, value", [
+    ("owner_id", "forged-owner"),
+    ("memory_ref", "forged-ref"),
+    ("kind", "event"),
+])
+def test_known_context_state_wins_over_forged_identity_claims(
+        temp_db, state, claim, value):
+    owner = temp_db.create_user(
+        f"normal-matrix-{state}-{claim}@example.com",
+        f"normal-matrix-{state}-{claim}-google")
+    _context(temp_db, owner, "ctx-matrix", "mail-matrix", "Never resurrect this.")
+    before = temp_db.get_briefing_memory_snapshot(owner, "2026-09-15")
+    original = next(f for f in before["facts"] if f["kind"] == "context")
+    if state == "hidden":
+        temp_db.hide_briefing_context(
+            owner, "ctx-matrix", decision_id="hide-matrix",
+            applied_at="2026-09-15 12:00:00")
+    else:
+        source = _source("mail-matrix-new", owner, "Pickup policy: New wording.")
+        source["source_timestamp"] = "2026-09-15 09:00:00"
+        updated = temp_db.apply_memory_decisions(
+            owner, before, [{
+                "decision_key": "update-matrix", "action": "update",
+                "kind": "context", "context_id": "ctx-matrix",
+                "memory_ref": original["memory_ref"],
+                "revision": original["revision"],
+                "fields": {"context_type": "pickup_policy",
+                            "description": "New wording."},
+                "source_email_id": source["gmail_id"],
+                "source_mailbox_user_id": owner,
+                "source_timestamp": source["source_timestamp"],
+                "evidence_quote": source["body"],
+            }], [source], "update-matrix",
+            acceptance_time="2026-09-15 12:00:00")
+        assert updated["applied"]
+        assert updated["applied"][0]["revision"] > original["revision"]
+    prepared = _row(original, "Today", **{claim: value})
+
+    html, text, _ = _render(temp_db, owner, _parsed([prepared]))
+
+    assert "Never resurrect this." not in html + text
+    assert 'data-dn-context-id="ctx-matrix"' not in html
 
 
 @pytest.mark.parametrize("state", ["stale", "hidden", "undone"])

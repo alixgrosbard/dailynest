@@ -26267,9 +26267,6 @@ class DigestSender:
         """Read a context by this sender's owner and the supplied item ID."""
         if not isinstance(item, dict) or not self.db or not self.user_id:
             return None
-        if ('owner_id' in item and item.get('owner_id') not in (None, '')
-                and str(item.get('owner_id')).strip() != self.user_id):
-            return None
         context_id = str(item.get('item_id') or '').strip()
         if not context_id:
             return None
@@ -26317,6 +26314,15 @@ class DigestSender:
                                  for decision in canonical.get('parent_decision') or []):
                 self._memory_context_rejections.append('active_parent_hide')
                 continue
+            if canonical:
+                supplied_revision = row.get('revision')
+                if (isinstance(supplied_revision, bool)
+                        or not isinstance(supplied_revision, int)):
+                    self._memory_context_rejections.append('invalid_revision')
+                    continue
+                if supplied_revision != canonical.get('revision'):
+                    self._memory_context_rejections.append('stale_revision')
+                    continue
             if not stored:
                 # Preserve approved wording, but the row helper will disable
                 # both controls because identity cannot be proven.
@@ -26462,8 +26468,8 @@ class DigestSender:
         """Render one explicitly supplied, verified private context fact.
 
         Context is neither an event nor a to-do: it has no date, Calendar or
-        Done affordance. Callers must deliberately invoke this helper; normal
-        section builders never insert context facts.
+        Done affordance. Callers must deliberately supply bound rows; this
+        helper never discovers or selects context facts.
         """
         if not isinstance(item, dict):
             return ''
