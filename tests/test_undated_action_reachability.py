@@ -424,18 +424,6 @@ class TestPreserveUnreachableActions:
         assert row['parent_actionable'] is None
         assert on_your_list_member(row) is False
 
-    def test_postgres_twin_carries_the_same_guard(self):
-        """No local Postgres here, so the guarantee is asserted on the source —
-        the two backends must not drift on an invariant whose failure mode is a
-        silent, unrecoverable delete."""
-        import inspect
-
-        import database_pg
-        src = inspect.getsource(
-            database_pg.PostgresDatabase.cleanup_old_records)
-        assert 'PRESERVE_UNREACHABLE_ACTIONS' in src
-        assert src.count('{_undated_keep}') == 2, (
-            'both the per-user and the global DELETE branch must carry it')
 
 
 # =========================================================================== #

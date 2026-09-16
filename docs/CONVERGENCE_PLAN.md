@@ -1,5 +1,8 @@
 # The Convergence Plan — ending the patch cycle
 
+> **Historical plan.** Its Postgres tasks were retired on September 15, 2026.
+> Use the Notion Codebase Cleanup project for current work.
+
 Written 2026-07-19 at the founder's direction: "Everytime I find problems,
 you patch them up and give me a reason to not worry anymore. And we've been
 doing that for 4 months. I need a technical plan to stop this cycle."

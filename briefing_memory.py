@@ -57,71 +57,21 @@ def _is_sqlite(conn):
 
 
 def _execute(conn, sql, params=()):
-    """Execute SQL for either supported driver without duplicating rules."""
-    if _is_sqlite(conn):
-        return conn.execute(sql, params)
-    try:
-        import psycopg2.extras
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    except (ImportError, TypeError):
-        cur = conn.cursor()
-    cur.execute(sql.replace("?", "%s"), params)
-    return cur
+    """Execute a memory query against the owning SQLite connection."""
+    return conn.execute(sql, params)
 
 
 def _table_exists(conn, table):
-    if _is_sqlite(conn):
-        return _execute(
-            conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (table,)).fetchone() is not None
     return _execute(
-        conn, "SELECT 1 FROM information_schema.tables "
-        "WHERE table_schema='public' AND table_name=?", (table,)
+        conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table,)
     ).fetchone() is not None
-
-
-def _prepare_postgres_snapshot(conn):
-    """Require a repeatable-read transaction before the first PG query.
-
-    A fresh pooled connection is still idle, so SET TRANSACTION is the first
-    statement and establishes the snapshot used by all subsequent catalog and
-    row reads. A caller-owned transaction may already have started; inspect its
-    isolation without changing or rolling it back, and reject a weaker scope
-    rather than presenting a moving snapshot as complete memory input.
-    """
-    import psycopg2.extensions
-
-    status = conn.get_transaction_status()
-    if status == psycopg2.extensions.TRANSACTION_STATUS_IDLE:
-        cursor = conn.cursor()
-        try:
-            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        finally:
-            cursor.close()
-        return
-    if status == psycopg2.extensions.TRANSACTION_STATUS_INTRANS:
-        cursor = conn.cursor()
-        try:
-            cursor.execute("SHOW transaction_isolation")
-            isolation = str(cursor.fetchone()[0]).strip().lower()
-        finally:
-            cursor.close()
-        if isolation != "repeatable read":
-            raise ValueError(
-                "caller-owned PostgreSQL transaction must use REPEATABLE READ")
-        return
-    raise ValueError("PostgreSQL connection is not usable for a memory snapshot")
 
 
 def _columns(conn, table):
     if not _table_exists(conn, table):
         return set()
-    if _is_sqlite(conn):
-        return {row[1] for row in _execute(conn, f"PRAGMA table_info({table})")}
-    rows = _execute(
-        conn, "SELECT column_name FROM information_schema.columns "
-        "WHERE table_schema='public' AND table_name=?", (table,)).fetchall()
-    return {row["column_name"] if isinstance(row, dict) else row[0] for row in rows}
+    return {row[1] for row in _execute(conn, f"PRAGMA table_info({table})")}
 
 
 def _rows(conn, table, user_id):
@@ -408,20 +358,11 @@ def _context_facts(conn, user_id):
 
 def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
     """Read every scoped event/action without title deduplication or caps."""
-    if not _is_sqlite(conn):
-        _prepare_postgres_snapshot(conn)
     required = {"pending_events", "action_items", "briefing_item_state",
                 "parent_item_decisions", "parent_decision_targets",
                 "briefing_context_facts"}
-    if _is_sqlite(conn):
-        present = {row[0] for row in _execute(
-            conn, "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    else:
-        present_rows = _execute(
-            conn, "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema='public'").fetchall()
-        present = {row["table_name"] if isinstance(row, dict) else row[0]
-                   for row in present_rows}
+    present = {row[0] for row in _execute(
+        conn, "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     missing = required - present
     if missing:
         raise ValueError("missing briefing memory tables: " + ", ".join(sorted(missing)))
@@ -451,14 +392,9 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
     try:
         # Keep parent decisions, accepted state, and item rows in one read
         # snapshot.  Respect a caller-owned transaction and never commit it.
-        if _is_sqlite(conn):
-            if not conn.in_transaction:
-                _execute(conn, "BEGIN")
-                started_transaction = True
-        else:
-            # The Postgres wrapper owns transaction lifetime. A direct caller
-            # likewise owns its transaction; never guess and roll it back.
-            started_transaction = False
+        if not conn.in_transaction:
+            _execute(conn, "BEGIN")
+            started_transaction = True
         decisions = _parent_decisions(conn, user_id)
         state_rows = _rows(conn, "briefing_item_state", user_id)
         states = {(str(row.get("item_kind")), str(row.get("item_id"))): row for row in state_rows}
@@ -716,17 +652,14 @@ def _locked_event_authority(conn, owner, item_id):
     """Lock and reread the event and item state plus parent decisions.
 
     The event row is the serialization point for this private bridge. Parent
-    decisions are reread after that lock, but are deliberately not locked here:
-    parent Undo locks the decision audit row before the event row, so locking
-    both rows in this path creates a PostgreSQL cycle.
+    decisions are reread after that lock, but are deliberately not locked here.
     """
-    suffix = " FOR UPDATE" if not _is_sqlite(conn) else ""
     target = _fetchone_dict(_execute(
-        conn, "SELECT * FROM pending_events WHERE user_id=? AND event_id=?" +
-        suffix, (owner, item_id)))
+        conn, "SELECT * FROM pending_events WHERE user_id=? AND event_id=?",
+        (owner, item_id)))
     state = _fetchone_dict(_execute(
         conn, "SELECT * FROM briefing_item_state WHERE user_id=? "
-        "AND item_kind='event' AND item_id=?" + suffix, (owner, item_id)))
+        "AND item_kind='event' AND item_id=?", (owner, item_id)))
     parents = _parent_decisions(conn, owner).get(("event", item_id), [])
     return target, state, parents
 
@@ -761,9 +694,6 @@ def _apply_event_memory_decision(conn, owner, snapshot, raw, current_sources,
     # Receipt identity is checked before snapshot revision or parent-state
     # checks, so an identical retry reuses the original result after a later
     # writer or parent action has changed the live row.
-    if not _is_sqlite(conn):
-        _execute(conn, "SELECT pg_advisory_xact_lock(hashtext(?))",
-                 (f"{owner}\x1f{build}\x1f{decision_key}",))
     fingerprint = _memory_fingerprint(raw, source, acceptance_time)
     receipt = _fetchone_dict(_execute(
         conn, "SELECT input_fingerprint, result_json FROM briefing_memory_receipts "
@@ -900,9 +830,8 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
                                  acceptance_time: str) -> Dict[str, Any]:
     """Apply validated private context decisions and durable receipts.
 
-    The caller owns the outer transaction.  When called directly this starts
-    a SQLite IMMEDIATE transaction or lets PostgreSQL start its transaction;
-    it never commits, so event/action changes can be composed later.
+    The caller owns the outer transaction. When called directly this starts a
+    SQLite IMMEDIATE transaction; it never commits, so changes can be composed.
     """
     owner = str(user_id or "").strip()
     build = str(build_id or "").strip()
@@ -919,10 +848,10 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
         return result
     started = False
     savepoint = "dn_memory_apply"
-    if _is_sqlite(conn) and not conn.in_transaction:
+    if not conn.in_transaction:
         _execute(conn, "BEGIN IMMEDIATE")
         started = True
-    elif not started:
+    else:
         _execute(conn, f"SAVEPOINT {savepoint}")
     try:
         owner_row = _execute(conn, "SELECT 1 FROM users WHERE id=?", (owner,)).fetchone()
@@ -966,11 +895,6 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
             if not decision_key:
                 result["rejected"].append({"context_id": context_id, "reason": "decision_key_required"})
                 continue
-            if not _is_sqlite(conn):
-                # Lock the receipt identity even when the context row does
-                # not yet exist, so concurrent creates converge on reuse.
-                _execute(conn, "SELECT pg_advisory_xact_lock(hashtext(?))",
-                         (f"{owner}\x1f{build}\x1f{decision_key}",))
             source, source_error = _context_source(raw, current_sources)
             fingerprint = _memory_fingerprint(raw, source, normalized_acceptance_time)
             receipt_cur = _execute(conn, "SELECT input_fingerprint, result_json "
@@ -1025,8 +949,7 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
                 continue
             relationships = []
             existing_cur = _execute(conn, "SELECT * FROM briefing_context_facts "
-                                         "WHERE user_id=? AND context_id=?" +
-                                         (" FOR UPDATE" if not _is_sqlite(conn) else ""),
+                                         "WHERE user_id=? AND context_id=?",
                                      (owner, context_id))
             existing = _fetchone_dict(existing_cur)
             if action == "create" and existing is not None:
@@ -1103,7 +1026,7 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
         except Exception:
             if started:
                 conn.rollback()
-        if started and _is_sqlite(conn):
+        if started:
             conn.rollback()
         raise
     if not started:
@@ -1208,7 +1131,7 @@ def _apply_context_parent_operation(conn, user_id, context_id, *,
 
     started = False
     savepoint = "dn_context_parent"
-    if _is_sqlite(conn) and not conn.in_transaction:
+    if not conn.in_transaction:
         _execute(conn, "BEGIN IMMEDIATE")
         started = True
     else:
@@ -1216,8 +1139,6 @@ def _apply_context_parent_operation(conn, user_id, context_id, *,
     try:
         lock_sql = ("SELECT * FROM briefing_context_facts "
                     "WHERE user_id=? AND context_id=?")
-        if not _is_sqlite(conn):
-            lock_sql += " FOR UPDATE"
         context_row = _fetchone_dict(_execute(conn, lock_sql, (owner, context)))
         if context_row is None:
             result = _context_parent_result("rejected", context,

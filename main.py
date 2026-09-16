@@ -550,6 +550,19 @@ def _build_gmail_client_from_creds(creds):
     return gmail_client
 
 
+def _bind_mailbox(gmail_client, user_id):
+    """Tell a scan client whose mailbox it reads (users.id).
+
+    That id is the whole scope of cross-day attachment-transcript reuse
+    (attachment_transcripts.py): no id, no reuse. Tolerates the bare stand-in
+    objects tests hand in for the client."""
+    try:
+        gmail_client._mailbox_user_id = str(user_id) if user_id else None
+    except Exception:
+        pass
+    return gmail_client
+
+
 def _stamp_scanned_mailbox(emails, mailbox_user_id):
     """The scanner's authenticated account owns these sources, not the model."""
     result = []
@@ -742,7 +755,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
                 )
                 _note_inbox_failure(member)
                 continue
-            gmail_client = _build_gmail_client_from_creds(creds)
+            gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), member_uid)
             scanner = SmartScanner(
                 gmail_client=gmail_client,
                 model=model,
@@ -1113,7 +1126,7 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         raise ValueError(
             f"Could not load OAuth credentials for user {user_id}. "
             f"Please re-authenticate.")
-    gmail_client = _build_gmail_client_from_creds(creds)
+    gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
     # LETTER LEDGER LIVE (default off, founder only). This path is allowed to
@@ -1361,7 +1374,7 @@ def dry_run_parse_titles(user_id: str, hours_back: int = 72,
     creds = get_user_credentials(user_id)
     if not creds:
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
-    gmail_client = _build_gmail_client_from_creds(creds)
+    gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
 
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
@@ -1574,7 +1587,7 @@ def dry_run_synthesis(user_id: str, hours_back: int = 72,
     creds = get_user_credentials(user_id)
     if not creds:
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
-    gmail_client = _build_gmail_client_from_creds(creds)
+    gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
@@ -1647,7 +1660,7 @@ def dry_run_holistic_source(user_id: str, hours_back: int = 72,
     creds = get_user_credentials(user_id)
     if not creds:
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
-    gmail_client = _build_gmail_client_from_creds(creds)
+    gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
@@ -2120,7 +2133,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     creds = get_user_credentials(user_id)
     if not creds:
         raise ValueError(f"No OAuth credentials for {user_id}")
-    gmail_client = _build_gmail_client_from_creds(creds)
+    gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
     model = model or config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
@@ -2469,9 +2482,25 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
     email = (user.get('email') if user else None) or user_id
     newly = False
     try:
-        newly = db.mark_reauth_required(user_id)
+        if getattr(exc, 'requires_missing_tokens', False):
+            newly = db.mark_reauth_required_if_no_tokens(user_id)
+        else:
+            newly = db.mark_reauth_required(user_id)
     except Exception as _me:
         print(f"[reauth-pause] mark_reauth_required failed (non-fatal): {_me}")
+    if getattr(exc, 'requires_missing_tokens', False) and not newly:
+        try:
+            still_paused = db.is_reauth_required(user_id)
+        except Exception:
+            still_paused = False
+        if not still_paused:
+            try:
+                db.complete_digest_job(
+                    job_id, status='failed',
+                    error='OAuth credentials changed during re-auth handling; retry')
+            except Exception as _je:
+                print(f"[reauth-pause] race job mark failed (non-fatal): {_je}")
+            return None
     try:
         db.complete_digest_job(job_id, status='skipped_reauth',
                                error=f'paused for re-auth: {exc}')
@@ -2481,13 +2510,14 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
         try:
             from web_server import _send_admin_alert
             _send_admin_alert(
-                f"Digest paused for re-auth: {email}",
-                f"User {email} ({user_id}) has revoked or expired Google "
-                f"tokens. The digest is now PAUSED (reauth_required_at stamped) "
-                f"so the scheduler + catch-up skip this user instead of "
-                f"retrying and alerting every 30 minutes. A one-click reconnect "
-                f"email is queued (sends when REAUTH_RESCUE_ENABLED is on). "
-                f"This alert fires once per episode.")
+                f"Customer must reconnect Gmail: {email}",
+                f"What happened: DailyNest can no longer read {email}'s Gmail.\n\n"
+                f"What DailyNest did: Paused briefings and stopped automatic "
+                f"retries. The approved reconnect sequence will contact the "
+                f"customer when enabled.\n\n"
+                f"What you need to do: Nothing right now. If the customer does "
+                f"not reconnect, follow up from the admin page.\n\n"
+                f"Customer ID: {user_id}")
         except Exception as _ae:
             print(f"[reauth-pause] founder alert failed (non-fatal): {_ae}")
     try:
@@ -2569,7 +2599,7 @@ def _first_send_gate_sentinel(db, user_id):
             or _dsg_first.first_digest_ai_review_enabled()):
         return None
     # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
-    # placeholders); now database.py/database_pg.py's has_digest_history.
+    # placeholders); now database.py's has_digest_history.
     _fd_seen = db.has_digest_history(user_id)
     return None if _fd_seen else _dsg_first.FIRST_DIGEST_SENTINEL
 
@@ -2640,6 +2670,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='direct')
         _job_trigger_source = 'direct'
+
+    import job_liveness
+    job_liveness.mark_running(job_id, user_id)
 
     try:
         user = db.get_user(user_id)
@@ -2831,7 +2864,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     f"Could not load OAuth credentials for primary user {user_id}. "
                     f"Please re-authenticate."
                 )
-            gmail_client = _build_gmail_client_from_creds(creds)
+            gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
             print(
                 f"[Digest] Using preloaded merged corpus of {len(emails)} "
                 f"emails for primary user {user.get('email')} "
@@ -2843,7 +2876,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             if not creds:
                 raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
 
-            gmail_client = _build_gmail_client_from_creds(creds)
+            gmail_client = _bind_mailbox(_build_gmail_client_from_creds(creds), user_id)
 
             # Smart scan
             scanner = SmartScanner(
@@ -5662,6 +5695,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         raise
 
+    finally:
+        job_liveness.mark_done(job_id)
+
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
                              job_id: str = None, force_saturday_recap: bool = False,
@@ -6095,6 +6131,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='initial_scan')
 
+    import job_liveness
+    job_liveness.mark_running(job_id, user_id)
+
     counts = {'emails_scanned': 0, 'events_persisted': 0,
               'action_items_persisted': 0, 'days_back': hours_back // 24}
 
@@ -6186,6 +6225,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
             pass
         raise
 
+    finally:
+        job_liveness.mark_done(job_id)
+
 
 def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = False):
     """
@@ -6233,7 +6275,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             if creds:
                 from googleapiclient.discovery import build
                 from gmail_client import GmailClient
-                import httplib2
+                import google_auth_httplib2, httplib2
 
                 gmail_client = GmailClient.__new__(GmailClient)
                 gmail_client.credentials_dir = None

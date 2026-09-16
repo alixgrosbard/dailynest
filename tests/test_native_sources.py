@@ -1,7 +1,7 @@
 """Saved originals survive mailbox loss without granting other-account access."""
 import pytest
 
-from tests.test_database_dual import db, _make_user
+from tests.database_fixtures import db, _make_user
 
 
 @pytest.fixture

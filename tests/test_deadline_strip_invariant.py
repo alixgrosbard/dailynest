@@ -28,7 +28,7 @@ introduced this shape independently before it was named:
 THE ENFORCEMENT. Two chokepoints are allowed to strip an action deadline, and
 each performs both operations atomically:
   * IN-MEMORY : todo_promotion.strip_action_deadline
-  * DURABLE   : database.demote_action_dateless / database_pg twin (one UPDATE)
+  * DURABLE   : database.demote_action_dateless (one UPDATE)
 test_no_unsanctioned_deadline_strip_sites scans the repo and FAILS on a fourth
 site. That scan, and not an adjacency rule, is the mechanism: instance 3 nulls
 the deadline in SQL, so a Python-AST "is parent_actionable set nearby" check
@@ -256,17 +256,6 @@ class TestDemoteActionDateless:
         assert db.restore_action_date(uid, iid) is True
         assert db.get_action_item(iid)['deadline'] == '2026-07-31'
 
-    def test_postgres_twin_writes_the_same_two_columns(self):
-        """database_pg has no local server here, so the guarantee is asserted on
-        the statement text — the two backends must not drift on an invariant
-        whose whole failure mode is invisibility."""
-        import inspect
-
-        import database_pg
-        src = inspect.getsource(
-            database_pg.PostgresDatabase.demote_action_dateless)
-        assert 'deadline = NULL' in src
-        assert 'parent_actionable = 1' in src
 
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +267,6 @@ class TestDemoteActionDateless:
 SANCTIONED = {
     'todo_promotion.py':  'the in-memory chokepoint (strip_action_deadline)',
     'database.py':        'the durable chokepoint (demote_action_dateless)',
-    'database_pg.py':     'the durable chokepoint, Postgres twin',
     'retro_cleanup.py':   ('inlines the FULL demote shape (demoted_deadline '
                            'stash + parent_actionable=1 in the same UPDATE) '
                            'because its batch runs inside one open write '
@@ -569,15 +557,14 @@ def test_the_scan_actually_catches_a_violating_mint():
     assert not _hits(dated), 'a DATED mint needs no tag and must not be flagged'
 
 
-def test_both_mint_chokepoints_still_do_the_work():
+def test_mint_chokepoints_still_do_the_work():
     """The mirror of test_the_sanctioned_files_actually_still_do_both_operations
     for the mint half: the in-memory chokepoint (the parser's final pass) and
-    the durable one (both database backends) must still be wired up."""
+    the durable database chokepoint must still be wired up."""
     import inspect
 
     import claude_parser
     import database
-    import database_pg
 
     # run_post_extraction_pipeline, not parse_emails: that is the SHARED pass
     # list production and the september_class_audit replay instrument both run,
@@ -589,10 +576,7 @@ def test_both_mint_chokepoints_still_do_the_work():
         'its action_items — every untagged undated to-do the model emits goes '
         'back to rendering nowhere')
 
-    for mod, cls in ((database, database.Database),
-                     (database_pg, database_pg.PostgresDatabase)):
-        src = inspect.getsource(cls.add_action_item)
-        assert 'resolve_minted_parent_actionable' in src, (
-            f'{mod.__name__}.add_action_item lost the durable half of the '
-            'undated-mint invariant; the two backends must not drift on an '
-            'invariant whose failure mode is invisibility')
+    src = inspect.getsource(database.Database.add_action_item)
+    assert 'resolve_minted_parent_actionable' in src, (
+        'database.add_action_item lost the durable half of the undated-mint '
+        'invariant whose failure mode is invisibility')

@@ -20096,7 +20096,7 @@ class DigestSender:
             if not actions or not events:
                 return list(actions), events
             import re as _re_th
-            from claude_parser import _THEME_OCCASION_RE
+            from oneshot_shared_utils import _THEME_OCCASION_RE
 
             def _theme_key(text):
                 m = _THEME_OCCASION_RE.search(text or '')
@@ -20209,9 +20209,8 @@ class DigestSender:
         out: dict = {}
         try:
             # 2026-09-09: was inline SQL against a raw SQLite handle (a
-            # SQLite-only sqlite3.Row row factory + date('now', ?), which
-            # has no Postgres equivalent by that name); now a real method
-            # on both backends.
+            # SQLite-only sqlite3.Row row factory + date('now', ?)); now a
+            # real database method.
             pairs = self.db.get_pending_events_sender_cohort_raw(
                 self.user_id, COHORT_LOOKBACK_DAYS)
             for child_name, source_sender in pairs:

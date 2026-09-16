@@ -9,7 +9,6 @@ commit or roll back work outside their own savepoint.
 import copy
 import hashlib
 import json
-import sqlite3
 from datetime import datetime, timezone
 
 from briefing_memory import (
@@ -32,10 +31,6 @@ _SOURCE_FIELDS = (
     "source_email_id", "source_mailbox_user_id", "source_timestamp",
     "source_version",
 )
-
-
-def _is_sqlite(conn):
-    return isinstance(conn, sqlite3.Connection)
 
 
 def _now_clock():
@@ -266,14 +261,12 @@ def _validate_candidate(user_id, snapshot, proposals, current_sources,
 
 
 def _lock_admission_key(conn, user_id, source_fields):
-    key = "\x1f".join(str(source_fields[field]) for field in _SOURCE_FIELDS)
-    if not _is_sqlite(conn):
-        _execute(conn, "SELECT pg_advisory_xact_lock(hashtext(?))",
-                 (f"briefing-memory-admission\x1f{user_id}\x1f{key}",))
+    """SQLite serializes the owning database write transaction."""
+    return None
 
 
 def _lock_or_begin(conn, savepoint):
-    if _is_sqlite(conn) and not conn.in_transaction:
+    if not conn.in_transaction:
         _execute(conn, "BEGIN IMMEDIATE")
         return True
     _execute(conn, f"SAVEPOINT {savepoint}")
@@ -367,8 +360,8 @@ def freeze_briefing_context_admission(conn, user_id, snapshot, proposals,
         raise
 
 
-def import_briefing_context_admission(conn, user_id, record, current_sources):
-    """Import an already canonical primary record for dark mirroring.
+def _legacy_import_briefing_context_admission(conn, user_id, record, current_sources):
+    """Legacy mirror-only importer retained only in WIP recovery history.
 
     This trusted seam never normalizes a losing candidate or allocates IDs.
     It validates the primary record's full manifest and inserts it verbatim;
@@ -527,8 +520,7 @@ def apply_briefing_context_admission(conn, user_id, source, current_sources, *,
         row = _fetchone_dict(_execute(
             conn, "SELECT * FROM briefing_memory_source_admissions "
             "WHERE user_id=? AND source_email_id=? AND source_mailbox_user_id=? "
-            "AND source_timestamp=? AND source_version=?" +
-            (" FOR UPDATE" if not _is_sqlite(conn) else ""),
+            "AND source_timestamp=? AND source_version=?",
             (owner, source_id, mailbox, clock, source_version)))
         if row is None:
             _release_or_rollback(conn, savepoint, started)

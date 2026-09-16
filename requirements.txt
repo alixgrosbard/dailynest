@@ -44,15 +44,6 @@ openpyxl==3.1.5
 pytesseract==0.3.13
 Pillow==11.0.0
 
-# Database — Postgres migration in progress (see
-# docs/handoffs/POSTGRES_MIGRATION_PLAN.md). SQLite (database.py, built-in,
-# no package needed) remains authoritative through Phase 3. psycopg2 +
-# Alembic are additive for now: local dev/testing and the future
-# database_pg.py driver, not yet load-bearing in prod.
-psycopg2-binary==2.9.12
-alembic==1.18.5
-SQLAlchemy==2.0.51
-
 # Environment variables (optional, for production)
 python-dotenv==1.0.0
 
@@ -74,4 +65,7 @@ boto3==1.34.69
 
 # Testing
 pytest==8.1.1
+# CI runs the suite across every runner core (-n auto --dist loadfile);
+# the ~19k-test suite outgrew the 45-minute wall on one core (2026-09-15).
+pytest-xdist==3.8.0
 gunicorn==23.0.0

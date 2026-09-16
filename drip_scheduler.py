@@ -597,13 +597,15 @@ def process_reauth_rescue(db: Database = None):
                 try:
                     from web_server import _send_admin_alert
                     _send_admin_alert(
-                        f"Digest paused for re-auth: {u.get('email')}",
-                        f"User {u.get('email')} ({u['id']}) is in the dead-token "
-                        f"state (revoked or expired Google tokens). Paused via the "
-                        f"hourly sweep so the scheduler stops retrying + alerting. "
-                        f"A one-click reconnect email is queued (sends when "
-                        f"REAUTH_RESCUE_ENABLED or CRM_MONEY_PROTECTION_ENABLED "
-                        f"is on). One alert per episode.")
+                        f"Customer must reconnect Gmail: {u.get('email')}",
+                        f"What happened: DailyNest can no longer read "
+                        f"{u.get('email')}'s Gmail.\n\n"
+                        f"What DailyNest did: Paused briefings and stopped "
+                        f"automatic retries. The approved reconnect sequence "
+                        f"will contact the customer when enabled.\n\n"
+                        f"What you need to do: Nothing right now. If the customer "
+                        f"does not reconnect, follow up from the admin page.\n\n"
+                        f"Customer ID: {u['id']}")
                 except Exception as _ae:
                     print(f"[ReauthRescue] founder alert failed for "
                           f"{u.get('email')}: {_ae}")

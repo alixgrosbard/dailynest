@@ -885,6 +885,13 @@ def send_coverage_sweep(db, send_fn=None, **kwargs):
     result['subject'] = subject
     result['text'] = text
 
+    # A zero-result sweep is useful in the log, but it gives the founder
+    # nothing to decide or fix. Do not train her to ignore this subject by
+    # sending a daily receipt that says "nothing to report."
+    if not result.get('cards'):
+        result['sent'] = False
+        return result
+
     if send_fn is None:
         def send_fn(subj, body):
             # send_email, not sendgrid_send: that alias does not exist in

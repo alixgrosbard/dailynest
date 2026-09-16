@@ -353,90 +353,6 @@ def test_parent_control_after_snapshot_wins_without_revision_increment(
     assert result["rejected"][0]["reason"] == "parent_state_changed"
     assert result["applied"] == []
 
-
-@pytest.mark.parametrize("order", ["undo-first", "bridge-first"])
-def test_postgres_parent_undo_and_event_bridge_do_not_deadlock(memory_db,
-                                                               monkeypatch,
-                                                               order):
-    """A parent Undo and the private bridge must serialize without a lock cycle."""
-    if not hasattr(memory_db, "dsn"):
-        pytest.skip("real PostgreSQL interleaving only")
-
-    uid, snapshot = _seed_event(memory_db)
-    decision_id = memory_db.save_parent_item_correction(
-        uid, "event", "practice", new_child="Jack")
-    assert decision_id
-    raw = _valid_raw(snapshot)
-    undo_has_parent = Event()
-    bridge_has_event = Event()
-
-    import briefing_memory
-    from database_pg import PostgresDatabase
-
-    original_dict_cursor = PostgresDatabase._dict_cursor
-
-    class PausedCursor:
-        def __init__(self, cursor):
-            self._cursor = cursor
-
-        def execute(self, sql, params=None):
-            result = self._cursor.execute(sql, params)
-            if ("SELECT d.* FROM parent_item_decisions" in sql and
-                    "FOR UPDATE" in sql):
-                undo_has_parent.set()
-                if order == "undo-first":
-                    assert bridge_has_event.wait(10)
-            return result
-
-        def __getattr__(self, name):
-            return getattr(self._cursor, name)
-
-    def paused_dict_cursor(conn):
-        return PausedCursor(original_dict_cursor(conn))
-
-    original_execute = briefing_memory._execute
-
-    def observed_execute(conn, sql, params=()):
-        result = original_execute(conn, sql, params)
-        if ("SELECT * FROM pending_events" in sql and
-                "FOR UPDATE" in sql):
-            bridge_has_event.set()
-            if order == "bridge-first":
-                assert undo_has_parent.wait(10)
-        return result
-
-    monkeypatch.setattr(PostgresDatabase, "_dict_cursor",
-                        staticmethod(paused_dict_cursor))
-    monkeypatch.setattr(briefing_memory, "_execute", observed_execute)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        if order == "undo-first":
-            undo_future = pool.submit(
-                memory_db.undo_parent_decision, uid, decision_id,
-                "event", "practice")
-            assert undo_has_parent.wait(10)
-            bridge_future = pool.submit(
-                _apply, memory_db, uid, snapshot, raw, [_new_source()],
-                "parent-undo-interleave")
-            assert bridge_has_event.wait(10)
-        else:
-            bridge_future = pool.submit(
-                _apply, memory_db, uid, snapshot, raw, [_new_source()],
-                "parent-undo-interleave")
-            assert bridge_has_event.wait(10)
-            undo_future = pool.submit(
-                memory_db.undo_parent_decision, uid, decision_id,
-                "event", "practice")
-            assert undo_has_parent.wait(10)
-        undo_result = undo_future.result(timeout=10)
-        bridge_result = bridge_future.result(timeout=10)
-
-    assert undo_result is True
-    assert bridge_result["applied"] == []
-    assert bridge_result["rejected"][0]["reason"] == "parent_state_changed"
-    assert memory_db.get_pending_event("practice")["child_name"] is None
-
-
 def test_event_bridge_rechecks_series_parent_projection(memory_db):
     uid = memory_db.create_user("series-bridge@example.com", "series-bridge-google")
     series_key = "https://karate.example/series/bridge"
@@ -574,14 +490,9 @@ def test_real_receipt_database_error_rolls_back_event_and_keeps_caller_write(
 
     uid, snapshot = _seed_event(memory_db)
     raw = _valid_raw(snapshot)
-    if hasattr(memory_db, "_get_connection"):
-        conn = memory_db._get_connection()
-        release = conn.close
-        placeholder = "?"
-    else:
-        conn = memory_db._pool.getconn()
-        release = lambda: memory_db._pool.putconn(conn)
-        placeholder = "%s"
+    conn = memory_db._get_connection()
+    release = conn.close
+    placeholder = "?"
     unrelated_id = "caller-unrelated"
     try:
         cursor = conn.cursor()
@@ -589,35 +500,17 @@ def test_real_receipt_database_error_rolls_back_event_and_keeps_caller_write(
             "INSERT INTO pending_events (event_id,user_id,title,start_time) "
             f"VALUES ({placeholder},{placeholder},{placeholder},{placeholder})",
             (unrelated_id, uid, "Caller event", "2026-09-30 08:00:00"))
-        if placeholder == "?":
-            cursor.execute(
-                "CREATE TRIGGER reject_bridge_receipt BEFORE INSERT ON "
-                "briefing_memory_receipts BEGIN SELECT RAISE(ABORT, "
-                "'receipt failed'); END")
-        else:
-            cursor.execute(
-                "CREATE FUNCTION reject_bridge_receipt_fn() RETURNS trigger "
-                "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION "
-                "'receipt failed'; END; $$")
-            cursor.execute(
-                "CREATE TRIGGER reject_bridge_receipt BEFORE INSERT ON "
-                "briefing_memory_receipts FOR EACH ROW EXECUTE FUNCTION "
-                "reject_bridge_receipt_fn()")
-        if placeholder == "?":
-            expected_error = sqlite3.IntegrityError
-        else:
-            from psycopg2 import errors
-            expected_error = errors.RaiseException
+        cursor.execute(
+            "CREATE TRIGGER reject_bridge_receipt BEFORE INSERT ON "
+            "briefing_memory_receipts BEGIN SELECT RAISE(ABORT, "
+            "'receipt failed'); END")
+        expected_error = sqlite3.IntegrityError
         with pytest.raises(expected_error, match="receipt failed"):
             briefing_memory.apply_memory_decisions(
                 conn, uid, snapshot, [raw], [_new_source()], "real-db-error",
                 acceptance_time="2026-09-15 03:00:00+00:00")
         cursor = conn.cursor()
-        cursor.execute("DROP TRIGGER reject_bridge_receipt ON briefing_memory_receipts"
-                       if placeholder != "?" else
-                       "DROP TRIGGER reject_bridge_receipt")
-        if placeholder != "?":
-            cursor.execute("DROP FUNCTION reject_bridge_receipt_fn()")
+        cursor.execute("DROP TRIGGER reject_bridge_receipt")
         conn.commit()
     finally:
         release()

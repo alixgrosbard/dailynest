@@ -117,7 +117,7 @@
    Safari button is dead, see inapp_browser.escape_url). The escape banner
    still leads when the texted link is on, because a tapped text is the one
    escape that always works; otherwise this screen replaces it. #}
-{% set v2_inapp = signup_v2_on and kids_waiting|default(false) and inapp|default(false) and not gmail_retry|default(false) and not is_returning|default(false) %}
+{% set v2_inapp = signup_v2_on and kids_waiting|default(false) and inapp|default(false) and not gmail_retry|default(false) and not reconnect_retry|default(false) and not is_returning|default(false) %}
 {% if inapp and (not v2_inapp or inapp.send_link) %}{% include "_inapp_escape.html" %}{% endif %}
 {% if v2_inapp %}
         <style>
@@ -159,8 +159,16 @@
         {# Sign in (/auth/login, no kids yet) carries signin=1 so a returning
            parent on a new phone still reaches Google. Connect Gmail after
            kids stays a plain /auth/google — she already passed the kid door. #}
-        {% set google_href = url_for('auth_google', signin=1) if not (kids_waiting|default(false)) else url_for('auth_google') %}
-        {% if is_returning %}
+        {% set google_href = url_for('auth_google', force_consent=1) if reconnect_retry|default(false) else (url_for('auth_google', signin=1) if not (kids_waiting|default(false)) else url_for('auth_google')) %}
+        {% if reconnect_retry|default(false) %}
+        <div class="login-headline">Reconnect Gmail</div>
+        <div class="login-permissions">
+            <p>Choose the Gmail inbox you use with DailyNest, then approve Gmail access on Google. Your kids, settings, and schedule are saved.</p>
+        </div>
+        <a href="{{ google_href }}" class="google-btn">
+            Reconnect Gmail
+        </a>
+        {% elif is_returning %}
         <div class="login-headline">Welcome back</div>
 
         <div class="login-permissions">

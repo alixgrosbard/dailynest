@@ -9,9 +9,6 @@ genuine Family stays. Missing sender quotes fail open.
 Also pins the parent-edit stamping: tap-to-correct, Coming Up edit (kid
 change only), and the SMS kid reply all write kid_write_source='user'.
 
-Postgres parity for the kid_write_source column itself is enforced by
-tests/test_schema_drift.py (SQLite column without a migration fails
-there), plus an explicit revision-chain check here.
 """
 import json
 import os
@@ -339,24 +336,3 @@ def test_sms_kid_reply_stamps_user(temp_db):
     kid, stamp = _stamp_of(temp_db, 'pending_events', 'event_id', eid)
     assert kid == 'Lucie'
     assert stamp == 'user'
-
-
-# ---------------------------------------------------------------------------
-# Postgres parity — the column ships in Alembic 0034, not a second Python
-# implementation (the deep parity net is tests/test_schema_drift.py).
-# ---------------------------------------------------------------------------
-
-def test_alembic_0034_carries_kid_write_source():
-    root = os.path.join(os.path.dirname(__file__), '..')
-    sql_path = os.path.join(root, 'migrations', 'sql',
-                            '0034_kid_write_source.sql')
-    with open(sql_path) as f:
-        sql = f.read()
-    assert 'ALTER TABLE pending_events ADD COLUMN IF NOT EXISTS kid_write_source' in sql
-    assert 'ALTER TABLE action_items ADD COLUMN IF NOT EXISTS kid_write_source' in sql
-    ver_path = os.path.join(root, 'migrations', 'versions',
-                            '0034_kid_write_source.py')
-    with open(ver_path) as f:
-        src = f.read()
-    assert "revision: str = '0034'" in src
-    assert "down_revision: Union[str, Sequence[str], None] = '0033'" in src

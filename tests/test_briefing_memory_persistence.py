@@ -1,96 +1,17 @@
 import json
-import os
-import re
 import sqlite3
 import uuid
 
 import pytest
-from alembic import command
-from alembic.config import Config
 
 from briefing_memory import MemoryReceiptConflict
 from database import Database
 
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_PG_ADMIN_DSN = os.environ.get("DAILYNEST_MEMORY_PG_ADMIN_DSN", "").strip()
-_PG_CASE_PREFIX = "ledger_memory_case_"
-
-if _PG_ADMIN_DSN:
-    from sqlalchemy.engine import make_url
-
-    _PG_ADMIN_URL = make_url(_PG_ADMIN_DSN)
-    if _PG_ADMIN_URL.host not in {"localhost", "127.0.0.1", "::1"}:
-        raise RuntimeError("DAILYNEST_MEMORY_PG_ADMIN_DSN must target loopback")
-else:
-    _PG_ADMIN_URL = None
-
-
-def _quote_identifier(value):
-    assert re.fullmatch(r"[a-z0-9_]+", value)
-    return '"' + value + '"'
-
-
-def _fresh_postgres_case():
-    import psycopg2
-
-    name = _PG_CASE_PREFIX + uuid.uuid4().hex[:16]
-    admin = psycopg2.connect(_PG_ADMIN_DSN)
-    admin.autocommit = True
-    try:
-        with admin.cursor() as cursor:
-            cursor.execute("CREATE DATABASE " + _quote_identifier(name))
-    finally:
-        admin.close()
-    dsn = _PG_ADMIN_URL.set(database=name).render_as_string(hide_password=False)
-    return name, dsn
-
-
-def _drop_postgres_case(name):
-    import psycopg2
-
-    admin = psycopg2.connect(_PG_ADMIN_DSN)
-    admin.autocommit = True
-    try:
-        with admin.cursor() as cursor:
-            cursor.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname=%s AND pid <> pg_backend_pid()", (name,))
-            cursor.execute("DROP DATABASE " + _quote_identifier(name))
-    finally:
-        admin.close()
-
-
-@pytest.fixture(params=(
-    "sqlite",
-    pytest.param(
-        "postgres",
-        marks=pytest.mark.skipif(
-            not _PG_ADMIN_DSN,
-            reason="set DAILYNEST_MEMORY_PG_ADMIN_DSN for real PostgreSQL cases",
-        ),
-    ),
-))
+@pytest.fixture
 def memory_db(request, tmp_path):
-    """Fresh isolated backend, with PostgreSQL always using the task fixture."""
-    if request.param == "sqlite":
-        yield Database(db_path=str(tmp_path / "memory.db"))
-        return
-
-    name, dsn = _fresh_postgres_case()
-    from database_pg import PostgresDatabase, _POOLS
-    instance = None
-    try:
-        config = Config(os.path.join(_REPO_ROOT, "alembic.ini"))
-        config.set_main_option("sqlalchemy.url", dsn)
-        command.upgrade(config, "head")
-        instance = PostgresDatabase(dsn=dsn)
-        yield instance
-    finally:
-        pool = _POOLS.pop(dsn, None)
-        if pool is not None:
-            pool.closeall()
-        _drop_postgres_case(name)
+    """Fresh isolated SQLite memory database."""
+    yield Database(db_path=str(tmp_path / "memory.db"))
 
 
 def _source(source_id='pickup-mail', mailbox='mailbox-a', stamp='2026-09-12 09:00:00'):
@@ -267,7 +188,7 @@ def test_account_deletion_does_not_delete_another_owner_context(memory_db):
                                     applied_at='2026-09-15 03:00:00')
     assert memory_db.delete_user(first)
     assert not memory_db.get_briefing_memory_snapshot(second, '2026-09-14')['facts'] == []
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    placeholder = '?'
     with memory_db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -378,17 +299,13 @@ def test_concurrent_competing_updates_one_wins_cas(memory_db):
 def test_receipt_failure_preserves_caller_transaction_and_unrelated_write(memory_db, monkeypatch):
     uid = memory_db.create_user('caller-transaction@example.com', 'caller-transaction-google')
     event_id = 'unrelated-event-' + uuid.uuid4().hex
-    if isinstance(memory_db, Database):
-        conn = memory_db._get_connection()
-        release = conn.close
-    else:
-        conn = memory_db._pool.getconn()
-        release = lambda: memory_db._pool.putconn(conn)
+    conn = memory_db._get_connection()
+    release = conn.close
     import briefing_memory
     original = briefing_memory._execute
 
     try:
-        placeholder = '?' if isinstance(memory_db, Database) else '%s'
+        placeholder = '?'
         cursor = conn.cursor()
         cursor.execute(
             f"INSERT INTO pending_events (event_id,user_id,title,start_time) "
@@ -417,28 +334,17 @@ def test_receipt_failure_preserves_caller_transaction_and_unrelated_write(memory
 
 def test_snapshot_uses_repeatable_read_without_rolling_back_caller(memory_db):
     uid = memory_db.create_user('snapshot-transaction@example.com', 'snapshot-transaction-google')
-    if isinstance(memory_db, Database):
-        snapshot = memory_db.get_briefing_memory_snapshot(uid, '2026-09-14')
-        assert snapshot['owner_id'] == uid
-        return
-
     import briefing_memory
-    conn = memory_db._pool.getconn()
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        cursor.execute(
+    with memory_db._connection() as conn:
+        conn.execute(
             "INSERT INTO pending_events (event_id,user_id,title,start_time) "
-            "VALUES (%s,%s,%s,%s)",
+            "VALUES (?,?,?,?)",
             ('snapshot-event', uid, 'Snapshot event', '2026-09-15 08:00:00'))
         snapshot = briefing_memory.read_memory_snapshot(conn, uid, '2026-09-14')
-        cursor.execute("SHOW transaction_isolation")
-        assert cursor.fetchone()[0] == 'repeatable read'
-        cursor.execute("SELECT title FROM pending_events WHERE event_id=%s", ('snapshot-event',))
-        assert cursor.fetchone()[0] == 'Snapshot event'
-        conn.commit()
-    finally:
-        memory_db._pool.putconn(conn)
+        assert conn.in_transaction
+        assert conn.execute(
+            "SELECT title FROM pending_events WHERE event_id=?",
+            ('snapshot-event',)).fetchone()[0] == 'Snapshot event'
     assert snapshot['owner_id'] == uid
 
 
@@ -455,7 +361,7 @@ def test_acceptance_time_is_required_and_persisted_as_server_time(memory_db):
         uid, snapshot, [_decision('ctx-server-time')], [_source()], 'server-time',
         acceptance_time=accepted_at)
     assert result['applied'][0]['acceptance_time'] == accepted_at
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    placeholder = '?'
     with memory_db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -571,7 +477,7 @@ def test_context_parent_concurrent_hides_are_one_revision_real_backends(memory_d
     snapshot = memory_db.get_briefing_memory_snapshot(owner, '2026-09-15')
     assert snapshot['facts'][0]['status'] == 'hidden'
     assert snapshot['facts'][0]['revision'] == 1
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    placeholder = '?'
     with memory_db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -584,8 +490,8 @@ def test_context_parent_concurrent_hides_are_one_revision_real_backends(memory_d
 @pytest.mark.parametrize('operation', ['hide', 'undo'])
 def test_context_parent_actual_audit_sql_error_preserves_outer_work(memory_db, operation):
     import briefing_memory
-    expected_error = (sqlite3.IntegrityError if isinstance(memory_db, Database)
-                      else __import__('psycopg2').errors.RaiseException)
+    expected_error = sqlite3.IntegrityError
+    placeholder = '?'
 
     owner = memory_db.create_user(
         f'context-sql-error-{operation}@example.com', f'context-sql-error-{operation}-google')
@@ -598,7 +504,6 @@ def test_context_parent_actual_audit_sql_error_preserves_outer_work(memory_db, o
         memory_db.hide_briefing_context(owner, f'sql-error-{operation}',
                                         decision_id='sql-error-hide',
                                         applied_at='2026-09-15 03:00:00')
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
     baseline_audit = None
     if operation == 'undo':
         with memory_db._connection() as baseline_conn:
@@ -730,10 +635,7 @@ def test_context_hide_and_source_update_are_coordinated_on_separate_connections(
     update['source_timestamp'] = newer['source_timestamp']
 
     def _connection():
-        if isinstance(memory_db, Database):
-            return memory_db._get_connection(), lambda conn: conn.close()
-        conn = memory_db._pool.getconn()
-        return conn, lambda conn: memory_db._pool.putconn(conn)
+        return memory_db._get_connection(), lambda conn: conn.close()
 
     first_updated = threading.Event()
     release_first = threading.Event()
@@ -748,8 +650,7 @@ def test_context_hide_and_source_update_are_coordinated_on_separate_connections(
         role = getattr(local, 'role', '')
         is_lock_attempt = (
             sql.lstrip().startswith('BEGIN IMMEDIATE') or
-            (sql.lstrip().startswith('SELECT * FROM briefing_context_facts') and
-             'FOR UPDATE' in sql))
+            sql.lstrip().startswith('SELECT * FROM briefing_context_facts'))
         if (role and role != first_operation and is_lock_attempt and
                 not getattr(local, 'attempted', False)):
             local.attempted = True
@@ -855,7 +756,7 @@ def test_corrupt_field_proof_is_unavailable_but_good_field_stays_verified(
         uid, {'owner_id': uid, 'facts': [], 'manifest': {}}, [decision],
         [source], 'proof-build', acceptance_time='2026-09-14 03:00:00')
 
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    placeholder = '?'
     with memory_db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -938,7 +839,7 @@ def test_mixed_event_action_scope_keeps_siblings_parent_state_and_owner_boundary
     assert memory_db.save_parent_item_correction(
         owner, 'action', 'sibling-jack', new_child='Jamie')
 
-    placeholder = '?' if isinstance(memory_db, Database) else '%s'
+    placeholder = '?'
     with memory_db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(

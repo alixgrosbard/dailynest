@@ -327,14 +327,3 @@ def test_nonpilot_fix_keeps_legacy_update_without_new_authority(client, monkeypa
     assert response.status_code==200 and b'Undo this change' not in response.data
     with Database()._connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM parent_item_decisions").fetchone()[0]==0
-
-
-def test_postgres_parent_decision_api_matches_sqlite_signatures():
-    import inspect
-    from database import Database
-    from database_pg import PostgresDatabase
-    for name in ('save_parent_item_correction','undo_parent_decision',
-                 'save_parent_series_stop','undo_parent_series_stop',
-                 'get_parent_decisions_for_facts'):
-        assert list(inspect.signature(getattr(Database,name)).parameters) == list(
-            inspect.signature(getattr(PostgresDatabase,name)).parameters)

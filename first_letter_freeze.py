@@ -526,7 +526,7 @@ def letters_sent(db, user_id):
     today's behavior; the deep read fails the other way on purpose,
     because its harm direction is the opposite)."""
     # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
-    # placeholders); now database.py/database_pg.py's count_digest_history,
+    # placeholders); now database.py's count_digest_history,
     # which already returns None on a read error the same way this did.
     return db.count_digest_history(user_id)
 
@@ -779,8 +779,7 @@ def _candidates(db):
     seen = set()
     try:
         # 2026-09-09: was two raw SELECTs against a raw SQLite handle (one
-        # using SQLite's datetime('now', ...), which has no Postgres
-        # equivalent by that name); now real methods on both backends.
+        # using SQLite's datetime('now', ...)); now real database methods.
         if freeze_enabled():
             for uid in db.first_letters_candidate_user_ids(
                     freeze_count(), recent_days=30):

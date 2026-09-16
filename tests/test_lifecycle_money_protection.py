@@ -456,8 +456,7 @@ def test_legacy_reauth_path_untouched_when_flag_off(db, flag_off, monkeypatch):
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
     drip_scheduler.process_reauth_rescue(db)
     assert len(rec.calls) == 1
-    assert rec.subjects[0] == (
-        'Your DailyNest digest is paused. One click brings it back.')
+    assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
 def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
@@ -474,6 +473,10 @@ def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
     assert db.is_reauth_required(user['id']) is True
     assert len(rec.calls) == 1
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
+    assert alerts[0][0] == 'Customer must reconnect Gmail: now@example.com'
+    assert 'What happened:' in alerts[0][1]
+    assert 'What DailyNest did:' in alerts[0][1]
+    assert 'What you need to do: Nothing right now.' in alerts[0][1]
 
 
 # ---------------------------------------------------------------------------

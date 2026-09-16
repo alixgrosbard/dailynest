@@ -3,7 +3,10 @@ Flask web server for DailyNest multi-user platform.
 Handles authentication, onboarding, dashboard, settings, and calendar confirmations.
 """
 
+import base64
+import binascii
 import html
+import json
 import os
 import re
 import secrets
@@ -25,12 +28,15 @@ import inapp_browser
 import signup_link
 import kids_first
 import signup_v2
+import spend_report
+import llm_pricing
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
     handle_oauth_callback, handle_calendar_connect_callback,
     logout, get_user_credentials,
-    ConnectRefused, user_is_claimed as auth_user_is_claimed
+    ConnectRefused, ReconnectConsentRequired,
+    user_is_claimed as auth_user_is_claimed
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
@@ -78,6 +84,10 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 app.url_map.strict_slashes = False
 
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+
+
+class _MimeBodyUnavailable(Exception):
+    """An inline Gmail body could not be fetched."""
 
 
 # ============ CASA SECURITY HARDENING =====
@@ -604,11 +614,12 @@ _AD_LABELS = {
 
 
 def _notify_new_signup(user_id: str):
-    """Email the founder the moment a new customer finishes signing up.
+    """Email the founder when a new customer account is created.
 
-    Called once per user from _fire_first_digest_async, behind the same
-    atomic claim that guarantees a single first digest, so it cannot
-    double-send across the onboarding and /billing/success paths.
+    The two callers sit immediately after the two real account-creation
+    doors: email-first /start and Google-first OAuth. Existing, resumed,
+    adopted, and invited-partner accounts do not reach those calls, so a
+    login or first briefing cannot masquerade as another signup.
 
     Includes the paid-ad attribution captured at landing (utm_* columns on
     users) so the answer to "is the spend working" is in the email itself
@@ -658,7 +669,8 @@ def _notify_new_signup(user_id: str):
                 '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
                 'padding:20px;max-width:520px;">'
                 '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
+                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">'
+                'New signup</p>'
                 f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
                 f'{name or email}</h2>'
                 '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
@@ -1487,6 +1499,29 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
+        # Stored picture transcriptions (attachment_transcripts.py) age out
+        # after RETENTION_DAYS without a hit; dead claims are swept too.
+        # 3:30am ET, after the two writes above, inside the quiet window.
+        def _attachment_transcripts_cleanup_tick():
+            try:
+                import attachment_transcripts as _att
+                _att.run_cleanup()
+            except Exception as _e:
+                print(f"[Scheduler] attachment transcript cleanup failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_attachment_transcripts_cleanup_tick,
+                           'attachment_transcripts_cleanup'),
+            trigger=CronTrigger(
+                hour=3, minute=30,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='attachment_transcripts_cleanup',
+            name='Nightly stored picture-transcription TTL purge',
+            replace_existing=True,
+        )
+        print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -1511,8 +1546,8 @@ def _start_scheduler():
 
         # ============ MORNING QA REPORT ============
         # The founder's ONE merged morning email: what the evening spot-check
-        # found, what the overnight fixer handled (Production Log), and the
-        # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
+        # found and what the overnight fixer handled (Production Log). Runs
+        # daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
         # logged its work. Threaded like every other interval/cron job so the
         # assembly + Notion read + Resend send never hold APScheduler's
@@ -1526,7 +1561,8 @@ def _start_scheduler():
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import build_morning_report
+                from morning_report import (build_morning_report,
+                                            should_send_morning_report)
                 notion = None
                 try:
                     from notion_api import NotionClient
@@ -1534,6 +1570,9 @@ def _start_scheduler():
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
                 subject, html, text = build_morning_report(Database(), notion)
+                if not should_send_morning_report(subject):
+                    print("[Scheduler] morning QA report quiet (all clear)")
+                    return
                 from email_service import send_email
                 to = (os.environ.get('NOTIFY_EMAIL')
                       or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
@@ -3697,12 +3736,14 @@ def auth_login():
     # email-link door.
     gmail_retry = (request.args.get('gmail_retry') or '').strip() in (
         '1', 'true', 'yes')
+    reconnect_retry = (request.args.get('reconnect') or '').strip() in (
+        '1', 'true', 'yes')
     pending_kids = kids_first.get_pending_kids(session)
     kids_waiting = kids_first.kids_ready_for_gmail(session)
     # Post-kids Connect Gmail lives at /onboard/connect. /auth/login
     # is Sign in for returning customers. A leftover kids shelf in
     # this browser during signup should not paint the login URL.
-    if kids_waiting and not is_returning:
+    if kids_waiting and not is_returning and not reconnect_retry:
         kw = {}
         if gmail_retry:
             kw['gmail_retry'] = '1'
@@ -3720,6 +3761,7 @@ def auth_login():
         meta_email_signup=meta_email_signup,
         hide_google_button=hide_google_button,
         gmail_retry=gmail_retry,
+        reconnect_retry=reconnect_retry,
         pending_kids=pending_kids,
         grade_label_by_int=GRADE_LABEL_BY_INT,
         kids_waiting=kids_waiting,
@@ -3867,8 +3909,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     "Your day's clear" digest as her first-ever email). The first REAL
     digest is then the next regularly scheduled one, gated in
     main.run_digest_for_household on backfill completion. The mailbox
-    guard, the claim, and the founder alert are unchanged; on-schedule mode
-    never releases the claim (there is no send here to fail).
+    guard and the claim are unchanged; on-schedule mode never releases the
+    claim (there is no send here to fail).
     """
     if not user_id:
         return
@@ -3976,17 +4018,6 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                 _email = _u.get('email', uid)
             except Exception:
                 _email = uid
-
-            # NEW-CUSTOMER ALERT. Rides the same atomic claim that guarantees
-            # one first-digest per user, so it fires exactly once no matter
-            # which path got here (onboarding completion or /billing/success)
-            # and never double-sends. Inside the thread so a slow or failing
-            # send can't delay the page the customer is looking at, and fully
-            # swallowed so alerting can never break a signup.
-            try:
-                _notify_new_signup(uid)
-            except Exception as _e:
-                print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
             # Phase 1: May 1 / 120-day-floor backfill. Non-fatal, but alert
             # the founder so a Dani-shape failure (signup OK but 0 digests)
@@ -4262,6 +4293,17 @@ def auth_callback():
             print(f"[kids-first] commit after OAuth failed (non-fatal): "
                   f"{_kid_err!r}")
 
+        # Google-first signup creates the account inside handle_oauth_callback.
+        # Alert only for that newly-created row, after any kids captured before
+        # Gmail have been committed. Partner invites returned earlier above;
+        # returning and adopted accounts report is_new_user=False.
+        if result.get('is_new_user'):
+            try:
+                _notify_new_signup(result.get('user_id'))
+            except Exception as _signup_alert_err:
+                print(f"[NewSignup] alert failed for user="
+                      f"{result.get('user_id')}: {_signup_alert_err!r}")
+
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
             # No flash — replay should feel seamless, not "welcome back."
@@ -4375,6 +4417,9 @@ def auth_callback():
         app.logger.info(f'Connect refused: {e}')
         flash(str(e), 'error')
         return redirect(url_for('auth_login'))
+
+    except ReconnectConsentRequired:
+        return redirect(url_for('auth_login', show_login='1', reconnect='1'))
 
     except Exception as e:
         import traceback as _tb
@@ -6095,17 +6140,10 @@ def dashboard():
 
     done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
-    # Dashboard v3 went to every user May 7 2026 (after a 4-day allowlist test);
-    # v2 (dashboard.html) is no longer rendered to anyone.
-    use_v3 = True
-
-    on_deck_items = []
-    today_label = ''
-    if use_v3:
-        today_label = datetime.now().strftime('%A, %b %-d')
-        on_deck_items = _build_on_deck_items(db, state_owner_uid)
-
-    template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
+    # Dashboard v3 went to every user May 7 2026.
+    today_label = datetime.now().strftime('%A, %b %-d')
+    on_deck_items = _build_on_deck_items(db, state_owner_uid)
+    template_name = 'dashboard_v3.html'
 
     # Household context for the "Add another inbox" pill, modal, banner (Phase 5)
     household_member_count = (
@@ -6561,6 +6599,7 @@ def dashboard():
                                   hidden_this_week=hidden_this_week,
                                   lup_watching=lup_watching,
                                   pause_until_label=pause_until_label,
+                                  reauth_required=bool(user.get('reauth_required_at')),
                                   grade_prompt_kids=grade_prompt_kids,
                                   grade_pill_options=grade_pill_options,
                                   unsure_count=unsure_count)
@@ -6609,6 +6648,7 @@ def dashboard():
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label,
+                              reauth_required=bool(user.get('reauth_required_at')),
                               grade_prompt_kids=grade_prompt_kids,
                               grade_pill_options=grade_pill_options,
                               unsure_count=unsure_count)
@@ -6651,6 +6691,7 @@ def dashboard():
                           now_iso=now_iso,
                           household_cadence=household_cadence,
                           prorated_upgrade_amount=prorated_upgrade_amount,
+                          reauth_required=bool(user.get('reauth_required_at')),
                           grade_advance_prompts=grade_advance_prompts,
                           roster_reconfirm_due=roster_reconfirm_due)
 
@@ -7046,8 +7087,7 @@ def coming_up_correct_attribution(item_kind, item_id):
             return {'changed': False, 'reason': 'already this kid'}, 200
 
         # Apply the UPDATE. kid_write_source='user': this is the parent's
-        # own tap, and the door-kid restamp sweep must never undo it
-        # (0027 lesson, Alembic 0034).
+        # own tap, and the door-kid restamp sweep must never undo it.
         if item_kind == 'event':
             cur.execute(
                 "UPDATE pending_events SET child_name = ?, "
@@ -7114,8 +7154,8 @@ def coming_up_edit(item_kind, item_id):
         with db._connection() as conn:
             cur = conn.cursor()
             # A DELIBERATE kid change stamps kid_write_source='user' so the
-            # door-kid restamp sweep never undoes it (0027 lesson, Alembic
-            # 0034). A title-only save leaves the stamp alone — re-saving
+            # door-kid restamp sweep never undoes it. A title-only save leaves
+            # the stamp alone — re-saving
             # the form must not freeze a machine guess as hers.
             cur.execute(
                 "SELECT child_name FROM pending_events "
@@ -9144,8 +9184,18 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
-    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
-                                 ip, send_link_now)
+    response = _signup_after_account(
+        db, db.get_user(user_id) or {'id': user_id, 'email': email},
+        ip, send_link_now)
+    # Email-first signup creates the account here, before Gmail or a first
+    # briefing. Alert after _signup_after_account has committed any kids that
+    # were captured on the public form, but only on this new-row branch.
+    try:
+        _notify_new_signup(user_id)
+    except Exception as _signup_alert_err:
+        print(f"[NewSignup] alert failed for user={user_id}: "
+              f"{_signup_alert_err!r}")
+    return response
 
 
 def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
@@ -9487,8 +9537,8 @@ def view_digest(digest_id):
 def settings_pause():
     """Toggle digest active/paused state.
 
-    LEGACY: the old dashboard.html / dashboard_v3.html "Pause" button POSTs
-    here. The NEW vacation-pause feature (GET /settings/pause page +
+    LEGACY: the dashboard "Pause" button POSTs here. The NEW
+    vacation-pause feature (GET /settings/pause page +
     /settings/pause/set + /settings/pause/resume below) uses
     users.pause_until and never touches this route's state.
 
@@ -14526,6 +14576,169 @@ def _saved_native_source_page(owner_id, mailbox_id, message_id):
 </main></body></html>''', saved=saved)
 
 
+def _mime_header(part, name):
+    """Return one MIME header from a Gmail payload part."""
+    wanted = name.casefold()
+    for header in part.get('headers') or []:
+        if str(header.get('name') or '').casefold() == wanted:
+            return str(header.get('value') or '')
+    return ''
+
+
+def _mime_parameter(value, name):
+    """Read a quoted or unquoted parameter from a Content-Type header."""
+    match = re.search(
+        r'(?:^|;)\s*' + re.escape(name) + r'\s*=\s*(?:"([^"]*)"|([^;\s]+))',
+        value or '', flags=re.IGNORECASE)
+    return (match.group(1) or match.group(2)) if match else ''
+
+
+def _mime_type(part):
+    value = str(part.get('mimeType') or _mime_header(part, 'Content-Type') or '')
+    return value.split(';', 1)[0].strip().casefold()
+
+
+def _mime_attachment(part):
+    """Exclude files and explicit attachments while retaining inline bodies."""
+    disposition = _mime_header(part, 'Content-Disposition').casefold()
+    if disposition.startswith('attachment'):
+        return True
+    if str(part.get('filename') or '').strip():
+        return True
+    body = part.get('body') or {}
+    return bool(body.get('attachmentId')) and not _mime_type(part).startswith('text/')
+
+
+def _decode_mime_body(part, body_loader=None):
+    part_body = part.get('body') or {}
+    attachment_id = part_body.get('attachmentId')
+    data = part_body.get('data') or ''
+    if not data and attachment_id and body_loader:
+        try:
+            data = body_loader(part)
+        except Exception as exc:
+            raise _MimeBodyUnavailable from exc
+    if not data:
+        if attachment_id:
+            raise _MimeBodyUnavailable
+        return ''
+    if isinstance(data, bytes):
+        data = data.decode('ascii', errors='ignore')
+    if not isinstance(data, str):
+        return ''
+    # Gmail uses base64url and commonly omits trailing padding.
+    data += '=' * (-len(data) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(data.encode('ascii')).decode(
+            'utf-8', errors='replace')
+        if attachment_id and not decoded:
+            raise _MimeBodyUnavailable
+        return decoded
+    except (binascii.Error, UnicodeError, ValueError) as exc:
+        if attachment_id:
+            raise _MimeBodyUnavailable from exc
+        return ''
+
+
+def _join_mime_parts(rendered):
+    """Join mixed inline siblings in payload order, escaping plain text."""
+    rendered = [(content, kind) for content, kind in rendered if content]
+    if not rendered:
+        return '', 'empty'
+    if len(rendered) == 1:
+        return rendered[0]
+    pieces = []
+    for content, kind in rendered:
+        if kind == 'plain':
+            pieces.append(
+                '<pre style="white-space: pre-wrap; font-family: inherit;">'
+                + html.escape(content) + '</pre>')
+        else:
+            pieces.append(content)
+    return ''.join(pieces), 'html'
+
+
+def _mime_related_root(part):
+    children = part.get('parts') or []
+    if not children:
+        return None
+    start = _mime_parameter(_mime_header(part, 'Content-Type'), 'start')
+    start = start.strip('<>')
+    return next((child for child in children
+                 if start and _mime_header(child, 'Content-ID').strip().strip('<>') == start),
+                children[0])
+
+
+def _mime_html_capable(part):
+    """Classify HTML-capable containers without fetching any body bytes."""
+    if not isinstance(part, dict) or _mime_attachment(part):
+        return False
+    mime = _mime_type(part)
+    if mime == 'text/html':
+        return True
+    if mime == 'multipart/related':
+        root = _mime_related_root(part)
+        return bool(root and _mime_html_capable(root))
+    if mime == 'multipart/alternative':
+        return any(_mime_html_capable(child) for child in part.get('parts') or [])
+    if mime.startswith('multipart/'):
+        return any(_mime_html_capable(child) for child in part.get('parts') or [])
+    return False
+
+
+def _render_mime_part(part, body_loader=None):
+    """Render Gmail MIME parts without flattening alternatives or resources."""
+    if not isinstance(part, dict) or _mime_attachment(part):
+        return '', 'empty'
+    mime = _mime_type(part)
+    children = part.get('parts') or []
+
+    if mime == 'multipart/related':
+        root = _mime_related_root(part)
+        if root is None:
+            return '', 'empty'
+        return _render_mime_part(root, body_loader)
+
+    if mime == 'multipart/alternative':
+        # Try the preferred HTML representation first. This avoids fetching
+        # the lower-priority plain alternative when HTML is complete.
+        html_choices = [child for child in children
+                        if _mime_html_capable(child)]
+        body_unavailable = False
+        for child in reversed(html_choices):
+            try:
+                rendered = _render_mime_part(child, body_loader)
+            except _MimeBodyUnavailable:
+                body_unavailable = True
+                continue
+            if rendered[0]:
+                return rendered
+        for child in children:
+            if _mime_attachment(child) or child in html_choices:
+                continue
+            try:
+                rendered = _render_mime_part(child, body_loader)
+            except _MimeBodyUnavailable:
+                body_unavailable = True
+                continue
+            if rendered[0]:
+                return rendered
+        if body_unavailable:
+            raise _MimeBodyUnavailable
+        return '', 'empty'
+
+    if mime.startswith('multipart/') or children:
+        return _join_mime_parts([
+            _render_mime_part(child, body_loader) for child in children
+            if not _mime_attachment(child)
+        ])
+    if mime == 'text/html':
+        return _decode_mime_body(part, body_loader), 'html'
+    if mime == 'text/plain':
+        return _decode_mime_body(part, body_loader), 'plain'
+    return '', 'empty'
+
+
 @app.route('/email/<message_id>')
 def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     """Show the source email content inline on a branded DailyNest page.
@@ -14617,33 +14830,28 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
                 sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
                 date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
 
-                # Extract body
-                import base64
-                body_html = ''
-                body_text = ''
+                # Extract the body using the MIME tree. A multipart/mixed
+                # message may have a real plain body followed by an HTML
+                # signature; flattening all descendants into one html/plain
+                # slot loses the real body.
                 payload = msg.get('payload', {})
 
-                def extract_body(part):
-                    nonlocal body_html, body_text
-                    mime = part.get('mimeType', '')
-                    data = part.get('body', {}).get('data', '')
-                    if data:
-                        decoded = base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
-                        if mime == 'text/html':
-                            body_html = decoded
-                        elif mime == 'text/plain' and not body_html:
-                            body_text = decoded
-                    for sub in part.get('parts', []):
-                        extract_body(sub)
+                def load_inline_body(part):
+                    attachment_id = (part.get('body') or {}).get('attachmentId')
+                    attachment = service.users().messages().attachments().get(
+                        userId='me', messageId=message_id, id=attachment_id
+                    ).execute()
+                    return (attachment or {}).get('data', '')
 
-                extract_body(payload)
-
-                content = body_html if body_html else f'<pre style="white-space: pre-wrap; font-family: inherit;">{body_text}</pre>'
+                body_content, body_kind = _render_mime_part(
+                    payload, body_loader=load_inline_body)
+                body_html = body_kind == 'html'
+                body_text = body_content if not body_html else ''
                 # Make every link in the email body open in a new tab
                 # instead of trying to navigate the iframe itself. Combined
                 # with sandbox="allow-popups", this is what makes "click
                 # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + content
+                content = '<base target="_blank">' + body_content if body_html else ''
 
                 return render_template_string("""
 <!DOCTYPE html>
@@ -25065,6 +25273,124 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/image-effort-bench')
+def admin_image_effort_bench():
+    """AI-cost plan Step E: does the SAME Grok model at LOW reasoning
+    effort transcribe pictures as well as today's default (high), for
+    less money? `image_effort_bench.py` builds twelve invented images
+    (flyer, calendar, newsletter, invitation, low-res, correction,
+    decorative, tiny logo, schedule table, permission slip, photographed
+    flyer, multi-kid roster) and reads each one at every requested effort.
+
+    Usage: /admin/image-effort-bench?key=$ADMIN_KEY
+           optional: &execute=1   actually call the image reader (and the
+                                  writer, with &letter=1) instead of just
+                                  reporting the planned call count
+                     &arms=default,low
+                                  comma list, filtered to known arms
+                                  (default, low, medium, budget)
+                     &repeats=2   1-3, how many times to read each image
+                                  at each arm (noise vs. a stable miss)
+                     &letter=1   also run the image_calendar and
+                                  correction transcripts through the real
+                                  writer and compare the dates each arm's
+                                  letter would have shown
+
+    Cost with execute=1 and the default arms/repeats: 12 images x 2 arms
+    x 2 repeats = 48 image reads, each a few cents at grok-4.6 list price
+    (ESTIMATE). &letter=1 adds 2 writer calls per arm. Without execute,
+    this call is free. Nothing is emailed and nothing is written to any
+    customer table; with execute=1 the route starts a background thread
+    and returns immediately — read the JSON artifact at
+    /admin/oneshot-shadows when it finishes.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import image_effort_bench
+
+    execute = request.args.get('execute') == '1'
+    letter = request.args.get('letter') == '1'
+    arms_raw = (request.args.get('arms') or '').strip()
+    if arms_raw:
+        arms = tuple(a for a in
+                     (p.strip() for p in arms_raw.split(','))
+                     if a in image_effort_bench.ARMS) or None
+    else:
+        arms = None
+    try:
+        repeats = int(request.args.get('repeats', 2) or 2)
+    except (TypeError, ValueError):
+        repeats = 2
+    repeats = max(1, min(3, repeats))
+
+    kwargs = {'repeats': repeats, 'letter': letter}
+    if arms:
+        kwargs['arms'] = arms
+
+    if not execute:
+        return jsonify(image_effort_bench.run(execute=False, **kwargs))
+
+    image_effort_bench.spawn(**kwargs)
+    return jsonify({
+        'status': 'started',
+        'arms': list(arms) if arms else list(image_effort_bench.DEFAULT_ARMS),
+        'repeats': repeats,
+        'letter': letter,
+        'note': ('read the JSON artifact at /admin/oneshot-shadows when it '
+                'finishes.'),
+    })
+
+
+@app.route('/admin/prompt-cache-bench')
+def admin_prompt_cache_bench():
+    """AI-cost plan Step D pass check: does the writer prompt cache-prefix
+    layout (WRITER_PROMPT_CACHE_PREFIX) actually get cache reuse and lower
+    cost on a representative repeated request.
+
+    Usage: /admin/prompt-cache-bench?key=$ADMIN_KEY
+           optional: &execute=1   make real writer calls (4 per run) and
+                                   measure cache reuse; without it this is
+                                   a dry run naming the planned call count
+                     &runs=N      1-3, only with execute=1
+                     &model=...   override the resolved writer model
+
+    No execute: returns the layout sizes and planned call count, no model
+    call, no cost. With execute=1: runs in the background and saves one
+    JSON artifact under /admin/oneshot-shadows when it finishes — read it
+    there, this route returns immediately. All data is an invented family
+    (prompt_cache_bench.py); nothing here touches a customer table or
+    sends a customer-facing email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import prompt_cache_bench
+    try:
+        runs = int(request.args.get('runs', 1) or 1)
+    except (TypeError, ValueError):
+        runs = 1
+    runs = max(1, min(runs, 3))
+    model = (request.args.get('model') or '').strip() or None
+
+    if request.args.get('execute', '') == '1':
+        prompt_cache_bench.spawn(runs=runs, model=model)
+        return jsonify({
+            'status': 'started',
+            'runs': runs,
+            'model': model,
+            'note': ('read the JSON artifact at /admin/oneshot-shadows '
+                     'when it finishes.'),
+        })
+
+    return jsonify(prompt_cache_bench.run(execute=False, runs=runs,
+                                          model=model))
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -26153,26 +26479,9 @@ def admin_send_reconnect():
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
 
-    name = (user.get('display_name') or '').split()[0] or 'there'
-    from email_service import send_email
-    send_email(
-        to=email_target,
-        subject='Action needed: reconnect your Gmail to DailyNest',
-        html_body=f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
-Hi {name},<br><br>
-Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
-This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
-To fix it, just sign in again:<br>
-<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
-Once you sign in, your digests will resume automatically.<br><br>
-Alix<br><br>
---<br>
-Alix at DailyNest
-</body></html>""",
-        text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
-    )
+    from email_service import send_reauth_reconnect_email
+    send_reauth_reconnect_email(
+        email_target, user.get('display_name') or '')
 
     return {'status': 'sent', 'to': email_target}
 
@@ -27666,54 +27975,20 @@ def admin_dashboard():
         print(f"[admin] per_user_engagement load failed: {e}")
         per_user_engagement = {}
 
-    # Anthropic API spend rollup — last 7 days. Cost is computed at
-    # read-time from the published per-token price for each model so a
-    # price-list change is a one-line update here, not a migration over
-    # historical claude_calls rows. Prices in $ per million tokens
-    # (input, output). Defaults to (3, 15) for unrecognized models.
-    PRICE_PER_MTOK = {
-        'claude-opus-4-7':              (15.0, 75.0),
-        'claude-opus-4-7[1m]':          (15.0, 75.0),
-        'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-6':     (3.0,  15.0),
-        'claude-haiku-4-5-20251001':    (1.0,  5.0),
-        'claude-haiku-4-5':             (1.0,  5.0),
-    }
+    # AI API spend rollup — last 7 days, across every vendor (Anthropic,
+    # xAI, OpenAI). Cost is computed at read-time via llm_pricing.py so a
+    # price-list change is a one-line update there, not a migration over
+    # historical claude_calls rows. An unrecognized model renders as
+    # "unknown", never priced as Sonnet (the old (3, 15) fallback did
+    # exactly that for any unrecognized model, including Grok/GPT
+    # traffic before this table knew about them). See
+    # spend_report.build_admin_spend and /admin/spend-report for the
+    # deeper daily trend.
     try:
         spend_rows_raw = db.get_claude_spend_rollup(days=7)
     except Exception as e:
         spend_rows_raw = []
-    spend_rows = []
-    spend_total = 0.0
-    spend_input_tokens = 0
-    spend_output_tokens = 0
-    spend_calls = 0
-    for r in spend_rows_raw:
-        m = (r.get('model') or '').strip()
-        in_price, out_price = PRICE_PER_MTOK.get(m, (3.0, 15.0))
-        in_tok = int(r.get('input_tokens') or 0)
-        out_tok = int(r.get('output_tokens') or 0)
-        cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
-        spend_rows.append({
-            'caller': r.get('caller') or '',
-            'model': m,
-            'calls': int(r.get('calls') or 0),
-            'input_tokens': in_tok,
-            'output_tokens': out_tok,
-            'cost_usd': cost,
-        })
-        spend_total += cost
-        spend_input_tokens += in_tok
-        spend_output_tokens += out_tok
-        spend_calls += int(r.get('calls') or 0)
-    spend = {
-        'rows': spend_rows,
-        'total_usd': spend_total,
-        'total_calls': spend_calls,
-        'total_input_tokens': spend_input_tokens,
-        'total_output_tokens': spend_output_tokens,
-        'window_days': 7,
-    }
+    spend = spend_report.build_admin_spend(spend_rows_raw, window_days=7)
 
     return render_template(
         'admin_dashboard.html',
@@ -27733,6 +28008,45 @@ def admin_dashboard():
         per_user_engagement=per_user_engagement,
         claude_spend=spend,
     )
+
+
+@app.route('/admin/spend-report')
+def admin_spend_report():
+    """Daily AI spend trend across every vendor, deeper than the /admin
+    card: per provider per day, per-provider window totals, spend by
+    cost category (classify_caller bucket), and a rough estimate of
+    spend per letter sent. Pure math lives in spend_report.py so it's
+    unit-testable without a Flask app; this route only fetches rows and
+    wires them through.
+
+    /admin/spend-report?key=...&days=30[&format=json]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', 30))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(90, days))
+
+    db = Database()
+    try:
+        daily_rows = db.get_claude_spend_daily(days=days)
+    except Exception as e:
+        daily_rows = []
+    try:
+        letters_by_day = db.count_letters_sent_by_day(days=days)
+    except Exception as e:
+        letters_by_day = {}
+
+    report = spend_report.build_report(daily_rows, letters_by_day, days)
+
+    if request.args.get('format') == 'json':
+        return jsonify(report)
+    return spend_report.render_html(report)
 
 
 def _safe_pipeline_summary():
@@ -29642,9 +29956,9 @@ def admin_qa_morning_report():
     """The founder's ONE merged morning QA email (see morning_report.py).
 
     Combines yesterday's quality topline + digest-health deltas, the QA
-    findings persisted overnight, the Production Log rows a fixer agent handled
-    overnight (via Notion), and the hub-curated 'waiting on you' list. Reporter
-    only — reads state, never touches a send pipeline.
+    findings persisted overnight and the Production Log rows a fixer agent
+    handled overnight (via Notion). Reporter only — reads state, never touches
+    a send pipeline.
 
     Default (dry): returns the assembled subject + text as JSON so a preview
     never emails. Pass &send=1 to actually email NOTIFY_EMAIL. The scheduled
@@ -36638,7 +36952,7 @@ def admin_edit_item():
                 sets.append('description = ?'); vals.append(changes['description'])
             if 'child_name' in changes:
                 # A deliberate single-row hand-fix counts as 'user' (0027
-                # lesson, Alembic 0034): the door-kid restamp sweep must
+                # migration lesson): the door-kid restamp sweep must
                 # not undo a human's explicit correction.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
                 sets.append("kid_write_source = 'user'")
@@ -43518,6 +43832,7 @@ def admin_survey_stats():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    import sqlite3
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -45424,6 +45739,16 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # AI-cost plan Step E (image_effort_bench.py): how hard Grok thinks
+    # when transcribing a texted or attached picture. Grok only -- Claude
+    # paths (writer, checker, scanner, parser) never read this.
+    'IMAGE_OCR_REASONING_EFFORT': (
+        'llm_client', 'image_reasoning_scope',
+        ('default', 'low', 'medium', 'high', 'budget'), 'default',
+        'how hard Grok thinks when transcribing a picture: default = '
+        'provider default (high), low/medium/high = ask for that effort, '
+        'budget = an Anthropic-shaped thinking budget; Grok only, Claude '
+        'paths untouched'),
     # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
     # a comma-separated list of accounts (the seven dead-Gmail families).
     # 'named' = list set, only they get it; 'fleet' = unset, every eligible
@@ -45864,6 +46189,17 @@ _KNOWN_FLAGS = (
     # Default OFF while restart and delivery evidence is gathered.
     # SUNSET: remove after broad rollout has clean restart and delivery proof.
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
+    # A finished picture read is reused across days per mailbox instead of
+    # paid for again (attachment_transcripts.py, AI-cost plan Step C).
+    # Default OFF. SUNSET: make unconditional after two clean fleet weeks.
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
+     'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
+    # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
+    # rides as a cacheable system prefix. Default OFF. SUNSET: make
+    # unconditional and delete the flag after two clean fleet weeks.
+    ('WRITER_PROMPT_CACHE_PREFIX', 'bool', None),
+    ('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS', 'csv', 'WRITER_PROMPT_CACHE_PREFIX'),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -45940,7 +46276,7 @@ _KNOWN_FLAGS = (
     # multi-topic bulletin. Prompt rule 2o + the deterministic backstop
     # (apply_community_news_deadline_guard) ride this one flag, same shape as
     # AVAILABILITY_DATE_SEMANTICS above. Real-model bench-proven 2026-08-10
-    # (community_news_bench.py) before this flag was flipped ON in Render.
+    # against real-model fixtures before this flag was flipped ON in Render.
     ('COMMUNITY_NEWS_DEADLINE_GUARD', 'bool', None),
     ('CONTENT_QUALITY_FIXES', 'bool', None),
     ('SC_MARKETING_HIDE', 'bool', None),
@@ -46412,6 +46748,13 @@ _KNOWN_FLAGS = (
     ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
+    # AI-cost plan Step E: how hard Grok thinks when transcribing a texted
+    # or attached picture. Default unset = provider default (today's
+    # behavior, byte-identical). SUNSET: delete this flag once
+    # /admin/image-effort-bench proves a lower effort is at least as good
+    # and cheaper and that becomes the only setting, or if the endpoint is
+    # shown to ignore the control entirely (keep the current effort forever).
+    ('IMAGE_OCR_REASONING_EFFORT', 'enum', None),
     ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
@@ -46419,14 +46762,6 @@ _KNOWN_FLAGS = (
     # deletion_flow.deletion_flow_enabled or the readout lies.
     ('DELETION_FLOW_ENABLED', 'killsw', None),
     ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
-    # Default OFF (digest_autofix._hard_truncation_only_enabled). The truncation
-    # auto-fix acts ONLY on hard evidence of a cut (trailing dash, unresolved
-    # '-- frag' tail), never on the _DANGLING function-word rule, which contains
-    # real title words and was amputating COMPLETE titles ("First art class" ->
-    # "First art...", 93 live firings / 27 accounts in 30 days). Detection is
-    # unchanged; only what the fixer may ACT on is narrowed. Chained: the fixer
-    # is unreachable when pre-send auto-fix is off.
-    ('AUTOFIX_TRUNCATION_HARD_ONLY', 'bool', 'PRESEND_AUTOFIX_ENABLED'),
     # judge cost levers (2026-07-30). Independent, both default OFF:
     # exact-input verdict re-use, and the measurement-only Haiku shadow
     # (judgment_layer.py; report at /admin/judge-shadow/report).
@@ -46488,11 +46823,6 @@ _KNOWN_FLAGS = (
     # demotion (digest_sender._pill_evidence_bar_retired).
     ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),
     ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
-    # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
-    # docs/postgres/CHARTER.md -- does not enable before the fall capture
-    # window closes (target: after the September class audit is green,
-    # realistically October) and never without Checkpoint 3 sign-off.
-    ('DUAL_WRITE_ENABLED', 'bool', None),
     # Post-payment confirmation email (2026-07-31). Default OFF. Transactional,
     # so it deliberately does NOT honor CRM_EMAILS_PAUSED and is not chained to
     # it -- chaining would report 'effective: false' for a send that still
@@ -46633,15 +46963,6 @@ _KNOWN_FLAGS = (
     #      for a demotion the parser still performs.
     ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
     ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
-    # Default OFF (grade_utils._namelist_full_enabled). The four sites that build
-    # the guard's name->grade map filtered with `if g:`, so a kid with NO grade
-    # on file was ABSENT from it — invisible to the fail-open above, and her own
-    # rows were judged against a sibling's grade and hidden (30 of 93 live
-    # grade_mismatch hides on 2 accounts flip to keep; 0 new hides). ON, every
-    # registered name is present, mapped to '' when there is no grade — which
-    # does not normalize, so it reaches the fail-open without adding a rescue
-    # token. Chained: the namelist feeds nothing but that fail-open.
-    ('GRADE_GUARD_NAMELIST_FULL', 'bool', 'GRADE_GUARD_NAMED_FAILOPEN'),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
     ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
     # 2026-09-01: kid Google Calendar invites are a writer source
@@ -46743,7 +47064,7 @@ _KNOWN_FLAGS = (
     # shipped unregistered in the same session whose whole theme was that an
     # unregistered flag lets absence be misread as "off" on /admin/flags.
     #   PRESERVE_UNREACHABLE_ACTIONS  database.cleanup_old_records (+ the
-    #     Postgres twin): the 30-day DELETE stops destroying undated rows that
+    #     cleanup path): the 30-day DELETE stops destroying undated rows that
     #     were never shown to the customer and never hidden with a reason.
     #     Provably zero customer-visible change -- those rows render nowhere
     #     today, so preserving them alters no digest. Safe to flip alone.

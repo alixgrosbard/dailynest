@@ -468,36 +468,36 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         }
     if step == 1:
         paras = [
-            f"DailyNest can no longer access {html.escape(inbox)}, so new email from that inbox isn’t being included.",
-            "Reconnect Gmail to restore coverage.",
-            "It should only take a minute.",
+            f"DailyNest can’t read new school and activity email from {html.escape(inbox)} until you reconnect Gmail.",
+            "Your kids, settings, and schedule are saved.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Once connected, new email from that inbox will be available for your next scheduled Digest.",
         ]
         text = [
-            f"DailyNest can no longer access {inbox}, so new email from that inbox isn't being included.",
-            "Reconnect Gmail to restore coverage.",
-            "It should only take a minute.",
+            f"DailyNest can't read new school and activity email from {inbox} until you reconnect Gmail.",
+            "Your kids, settings, and schedule are saved.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Once connected, new email from that inbox will be available for your next scheduled Digest.",
         ]
         subject = 'DailyNest needs your Gmail reconnected'
     elif step == 2:
         paras = [
             f"A quick reminder that DailyNest still can’t access {html.escape(inbox)}.",
-            "Until it’s reconnected, information arriving in that inbox won’t be available to DailyNest.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Your saved setup is still here. Once connected, new email will be available for your next scheduled Digest.",
         ]
         text = [
             f"A quick reminder that DailyNest still can't access {inbox}.",
-            "Until it's reconnected, information arriving in that inbox won't be available to DailyNest.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Your saved setup is still here. Once connected, new email will be available for your next scheduled Digest.",
         ]
         subject = 'Your Gmail is still disconnected from DailyNest'
     elif step == 3:
         paras = [
             f"One last reminder: {html.escape(inbox)} is still disconnected from DailyNest.",
             "We won’t keep emailing you about it.",
-            "Whenever you’re ready, reconnect Gmail and DailyNest can start using new school and activity email from that inbox again.",
+            "Whenever you’re ready, choose that inbox on Google and approve Gmail access. Your saved setup will still be here, and the next scheduled Digest can use new school and activity email after reconnection succeeds.",
         ]
         text = [
             f"One last reminder: {inbox} is still disconnected from DailyNest.",
             "We won't keep emailing you about it.",
-            "Whenever you're ready, reconnect Gmail and DailyNest can start using new school and activity email from that inbox again.",
+            "Whenever you're ready, choose that inbox on Google and approve Gmail access. Your saved setup will still be here, and the next scheduled Digest can use new school and activity email after reconnection succeeds.",
         ]
         subject = 'Last reminder to reconnect DailyNest'
     else:
@@ -732,10 +732,7 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
             _first_name(user), label, terms['amount'],
             terms['period'], label)
         # str() first: trial_ends_at is TEXT on SQLite (already a string, so
-        # str() is a no-op) but a datetime on the Postgres twin, and slicing
-        # a datetime directly raises. str(datetime(...))[:10] renders the
-        # same 'YYYY-MM-DD' as the stored text, so the episode id is
-        # unchanged either way (2026-09-09, Postgres migration).
+        # str() is a no-op). Normalize before slicing so the episode id is stable.
         episode = str(user.get('trial_ends_at') or 'once')[:10]
         outcome = _send_lifecycle(
             db, user, 'trial', 'trial_14_no_card',
@@ -973,6 +970,29 @@ def _first_digest_at(db, user_id: str) -> Optional[datetime]:
     times = [_parse_dt(r.get('sent_at')) for r in (rows or [])]
     times = [t for t in times if t is not None]
     return min(times) if times else None
+
+
+def never_connected_signup_eligible(db, user: dict) -> bool:
+    """True only with positive evidence that Gmail was never connected."""
+    if not user or _inactive(user) or not (user.get('email') or '').strip():
+        return False
+    if _grandfathered(user):
+        return False
+    if _disconnected(user):
+        return False
+    google_id = (user.get('google_id') or '').strip()
+    if not google_id.startswith('pending:'):
+        return False
+    try:
+        if db.get_user_tokens(user['id']):
+            return False
+    except Exception:
+        return False
+    try:
+        history = db.get_user_digest_history(user['id'], limit=1)
+    except Exception:
+        return False
+    return not bool(history)
 
 
 def _household_sharing_configured(db, user: dict) -> bool:
@@ -1531,6 +1551,8 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
         has_gmail = _has_gmail(db, user['id'])
         onboarded = bool(user.get('onboarding_complete'))
         if not has_gmail:
+            if not never_connected_signup_eligible(db, user):
+                continue
             if (now - created) < EMAIL10_DELAY:
                 continue
             if not already_sent(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE):
@@ -1893,6 +1915,50 @@ def queue_next_7_days(db=None, now: datetime = None,
 
     # ---- the new-customer letters, per person ----------------------- #
     onboarding_on = onboarding_lifecycle_enabled()
+    incomplete_due = {'signup_10': [], 'signup_11': []}
+    for user in users:
+        if not never_connected_signup_eligible(db, user):
+            continue
+        created = _parse_dt(user.get('created_at'))
+        if created is None:
+            continue
+        try:
+            sent10 = last_sent_at(
+                db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE)
+        except Exception:
+            continue
+        if sent10 is None:
+            step, when_dt = 'signup_10', created + EMAIL10_DELAY
+        else:
+            try:
+                sent11 = last_sent_at(
+                    db, user['id'], 'signup', 'signup_11', SIGNUP_EPISODE)
+            except Exception:
+                continue
+            if sent11 is not None:
+                continue
+            step, when_dt = 'signup_11', sent10 + EMAIL11_DELAY
+        if when_dt <= horizon:
+            person = _queue_person(user)
+            person['date'] = max(now, when_dt).date().isoformat()
+            incomplete_due[step].append(person)
+    for step, label in (('signup_10', 'finish setup'),
+                        ('signup_11', 'finish setup reminder')):
+        due = incomplete_due[step]
+        if due:
+            letters.append({
+                'date': min(p['date'] for p in due),
+                'what': f'new customer: {label}',
+                'subject': build_gmail_not_connected_email(
+                    'there', 1 if step == 'signup_10' else 2)['subject'],
+                'sends_in_their_morning': 'hourly when due',
+                'will_actually_send': onboarding_on,
+                'blocked_by': (None if onboarding_on else
+                               'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),
+                'going_to': sorted(due, key=lambda p: p['date']),
+                'count': len(due),
+                'not_going_to': {},
+            })
     for step, delay, label in (('onboard_3', EMAIL3_DELAY, 'texting'),
                                ('onboard_4', EMAIL4_DELAY, 'household')):
         due = []

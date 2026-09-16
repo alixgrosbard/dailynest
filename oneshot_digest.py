@@ -660,13 +660,90 @@ def _model_rejects_temperature(model):
     )
 
 
+# WRITER PROMPT CACHE PREFIX (AI-cost plan Step D, 2026-09-15). Default
+# OFF. The writer prompt used to be ONE user message with today's date,
+# the parent, the kids and the calendar strip at the top, then ~4,000
+# tokens of fixed rulebook and schema, then the emails. xAI caches a
+# request prefix only at message granularity (messages at the start of
+# the array that match a previous request exactly), so with the family's
+# name in the first line the rulebook was re-paid in full on every call.
+# ON: the rulebook becomes the `system` message with no per-family or
+# per-day value inside it, and everything that changes (date, parent,
+# kids, calendar strip, per-window email lists, Remember block, emails)
+# rides in the user message. The same rulebook is then byte-identical
+# across every chunk, retry, look-back and family that shares the same
+# feature flags, and the x-grok-conv-id header is a hash of that rulebook
+# so those requests land on the same server (xAI caches per server).
+# OFF = the old single message, byte-identical. Rollback = unset.
+# SUNSET: make unconditional and delete the flag after two clean fleet
+# weeks with cache hits in the logs and letters graded equal off delivered
+# Resend HTML. `WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS` may only narrow.
+PROMPT_SPLIT_MARKER = '\n\x1e<<DAILYNEST-BRIEFING-SPLIT>>\x1e\n'
+
+
+def prompt_cache_prefix_enabled():
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def prompt_cache_prefix_enabled_for(email):
+    """Flag on, and (when the narrowing list is set) this family is on it."""
+    if not prompt_cache_prefix_enabled():
+        return False
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS') or '').strip()
+    if not raw:
+        return True
+    wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    return (email or '').strip().lower() in wanted
+
+
+def split_cached_prompt(prompt):
+    """(stable_prefix, dynamic_body) for a marked prompt; (None, prompt)
+    for a plain one. A marker that is not exactly once is treated as
+    plain, so a stray marker can never drop half the prompt."""
+    if not isinstance(prompt, str) or prompt.count(PROMPT_SPLIT_MARKER) != 1:
+        return None, prompt
+    stable, dynamic = prompt.split(PROMPT_SPLIT_MARKER, 1)
+    if not stable.strip() or not dynamic.strip():
+        return None, prompt.replace(PROMPT_SPLIT_MARKER, '\n')
+    return stable, dynamic
+
+
+def prompt_cache_key(stable):
+    """Routing key for x-grok-conv-id: every request carrying this exact
+    rulebook asks the same server, which is where its cache lives."""
+    import hashlib
+    return 'dn-writer-' + hashlib.sha256(
+        (stable or '').encode('utf-8')).hexdigest()[:32]
+
+
 def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
-    """messages.create kwargs. Omit temperature on models that 400 on it."""
+    """messages.create kwargs. Omit temperature on models that 400 on it.
+
+    A prompt carrying PROMPT_SPLIT_MARKER (build_oneshot_prompt with the
+    cache-prefix flag on) is sent as system=rulebook + one user message.
+    xAI's Anthropic-shaped door takes `system` as a plain string and does
+    not accept cache_control; Anthropic proper needs the explicit
+    ephemeral breakpoint to cache anything, so it gets the block form.
+    """
+    stable, body = split_cached_prompt(prompt)
     kw = {
         'model': model,
         'max_tokens': max_tokens,
-        'messages': [{'role': 'user', 'content': prompt}],
+        'messages': [{'role': 'user', 'content': body}],
     }
+    if stable is not None:
+        try:
+            from llm_client import writer_vendor
+            vendor = writer_vendor()
+        except Exception:
+            vendor = 'anthropic'
+        if vendor == 'xai':
+            kw['system'] = stable
+            kw['extra_headers'] = {'x-grok-conv-id': prompt_cache_key(stable)}
+        else:
+            kw['system'] = [{'type': 'text', 'text': stable,
+                             'cache_control': {'type': 'ephemeral'}}]
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
     elif max_tokens == MAX_OUTPUT_TOKENS:
@@ -678,17 +755,94 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     return kw
 
 
+def _http_status_from_err(err):
+    """Best-effort HTTP status code off an SDK exception."""
+    for attr in ('status_code', 'status'):
+        val = getattr(err, attr, None)
+        if isinstance(val, int):
+            return val
+    match = re.search(r'Error code:\s*(\d{3})', str(err or ''))
+    return int(match.group(1)) if match else None
+
+
+def _cloudflare_origin_blip(err):
+    """Cloudflare's own 520-524 for the origin (api.x.ai), not the model
+    itself being unwell. Grok writer runs max_retries=0 on purpose (an
+    oversized-request timeout retry burned 15 minutes 2026-08-21), so this
+    class needs its own one-shot retry or it never gets one."""
+    if _http_status_from_err(err) in (520, 521, 522, 523, 524):
+        return True
+    text = str(err or '').lower()
+    return 'cloudflare' in text and 'retryable' in text and 'true' in text
+
+
+def _retry_after_seconds(err, default=60):
+    match = re.search(r'retry_after\D*(\d+)', str(err or ''))
+    if not match:
+        return default
+    seconds = int(match.group(1))
+    return max(15, min(90, seconds))
+
+
 def _messages_create(client, **kw):
     """Call messages.create. If this SDK build does not take
-    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that.
+    Cloudflare 520-524 on api.x.ai is a one-shot wait-and-retry (the
+    writer runs max_retries=0 so the SDK will not).
+
+    Times the call (claude_usage.begin_call()) so a successful response's
+    duration reaches claude_calls via the caller's own _log_oneshot_call
+    -> claude_usage.log. Every attempt that RAISES here is recorded too
+    (outcome timeout/rate_limited/error, zero tokens, cost unknown --
+    never zero) under caller 'oneshot_digest.call_failed', because a
+    failed 2.0 model call used to be invisible to spend telemetry. The
+    Cloudflare blip's first attempt is a real failed call and is logged
+    before the retry; the retry gets its own timer and, if it fails, its
+    own row. Imported lazily, matching every other llm_client use in this
+    module."""
+    def _begin():
+        try:
+            import claude_usage
+            claude_usage.begin_call()
+        except Exception:
+            pass
+
+    def _record_failure(e):
+        try:
+            import claude_usage
+            claude_usage.log_failure(
+                e, caller='oneshot_digest.call_failed', model=kw.get('model'))
+        except Exception:
+            pass
+
+    def _create_once(kwargs):
+        try:
+            return client.messages.create(**kwargs)
+        except TypeError as e:
+            if 'temperature' in str(e) and 'temperature' in kwargs:
+                kwargs = dict(kwargs)
+                kwargs.pop('temperature', None)
+                print('[oneshot] SDK rejected temperature; retrying without it')
+                return client.messages.create(**kwargs)
+            raise
+
+    _begin()
     try:
-        return client.messages.create(**kw)
-    except TypeError as e:
-        if 'temperature' in str(e) and 'temperature' in kw:
-            kw = dict(kw)
-            kw.pop('temperature', None)
-            print('[oneshot] SDK rejected temperature; retrying without it')
-            return client.messages.create(**kw)
+        return _create_once(kw)
+    except Exception as e:
+        # Recorded whether the failure was the first attempt, the
+        # no-temperature retry, or a non-temperature TypeError.
+        _record_failure(e)
+        if _cloudflare_origin_blip(e):
+            wait = _retry_after_seconds(e)
+            print(f'[oneshot] Grok Cloudflare blip; waiting {wait}s then retrying once')
+            time.sleep(wait)
+            _begin()
+            try:
+                return _create_once(kw)
+            except Exception as e2:
+                _record_failure(e2)
+                raise
         raise
 
 
@@ -1195,15 +1349,17 @@ def preference_sentences_for(email):
 def _strip_quoted_tail(body: str) -> str:
     """Cut quoted reply history so only the message's new content rides in.
 
-    Prefers the battle-tested ClaudeParser._strip_quoted_reply (same marker
-    definitions the pipeline uses); falls back to a simple local heuristic if
-    that import is unavailable. Fail-open: returns the input on any error.
+    Prefers the battle-tested _strip_quoted_reply (same marker definitions
+    the 1.0 pipeline uses, extracted to a small standalone module so 2.0
+    doesn't have to import the 12,000+-line claude_parser.py to reach it);
+    falls back to a simple local heuristic if that import is unavailable.
+    Fail-open: returns the input on any error.
     """
     if not body:
         return body or ''
     try:
-        from claude_parser import ClaudeParser
-        return ClaudeParser._strip_quoted_reply(body)
+        from oneshot_shared_utils import _strip_quoted_reply
+        return _strip_quoted_reply(body)
     except Exception:
         pass
     try:
@@ -1462,14 +1618,11 @@ def _required_one_brain_prompt_replace(prompt, old, new, label):
 
 
 def _typed_memory_prose(remember_block):
-    """Keep only the human continuity portions beside typed memory."""
     kept = []
     skip = False
-    duplicate_headers = (
-        'SHARED STATE', 'OPEN TO-DOS', 'FUTURE STORED ITEMS', 'DISMISSED')
+    headers = ('SHARED STATE', 'OPEN TO-DOS', 'FUTURE STORED ITEMS', 'DISMISSED')
     for line in str(remember_block or '').splitlines():
-        upper = line.strip().upper()
-        if upper.startswith(duplicate_headers):
+        if line.strip().upper().startswith(headers):
             skip = True
             continue
         if skip and not line.strip():
@@ -1481,84 +1634,44 @@ def _typed_memory_prose(remember_block):
 
 
 def _private_memory_source_registry(emails):
-    """Expose exact current-source bindings only in the private memory pass.
-
-    The ordinary email rows intentionally keep their historical source
-    contract.  A memory proposal needs the provider identity and source clock
-    that the model can copy into its validation envelope, though, so expose a
-    compact registry beside typed memory whenever that private pass is active.
-    """
     lines = [
-        'PRIVATE CURRENT SOURCE REGISTRY (memory validation only; not a '
-        'customer-visible row):',
-        'Copy source_email_id, source_mailbox_user_id, and source_timestamp '
-        'exactly from the matching current email. Do not use an EMAIL number '
-        'as a source ID, and do not borrow an older memory source clock.',
+        'PRIVATE CURRENT SOURCE REGISTRY (memory validation only; not a customer-visible row):',
+        'Copy source_email_id, source_mailbox_user_id, and source_timestamp exactly from the matching current email.',
     ]
     from briefing_memory import _context_source_clock, _context_source_identity
     for number, source in enumerate(emails or [], 1):
         if not isinstance(source, dict):
             continue
         source_id = _real_gmail_id(_context_source_identity(source)[0])
-        mailbox = str(
-            source.get('source_mailbox_user_id') or
-            source.get('mailbox_user_id') or
-            source.get('source_mailbox_id') or '').strip()
+        mailbox = str(source.get('source_mailbox_user_id') or source.get('mailbox_user_id') or source.get('source_mailbox_id') or '').strip()
         clock = _context_source_clock(source)
-        if not source_id or not mailbox or not clock:
-            # An incomplete binding is not useful evidence and must not be
-            # silently presented as an exact source the model can cite.
-            continue
-        lines.append(
-            f'- current email {number}: source_email_id={source_id}; '
-            f'source_mailbox_user_id={mailbox}; source_timestamp={clock}')
+        if source_id and mailbox and clock:
+            lines.append(f'- current email {number}: source_email_id={source_id}; source_mailbox_user_id={mailbox}; source_timestamp={clock}')
     return '\n'.join(lines)
 
 
 def _typed_memory_block(snapshot):
     if not isinstance(snapshot, dict):
         return ''
-    empty = not snapshot.get('facts') and not snapshot.get('_memory_index')
     manifest = snapshot.get('manifest') or {}
+    empty = not snapshot.get('facts') and not snapshot.get('_memory_index')
     page = manifest.get('page_index')
     pages = manifest.get('page_count')
-    page_label = (f' page {int(page) + 1} of {int(pages)}'
-                  if page is not None and pages else '')
-    contract = (
-        'TYPED MEMORY%s%s (structured stored facts, not current email evidence). '
-        'For every fact on this page, either list its exact memory_ref in '
-        'memory_decisions.reviewed_refs or emit one sparse memory_decisions.'
-        'mutations record. Omitted refs are unaccounted, never done, deleted, '
-        'or dismissed. Keep preferences and yesterday continuity separate. '
-        'For a MEMORY row copy memory_ref, item_id, revision and stored source '
-        'identity exactly; never borrow a current EMAIL ref or quote. This '
-        'private proposal slice allows only keep and update. Resolve and merge '
-        'are deferred to Task 3 transactional semantics. Each decision '
-        'has memory_ref, revision, action and reason.' % (
-            page_label,
-            ' EMPTY SNAPSHOT: this is the first context admission pass. '
-            'A current source may support remembering a pickup policy, '
-            'contact, or instruction as private context without inventing a '
-            'date, event, task, or customer-visible row.' if empty else ''))
+    page_label = f' page {int(page) + 1} of {int(pages)}' if page is not None and pages else ''
+    contract = ('TYPED MEMORY%s%s (structured stored facts, not current email evidence). '
+                'For every fact on this page, either list its exact memory_ref in '
+                'memory_decisions.reviewed_refs or emit one sparse memory_decisions.mutations record. '
+                'Omitted refs are unaccounted, never done, deleted, or dismissed. '
+                'For a MEMORY row copy memory_ref, item_id, revision and stored source identity exactly. '
+                'This private proposal slice allows only keep and update.' %
+                (page_label, ' EMPTY SNAPSHOT: a current source may support remembering a pickup policy, contact, or instruction as private context.' if empty else ''))
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
-              '"mutations": [{"memory_ref": "exact memory_ref", '
-              '"revision": int, "action": "keep|update", '
-              '"reason": str, "values": {}, "source_email_id": str, '
-              '"source_mailbox_user_id": str, "evidence_quote": str, '
-              '"source_timestamp": str, '
-              '"field_quotes": {}}], '
-              '"new_context_proposals": [{"response_ref": "local ref", '
-              '"reason": str, "fields": {"context_type|title|name|'
-              'description|instructions|policy|contact|audience|school|'
-              'program|child": str}, "source_email_id": str, '
-              '"source_mailbox_user_id": str, "source_timestamp": str, '
-              '"evidence_quote": str, "field_quotes": {}}]}\n')
-    payload = json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':'))
-    return '\n' + contract + schema + payload + '\n'
+              '"mutations": [{"memory_ref": "exact memory_ref", "revision": int, "action": "keep|update", "reason": str, "values": {}, "source_email_id": str, "source_mailbox_user_id": str, "evidence_quote": str, "source_timestamp": str, "field_quotes": {}}], '
+              '"new_context_proposals": [{"response_ref": "local ref", "reason": str, "fields": {"context_type|title|name|description|instructions|policy|contact|audience|school|program|child": str}, "source_email_id": str, "source_mailbox_user_id": str, "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}]}\n')
+    return '\n' + contract + schema + json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':')) + '\n'
 
 
 def _prepare_memory_snapshot(snapshot, timezone_name=None):
-    """Copy a private snapshot and localize offset-bearing stored clocks."""
     if not isinstance(snapshot, dict):
         return None
     from copy import deepcopy
@@ -1569,27 +1682,17 @@ def _prepare_memory_snapshot(snapshot, timezone_name=None):
     except Exception:
         zone = None
     for fact in out.get('facts') or []:
-        if not isinstance(fact, dict):
+        if not isinstance(fact, dict) or fact.get('date_stripped') or fact.get('all_day'):
             continue
         fields = fact.get('fields') if isinstance(fact.get('fields'), dict) else {}
-        stripped = fact.get('date_stripped') or fields.get('date_stripped')
-        all_day = fact.get('all_day') or fields.get('all_day')
-        if stripped or all_day:
-            # The adapter intentionally removes unsupported dates and keeps
-            # all-day dates as dates.  An offset-bearing raw value must not
-            # resurrect or shift either representation at the writer edge.
-            continue
-        raw = (fields.get('start_time') or fields.get('deadline') or
-               fact.get('raw_start_time') or fact.get('raw_datetime'))
+        raw = fields.get('start_time') or fields.get('deadline') or fact.get('raw_start_time') or fact.get('raw_datetime')
         if not raw or not zone or not isinstance(raw, str):
             continue
         try:
-            from datetime import datetime
             parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
             if parsed.tzinfo is None:
                 continue
-            original = {'date': fact.get('date'), 'time': fact.get('time'),
-                        'raw': raw}
+            original = {'date': fact.get('date'), 'time': fact.get('time'), 'raw': raw}
             local = parsed.astimezone(zone)
             fact['date'] = local.date().isoformat()
             if fact.get('time') is not None:
@@ -1603,84 +1706,35 @@ def _prepare_memory_snapshot(snapshot, timezone_name=None):
 def _memory_pages(snapshot, page_size=24):
     if not isinstance(snapshot, dict):
         return []
-    facts = [fact for fact in snapshot.get('facts') or []
-             if isinstance(fact, dict) and fact.get('memory_ref')]
+    facts = [fact for fact in snapshot.get('facts') or [] if isinstance(fact, dict) and fact.get('memory_ref')]
     if not facts:
-        # An explicitly supplied empty snapshot is a meaningful first
-        # admission pass.  Keep one empty page so the writer receives the
-        # context contract and can propose a source-backed fact.
         page = dict(snapshot)
         manifest = dict(snapshot.get('manifest') or {})
-        manifest.update({'page_index': 0, 'page_count': 1,
-                         'page_refs': [],
-                         'supplied_refs': list(manifest.get('supplied_refs') or [])})
-        page['facts'] = []
-        page['_memory_index'] = []
-        page['manifest'] = manifest
-        page['_memory_index_capacity'] = {
-            'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
-        serialized_chars = len(json.dumps(
-            page, sort_keys=True, default=str, separators=(',', ':')))
-        page['_memory_capacity'] = {
-            'status': ('complete' if serialized_chars <= 32768 else 'exceeded'),
-            'chars': serialized_chars, 'max_chars': 32768,
-            'index_status': 'complete'}
-        if serialized_chars > 32768:
+        manifest.update({'page_index': 0, 'page_count': 1, 'page_refs': [], 'supplied_refs': list(manifest.get('supplied_refs') or [])})
+        page.update({'facts': [], '_memory_index': [], 'manifest': manifest})
+        page['_memory_index_capacity'] = {'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
+        chars = len(json.dumps(page, sort_keys=True, default=str, separators=(',', ':')))
+        page['_memory_capacity'] = {'status': 'complete' if chars <= 32768 else 'exceeded', 'chars': chars, 'max_chars': 32768, 'index_status': 'complete'}
+        if chars > 32768:
             page['_memory_capacity_error'] = True
         return [page]
     size = max(1, int(page_size or 24))
     pages = [facts[i:i + size] for i in range(0, len(facts), size)]
     refs = [str(fact['memory_ref']) for fact in facts]
-    memory_index = [{
-        'memory_ref': str(fact.get('memory_ref') or ''),
-        'kind': fact.get('kind'), 'item_id': fact.get('item_id'),
-        'revision': fact.get('revision'), 'title': fact.get('title'),
-        'child': fact.get('child'), 'date': fact.get('date'),
-        'time': fact.get('time'), 'status': fact.get('status'),
-        'source_email_id': ((fact.get('source') or {}).get('source_id')
-                            if isinstance(fact.get('source'), dict) else
-                            fact.get('source_email_id')),
-        'source_mailbox_user_id': ((fact.get('source') or {}).get(
-            'source_mailbox_user_id') if isinstance(fact.get('source'), dict)
-            else fact.get('source_mailbox_user_id')),
-        'source_timestamp': ((fact.get('source') or {}).get(
-            'source_timestamp') if isinstance(fact.get('source'), dict)
-            else fact.get('source_timestamp')),
-    } for fact in facts]
-    index_json = json.dumps(memory_index, sort_keys=True, default=str,
-                            separators=(',', ':'))
-    # The index is a compact identity/context bridge for later source chunks,
-    # not a second copy of the memory page.  Keep a finite budget and report
-    # overflow explicitly rather than silently dropping arbitrary refs.
-    index_capacity = 16000
-    index_ok = len(index_json) <= index_capacity
-    page_capacity = 32768
+    index = [{'memory_ref': str(f.get('memory_ref') or ''), 'kind': f.get('kind'), 'item_id': f.get('item_id'), 'revision': f.get('revision'), 'title': f.get('title'), 'child': f.get('child'), 'date': f.get('date'), 'time': f.get('time'), 'status': f.get('status'), 'source_email_id': ((f.get('source') or {}).get('source_id') if isinstance(f.get('source'), dict) else f.get('source_email_id')), 'source_mailbox_user_id': ((f.get('source') or {}).get('source_mailbox_user_id') if isinstance(f.get('source'), dict) else f.get('source_mailbox_user_id')), 'source_timestamp': ((f.get('source') or {}).get('source_timestamp') if isinstance(f.get('source'), dict) else f.get('source_timestamp'))} for f in facts]
+    index_json = json.dumps(index, sort_keys=True, default=str, separators=(',', ':'))
     result = []
     for page_index, page_facts in enumerate(pages):
         page = dict(snapshot)
         page['facts'] = page_facts
-        page['_memory_index'] = list(memory_index) if index_ok else []
-        page['_memory_index_capacity'] = {
-            'status': 'complete' if index_ok else 'exceeded',
-            'chars': len(index_json), 'max_chars': index_capacity,
-            'refs': len(memory_index) if index_ok else 0,
-        }
+        page['_memory_index'] = list(index) if len(index_json) <= 16000 else []
+        page['_memory_index_capacity'] = {'status': 'complete' if len(index_json) <= 16000 else 'exceeded', 'chars': len(index_json), 'max_chars': 16000, 'refs': len(index) if len(index_json) <= 16000 else 0}
         page_manifest = dict(snapshot.get('manifest') or {})
-        page_manifest.update({
-            'page_index': page_index, 'page_count': len(pages),
-            'page_refs': [str(fact['memory_ref']) for fact in page_facts],
-            'supplied_refs': refs,
-        })
+        page_manifest.update({'page_index': page_index, 'page_count': len(pages), 'page_refs': [str(f['memory_ref']) for f in page_facts], 'supplied_refs': refs})
         page['manifest'] = page_manifest
-        serialized_chars = len(json.dumps(
-            page, sort_keys=True, default=str, separators=(',', ':')))
-        page['_memory_capacity'] = {
-            'status': ('complete' if index_ok and
-                       serialized_chars <= page_capacity else 'exceeded'),
-            'chars': serialized_chars, 'max_chars': page_capacity,
-            'index_status': 'complete' if index_ok else 'exceeded',
-        }
-        if not index_ok or serialized_chars > page_capacity:
+        chars = len(json.dumps(page, sort_keys=True, default=str, separators=(',', ':')))
+        page['_memory_capacity'] = {'status': 'complete' if len(index_json) <= 16000 and chars <= 32768 else 'exceeded', 'chars': chars, 'max_chars': 32768, 'index_status': 'complete' if len(index_json) <= 16000 else 'exceeded'}
+        if len(index_json) > 16000 or chars > 32768:
             page['_memory_capacity_error'] = True
         result.append(page)
     return result
@@ -1690,12 +1744,10 @@ def _memory_checkpoint_key(snapshot):
     if not isinstance(snapshot, dict):
         return ''
     manifest = snapshot.get('manifest') or {}
-    return '%s:%s' % (manifest.get('input_digest') or '',
-                      manifest.get('page_index', 'all'))
+    return '%s:%s' % (manifest.get('input_digest') or '', manifest.get('page_index', 'all'))
 
 
 def _memory_context_for_chunk(memory_pages, index):
-    """Give every source chunk the page's facts or the trusted identity index."""
     if not memory_pages:
         return None
     if index < len(memory_pages):
@@ -1712,35 +1764,13 @@ def _memory_context_for_chunk(memory_pages, index):
 
 
 def _memory_response_scope(emails, memory_snapshot=None, caller=''):
-    """Return a deterministic server scope for response-local proposal refs.
-
-    A model may call every local proposal ``ctx1``.  Source IDs and the
-    memory page distinguish a genuine split/chunk response without inventing
-    a UUID during retry-sensitive normalization.  The scope is transport
-    metadata only and never becomes a persisted context identity.
-    """
     manifest = (memory_snapshot or {}).get('manifest') or {}
     source_ids = []
     for email in emails or []:
-        if not isinstance(email, dict):
-            continue
-        source_ids.append({
-            'mailbox': str(email.get('source_mailbox_user_id') or
-                           email.get('mailbox_user_id') or
-                           email.get('source_mailbox_id') or '').strip(),
-            'id': str(email.get('gmail_id') or email.get('id') or
-                      email.get('source_email_id') or
-                      email.get('email_id') or '').strip(),
-        })
-    material = {
-        'caller': str(caller or ''),
-        'source_ids': source_ids,
-        'memory_input_digest': str(manifest.get('input_digest') or ''),
-        'memory_page': manifest.get('page_index', 'all'),
-    }
-    return 'scope_' + hashlib.sha256(json.dumps(
-        material, sort_keys=True, default=str,
-        separators=(',', ':')).encode()).hexdigest()[:24]
+        if isinstance(email, dict):
+            source_ids.append({'mailbox': str(email.get('source_mailbox_user_id') or email.get('mailbox_user_id') or email.get('source_mailbox_id') or '').strip(), 'id': str(email.get('gmail_id') or email.get('id') or email.get('source_email_id') or email.get('email_id') or '').strip()})
+    material = {'caller': str(caller or ''), 'source_ids': source_ids, 'memory_input_digest': str(manifest.get('input_digest') or ''), 'memory_page': manifest.get('page_index', 'all')}
+    return 'scope_' + hashlib.sha256(json.dumps(material, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()[:24]
 
 
 def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
@@ -1750,8 +1780,6 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
     parsed['_memory_response_scope'] = scope
     for proposal in parsed.get('_memory_new_context_proposals') or []:
         if isinstance(proposal, dict):
-            # Scope is derived from the admitted source/page, never selected
-            # by the model or copied from a retry response.
             proposal['_memory_response_scope'] = scope
             proposal.pop('response_scope', None)
     return parsed
@@ -1759,9 +1787,7 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
 
 def _memory_sources(snapshot):
     result = {}
-    source_facts = list((snapshot or {}).get('facts') or [])
-    source_facts.extend((snapshot or {}).get('_memory_index') or [])
-    seen = set()
+    source_facts = list((snapshot or {}).get('facts') or []) + list((snapshot or {}).get('_memory_index') or [])
     for fact in source_facts:
         if not isinstance(fact, dict):
             continue
@@ -1769,37 +1795,16 @@ def _memory_sources(snapshot):
         ref = str(fact.get('memory_ref') or '').strip()
         if not item_id or not ref:
             continue
-        if (item_id, ref) in seen:
-            continue
-        seen.add((item_id, ref))
         source = fact.get('source') if isinstance(fact.get('source'), dict) else {}
-        result[item_id] = {
-            'memory_ref': ref,
-            'source_email_id': str(source.get('source_id') or
-                                   fact.get('source_email_id') or '').strip(),
-            'source_mailbox_user_id': str(
-                source.get('source_mailbox_user_id') or
-                fact.get('source_mailbox_user_id') or '').strip(),
-        }
+        result.setdefault(item_id, {'memory_ref': ref, 'source_email_id': str(source.get('source_id') or fact.get('source_email_id') or '').strip(), 'source_mailbox_user_id': str(source.get('source_mailbox_user_id') or fact.get('source_mailbox_user_id') or '').strip()})
     return result
 
 
 def _bind_typed_memory_rows(parsed, snapshot):
-    """Stamp only exact stored identities; invalid claims remain readable."""
-    source_facts = list((snapshot or {}).get('facts') or [])
-    source_facts.extend((snapshot or {}).get('_memory_index') or [])
-    facts = {str(f.get('memory_ref') or '').strip(): f
-             for f in source_facts
-             if isinstance(f, dict) and f.get('memory_ref')}
-    def _clear_claims(row):
-        for field in (
-                'source_kind', 'source_ref', 'source_email_id', 'source_subject',
-                'source_sender', 'source_mailbox_user_id', 'source_quote',
-                'source_evidence', 'gmail_id', '_source_email_id_claim',
-                '_source_mailbox_user_id_claim', '_source_grouped_input',
-                '_source_binding_ref', '_source_quote_proof',
-                '_source_quote_proof_source', '_stored_memory_identity',
-                '_state_item_id'):
+    source_facts = list((snapshot or {}).get('facts') or []) + list((snapshot or {}).get('_memory_index') or [])
+    facts = {str(f.get('memory_ref') or '').strip(): f for f in source_facts if isinstance(f, dict) and f.get('memory_ref')}
+    def clear(row):
+        for field in ('source_kind', 'source_ref', 'source_email_id', 'source_subject', 'source_sender', 'source_mailbox_user_id', 'source_quote', 'source_evidence', 'gmail_id', '_source_email_id_claim', '_source_mailbox_user_id_claim', '_source_grouped_input', '_source_binding_ref', '_source_quote_proof', '_source_quote_proof_source', '_stored_memory_identity', '_state_item_id'):
             row.pop(field, None)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
@@ -1808,26 +1813,18 @@ def _bind_typed_memory_rows(parsed, snapshot):
             ref = str(row.get('_memory_ref') or '').strip()
             fact = facts.get(ref)
             expected_id = str(fact.get('item_id') or '').strip() if fact else ''
-            row_id = str(row.get('_state_item_id') or '').strip()
-            expected_rev = fact.get('revision') if fact else None
-            claimed_rev = row.get('_memory_revision')
-            expected_kind = 'event' if key == 'events' else 'action'
-            if (not fact or not expected_id or
-                    str(fact.get('kind') or '') != expected_kind or
-                    row_id != expected_id or claimed_rev in (None, '') or
-                    str(claimed_rev) != str(expected_rev)):
-                _clear_claims(row)
+            if (not fact or not expected_id or str(fact.get('kind') or '') != ('event' if key == 'events' else 'action') or str(row.get('_state_item_id') or '').strip() != expected_id or row.get('_memory_revision') in (None, '') or str(row.get('_memory_revision')) != str(fact.get('revision'))):
+                clear(row)
                 row['_memory_binding_error'] = 'memory_identity_mismatch'
                 continue
             expected = _memory_sources({'facts': [fact]}).get(expected_id, {})
             claimed = str(row.get('_source_email_id_claim') or '').strip()
             if claimed and claimed != expected.get('source_email_id', ''):
-                _clear_claims(row)
+                clear(row)
                 row['_memory_binding_error'] = 'memory_source_mismatch'
                 continue
             row['source_email_id'] = expected.get('source_email_id', '')
-            row['source_mailbox_user_id'] = expected.get(
-                'source_mailbox_user_id', '')
+            row['source_mailbox_user_id'] = expected.get('source_mailbox_user_id', '')
             row['_memory_ref'] = ref
             row['_stored_memory_identity'] = True
     return parsed
@@ -1836,7 +1833,8 @@ def _bind_typed_memory_rows(parsed, snapshot):
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
                          variant_override=None,
-                         one_brain_override=None, memory_snapshot=None) -> str:
+                         one_brain_override=None,
+                         cache_prefix_override=None, memory_snapshot=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -1921,16 +1919,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     ]
     source_rule = ''
     evidence_rule = ''
+    # Per-window schema fields and the two rules that name email numbers.
+    # `window_schema` is what the OFF prompt has always emitted (only when
+    # this window has such emails); `window_schema_split` / the *_split
+    # rules are the cache-prefix layout, where the rulebook may not carry a
+    # window's numbers, so the fields are always declared and the numbers
+    # ride in the briefing message under PRIMARY EMAILS / PUBLISHED SOURCE
+    # FACT EMAILS (empty list = nothing to account for).
+    window_schema = ''
+    window_schema_split = ''
+    evidence_rule_split = ''
+    source_rule_split = ''
+    briefing_email_lists = ''
     if one_brain and decision_mail_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_email_nums": [int]'''
         evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
     {decision_mail_nums}, either use it as the source of every real kid row it
     contains, or put its number in ignored_email_nums only when it has no
     current or upcoming kid consequence. Never let an email disappear merely
     because the letter already has enough rows.\n'''
+        briefing_email_lists += (
+            f'PRIMARY EMAILS needing your explicit decision (rule 13): '
+            f'{decision_mail_nums}\n')
     if one_brain and direct_source_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_source_email_nums": [int]'''
         source_rule = f'''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
     Account for every one of EMAIL {direct_source_nums}: either use it as the
@@ -1941,6 +1954,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     days, picture days and retakes, first and last days, closures,
     conferences, performances, deadlines, forms, payments, changes, gear,
     and supplies stay. Never omit a source fact silently.\n'''
+        briefing_email_lists += (
+            f'PUBLISHED SOURCE FACT EMAILS to account for (rule 14): '
+            f'{direct_source_nums}\n')
+    if one_brain:
+        window_schema_split = ''',
+  "ignored_email_nums": [int],
+  "ignored_source_email_nums": [int]'''
+        evidence_rule_split = '''\n13. Every EMAIL must receive your explicit decision. For each primary EMAIL
+    number listed under PRIMARY EMAILS in THIS BRIEFING, either use it as the
+    source of every real kid row it contains, or put its number in
+    ignored_email_nums only when it has no current or upcoming kid
+    consequence. Never let an email disappear merely because the letter
+    already has enough rows. If THIS BRIEFING lists no PRIMARY EMAILS,
+    ignored_email_nums is [].\n'''
+        source_rule_split = '''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
+    Account for every EMAIL number listed under PUBLISHED SOURCE FACT EMAILS
+    in THIS BRIEFING: either use it as the source of a real row, or put its
+    email number in ignored_source_email_nums. This is your editorial
+    decision; no later checker may make it. Ignore only items with no
+    consequence for these kids, such as prospective-family tours or adult
+    district meetings. Field days, picture days and retakes, first and last
+    days, closures, conferences, performances, deadlines, forms, payments,
+    changes, gear, and supplies stay. Never omit a source fact silently. If
+    THIS BRIEFING lists none, ignored_source_email_nums is [].\n'''
+    schema_rest = ''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
     from digest_controls_config import enabled as _digest_controls_v2
@@ -1969,7 +2007,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
             '"YYYY-MM-DD", "confidence": "high", '
             '"evidence_quote": "exact source words"} or null')
-        schema_extra += ''',
+        schema_rest += ''',
   "already_handled": [
     {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
       "confidence": "high for confirmed; high|medium|low for a negative status",
@@ -1984,7 +2022,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          '"series_key_evidence": "exact source words or empty"' +
                          (', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}'
                           if schedule_changes else ''))
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
       "status": "canceled|active for event, completed for action, or empty",
@@ -2009,7 +2047,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             ', "item_id": "exact SHARED STATE event ID or empty"'
             if not controls_v2 else '') +
             ', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}')
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event", "item_id": "exact SHARED STATE event ID",
       "confirmed": true,
@@ -2054,7 +2092,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"time": "exact words OR {source_ref, quote} companion evidence"}'
         if one_brain and controls_v2 else '')
     if one_brain and controls_v2:
-        schema_extra += ''',
+        schema_rest += ''',
   "source_groups": [
     {"source_ref": "exact SOURCE ref",
      "events": [{"title": str, "date": "YYYY-MM-DD or null", "time": str,
@@ -2093,47 +2131,47 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about what this class learned, made, read, practiced, or reached a social milestone in, or consequential parent context not already fully conveyed by the normal event and action rows",
+    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about a concrete classroom experience: what this class learned, made, read, practiced, or reached a social milestone in",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for a
-   useful, source-backed classroom insight: something the children concretely
-   learned, made, read, practiced, or reached as a social milestone, or
-   consequential parent context not already fully conveyed by the normal event
-   and action rows. Omit a pure thank-you or weekend wishes, meal plan or
-   newsletter-posted notice, class-parent introduction, or link-only ping.
-   Never write meta-commentary such as "no learning recap," "logistics-only,"
-   or "email does not contain." Keep important logistics as normal event or
-   action rows with every condition, date, and source fact intact; they do not
-   require an opening. If an inaccessible but important portal message says a
-   required form, test result, or urgent notice awaits, keep a specific follow-up
-   action and state the uncertainty rather than dropping every "open" task.
-   Do not turn ads or optional generic program offers into commitments or errands
-   merely because they name a school or child. Preserve enrolled activities,
-   real requests, deadlines, baby care, school closures, and learning-only
-   insights. Do not infer a child, activity, URL, or detail. Copy one supporting
-   quote and only photo or gallery URLs printed in that exact email. Do not emit
-   school-wide bulletins, activity-program mail, remembered state, or an update
-   with no exact source. A learning-only classroom update is legitimate even
-   with no event or ask. A gallery link belongs only in this opening. A request
-   to send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: optional, and only for a concrete source-backed classroom
+   experience the children learned, made, read, practiced, or reached as a social
+   milestone. Preserve specific teacher language such as “we,” “our,” and “our
+   mathematicians”. Do not flatten vivid source language into generic school prose.
+   Do not present a paraphrase as a verbatim teacher quote. Omit a pure thank-you
+   or weekend wishes, meal plan or newsletter-posted notice, class-parent introduction,
+   link-only ping, welcome, or gallery-posted announcement. A photo or gallery link
+   may accompany a substantive classroom narrative but cannot create an opening by
+   itself. Never write meta-commentary such as "no learning recap," "logistics-only,"
+   or "email does not contain." Every distinct real request stays in normal rows:
+   conditional forms and photo requests; teacher, office, attendance, bus, and medical
+   contact routing; recurring pickup and checkout instructions; daily gear and every
+   intake option. Preserve standing follow-up and contingency instructions separately
+   from an initial one-time form. Use a concise natural task title. Put conditions and
+   detailed routing in its description. Never leave a dangling clause. Preserve every
+   source fact. Do not invent a deadline.
+   A photo request is an action; a photo gallery is only a link. Keep important logistics
+   as normal event or action rows. For an inaccessible portal's required form, test result,
+   or urgent notice, keep a specific follow-up action and state the uncertainty. Do not
+   turn ads or optional generic program offers into errands. Preserve enrolled activities,
+   real requests, deadlines, baby care, school closures, and learning-only insights. Do
+   not infer a child, activity, URL, or detail. Copy one supporting quote and only photo
+   or gallery URLs printed in that exact email. Do not emit school-wide bulletins,
+   activity-program mail, remembered state, or an update with no exact source.\n''' if _classroom_on else ''
 
-    typed_memory = _typed_memory_block(memory_snapshot)
-    memory_prose = (_typed_memory_prose(remember_block)
-                    if memory_snapshot is not None else remember_block)
-    private_source_registry = (
-        _private_memory_source_registry(emails)
-        if memory_snapshot is not None else '')
-    memory_suffix = (remember_block if memory_snapshot is None else
-                     f'{typed_memory}{private_source_registry}\n'
-                     f'{memory_prose}\n\n')
-    out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
-{today_line} You work for {parent_first}. Kids on file:
-{kids_block}
-{calendar_block}
-Read every email below and produce the daily briefing a capable human \
+    head = (
+        "You are a sharp family chief-of-staff reviewing this parent's inbox. "
+        f"{today_line} You work for {parent_first}. Kids on file:\n"
+        f"{kids_block}\n{calendar_block}\n")
+
+    def _core(child_values_text, past_text, evidence_rule_text,
+              source_rule_text, schema_extra_text):
+        """The rulebook. OFF fills the family's names and today's date in;
+        the cache-prefix layout points at THIS BRIEFING instead so the
+        text is the same for every family, chunk and morning."""
+        return f"""Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
 the parent needs to do. Every registered kid belongs, including a baby \
 whose inbox was quiet today. The summary must describe what is actually \
@@ -2152,7 +2190,7 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
-  ]{classroom_schema}{schema_extra}
+  ]{classroom_schema}{schema_extra_text}
 }}
 
 Rules:{classroom_rule}
@@ -2186,7 +2224,7 @@ Rules:{classroom_rule}
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).{cal_rule}
-3. "child" must be one of the registered names ({child_values}),
+3. "child" must be one of the registered names ({child_values_text}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
    registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
@@ -2230,7 +2268,7 @@ Rules:{classroom_rule}
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
-8. Past events (before {today_iso}) only matter if there is still something
+8. Past events (before {past_text}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
    read in August is out of season — but an enrolled camp's end date, a
@@ -2245,11 +2283,43 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
-{evidence_rule}{source_rule}
+{evidence_rule_text}{source_rule_text}
 {extra_rules}
-{memory_suffix}EMAILS ({len(email_blocks)} total, most recent window):
+"""
 
-{emails_block}"""
+    memory_prose = (_typed_memory_prose(remember_block)
+                    if memory_snapshot is not None else remember_block)
+    memory_suffix = (remember_block if memory_snapshot is None else
+                     f'{_typed_memory_block(memory_snapshot)}'
+                     f'{_private_memory_source_registry(emails)}\n'
+                     f'{memory_prose}\n\n')
+    tail = (f"{memory_suffix}EMAILS ({len(email_blocks)} total, most recent "
+            f"window):\n\n{emails_block}")
+
+    split_prefix = (prompt_cache_prefix_enabled_for(email)
+                    if cache_prefix_override is None
+                    else bool(cache_prefix_override))
+    if split_prefix:
+        # Stable rulebook: no name, no date, no email number. Everything
+        # per-family / per-day / per-window moves into `briefing`.
+        out = ("You are a sharp family chief-of-staff reviewing a parent's "
+               "inbox. The parent, the kids, today's date, the calendar strip "
+               "and the emails are in the briefing message that follows these "
+               "instructions.\n"
+               + _core('the registered names listed under "Kids on file" '
+                       'in THIS BRIEFING',
+                       "today's date in THIS BRIEFING",
+                       evidence_rule_split, source_rule_split,
+                       schema_extra + window_schema_split + schema_rest))
+        briefing = ("THIS BRIEFING\n"
+                    f"{today_line} You work for {parent_first}. Kids on file:\n"
+                    f"{kids_block}\n{calendar_block}\n"
+                    + briefing_email_lists + tail)
+    else:
+        out = head + _core(child_values, today_iso, evidence_rule,
+                           source_rule,
+                           schema_extra + window_schema + schema_rest) + tail
+        briefing = None
 
     if one_brain:
         # The writer is the editorial authority. The layer is presentation,
@@ -2385,6 +2455,11 @@ success cannot survive.'''
                 variant_override=variant_override)
         except Exception as _variant_err:
             print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if briefing is not None:
+        # One string still, so every caller that stores, hashes or bench-
+        # prints the prompt keeps working; _oneshot_create_kwargs splits it
+        # into system + user at the marker.
+        return out + PROMPT_SPLIT_MARKER + briefing
     return out
 
 
@@ -3681,15 +3756,12 @@ def _normalize_child_one_brain(value, children):
 
 
 def _normalize_new_context_proposal(raw):
-    """Keep a model's new-context proposal transport-local and lossless.
-
-    ``response_ref`` is deliberately not an item identity.  It is only a
-    binding handle for the server-owned frozen mapping added after the writer
-    response.  In particular, never copy a model-supplied context/build ID,
-    revision, lifecycle state, or timestamp into application input here.
-    """
+    """Sanitize a writer proposal before source admission."""
     if not isinstance(raw, dict):
         return None
+    fields = raw.get('fields')
+    if fields is None:
+        fields = raw.get('accepted_fields')
     out = {
         'response_ref': str(raw.get('response_ref') or
                            raw.get('proposal_ref') or '').strip(),
@@ -3704,32 +3776,21 @@ def _normalize_new_context_proposal(raw):
             raw.get('evidence_quote') or raw.get('source_quote')),
         'field_quotes': (dict(raw.get('field_quotes'))
                          if isinstance(raw.get('field_quotes'), dict) else {}),
+        'fields': ({str(k): str(v).strip() for k, v in fields.items()}
+                   if isinstance(fields, dict) else {}),
     }
-    fields = raw.get('fields')
-    if fields is None:
-        fields = raw.get('accepted_fields')
     if isinstance(fields, dict):
-        invalid_fields = sorted(
-            str(key) for key, value in fields.items()
-            if not isinstance(value, str) or not value.strip())
-        if invalid_fields:
-            out['_invalid_field_types'] = invalid_fields
-    out['fields'] = ({str(k): str(v).strip() for k, v in fields.items()}
-                     if isinstance(fields, dict) else {})
-    # This is added by the server after chunk admission.  It is not part of
-    # the model JSON contract and therefore cannot become a trusted ID.
-    if raw.get('_memory_response_scope') not in (None, ''):
-        out['_memory_response_scope'] = str(
-            raw.get('_memory_response_scope')).strip()
-    elif raw.get('response_scope') not in (None, ''):
-        out['response_scope'] = str(raw.get('response_scope')).strip()
-    # Preserve an explicit forbidden claim for fail-closed validation, while
-    # keeping it out of the proposed storage fields.
+        invalid = sorted(str(k) for k, v in fields.items()
+                         if not isinstance(v, str) or not v.strip())
+        if invalid:
+            out['_invalid_field_types'] = invalid
+    scope = raw.get('_memory_response_scope') or raw.get('response_scope')
+    if scope:
+        out['_memory_response_scope'] = str(scope).strip()
     forbidden = sorted(set(raw) & {
-        'owner_id', 'context_id', 'item_id', 'id', 'build_id', 'decision_key', 'memory_ref',
-        'revision', 'lifecycle_status', 'status', 'applied_at',
-        'accepted_at', 'created_at', 'updated_at',
-    })
+        'owner_id', 'context_id', 'item_id', 'id', 'build_id', 'decision_key',
+        'memory_ref', 'revision', 'lifecycle_status', 'status', 'applied_at',
+        'accepted_at', 'created_at', 'updated_at'})
     if forbidden:
         out['_forbidden_metadata'] = forbidden
     return out
@@ -3785,10 +3846,10 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(e.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(e.get('item_id') or '').strip(),
         }
-        if str(e.get('memory_ref') or '').strip():
-            row['_memory_ref'] = str(e.get('memory_ref')).strip()
-            row['_memory_revision'] = e.get('memory_revision', e.get('revision'))
         if one_brain:
+            if str(e.get('memory_ref') or '').strip():
+                row['_memory_ref'] = str(e.get('memory_ref')).strip()
+                row['_memory_revision'] = e.get('memory_revision', e.get('revision'))
             end_time = str(e.get('end_time') or '').strip()
             if end_time:
                 row['end_time'] = end_time
@@ -3856,10 +3917,10 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(a.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(a.get('item_id') or '').strip(),
         }
-        if str(a.get('memory_ref') or '').strip():
-            row['_memory_ref'] = str(a.get('memory_ref')).strip()
-            row['_memory_revision'] = a.get('memory_revision', a.get('revision'))
         if one_brain:
+            if str(a.get('memory_ref') or '').strip():
+                row['_memory_ref'] = str(a.get('memory_ref')).strip()
+                row['_memory_revision'] = a.get('memory_revision', a.get('revision'))
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
             try:
                 from sunday_planning import normalize_note
@@ -3886,30 +3947,24 @@ def _normalize_parsed(data, children, one_brain=False):
     if one_brain:
         if data.get('memory_decisions'):
             memory_decisions = data.get('memory_decisions')
-            if isinstance(memory_decisions, dict):
-                parsed['_memory_decisions'] = dict(memory_decisions)
+            parsed['_memory_decisions'] = (dict(memory_decisions)
+                                           if isinstance(memory_decisions, dict)
+                                           else memory_decisions)
+            if isinstance(parsed['_memory_decisions'], dict):
                 parsed['_memory_decisions'].setdefault('reviewed_refs', [])
                 parsed['_memory_decisions']['mutations'] = list(
                     memory_decisions.get('mutations') or
                     memory_decisions.get('decisions') or [])
-            else:
-                parsed['_memory_decisions'] = memory_decisions
         proposals = data.get('new_context_proposals')
         if proposals is None and isinstance(data.get('memory_decisions'), dict):
             proposals = data['memory_decisions'].get('new_context_proposals')
         if isinstance(proposals, dict):
             proposals = [proposals]
         if proposals is not None:
-            normalized_proposals = [
-                proposal for proposal in (
-                    _normalize_new_context_proposal(raw)
-                    for raw in (proposals or [])) if proposal is not None]
-            parsed['_memory_new_context_proposals'] = normalized_proposals
-            if isinstance(parsed.get('_memory_decisions'), dict):
-                # Keep exactly one sanitized transport representation.  The
-                # raw nested model list must never be the union input.
-                parsed['_memory_decisions']['new_context_proposals'] = (
-                    normalized_proposals)
+            normalized = [_normalize_new_context_proposal(raw)
+                          for raw in (proposals or [])]
+            parsed['_memory_new_context_proposals'] = [
+                item for item in normalized if item is not None]
         try:
             from sunday_planning import normalize_receipt
             parsed['already_handled'] = [
@@ -4113,6 +4168,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                 data[key] = rows
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
         if memory_snapshot is not None:
+            parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
             parsed = _stamp_memory_response_scope(
                 parsed, emails, memory_snapshot, caller)
         return _ship_without_proven_links(parsed, error), resp, data
@@ -4122,8 +4178,6 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         parsed = _stamp_memory_response_scope(
             parsed, emails, memory_snapshot, caller)
     original_parsed = deepcopy(parsed)
-    original_new_context_proposals = deepcopy(
-        parsed.get('_memory_new_context_proposals') or [])
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -4131,20 +4185,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         memory_sources.update(_memory_sources(memory_snapshot))
 
     def _trusted(result):
-        # Typed memory rows were validated by exact (kind, memory_ref,
-        # item_id, revision) identity above.  Keep them out of the legacy
-        # item_id-keyed email binder, which cannot distinguish an event and
-        # action sharing an item id and could attach the wrong proof.
-        def _is_validated_memory(row):
-            return (memory_snapshot is not None and isinstance(row, dict)
-                    and (row.get('_stored_memory_identity') or
-                         row.get('_memory_binding_error')))
-
-        bindable = {
-            key: [row for row in result.get(key) or []
-                  if not _is_validated_memory(row)]
-            for key in ('events', 'action_items')}
-        bind_parsed_rows(bindable, registry, memory_sources=memory_sources,
+        bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
         by_ref = registry.by_ref
         for update in result.get('_state_updates') or []:
@@ -4242,19 +4283,11 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 )})
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
-        retry_new_context_proposals = retry_parsed.get(
-            '_memory_new_context_proposals') or []
         if semantic_after != semantic_before:
             return (_ship_without_proven_links(
                         original_parsed,
-                    SourceBindingError(
-                            'source correction changed or removed editorial rows')),
-                    resp, data)
-        if retry_new_context_proposals != original_new_context_proposals:
-            return (_ship_without_proven_links(
-                        original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed context proposals')),
+                            'source correction changed or removed editorial rows')),
                     resp, data)
         try:
             return _trusted(retry_parsed), retry, retry_data
@@ -4432,6 +4465,17 @@ def _window_email_from_details(mid, details):
     return row
 
 
+def _bind_mailbox_user(gmail, user_id):
+    """Name the mailbox a gather client reads (users.id) so a picture the
+    family already paid to transcribe is reused tomorrow instead of re-read
+    (attachment_transcripts.py). No id, no reuse. Tolerates test fakes."""
+    try:
+        gmail._mailbox_user_id = str(user_id) if user_id else None
+    except Exception:
+        pass
+    return gmail
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
                          checkpoint_context=None, gmail_client=None, now=None,
@@ -4459,15 +4503,19 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
                              f'Please re-authenticate.')
         gmail = GmailClient(credentials=creds)
+        _bind_mailbox_user(gmail, user_id)
 
     window_now = now or datetime.now()
     after_ts = int((window_now - timedelta(days=days)).timestamp())
     try:
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
-        from smart_scanner import SmartScanner
+        # Small standalone module (not smart_scanner.py itself) -- this is
+        # the whole point of the extraction, so 2.0 doesn't have to import
+        # the 3,000+-line scanner file just to build a query string.
+        from oneshot_shared_utils import _build_scan_query
         query = (f'after:{after_ts}' if allow_social
-                 else SmartScanner._build_scan_query(after_ts))
+                 else _build_scan_query(after_ts))
     except Exception:
         query = (f'after:{after_ts}' if allow_social
                  else f'after:{after_ts} -category:social')
@@ -4516,6 +4564,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         client = getattr(detail_local, 'gmail', None)
         if client is None:
             client = GmailClient(credentials=creds)
+            _bind_mailbox_user(client, user_id)
             detail_local.gmail = client
         return client
 
@@ -5093,7 +5142,7 @@ def stored_window_parsed(db, user_id, days=7):
     Not a fresh extraction run — label the comparison accordingly."""
     since = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
     # 2026-09-09: was two raw SELECTs against a raw SQLite handle
-    # (SQLite-only placeholders); now database.py/database_pg.py's
+    # (SQLite-only placeholders); now database.py's
     # get_pipeline_stored_since, which already fails soft to empty lists.
     stored = db.get_pipeline_stored_since(user_id, since)
     return {'summary': '', 'events': stored['events'],
@@ -5205,8 +5254,8 @@ def build_remember_block(db, user_id, user_email, today_iso,
     lines = []
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
-
     typed_memory = memory_snapshot is not None
+
     try:
         from briefing_upgrades import enabled_for_email, changes_enabled_for_email
         shared = (db.get_briefing_remember_state(user_id) or []
@@ -5486,6 +5535,42 @@ def _log_oneshot_call(resp, caller, model, user_id):
         log_claude_call(resp, caller=caller, model=model, user_id=user_id)
     except Exception as e:
         print(f'[oneshot] claude_usage log skipped: {e}')
+    _log_prompt_cache(resp, caller)
+
+
+def cached_input_tokens(resp):
+    """Tokens the provider served from its prompt cache, or None when the
+    reply carries no such field. Both xAI's Anthropic-shaped door and
+    Anthropic report it as usage.cache_read_input_tokens."""
+    usage = getattr(resp, 'usage', None)
+    if usage is None:
+        return None
+    value = getattr(usage, 'cache_read_input_tokens', None)
+    if value is None and isinstance(usage, dict):
+        value = usage.get('cache_read_input_tokens')
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _log_prompt_cache(resp, caller):
+    """One line per writer call naming what the cache did, so the Step D
+    proof is readable off Render logs. Printed whenever the prefix flag
+    is on (zeros included: a flat zero means routing or layout is wrong)
+    and whenever a hit happened with it off."""
+    try:
+        cached = cached_input_tokens(resp)
+        if cached is None:
+            return
+        if not prompt_cache_prefix_enabled() and cached <= 0:
+            return
+        usage = getattr(resp, 'usage', None)
+        fresh = getattr(usage, 'input_tokens', None)
+        print(f'[oneshot] prompt-cache caller={caller} cached={cached} '
+              f'uncached_input={fresh}')
+    except Exception:
+        pass
 
 
 def check_rubric_enabled():
@@ -5764,9 +5849,13 @@ def _transient_failclosed_error(err):
         'overloaded',
         'rate limit',
         'connection error',
+        'cloudflare',
+        'unknown_origin_error',
+        "'retryable': true",
+        '"retryable": true',
     )
     return (any(signal in text for signal in signals)
-            or bool(re.search(r'\b(?:429|500|502|503|504)\b', text)))
+            or bool(re.search(r'\b(?:429|500|502|503|504|520|521|522|523|524)\b', text)))
 
 
 def _actionable_failclosed_email(subject, body):
@@ -8116,7 +8205,7 @@ _QUOTE_MIN_CHARS = 5
 _QUOTE_MIN_WITH_DIGIT = 3
 
 # One predicate, imported by name (measurement-parity rule — same idiom
-# as database_pg importing _dedup_scope_asymmetry_blocks): "is this
+# as the persistence layer's shared predicates): "is this
 # email a machine round-up" has exactly one definition, in
 # roundup_source. A round-up body must never become a row's evidence —
 # quoting a robot summary to justify touching a row is the laundering
@@ -10327,9 +10416,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     for item in rows:
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
-                or item.get('_stored_memory_identity')
-                or item.get('_memory_binding_error')
-                or item.get('_memory_ref')):
+                or item.get('_stored_memory_identity')):
             continue
         if proof:
             stable_id = _real_gmail_id(item.get('source_email_id'))
@@ -10707,7 +10794,7 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
     if not kids:
         return parsed
     try:
-        from claude_parser import _grade_level_attribution_veto_enabled
+        from oneshot_shared_utils import _grade_level_attribution_veto_enabled
         if _grade_level_attribution_veto_enabled():
             from attribution_rules import apply_grade_level_attribution_veto
             lookup = {}
@@ -12483,8 +12570,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         one_brain=True,
                         chunk_size=ONE_BRAIN_DAILY_CHUNK,
                         require_all=True,
-                        checkpoint_context=checkpoint_context,
-                        memory_snapshot=memory_snapshot)
+                        checkpoint_context=checkpoint_context)
                     if parsed is None:
                         raise ValueError(
                             'complete daily writer returned no chunks')
@@ -12506,7 +12592,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             user, children, emails or [], today_iso, client, model,
                             user_id, remember, f'{caller_prefix}.brief',
                             one_brain=one_brain,
-                            checkpoint_context=checkpoint_context)
+                            checkpoint_context=checkpoint_context,
+                            memory_snapshot=memory_snapshot)
             except ValueError as e:
                 return {'error': str(e)}
             try:
@@ -13773,12 +13860,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 memory_mutations.extend(
                     item for item in (memory_data.get('mutations') or [])
                     if isinstance(item, dict))
-            child_conflicts = parsed.get('_memory_proposal_conflicts') or []
-            for conflict in child_conflicts:
+            for conflict in parsed.get('_memory_proposal_conflicts') or []:
                 if not isinstance(conflict, dict):
                     continue
-                scope = str(conflict.get('response_scope') or
-                            'unscoped').strip() or 'unscoped'
+                scope = str(conflict.get('response_scope') or 'unscoped').strip() or 'unscoped'
                 ref = str(conflict.get('response_ref') or '').strip()
                 key = (scope, ref)
                 ambiguous_proposal_keys.add(key)
@@ -13790,32 +13875,27 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 memory_proposal_by_key.pop(key, None)
                 if conflict not in memory_proposal_conflicts:
                     memory_proposal_conflicts.append(dict(conflict))
-            proposal_items = parsed.get('_memory_new_context_proposals')
-            for proposal in proposal_items or []:
+            for proposal in parsed.get('_memory_new_context_proposals') or []:
                 if not isinstance(proposal, dict):
                     continue
                 scope = str(proposal.get('_memory_response_scope') or
-                            parsed.get('_memory_response_scope') or
-                            'unscoped').strip()
+                            parsed.get('_memory_response_scope') or 'unscoped').strip()
                 ref = str(proposal.get('response_ref') or '').strip()
                 key = (scope, ref)
                 if key in ambiguous_proposal_keys:
                     continue
                 previous = memory_proposal_by_key.get(key)
                 if previous is not None and previous != proposal:
-                    conflict = {
-                        'response_scope': scope,
-                        'response_ref': ref,
-                        'reason': 'conflicting_duplicate_response_ref',
-                    }
-                    memory_proposal_conflicts.append(conflict)
-                    ambiguous_proposal_keys.add(key)
+                    memory_proposal_by_key.pop(key, None)
                     memory_new_context_proposals[:] = [
                         item for item in memory_new_context_proposals
                         if (str(item.get('_memory_response_scope') or
                                 item.get('response_scope') or 'unscoped').strip(),
                             str(item.get('response_ref') or '').strip()) != key]
-                    memory_proposal_by_key.pop(key, None)
+                    ambiguous_proposal_keys.add(key)
+                    memory_proposal_conflicts.append({
+                        'response_scope': scope, 'response_ref': ref,
+                        'reason': 'conflicting_duplicate_response_ref'})
                 elif previous is None:
                     memory_proposal_by_key[key] = dict(proposal)
                     memory_new_context_proposals.append(dict(proposal))
@@ -13861,11 +13941,9 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 'mutations': memory_mutations,
             }
         if memory_new_context_proposals or memory_proposal_conflicts:
-            combined['_memory_new_context_proposals'] = (
-                memory_new_context_proposals)
-            if memory_proposal_conflicts:
-                combined['_memory_proposal_conflicts'] = (
-                    memory_proposal_conflicts)
+            combined['_memory_new_context_proposals'] = memory_new_context_proposals
+        if memory_proposal_conflicts:
+            combined['_memory_proposal_conflicts'] = memory_proposal_conflicts
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
@@ -13928,16 +14006,10 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
     proposal_conflicts = parsed.get('_memory_proposal_conflicts') or []
     if proposals or proposal_conflicts:
         from briefing_memory import validate_new_context_proposals
-        # No durable mapping exists in this writer-only slice.  Keep a
-        # distinct admission result instead of pretending a proposal is a
-        # reviewed existing ref or an applied context row.
-        parsed['_memory_admission_accounting'] = (
-            validate_new_context_proposals(
-                snapshot, proposals, current_sources or [],
-                frozen_mapping=None,
-                build_id=None,
-                acceptance_time=None,
-                require_application_binding=False))
+        parsed['_memory_admission_accounting'] = validate_new_context_proposals(
+            snapshot, proposals, current_sources or [], frozen_mapping=None,
+            build_id=None, acceptance_time=None,
+            require_application_binding=False)
         if proposal_conflicts:
             admission = parsed['_memory_admission_accounting']
             admission['conflicts'] = list(proposal_conflicts)
@@ -14381,8 +14453,6 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         data, children, emails, user, user_id, client, model, prompt, resp,
         caller, one_brain, remember_block if remember_block is not None
         else _LOOKBACK_REMEMBER, memory_snapshot=memory_snapshot)
-    parsed = _stamp_memory_response_scope(
-        parsed, emails, memory_snapshot, caller)
     if one_brain:
         try:
             from sunday_planning import (
@@ -14524,16 +14594,12 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             rb = _CHUNK_TAIL_REMEMBER
         source_chunk = emails[i * n:(i + 1) * n]
         memory_page = _memory_context_for_chunk(memory_pages, i)
-        chunk_kwargs = {
-            'caller': caller, 'remember_block': rb,
-            'one_brain': one_brain, 'checkpoint_context': checkpoint_context,
-        }
-        if memory_page is not None:
-            chunk_kwargs['memory_snapshot'] = memory_page
         try:
             return _brief_chunk(
                 user, children, source_chunk, today_iso, client, model,
-                user_id, **chunk_kwargs)
+                user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context,
+                memory_snapshot=memory_page)
         except Exception as exc:
             recoverable = (
                 isinstance(exc, json.JSONDecodeError)
@@ -14548,18 +14614,20 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                   f'source-preserving halves')
             left = _brief_chunk(
                 user, children, source_chunk[:midpoint], today_iso, client,
-                model, user_id, **chunk_kwargs)
+                model, user_id, caller=caller, remember_block=rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context,
+                memory_snapshot=memory_page)
             right_rb = _CHUNK_TAIL_REMEMBER if rb else rb
-            right_kwargs = dict(chunk_kwargs)
-            right_kwargs['remember_block'] = right_rb
             right = _brief_chunk(
                 user, children, source_chunk[midpoint:], today_iso, client,
-                model, user_id, **right_kwargs)
+                model, user_id, caller=caller, remember_block=right_rb,
+                one_brain=one_brain, checkpoint_context=checkpoint_context,
+                memory_snapshot=memory_page)
             if left is None or right is None:
                 raise ValueError('split writer child returned no parsed data')
             return [left, right]
 
-    chunk_count = max((-(-len(emails) // n)), len(memory_pages))
+    chunk_count = max(-(-len(emails) // n), len(memory_pages))
     chunk_starts = list(range(chunk_count))
     chunk_results = run_brief_chunks(
         chunk_starts, _one, caller=caller,

@@ -616,7 +616,7 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Founder SMS recap — ONE email per Eastern day, every timezone in it.
+# Founder SMS recap — at most ONE actionable email per Eastern day.
 # Used to fire once per local 08:00-08:59 window (ET, then CT, then PT).
 # Founder 2026-08-28: send one recap a day, all in one.
 # In the 08:00-11:59 ET morning window (so a missed 8am tick still
@@ -655,9 +655,8 @@ def _founder_et(now: datetime = None):
 
 
 def _daily_recap_lock_id(db) -> str:
-    """A real user id when the founder row exists (Postgres FK-safe).
-    Tests without that row fall back to a sentinel; live SQLite does
-    not enforce the users(id) reference."""
+    """Use the founder user id when it exists. Tests without that row fall back
+    to a sentinel."""
     try:
         getter = getattr(db, 'get_user_by_email', None)
         if getter:
@@ -706,8 +705,8 @@ def _morning_report_html(ev: dict) -> str:
 
 
 def run_morning_report_tick(db, now: datetime = None) -> dict:
-    """One founder email per Eastern day: tonight's text (or silence)
-    for every opted-in parent, every timezone. Sends only in the
+    """One founder email per Eastern day when at least one draft needs review.
+    Silent accounts are omitted. Evaluates every timezone and sends only in the
     08:00-11:59 ET window, so a missed 8am tick still catches up but a
     late restart cannot mail a preview of a night already spent. Claim
     first (race), then send. Never raises."""
@@ -754,24 +753,28 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
             result['skipped'].append(('*', 'no_reportable_users'))
             return result
 
-        queued = sum(1 for _, ev in cohort if _report_shows_text(ev))
-        silent = len(cohort) - queued
+        reportable = [(u, ev) for u, ev in cohort if _report_shows_text(ev)]
+        if not reportable:
+            db.stamp_sms_moment(lock_id, et_date, 'skipped',
+                                DAILY_RECAP_PURPOSE)
+            result['skipped'].append(('*', 'no_texts_to_review'))
+            return result
+
+        queued = len(reportable)
         sections = ''.join(
             f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
             + _morning_report_html(ev)
-            for u, ev in cohort)
-        subject = (f"DailyNest SMS tonight: {queued} text"
-                   f"{'' if queued == 1 else 's'} queued, "
-                   f"{silent} silent")
+            for u, ev in reportable)
+        subject = (f"Review {queued} SMS draft"
+                   f"{'' if queued == 1 else 's'} before 8pm ET")
         try:
             import email_service
             notify = os.environ.get('NOTIFY_EMAIL', FOUNDER_RECAP_EMAIL)
             email_service.send_email(notify, subject, sections)
             db.stamp_sms_moment(lock_id, et_date, 'sent',
                                 DAILY_RECAP_PURPOSE)
-            result['emailed'] = [u.get('email') for u, _ in cohort]
-            print(f"[sms-moment] daily recap emailed queued={queued} "
-                  f"silent={silent}")
+            result['emailed'] = [u.get('email') for u, _ in reportable]
+            print(f"[sms-moment] daily recap emailed queued={queued}")
         except Exception as e:                        # noqa: BLE001
             db.stamp_sms_moment(lock_id, et_date, 'failed',
                                 DAILY_RECAP_PURPOSE)

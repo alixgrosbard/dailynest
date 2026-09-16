@@ -17,6 +17,7 @@ from typing import List, Dict, Optional
 
 from entitlement import entitled_sql as _entitled_sql
 import complimentary
+import job_liveness as _job_liveness
 
 
 def _normalize_digest_history_sent_at(value):
@@ -598,8 +599,7 @@ def _marketing_events_in_hidden_footer_enabled() -> bool:
 
 def _hidden_footer_marketing_sql(kind: str) -> str:
     """The marketing_sender exclusion fragment for get_hidden_items_for_user_since,
-    shared by the SQLite and Postgres backends so they cannot drift on which
-    hides are recoverable. Returns '' only for kind='event' with the flag ON.
+    Returns '' only for kind='event' with the flag ON.
 
     Fail-open to today's behavior (keep the exclusion) if the flag read raises."""
     try:
@@ -673,10 +673,8 @@ def _dedup_scope_asymmetry_guard_enabled() -> bool:
 def _dedup_scope_asymmetry_blocks(new_set, row_set, row_dismissed_at) -> bool:
     """True when the fold must be SKIPPED under DEDUP_SCOPE_ASYMMETRY_GUARD.
 
-    One predicate, shared by all three add_action_item dedup stages in BOTH
-    backends (database.py + database_pg.py), so the two can never drift on an
-    invariant whose entire failure mode is invisibility. Fully fail-open: any
-    error returns False (today's behavior, the fold proceeds)."""
+    One predicate is shared by all three add_action_item dedup stages. Fully
+    fail-open: any error returns False (today's behavior, the fold proceeds)."""
     try:
         if not _dedup_scope_asymmetry_guard_enabled():
             return False
@@ -735,9 +733,7 @@ def _dedup_revive_blank_unconfirms(incoming_scope, incoming_door,
     """True when the fold's SURVIVOR must lose its guessed kid name under
     DEDUP_REVIVE_BLANK_VISIBLE.
 
-    One predicate, shared by every fold in BOTH backends (database.py +
-    database_pg.py imports it by name), so the two can never drift. All six
-    conditions must hold:
+    One predicate is shared by every fold. All six conditions must hold:
 
       1. flag ON
       2. incoming door says blank (door_kid_source='blank') AND the incoming
@@ -793,7 +789,6 @@ def _maybe_unconfirm_blank_survivor(cursor, table: str, id_col: str,
     can't break anything — the row dict just won't have the key, which the
     predicate reads as "not a user write" per the spec.
 
-    Shared verbatim by database_pg (imported by name; pass placeholder='%s').
     Fully fail-open: any error keeps today's behavior (fold proceeds, name
     stays). Returns True iff an unconfirm happened."""
     if not _dedup_revive_blank_visible_enabled():
@@ -1034,11 +1029,6 @@ STALE_DIGEST_JOB_MINUTES = 40
 
 # Job kinds that legitimately run long (a signup backfill, a first-letter
 # build) and get the slower orphan threshold in expire_stale_digest_jobs.
-# ONE tuple for BOTH backends: database_pg imports this by name rather than
-# keeping its own copy (measurement-parity rule). On 2026-09-01 the Postgres
-# copy was three triggers short ('connect_attach', 'onboarding_no_card',
-# 'freeze_build'), so a parked first letter would have been declared an
-# orphan at 40 minutes there and retried into a second letter.
 SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
                             'connect_attach', 'onboarding_no_card',
                             'freeze_build')
@@ -1050,8 +1040,7 @@ SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
 # 44 minutes and a pre-build and a catch-up were already running the same
 # letter, so one family had three builds and two parked copies. Founder:
 # "first 2 letters must be perfect all around." Measured first-letter
-# builds that night: 84 and 115 minutes. One constant, imported by name
-# into database_pg (measurement-parity rule).
+# builds that night: 84 and 115 minutes.
 FIRST_LETTERS_COUNT = 2
 
 
@@ -1073,9 +1062,7 @@ FIRST_LETTERS_JOB_MINUTES = _first_letters_job_minutes()
 
 def _inside_first_letters(cursor, user_id, placeholder='?') -> bool:
     """True when this family has fewer than FIRST_LETTERS_COUNT delivered
-    letters. Shared by both backends; `placeholder` is '?' for SQLite and
-    '%s' for Postgres. Unknown (any error) = False, so the ordinary
-    patience applies."""
+    letters. Unknown (any error) = False, so ordinary patience applies."""
     try:
         cursor.execute(
             f"SELECT COUNT(*) FROM digest_history WHERE user_id = {placeholder}",
@@ -1238,13 +1225,6 @@ class Database:
                 conn, user_id, source, current_sources,
                 decision_key=decision_key)
 
-    def _import_briefing_context_admission(self, user_id: str, record: dict,
-                                           current_sources):
-        from briefing_memory_admissions import import_briefing_context_admission
-        with self._connection() as conn:
-            return import_briefing_context_admission(
-                conn, user_id, record, current_sources)
-
     def hide_briefing_context(self, user_id: str, context_id: str, *,
                               decision_id: str, applied_at: str) -> dict:
         """Apply an owner-scoped parent Hide to one exact context fact."""
@@ -1282,8 +1262,7 @@ class Database:
     # second ALTER dies with "duplicate column name" (first household_id,
     # then org — one lock ends the class instead of patching per column).
     # Process-wide: gunicorn runs one worker, and cross-process init is a
-    # deploy-time one-off. Retires when the Alembic versioned migrations
-    # (Postgres project, in flight) replace this whole block.
+    # deploy-time one-off.
     _INIT_DB_LOCK = __import__('threading').Lock()
 
     def _init_db(self):
@@ -2865,6 +2844,38 @@ class Database:
                 "ON claude_calls(caller, called_at)"
             )
 
+            # Accounting accuracy (cost plan Step G, 2026-09-15): the served
+            # model/provider, requested model, outcome (a failed call used to
+            # leave no row at all), duration, cache/reasoning tokens, and
+            # billed cost when the provider reports one. See claude_usage.py
+            # for how these get filled in and llm_pricing.py for how they
+            # turn into a dollar estimate. Additive + nullable, so existing
+            # rows read as "we don't know" (outcome NULL is treated as ok by
+            # every reader below).
+            for _col, _type in (
+                ('provider', 'TEXT'),
+                ('requested_model', 'TEXT'),
+                ('outcome', 'TEXT'),
+                ('duration_ms', 'INTEGER'),
+                ('cache_read_tokens', 'INTEGER'),
+                ('cache_write_tokens', 'INTEGER'),
+                ('reasoning_tokens', 'INTEGER'),
+                ('billed_usd', 'REAL'),
+                ('job_id', 'TEXT'),
+                ('attempt', 'INTEGER'),
+                ('source_kind', 'TEXT'),
+                ('error_class', 'TEXT'),
+            ):
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE claude_calls ADD COLUMN {_col} {_type}")
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_claude_calls_provider "
+                "ON claude_calls(provider, called_at)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -3473,7 +3484,7 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.attribution_evidence warning: {e}")
 
-            # Door provenance (2026-08-13, Alembic 0031). How the clue door
+            # Door provenance: how the clue door
             # decided this row's kid. NOT kid_resolution_source (that name
             # is taken by kid_profiles). NOT attribution_evidence.
             # NULL = written before the column existed.
@@ -3493,7 +3504,7 @@ class Database:
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
 
-            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # Kid-pill write provenance: WHO last
             # wrote child_name: 'user' = a parent set it herself (Coming Up
             # edit, tap-to-correct, SMS kid reply, admin hand-fix);
             # 'machine' = an automated sweep. NULL = written before the
@@ -4838,6 +4849,16 @@ class Database:
                 "ON briefing_builds(status, lease_expires_at)"
             )
 
+            # attachment_transcripts — a finished picture read, kept per
+            # mailbox across days so tomorrow's letter does not pay to
+            # transcribe the same flyer again (attachment_transcripts.py,
+            # AI-cost plan Step C). Schema imported by name so the store and
+            # this boot path cannot drift. Text is Fernet-encrypted.
+            from attachment_transcripts import (
+                SCHEMA_SQL as _att_schema, INDEX_SQL as _att_index)
+            cursor.execute(_att_schema)
+            cursor.execute(_att_index)
+
             # code_test_sends — durable exactly-once claims for the
             # code-queued founder/test-bed validation sends
             # (code_test_sends.py). One row per processed send_key.
@@ -5294,7 +5315,6 @@ class Database:
 
             # School calendar spine (2026-08-15). School-scoped, shared
             # across every family at that school. SQLite source of truth;
-            # Alembic 0032 mirrors this into Postgres.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendars (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5326,7 +5346,7 @@ class Database:
             )
             # Gap D (2026-08-15 addendum): once-per-user-per-school
             # announcement stamp + change history so refresh can diff
-            # instead of blind-upserting. Alembic 0033 mirrors Postgres.
+            # instead of blind-upserting.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_announcements (
                     user_id TEXT NOT NULL,
@@ -5873,9 +5893,8 @@ class Database:
         primary leaves a paired household (via delete_user) or is found
         missing entirely (via repair_orphaned_household). One code path for
         "a household's primary changes hands" so delete_user and the
-        orphan-repair tool can't drift — see CLAUDE.md's household model and
-        docs/handoffs/POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER
-        household writeup for the product decision behind this shape.
+        orphan-repair tool can't drift. See CLAUDE.md's household model for
+        the product decision behind this shape.
         """
         cursor.execute(
             "UPDATE households SET primary_user_id = ? WHERE id = ?",
@@ -5974,6 +5993,9 @@ class Database:
         'briefing_schedule_changes',
         'briefing_change_claims',
         'classroom_opening_receipts',
+        # Stored picture transcriptions (0051). Text of a family's own
+        # attachments, encrypted; leaves with the account.
+        'attachment_transcripts',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -5982,9 +6004,7 @@ class Database:
         Returns True if the user row was deleted. Skips tables that don't exist
         (logs a warning) so this is safe across schema drift.
 
-        Household handling (2026-07-26 fix — see docs/handoffs/
-        POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER writeup for the
-        incident this closes): households.primary_user_id is NOT NULL
+        Household handling (2026-07-26 fix): households.primary_user_id is NOT NULL
         REFERENCES users(id) with no ON DELETE clause, and every signed-up
         user has a household.
 
@@ -6931,6 +6951,33 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    @staticmethod
+    def _token_snapshot_values(snapshot):
+        """Fields that identify the exact token row a caller read."""
+        return tuple((snapshot or {}).get(field) for field in (
+            'access_token', 'refresh_token', 'token_expiry', 'scopes',
+            'updated_at'))
+
+    def upsert_user_tokens_if_matches(
+            self, user_id: str, access_token: str, refresh_token: str,
+            token_expiry: datetime, scopes: str, expected: Dict) -> bool:
+        """Update tokens only when the stored row is the caller's snapshot."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens SET
+                       access_token = ?,
+                       refresh_token = COALESCE(?, refresh_token),
+                       token_expiry = ?,
+                       scopes = COALESCE(?, scopes),
+                       updated_at = ?
+                   WHERE user_id = ?
+                     AND access_token IS ? AND refresh_token IS ?
+                     AND token_expiry IS ? AND scopes IS ? AND updated_at IS ?""",
+                (access_token, refresh_token, token_expiry, scopes,
+                 datetime.now(), user_id, *self._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
+
     # ============ STRIPE WEBHOOK IDEMPOTENCY ============
 
     def is_stripe_event_processed(self, event_id: str) -> bool:
@@ -6965,6 +7012,19 @@ class Database:
             cursor.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
             conn.commit()
 
+    def delete_user_tokens_if_matches(self, user_id: str,
+                                      expected: Dict) -> bool:
+        """Delete only the exact token row a failed refresh attempted."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """DELETE FROM user_tokens
+                   WHERE user_id = ?
+                     AND access_token IS ? AND refresh_token IS ?
+                     AND token_expiry IS ? AND scopes IS ? AND updated_at IS ?""",
+                (user_id, *self._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
+
     # ============ CONNECT TOKENS (mailed "connect your Gmail" links) ============
     #
     # The raw token exists in exactly two places: the URL in the email we send,
@@ -6985,8 +7045,7 @@ class Database:
         import hashlib
         return hashlib.sha256((raw_token or '').encode('utf-8')).hexdigest()
 
-    def mint_connect_token(self, user_id: str, ttl_days: int = None,
-                            raw_token: str = None) -> str:
+    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
         """Create a connect link for `user_id` and return the RAW token, once.
 
         A new mint does NOT revoke prior live tokens. It used to (2026-07-31
@@ -7006,32 +7065,11 @@ class Database:
         There is no way to read this value back later; a caller that loses it
         must mint a new one.
 
-        `raw_token` (2026-09-09, Postgres migration): this method is an
-        id-generator in dual_write.py's sense -- the raw token IS the id,
-        minted inside the method with no way for a caller to supply one.
-        `dual_write.py`'s own audit only greps `database.py`'s SOURCE TEXT
-        for `uuid.uuid4()` / `RETURNING id`; `secrets.token_urlsafe(...)` is
-        a different shape the regex never sees, so the audit wrongly reports
-        this method "safe to add" to WRITE_METHODS today. It is NOT: a naive
-        dual-write shim calling this twice (once per backend, each with its
-        own CSPRNG draw) would leave SQLite and Postgres holding two
-        different tokens for what should be one link, and only one would
-        ever verify. This optional override is the actual fix, same shape
-        already asked for on the documented 28 id-generators
-        (`dual_write.py`'s module docstring): default is unchanged
-        (`raw_token=None` still calls `secrets.token_urlsafe(32)` here), so
-        every existing caller and the SQLite-only behavior stay
-        byte-identical; a future dual-write shim can capture the primary's
-        generated raw token and pass it as `raw_token=` into the secondary
-        call so both stores end up with the SAME token. Still not added to
-        WRITE_METHODS by this change -- that remains a Checkpoint 3 review
-        decision, and dual_write.py's audit script does not live on this
-        branch to update.
         """
         if not user_id:
             raise ValueError("mint_connect_token requires a user_id")
         ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
-        raw = raw_token if raw_token is not None else secrets.token_urlsafe(32)
+        raw = secrets.token_urlsafe(32)
         token_hash = self._hash_connect_token(raw)
         expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
             '%Y-%m-%d %H:%M:%S')
@@ -9024,7 +9062,7 @@ class Database:
         get_week_ahead_events can resurface it without dragging demoted rows
         back in. Default False = today's behavior exactly.
 
-        door_kid_source / date_resolved / date_span_ok (Alembic 0031):
+        door_kid_source / date_resolved / date_span_ok:
         persist-time clue-door decision. NULL = door did not run or the
         row predates the column. Dedup hits do not overwrite these.
         """
@@ -10017,9 +10055,7 @@ class Database:
         -- the raw read behind `digest_sender.py`'s per-kid sender cohort
         (event_clustering's same-kid-same-sender signal). Built 2026-09-09,
         replacing that method's own inline SQL against `self.db._connection()`
-        (SQLite's `date('now', ?)`, which has no Postgres equivalent by that
-        name -- the Postgres twin uses `(NOW() AT TIME ZONE 'UTC')::date +
-        INTERVAL`, the house idiom). Raises on error; the one caller already
+        (SQLite's `date('now', ?)`). Raises on error; the one caller already
         wraps this in a broad except that fails open (empty cohort)."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -11522,11 +11558,28 @@ class Database:
 
     def record_claude_call(self, caller: str, model: str,
                             input_tokens: int = 0, output_tokens: int = 0,
-                            user_id: str = None) -> None:
-        """Log a single Anthropic messages.create call. Drop-in,
+                            user_id: str = None, *,
+                            provider: str = None, requested_model: str = None,
+                            outcome: str = 'ok', duration_ms: int = None,
+                            cache_read_tokens: int = 0,
+                            cache_write_tokens: int = 0,
+                            reasoning_tokens: int = 0,
+                            billed_usd: float = None, job_id: str = None,
+                            attempt: int = None, source_kind: str = None,
+                            error_class: str = None) -> None:
+        """Log a single LLM messages.create call (any vendor). Drop-in,
         fail-soft: any error is swallowed (we never want telemetry
-        to break a Claude call). user_id is optional — system-level
-        callers (briefing, blog drafter) leave it null."""
+        to break a real model call). user_id is optional — system-level
+        callers (briefing, blog drafter) leave it null.
+
+        Positional signature (caller, model, input_tokens, output_tokens,
+        user_id) is unchanged — digest_safety_gate.py calls it that way
+        and every other caller goes through claude_usage.log(). The new
+        fields are keyword-only and each defaults to a value that reads
+        as "unknown" rather than a wrong guess: provider '', outcome
+        'ok' (a plain success — claude_usage.py is what actually decides
+        ok / ok_no_usage / timeout / rate_limited / error), billed_usd
+        None (never 0 — 0 would say the call was free)."""
         if not caller:
             return
         try:
@@ -11534,40 +11587,165 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO claude_calls
-                       (caller, model, input_tokens, output_tokens, user_id)
-                       VALUES (?, ?, ?, ?, ?)""",
+                       (caller, model, input_tokens, output_tokens, user_id,
+                        provider, requested_model, outcome, duration_ms,
+                        cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, billed_usd, job_id, attempt,
+                        source_kind, error_class)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (caller, model or '', int(input_tokens or 0),
-                     int(output_tokens or 0), user_id)
+                     int(output_tokens or 0), user_id,
+                     provider or '', requested_model or (model or ''),
+                     outcome or 'ok', duration_ms,
+                     int(cache_read_tokens or 0), int(cache_write_tokens or 0),
+                     int(reasoning_tokens or 0), billed_usd,
+                     job_id, attempt, source_kind, error_class)
                 )
                 conn.commit()
         except Exception as e:
             print(f"[claude_call] log failed: {e}")
 
     def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
-        """Return per-(caller, model) rollup over the last N days.
-        Returns: list of dicts with caller, model, calls, input_tokens,
-        output_tokens. Cost is computed at read-time (in /admin)
-        because the per-token price changes — storing dollars on each
-        row would mean rewriting history when prices change."""
+        """Return per-(provider, caller, model) rollup over the last N
+        days. Cost is computed at read-time (in /admin, via
+        llm_pricing.py) because the per-token price changes — storing
+        dollars on each row would mean rewriting history when prices
+        change. NULL outcome (rows written before this shipped) counts
+        as ok, matching claude_usage.log's own default. NULL provider
+        renders as ''."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT caller, model,
+                    f"""SELECT COALESCE(provider, '') AS provider,
+                              caller, model,
                               COUNT(*) AS calls,
                               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
                        FROM claude_calls
                        WHERE called_at >= datetime('now', '-{int(days)} days')
-                       GROUP BY caller, model
+                       GROUP BY provider, caller, model
                        ORDER BY (COALESCE(SUM(input_tokens), 0) +
                                 COALESCE(SUM(output_tokens), 0)) DESC""",
                 )
                 cols = [c[0] for c in cursor.description]
-                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    r['ok_calls'] = int(r.get('ok_calls') or 0)
+                    r['failed_calls'] = int(r.get('failed_calls') or 0)
+                    r['billed_calls'] = int(r.get('billed_calls') or 0)
+                    r['unknown_calls'] = int(r.get('unknown_calls') or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
             return []
+
+    def get_claude_spend_daily(self, days: int = 30) -> List[Dict]:
+        """Per (day, provider, caller, model) rollup over the last N
+        days, for the /admin/spend-report trend view. `day` is a
+        'YYYY-MM-DD' string in UTC (called_at is stored as UTC
+        CURRENT_TIMESTAMP). Same NULL-outcome-is-ok convention as
+        get_claude_spend_rollup."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(called_at) AS day,
+                              COALESCE(provider, '') AS provider,
+                              caller, model,
+                              COUNT(*) AS calls,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(CASE WHEN outcome = 'timeout'
+                                   THEN 1 ELSE 0 END) AS timeout_calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              COALESCE(SUM(duration_ms), 0) AS duration_ms_total,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
+                       FROM claude_calls
+                       WHERE called_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day, provider, caller, model
+                       ORDER BY day, provider, caller""",
+                )
+                cols = [c[0] for c in cursor.description]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    for k in ('ok_calls', 'failed_calls', 'timeout_calls',
+                              'billed_calls', 'unknown_calls'):
+                        r[k] = int(r.get(k) or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
+        except Exception as e:
+            print(f"[claude_spend] daily failed: {e}")
+            return []
+
+    def count_letters_sent_by_day(self, days: int = 30) -> Dict[str, int]:
+        """{'YYYY-MM-DD': count} of digest_history rows over the last N
+        days, in UTC — used to compute a rough estimated-spend-per-letter
+        figure on /admin/spend-report."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(sent_at) AS day, COUNT(*) AS n
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day""",
+                )
+                return {row[0]: row[1] for row in cursor.fetchall()}
+        except Exception as e:
+            print(f"[claude_spend] letters-by-day failed: {e}")
+            return {}
 
     # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
 
@@ -12068,7 +12246,7 @@ class Database:
                          GROUP BY user_id
                        ) d ON d.user_id = u.id
                        WHERE u.is_active = 1
-                         AND {_entitled_sql('u', 'sqlite')}""",
+                         AND {_entitled_sql('u')}""",
                 )
                 rows = [dict(r) for r in cur.fetchall()]
         except Exception as e:
@@ -14403,9 +14581,6 @@ class Database:
         non-NULL, so the same row can never match twice.
 
         This can only make a row RENDER, never remove one, so it needs no flag.
-        Deliberately NOT added to dual_write.WRITE_METHODS: it is a one-time
-        repair driven by an admin endpoint, not a pipeline write path.
-
         Returns True when this row was actually repaired. Never raises."""
         try:
             with self._connection() as conn:
@@ -16367,6 +16542,20 @@ class Database:
                               "durable briefing lease is live")
                         continue
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: Success-check. The digest may have actually
                 # completed and called Resend, but the row update was
@@ -16769,8 +16958,7 @@ class Database:
         `trigger_source` were created at/after `since_utc_iso`
         ('YYYY-MM-DD HH:MM:SS', UTC). Built 2026-09-09 for
         `digest_recovery.attempts_today`, replacing that function's own raw
-        SQL (SQLite-only placeholders) so the Postgres twin has a real
-        answer instead of a bare exception. Fail-soft like
+        SQL. Fail-soft like
         `has_digest_job_since`: returns None (not 0) on any error so a
         caller that needs to fail CLOSED toward "assume attempts are spent"
         can tell an error apart from a genuine zero.
@@ -16812,7 +17000,7 @@ class Database:
         try:
             with self._connection() as conn:
                 row = conn.execute(
-                    f"SELECT CASE WHEN {_entitled_sql('users', 'sqlite')} "
+                    f"SELECT CASE WHEN {_entitled_sql('users')} "
                     f"THEN 1 ELSE 0 END FROM users WHERE id = ?",
                     (user_id,)).fetchone()
             if row is None:
@@ -16852,7 +17040,7 @@ class Database:
                               OR EXISTS (SELECT 1 FROM users u
                                           WHERE u.household_id = h.id
                                             AND (u.is_active IS NULL OR u.is_active = 1)
-                                            AND {_entitled_sql('u', 'sqlite')})
+                                            AND {_entitled_sql('u')})
                         ) THEN 1 ELSE 0 END
                         FROM households h WHERE h.id = ?""",
                     (household_id,)).fetchone()
@@ -18480,6 +18668,25 @@ class Database:
             print(f"[DB] mark_reauth_required failed: {e}")
             return False
 
+    def mark_reauth_required_if_no_tokens(self, user_id: str) -> bool:
+        """Pause only while the account still has no stored credentials."""
+        try:
+            episode = str(uuid.uuid4())
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = ?, "
+                    "reconnect_episode_id = COALESCE("
+                    "NULLIF(reconnect_episode_id, ''), ?) "
+                    "WHERE id = ? AND reauth_required_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM user_tokens "
+                    "WHERE user_tokens.user_id = users.id)",
+                    (datetime.now().isoformat(), episode, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_reauth_required_if_no_tokens failed: {e}")
+            return False
+
     def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):
         """Clear the reauth pause. Two callers, two meanings:
 
@@ -19196,7 +19403,6 @@ class Database:
         except Exception as e:
             print(f"[DB] count_active_household_members failed: {e}")
             return 0
-            return minted
 
     def household_earliest_active_member_created_at(self, household_id: str):
         """MIN(created_at) across a household's active members -- when the
@@ -19206,9 +19412,8 @@ class Database:
         `scheduler.py`'s account-age catch-up guard, which previously ran
         this SELECT inline against `self.db._connection()` (SQLite-only
         placeholders). Returns whatever the column comes back as -- text on
-        SQLite, a datetime on the Postgres twin -- same as every other
-        timestamp read in this file; the caller already normalizes either
-        shape. Fail-soft: None on any error or no matching row, same as
+        SQLite text. The caller already normalizes the value. Fail-soft:
+        None on any error or no matching row, same as
         "nothing to compare against."
         """
         if not household_id:
@@ -19230,10 +19435,7 @@ class Database:
         sent fewer than `max_letters` digest_history rows -- the "could be
         in their first-letters window" pool. Built 2026-09-09 for
         `first_letter_freeze._candidates`, which previously ran this
-        SELECT inline (SQLite's `datetime('now', '-N days')`, which has no
-        Postgres equivalent by that name -- the Postgres twin uses
-        `(NOW() AT TIME ZONE 'UTC') + INTERVAL`, the house idiom for every
-        other relative-date read in database_pg.py). Raises on error; the
+        SELECT inline. Raises on error; the
         one caller already fails open (empty list) around its whole block.
         """
         with self._connection() as conn:
@@ -19250,9 +19452,7 @@ class Database:
         """Every active, onboarded user id. Built 2026-09-09 for
         `first_letter_freeze._candidates`'s FREEZE_COHORT_HOURS branch,
         which previously ran this SELECT inline against
-        `db._connection()` (a SQLite-only `conn.execute(...)` shortcut --
-        no dialect-specific SQL here, but the raw call itself does not
-        exist on a Postgres connection). Raises on error; the one caller
+        `db._connection()`. Raises on error; the one caller
         already fails open around its whole block."""
         with self._connection() as conn:
             rows = conn.execute(
@@ -19795,27 +19995,11 @@ class Database:
         'basis', 'extra_items_downgraded', 'detail_json',
     )
 
-    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
+    def save_weekly_number_snapshot(self, **fields) -> int:
         """INSERT a weekly-number snapshot row and return its rowid. Called at
         run START with run_status='running' so an aborted run (mid-run deploy
         restart) still leaves a visible record.
 
-        `id` (2026-09-09, Postgres migration): this is an id-generator in
-        dual_write.py's sense -- it returns a database-generated id
-        (`cursor.lastrowid` here, `RETURNING id` on the Postgres twin) that
-        the caller then feeds into `finish_weekly_number_snapshot`. Mirrored
-        naively, the two backends would hand back two different ids for the
-        same run and a mirrored finish would update the wrong (or no) row on
-        one side. `dual_write.py`'s audit only regex-matches `uuid.uuid4()` /
-        `RETURNING id` against THIS file's source text, so a `lastrowid`
-        return is invisible to it and it wrongly calls this "safe to add" to
-        WRITE_METHODS -- it is not. This optional override, same shape as
-        the fix on `mint_connect_token`, is the actual fix: default is
-        unchanged (`id=None` still auto-generates via `lastrowid`), so every
-        existing caller stays byte-identical; a future dual-write shim can
-        capture the primary's generated id and pass it as `id=` into the
-        secondary INSERT so both stores agree. Still not added to
-        WRITE_METHODS here -- that is a Checkpoint 3 decision.
         """
         cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
         unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
@@ -19829,14 +20013,6 @@ class Database:
             fields = {'run_status': 'running'}
         with self._connection() as conn:
             cursor = conn.cursor()
-            if id is not None:
-                insert_cols = ['id'] + cols
-                cursor.execute(
-                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
-                    f"VALUES ({', '.join('?' for _ in insert_cols)})",
-                    (id,) + tuple(fields[c] for c in cols),
-                )
-                return id
             cursor.execute(
                 f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' for _ in cols)})",
@@ -23245,7 +23421,7 @@ class Database:
                 for table in ('pending_events', 'action_items'):
                     # kid_write_source='user': she texted the kid's name
                     # herself, so the door-kid restamp sweep must never
-                    # undo it (0027 lesson, Alembic 0034).
+                    # undo it.
                     cur = conn.execute(
                         f"UPDATE {table} SET child_name = ?, "
                         f"kid_write_source = 'user' "

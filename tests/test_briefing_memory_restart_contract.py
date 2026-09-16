@@ -16,7 +16,6 @@ import pytest
 from briefing_checkpoints import CheckpointContext, Checkpoints, FrozenCheckpointError
 from briefing_memory_restart import run_memory_stage
 from database import Database
-from dual_write import DualWriteDatabase
 
 
 DAY = "2026-09-15"
@@ -554,22 +553,6 @@ def test_user_id_is_valid_fallback_owner_when_household_id_is_missing(tmp_path):
         db, context, user_id, DAY, [source], {"provider": "test"},
         _create_writer(source), acceptance_time="2026-09-15 12:00:00")
     assert len(result["memory"]["applied"]) == 1
-
-
-def test_dual_write_wrapper_is_refused_before_writer(tmp_path):
-    db, user_id, context = _stage(tmp_path)
-    source = _source()
-    calls = []
-    wrapped = DualWriteDatabase(db)
-    with pytest.raises(ValueError, match="SQLite"):
-        run_memory_stage(wrapped, context, user_id, DAY, [source], {"provider": "test"},
-                         _create_writer(source, called=calls),
-                         acceptance_time="2026-09-15 12:00:00")
-    assert calls == []
-    with sqlite3.connect(db.db_path) as conn:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM briefing_memory_receipts WHERE build_id=?",
-            (context.build_id,)).fetchone()[0] == 0
 
 
 def test_actual_brief_daily_writer_supplies_new_context_to_real_apply(tmp_path):

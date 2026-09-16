@@ -1,8 +1,10 @@
 # Private current-engine memory storage
 
+> Current architecture (2026-09-16): verified main `f871bbf4b2e92f9b4759bee2d8e97cc250a8c010` intentionally retires the unused Postgres, dual-write, and Alembic paths. The current memory implementation and tests are SQLite-only, with schema kept inline in `Database._init_db`. The source-admission 4C draft remains unaccepted pending audit in `task-4c-review-pending-sqlite-sync.md`; historical PostgreSQL pass counts below are not current gates.
+
 ## Private restart coordinator
 
-The private `run_memory_stage` composes the existing writer callback, immutable SQLite checkpoints and memory receipts. It is not connected to normal customer builds: `memory_snapshot` with `persist=True` still refuses the request, and this helper neither renders nor sends, creates event/action IDs, completes jobs nor changes delivery ownership. PostgreSQL and dual-write wrappers are explicitly refused here because this coordinator owns only the same-file SQLite lease. Existing low-level storage parity is separate.
+The private `run_memory_stage` composes the existing writer callback, immutable SQLite checkpoints and memory receipts. It is not connected to normal customer builds: `memory_snapshot` with `persist=True` still refuses the request, and this helper neither renders nor sends, creates event/action IDs, completes jobs nor changes delivery ownership. Retired PostgreSQL and dual-write wrappers are not part of this coordinator, which owns only the same-file SQLite lease.
 
 The source/config fingerprint covers complete source records, user, local day and writer settings. The original snapshot is frozen before writing; the canonical parsed result, scoped server-issued context IDs, decision keys, normalized applications and acceptance time are frozen before memory mutation. A crash before response freeze may rerun the writer; after freeze, retries use the original result and identities. Source/config changes, incompatible or corrupt checkpoints and wrong ownership fail visibly.
 
@@ -22,7 +24,7 @@ This is a foundation milestone, not a B+ account grade, a finished memory engine
 
 ## Contract
 
-Both database wrappers expose:
+The SQLite database wrapper exposes:
 
 ```python
 get_briefing_memory_snapshot(user_id, as_of)
@@ -38,7 +40,7 @@ Context IDs are preallocated by the server caller. Creates and updates bind to a
 
 Per-field evidence retains its own source identity/version across sparse updates. Corrupt or missing evidence is projected as unavailable without discarding readable accepted fields. Classification metadata never claims factual verification. The storage contains accepted fields, compact evidence and version hashes, not a separate copy of source bodies.
 
-Context mutations and owner/build/decision receipts commit together. Identical retries reuse the receipt; conflicting reuse is visible. PostgreSQL receipt locks and SQLite write transactions prevent duplicate concurrent application. Operation failure rolls back the context mutation while preserving unrelated work owned by an outer transaction.
+Context mutations and owner/build/decision receipts commit together. Identical retries reuse the receipt; conflicting reuse is visible. SQLite write transactions prevent duplicate concurrent application. Operation failure rolls back the context mutation while preserving unrelated work owned by an outer transaction.
 
 The dark dual-write path mirrors only decisions actually applied or reused by the primary. Secondary rejection/failure is visible without invalidating the primary result or logging source payloads. There is no claim of a cross-database atomic commit.
 

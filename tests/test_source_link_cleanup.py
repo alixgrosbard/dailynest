@@ -401,6 +401,38 @@ def test_the_report_is_plain_english_with_no_flag_names():
     assert 'Every family has now been read' in text
 
 
+def test_interim_cleanup_receipt_does_not_email(monkeypatch):
+    result = {'executed': False, 'families_left': 12, 'stopped_by': '',
+              'fleet_complete': False,
+              'families': [{'email': 'a@x.com', 'checked': 30, 'cleared': 4,
+                            'examples': []}]}
+    monkeypatch.setattr(slc, 'run_cleanup', lambda *a, **kw: result)
+    sent = []
+
+    out = slc.send_cleanup_report(
+        object(), lambda uid: None,
+        send_fn=lambda subject, body: sent.append(subject))
+
+    assert out['sent'] is False
+    assert sent == []
+
+
+def test_completed_cleanup_still_emails_once(monkeypatch):
+    result = {'executed': True, 'families_left': 0, 'stopped_by': '',
+              'fleet_complete': True,
+              'families': [{'email': 'a@x.com', 'checked': 9, 'cleared': 1,
+                            'examples': []}]}
+    monkeypatch.setattr(slc, 'run_cleanup', lambda *a, **kw: result)
+    sent = []
+
+    out = slc.send_cleanup_report(
+        object(), lambda uid: None,
+        send_fn=lambda subject, body: sent.append(subject))
+
+    assert out['sent'] is True
+    assert len(sent) == 1
+
+
 # ---------------------------------------------------------------------------
 # it cannot run itself by accident
 # ---------------------------------------------------------------------------
