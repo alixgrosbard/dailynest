@@ -62,12 +62,12 @@ def test_live_flag_requires_the_one_brain_writer(monkeypatch):
     assert live.enabled_for(FOUNDER) is False
 
 
-def test_live_flag_requires_the_account_to_be_on_the_live_20_path(
+def test_old_cutover_state_cannot_move_an_account_back_to_10(
         db, monkeypatch):
     store, uid = db
     user = store.get_user(uid)
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
-    assert live.enabled_for(FOUNDER, user=user, db=store) is False
+    assert live.enabled_for(FOUNDER, user=user, db=store) is True
 
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     with store._connection() as conn:
@@ -75,7 +75,7 @@ def test_live_flag_requires_the_account_to_be_on_the_live_20_path(
             "UPDATE users SET oneshot_blocked_at = ? WHERE id = ?",
             ('2026-09-01 00:00:00', uid))
     user = store.get_user(uid)
-    assert live.enabled_for(FOUNDER, user=user, db=store) is False
+    assert live.enabled_for(FOUNDER, user=user, db=store) is True
 
 
 def test_live_flag_excludes_multi_slot_accounts_until_snapshots_are_per_slot(
@@ -989,7 +989,7 @@ def test_only_an_advance_build_job_may_write_the_live_letter(db):
     assert live.is_advance_build_job(store, None) is False
 
 
-def test_live_eligibility_error_fails_closed_instead_of_using_legacy(
+def test_old_cutover_lookup_failure_cannot_disable_live_ledger(
         db, monkeypatch):
     store, uid = db
     user = store.get_user(uid)
@@ -998,8 +998,7 @@ def test_live_eligibility_error_fails_closed_instead_of_using_legacy(
         lambda *_a, **_k: (_ for _ in ()).throw(
             RuntimeError('cutover database unavailable')))
 
-    with pytest.raises(RuntimeError, match='live letter ledger eligibility'):
-        live.enabled_for(FOUNDER, user=user, db=store, strict=True)
+    assert live.enabled_for(FOUNDER, user=user, db=store, strict=True) is True
 
 
 def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):

@@ -194,16 +194,15 @@ def test_extracted_gate_is_byte_equal_to_the_inline_original(
             'The extraction was supposed to change nothing.')
 
 
-def test_main_does_not_re_inline_the_parse():
-    """ONE home. A second copy is how a registry starts lying again."""
+def test_retired_customer_pipeline_does_not_read_family_noise_flags():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     body = open(os.path.join(root, 'main.py'), encoding='utf-8').read()
     for name in ('FAMILY_NOISE_FILTER', 'FAMILY_NOISE_LLM'):
         assert f"environ.get('{name}'" not in body, (
             f'main.py re-inlines the {name} parse. It must call the gate in '
             'family_filters so /admin/flags cannot drift from it.')
-    assert 'family_noise_filter_enabled()' in body
-    assert 'family_noise_llm_enabled()' in body
+    assert 'family_noise_filter_enabled()' not in body
+    assert 'family_noise_llm_enabled()' not in body
 
 
 def test_logistics_inline_reads_are_all_identical():

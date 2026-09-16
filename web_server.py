@@ -1707,47 +1707,6 @@ def _start_scheduler():
         print("[Scheduler] Coverage sweep started (every 20 min, runs only "
               "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
 
-        def _oneshot_cutover_wave_tick():
-            try:
-                from oneshot_cutover import process_cutover_waves
-                result = process_cutover_waves()
-                print(f"[Scheduler] 2.0 cutover wave: {result}")
-            except Exception as _e:
-                print(f"[Scheduler] 2.0 cutover wave failed: {_e}")
-
-        scheduler.scheduler.add_job(
-            func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
-            trigger=CronTrigger(hour=5, minute=0, timezone=pytz.utc),
-            id='oneshot_cutover_wave',
-            name='Digest 2.0 grade-then-promote wave',
-            replace_existing=True,
-        )
-        print("[Scheduler] Digest 2.0 cutover wave started "
-              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
-
-        # Founder 2026-08-21: after the 2am catch-up, four families
-        # stayed because 2.0 dropped a real dated kid item. This boot
-        # catch-up re-checks those fails the same day (and the next
-        # waiting group). Delete after 2026-08-22.
-        from apscheduler.triggers.date import DateTrigger
-        _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
-        _now_utc = datetime.now(pytz.utc)
-        if _now_utc < datetime(2026, 8, 22, tzinfo=pytz.utc):
-            _run_at = (
-                _catchup_2am if _now_utc < _catchup_2am
-                else _now_utc + timedelta(seconds=20))
-            scheduler.scheduler.add_job(
-                func=_threaded(
-                    _oneshot_cutover_wave_tick,
-                    'oneshot_cutover_wave_retry'),
-                trigger=DateTrigger(run_date=_run_at),
-                id='oneshot_cutover_wave_2026_08_21_retry',
-                misfire_grace_time=6 * 3600,
-                replace_existing=True,
-            )
-            print("[Scheduler] Digest 2.0 same-day retry "
-                  f"fires {_run_at.isoformat()}")
-
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -47057,15 +47016,6 @@ _KNOWN_FLAGS = (
     #     review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
     #     manual-review runbook at the 2.0 cutover.
     ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
-    #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
-    #     events, prescriptions and other non-kid content are ALL out of the
-    #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
-    #     hides matches RECOVERABLY (reason 'adult_content' -> Hidden
-    #     footer); shapes shared with the retro sweep via
-    #     family_filters._ADULT_LIFE_RES. OFF = shadow log only. SUNSET:
-    #     retire (make unconditional) once ON two clean weeks with no
-    #     adult-content row recovered from a Hidden footer.
-    ('ADULT_CONTENT_VETO_ENABLED', 'bool', None),
     #   SENSITIVE_ID_REDACTION_ENABLED — founder privacy call 2026-08-14:
     #     contextual member/policy/account numbers (6+ digits) are masked to
     #     their last two digits in the rendered email's text nodes and the
@@ -47121,7 +47071,6 @@ _KNOWN_FLAGS = (
     #     shadows can run while the founder is still on the old engine.
     #     SUNSET: delete after friendlies cut over, or keep as a never-shadow
     #     kill switch.
-    ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     #   ONESHOT_XAI_ENABLED — Digest 2.0 talks to Grok (xAI) instead of
     #     Anthropic. Default OFF = byte-identical Claude path. 2.0 only;
     #     parser/scanner/judge stay on Anthropic. Needs XAI_API_KEY.
@@ -47255,7 +47204,6 @@ _KNOWN_FLAGS = (
     #     row recovered from a Hidden footer — a parent tapping "add it
     #     back" means the class is wrong, not the flag.
     ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
-    ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   LETTER_LEDGER_SHADOW_ENABLED — the letter ledger's shadow
     #     engine (letter_ledger_engine.py, W3, 2026-08-28). Takes
     #     yesterday's ledger, applies today's changes from mail it has
@@ -47715,9 +47663,6 @@ _KNOWN_FLAGS = (
     #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
     #     move. SUNSET: delete after fleet, or keep as a never-auto
     #     kill switch.
-    ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
     #     "the letter already has this item" from VISIBLE rows only,
     #     matching the grader's own coverage (score_cutover). Without it,

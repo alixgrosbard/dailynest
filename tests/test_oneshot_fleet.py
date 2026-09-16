@@ -878,14 +878,17 @@ def test_admin_cutover_route_registered():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "@app.route('/admin/oneshot-cutover')" in src
-    assert 'oneshot_cutover_wave' in src
-    assert 'oneshot_cutover_wave_2026_08_21_retry' in src
+    assert 'def oneshot_cutover_wave(' not in src
+    assert 'def oneshot_cutover_wave_2026_08_21_retry(' not in src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
-    assert 'user_on_live_path(user_email, user=user, db=db)' in main_src
-    assert 'should_dual_trial_new_user' in main_src
-    assert 'run_new_user_dual_trial' in main_src
-    assert 'graded=_dual.get(\'oneshot_result\')' in main_src
+    live = main_src[main_src.index('def run_digest_for_user'):]
+    live = live[:live.index('def run_digest_for_household')]
+    assert 'return _run_oneshot_live_digest(' in live
+    assert 'user_on_live_path' not in live
+    assert 'should_dual_trial_new_user' not in live
+    assert 'SmartScanner(' not in live
+    assert 'ClaudeParser(' not in live
     assert 'clamp_admin_wave_limit' in src
     assert 'retry_fails' in src
     assert 'hour=7' in src
@@ -1529,4 +1532,3 @@ def test_daily_email_says_hides_are_not_a_win():
         summary, today=oneshot_cutover.date(2026, 8, 22))
     assert 'Hides 2.0 itself wrote are not a win' in body
     assert 'tied 1' in body
-

@@ -141,14 +141,14 @@ def test_shadow_accounts_can_only_narrow(monkeypatch):
     assert oneshot_digest.user_on_shadow_path('eve@evil.com') is False
 
 
-def test_flags_registered_in_known_flags():
+def test_retired_engine_selection_flags_are_not_advertised():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py')).read()
-    assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
-    assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
-    assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" not in src
+    assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" not in src
+    assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" not in src
+    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" not in src
+    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" not in src
     assert "('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None)" in src
     assert "('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
@@ -156,11 +156,6 @@ def test_flags_registered_in_known_flags():
     assert "('SCHOOL_CALENDAR_SPINE', 'killsw', None)" in src
     assert "('SCHOOL_CALENDAR_LOOKUP', 'killsw', 'SCHOOL_CALENDAR_SPINE')" in src
     assert "('SCHOOL_CALENDAR_ASSURANCE', 'bool', None)" in src
-    # Shadow is independent of live so friendlies can shadow while the
-    # founder is still on the old engine.
-    live_idx = src.index("('ONESHOT_DIGEST_ENABLED', 'bool', None)")
-    shadow_idx = src.index("('ONESHOT_SHADOW_ENABLED', 'bool', None)")
-    assert shadow_idx > live_idx
 
 
 
@@ -1576,7 +1571,9 @@ def test_admin_shadow_routes_exist():
     assert 'def spawn_preview(' in oneshot_src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
-    assert 'maybe_spawn_shadow' in main_src
+    live = main_src[main_src.index('def run_digest_for_user'):]
+    live = live[:live.index('def run_digest_for_household')]
+    assert 'run_new_user_dual_trial' not in live
     assert 'sender._oneshot_path = True' in main_src
     assert 'stamp_live_format(sender)' in main_src
     assert 'user_on_live_path(target_email)' in src
