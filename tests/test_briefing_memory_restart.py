@@ -286,6 +286,8 @@ def test_valid_new_context_gets_server_ids_and_invalid_proposal_is_visible(tmp_p
                         pipeline_version="briefing-pipeline-v1")
     context = CheckpointContext(store, claim.build_id, claim.lease_token)
     source = _source()
+    invalid_source = dict(source, gmail_id="other-mail",
+                          body="Other pickup policy")
 
     def writer(snapshot, frozen_sources):
         return {"summary": "Remembered.", "events": [], "action_items": [],
@@ -305,15 +307,21 @@ def test_valid_new_context_gets_server_ids_and_invalid_proposal_is_visible(tmp_p
                      "evidence_quote": source["body"],
                      "field_quotes": {"instructions": source["body"]}},
                     {"response_ref": "bad", "reason": "No proof.",
-                     "fields": {"instructions": "Call Jordan"},
-                     "source_email_id": "unknown-mail",
-                     "source_mailbox_user_id": "mailbox-a",
+                     # This is a known source with bad proof. The valid
+                     # source group may proceed, but the malformed group may
+                     # not be certified as part of it.
+                     "fields": {"context_type": "pickup",
+                                "instructions": "Call Jordan"},
+                     "source_email_id": invalid_source["gmail_id"],
+                     "source_mailbox_user_id": invalid_source["source_mailbox_user_id"],
                      "source_timestamp": source["source_timestamp"],
-                     "evidence_quote": "not present"},
+                     "evidence_quote": "not present",
+                     "field_quotes": {"instructions": "not present"}},
                 ]}
 
     result = run_memory_stage(
-        db, context, user_id, "2026-09-15", [source], {"provider": "test"},
+        db, context, user_id, "2026-09-15", [source, invalid_source],
+        {"provider": "test"},
         writer, acceptance_time="2026-09-15 12:00:00")
     assert len(result["memory"]["applied"]) == 2
     assert any(item.get("response_ref") == "bad" for item in result["memory"]["rejected"])

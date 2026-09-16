@@ -1,6 +1,8 @@
 import hashlib
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -291,6 +293,97 @@ def test_duplicate_ref_across_sources_blocks_both_but_not_third_source(tmp_path)
         assert conn.execute(
             "SELECT COUNT(*) FROM briefing_context_facts WHERE user_id=?",
             (user_id,)).fetchone()[0] == 1
+
+
+def test_competing_daily_builds_keep_one_canonical_source_manifest(
+        tmp_path, monkeypatch):
+    """Two real coordinator runs choose one manifest under a freeze race."""
+    import briefing_memory_restart as restart
+
+    db = Database(db_path=str(tmp_path / "memory.db"))
+    user_id = db.create_user("coordinator-race@example.com",
+                             "coordinator-race-google")
+    source = _source()
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    _first_store, first = _build(tmp_path, user_id,
+                                 "2026-09-15T07:00:00-04:00")
+    # _build creates a store wrapper for the first claim.  Use the same real
+    # database with a second independent Checkpoints claim for the race.
+    user = db.get_user(user_id)
+    second_claim = store.claim(
+        user["household_id"], "2026-09-15T08:00:00-04:00", "daily", 1,
+        "race-worker-2", input_manifest={"source": "pickup-mail"},
+        pipeline_version="briefing-pipeline-v1")
+    assert second_claim.acquired
+    second = CheckpointContext(store, second_claim.build_id,
+                               second_claim.lease_token)
+
+    one = [_proposal(source, ref="winner-one")]
+    two = [
+        _proposal(source, ref="winner-one"),
+        _proposal(source, scope="scope-b", ref="winner-two"),
+    ]
+    barrier = threading.Barrier(2)
+    original_discover = restart._discover_source_admissions
+
+    def discover_then_barrier(*args, **kwargs):
+        discovered = original_discover(*args, **kwargs)
+        barrier.wait(timeout=10)
+        return discovered
+
+    monkeypatch.setattr(restart, "_discover_source_admissions",
+                        discover_then_barrier)
+
+    def run(context, proposals):
+        return restart.run_memory_stage(
+            db, context, user_id, DAY, [source], {"provider": "test"},
+            _writer_for(source, [item for item in proposals]),
+            acceptance_time="2026-09-15 12:00:00")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(run, first, one),
+                   executor.submit(run, second, two)]
+        results = [future.result(timeout=30) for future in futures]
+
+    with sqlite3.connect(db.db_path) as conn:
+        admissions = conn.execute(
+            "SELECT original_build_id, accepted_at, state, manifest_json "
+            "FROM briefing_memory_source_admissions WHERE user_id=?",
+            (user_id,)).fetchall()
+        facts = conn.execute(
+            "SELECT context_id FROM briefing_context_facts WHERE user_id=?",
+            (user_id,)).fetchall()
+        receipts = conn.execute(
+            "SELECT user_id, build_id, decision_key "
+            "FROM briefing_memory_receipts WHERE user_id=?",
+            (user_id,)).fetchall()
+
+    assert len(admissions) == 1
+    original_build_id, accepted_at, state, manifest_text = admissions[0]
+    manifest = json.loads(manifest_text)
+    assert original_build_id in {first.build_id, second.build_id}
+    winner = first if original_build_id == first.build_id else second
+    loser = second if winner is first else first
+    assert original_build_id == winner.build_id
+    assert accepted_at == "2026-09-15 12:00:00"
+    assert state == "complete"
+    manifest_context_ids = {
+        decision["context_id"] for decision in manifest["decisions"]
+    }
+    manifest_decision_keys = {
+        decision["decision_key"] for decision in manifest["decisions"]
+    }
+    assert len(manifest["decisions"]) == (1 if winner is first else 2)
+    assert {row[0] for row in facts} == manifest_context_ids
+    assert len({row[0] for row in facts}) == len(facts)
+    assert len(receipts) == len(manifest_decision_keys)
+    assert all(row[0] == user_id and row[1] == winner.build_id
+               for row in receipts)
+    assert {row[2] for row in receipts} == manifest_decision_keys
+    loser_result = results[0] if loser is first else results[1]
+    assert loser_result["memory"]["incomplete"] is True
+    assert any(item.get("reason") == "source_admission_candidate_differs"
+               for item in loser_result["memory"]["rejected"])
 
 
 @pytest.mark.parametrize("change", [

@@ -228,13 +228,18 @@ def test_second_new_context_receipt_failure_keeps_first_progress_and_replays_it(
 def test_same_local_ref_in_distinct_scopes_creates_distinct_server_rows(tmp_path):
     db, user_id, context = _stage(tmp_path)
     source = _source()
+    invalid_source = _source(gmail_id="other-mail", body="Other pickup policy")
     sibling = _proposal(source, scope="scope-b", ref="pickup")
-    invalid = _proposal(source, scope="scope-c", ref="invalid")
-    invalid.update(source_email_id="not-in-current-sources",
+    invalid = _proposal(invalid_source, scope="scope-c", ref="invalid")
+    # A known source with genuinely bad proof blocks only its own group. This
+    # keeps the distinct-scope positive coverage without weakening the global
+    # unknown-source envelope guard.
+    invalid.update(
                    evidence_quote="not present",
                    field_quotes={"instructions": "not present"})
     result = run_memory_stage(
-        db, context, user_id, DAY, [source], {"provider": "test"},
+        db, context, user_id, DAY, [source, invalid_source],
+        {"provider": "test"},
         _create_writer(source, proposals=[_proposal(source), sibling, invalid]),
         acceptance_time="2026-09-15 12:00:00")
     assert len(result["memory"]["applied"]) == 2
