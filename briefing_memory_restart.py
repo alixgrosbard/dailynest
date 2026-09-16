@@ -21,11 +21,22 @@ from briefing_checkpoints import (
     input_digest,
 )
 from briefing_memory import (
+    _context_source,
+    _context_source_clock,
+    _context_source_identity,
+    _context_source_version,
+    _proposal_scope,
     apply_memory_decisions,
     normalize_context_memory_updates,
     normalize_new_context_proposals,
     validate_memory_decisions,
     validate_new_context_proposals,
+)
+from briefing_memory_admissions import (
+    _canonical_record,
+    apply_briefing_context_admission,
+    freeze_briefing_context_admission,
+    get_briefing_context_admission,
 )
 from briefing_state import _source_clock
 from database import Database
@@ -35,6 +46,7 @@ INPUT_STAGE = "memory-stage-input-v1"
 RESPONSE_STAGE = "memory-stage-response-v1"
 SUMMARY_STAGE = "memory-stage-summary-v1"
 SCHEMA_VERSION = 1
+ADMISSION_APPLICATION_VERSION = 2
 
 
 def _required_json_dict(value, label):
@@ -336,6 +348,16 @@ def _decision_parts(parsed):
     elif not isinstance(proposals, (list, tuple)):
         errors.append({"reason": "malformed_new_context_proposals"})
         proposals = []
+    markers = parsed.get("_memory_proposal_errors")
+    if markers is not None:
+        if not isinstance(markers, list):
+            errors.append({"reason": "malformed_memory_proposal_errors",
+                           "source_status": "unknown"})
+        else:
+            errors.extend(copy.deepcopy(marker) if isinstance(marker, dict)
+                          else {"reason": "malformed_memory_proposal_error",
+                                "source_status": "unknown"}
+                          for marker in markers)
     return list(mutations), list(reviewed), list(proposals), errors
 
 
@@ -352,8 +374,383 @@ def _validate_saved_application(application):
         raise FrozenCheckpointError("frozen memory response application is invalid")
 
 
+def _source_key(source):
+    source_id, mailbox = _context_source_identity(source)
+    clock = _context_source_clock(source)
+    version = _context_source_version(source)
+    if not source_id or not mailbox or not clock or not version:
+        raise FrozenCheckpointError("current source identity is invalid")
+    return source_id, mailbox, clock, version
+
+
+def _source_index(sources):
+    index = {}
+    identities = set()
+    for source in sources:
+        key = _source_key(source)
+        identity = key[:2]
+        if identity in identities:
+            raise FrozenCheckpointError("ambiguous current source identity")
+        identities.add(identity)
+        index[key] = source
+    return index
+
+
+def _admission_ref(record, decision):
+    return {
+        "source_email_id": record["source_email_id"],
+        "source_mailbox_user_id": record["source_mailbox_user_id"],
+        "source_timestamp": record["source_timestamp"],
+        "source_version": record["source_version"],
+        "original_build_id": record["build_id"],
+        "acceptance_time": record["acceptance_time"],
+        "manifest_digest": record["manifest_digest"],
+        "context_id": decision["context_id"],
+        "decision_key": decision["decision_key"],
+        "response_scope": decision.get("response_scope", "unscoped"),
+        "response_ref": decision.get("response_ref", ""),
+    }
+
+
+def _validate_admission_ref(ref):
+    fields = {
+        "source_email_id", "source_mailbox_user_id", "source_timestamp",
+        "source_version", "original_build_id", "acceptance_time",
+        "manifest_digest", "context_id", "decision_key", "response_scope",
+        "response_ref",
+    }
+    if not isinstance(ref, dict) or set(ref) != fields:
+        raise FrozenCheckpointError("frozen source admission reference is invalid")
+    for field in fields:
+        if not isinstance(ref[field], str) or not ref[field].strip():
+            raise FrozenCheckpointError("frozen source admission reference is invalid")
+
+
+def _validate_admission_refs(refs, records):
+    if not isinstance(refs, list) or any(not isinstance(ref, dict) for ref in refs):
+        raise FrozenCheckpointError("frozen source admission references are invalid")
+    seen = set()
+    for ref in refs:
+        _validate_admission_ref(ref)
+        key = (ref["source_email_id"], ref["source_mailbox_user_id"],
+               ref["source_timestamp"], ref["source_version"])
+        record = records.get(key)
+        if record is None:
+            raise FrozenCheckpointError("frozen source admission source is unavailable")
+        if (ref["original_build_id"] != record["build_id"] or
+                ref["acceptance_time"] != record["acceptance_time"] or
+                ref["manifest_digest"] != record["manifest_digest"]):
+            raise FrozenCheckpointError("frozen source admission reference changed")
+        decision_key = (key, ref["decision_key"])
+        if decision_key in seen:
+            raise FrozenCheckpointError("duplicate frozen source admission reference")
+        seen.add(decision_key)
+        decision = next((item for item in record["normalized_decisions"]
+                         if item["decision_key"] == ref["decision_key"]), None)
+        if (decision is None or decision["context_id"] != ref["context_id"] or
+                decision.get("response_scope", "unscoped") != ref["response_scope"] or
+                decision.get("response_ref", "") != ref["response_ref"]):
+            raise FrozenCheckpointError("frozen source admission decision changed")
+
+
+def _discover_source_admissions(store, context, user_id, sources):
+    source_index = _source_index(sources)
+    conn = store._connect()
+    records = {}
+    pending_refs = []
+    unresolved = []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
+        cursor = conn.execute(
+            "SELECT * FROM briefing_memory_source_admissions WHERE user_id=?",
+            (user_id,))
+        columns = [item[0] for item in (cursor.description or ())]
+        rows = cursor.fetchall()
+        for row in rows:
+            raw = dict(zip(columns, row))
+            record = _canonical_record(raw)
+            key = (record["source_email_id"], record["source_mailbox_user_id"],
+                   record["source_timestamp"], record["source_version"])
+            source = source_index.get(key)
+            if source is None:
+                if record["state"] != "pending":
+                    continue
+                unresolved.append({"source_email_id": record["source_email_id"],
+                                   "source_mailbox_user_id": record["source_mailbox_user_id"],
+                                   "source_timestamp": record["source_timestamp"],
+                                   "source_version": record["source_version"],
+                                   "reason": "source_not_current"})
+                continue
+            checked = get_briefing_context_admission(conn, user_id, source)
+            records[key] = checked
+            if checked["state"] == "pending":
+                pending_refs.extend(_admission_ref(checked, decision)
+                                    for decision in checked["normalized_decisions"])
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"records": records, "pending_refs": pending_refs,
+            "unresolved": unresolved, "source_index": source_index}
+
+
+def _admission_signature(decision):
+    return canonical_json({key: decision.get(key) for key in (
+        "kind", "action", "revision", "fields", "source_email_id",
+        "source_mailbox_user_id", "source_timestamp", "source_version",
+        "evidence_quote", "field_quotes", "evidence_records")})
+
+
+def _freeze_source_admissions(store, context, user_id, snapshot, sources,
+                              proposals, envelope_errors, discovery,
+                              acceptance_time):
+    """Freeze valid exact-source groups before the response checkpoint."""
+    validation = validate_new_context_proposals(
+        snapshot, proposals, sources, frozen_mapping=None,
+        build_id=context.build_id, acceptance_time=acceptance_time,
+        require_application_binding=False)
+    marker_errors = [error for error in envelope_errors
+                     if isinstance(error, dict) and
+                     error.get("source_status") is not None]
+    # Envelope errors are already retained in the shared accounting result.
+    # Keep only validation rejections here, adding source-group outcomes below
+    # without duplicating marker entries in the frozen response.
+    rejected = list(validation.get("rejected") or [])
+    pending = list(validation.get("pending") or [])
+    by_ref = {}
+    for proposal in proposals:
+        if not isinstance(proposal, dict):
+            continue
+        key = (_proposal_scope(proposal),
+               str(proposal.get("response_ref") or
+                   proposal.get("proposal_ref") or "").strip())
+        by_ref[key] = proposal
+
+    source_index = discovery["source_index"]
+    blocked_groups = set()
+    unknown_source = any(error.get("source_status") != "known"
+                         for error in marker_errors)
+    if any(not isinstance(proposal, dict) for proposal in proposals):
+        unknown_source = True
+    groups = {}
+    for item in pending:
+        key = (str(item.get("response_scope") or "unscoped"),
+               str(item.get("response_ref") or "").strip())
+        raw = by_ref.get(key)
+        if raw is None:
+            continue
+        source, source_error = _context_source(raw, sources)
+        if source_error:
+            unknown_source = True
+            continue
+        source_key = _source_key(source[0])
+        groups.setdefault(source_key, []).append((key, raw, source[0]))
+
+    for item in validation.get("rejected") or []:
+        key = (str(item.get("response_scope") or "unscoped"),
+               str(item.get("response_ref") or "").strip())
+        raw = by_ref.get(key)
+        if raw is None:
+            continue
+        source_id, mailbox = _context_source_identity(raw)
+        identity_matches = [candidate for candidate in source_index
+                            if candidate[:2] == (source_id, mailbox)]
+        if len(identity_matches) == 1:
+            # Proof validation can fail for a bad clock or quote even when the
+            # proposal identifies a real source. That entire source group is
+            # incomplete and cannot be certified from the valid subset.
+            blocked_groups.add(identity_matches[0])
+        else:
+            # An absent identity cannot be safely attached to a group, so no
+            # new source group may be certified in this response. A fully
+            # shaped proposal for an unrelated source remains independently
+            # rejected without freezing that unrelated source as a group.
+            if not source_id or not mailbox:
+                unknown_source = True
+
+    for marker in marker_errors:
+        if marker.get("source_status") != "known":
+            continue
+        marker_id = str(marker.get("source_email_id") or "").strip()
+        marker_mailbox = str(marker.get("source_mailbox_user_id") or "").strip()
+        marker_clock = str(marker.get("source_timestamp") or "").strip()
+        marker_version = str(marker.get("source_version") or "").strip()
+        if not marker_id or not marker_mailbox:
+            unknown_source = True
+            continue
+        marker_matches = [key for key in source_index
+                          if key[:2] == (marker_id, marker_mailbox) and
+                          (not marker_clock or key[2] == marker_clock) and
+                          (not marker_version or key[3] == marker_version)]
+        if len(marker_matches) != 1:
+            unknown_source = True
+        else:
+            blocked_groups.add(marker_matches[0])
+
+    records = dict(discovery["records"])
+    decisions = []
+    refs = list(discovery["pending_refs"])
+    bindings = {}
+    seen_decisions = {item["decision_key"] for item in refs}
+    if groups and unknown_source:
+        rejected.extend({"response_scope": item[0][0],
+                         "response_ref": item[0][1],
+                         "reason": "source_admission_envelope_incomplete"}
+                        for group in groups.values() for item in group)
+    if groups and not unknown_source:
+        conn = store._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _lease_owner_check(conn, store, context.build_id,
+                               context.lease_token, user_id)
+            for source_key, group in groups.items():
+                if source_key in blocked_groups:
+                    rejected.extend({"response_scope": item[0][0],
+                                     "response_ref": item[0][1],
+                                     "reason": "source_admission_group_blocked"}
+                                    for item in group)
+                    continue
+                scope_mapping = {}
+                for (scope, response_ref), _raw, _source in group:
+                    scope_mapping.setdefault(scope, {})[response_ref] = {
+                        "context_id": str(uuid.uuid4()),
+                        "decision_key": str(uuid.uuid4()),
+                        "owner_id": user_id, "kind": "context", "revision": 0,
+                        "status": "active", "lifecycle_status": "active",
+                    }
+                source = group[0][2]
+                result = freeze_briefing_context_admission(
+                    conn, user_id, snapshot, [item[1] for item in group],
+                    sources, source_id=source_key[0],
+                    source_mailbox_user_id=source_key[1],
+                    frozen_mapping=scope_mapping, build_id=context.build_id,
+                    acceptance_time=acceptance_time)
+                _lease_owner_check(conn, store, context.build_id,
+                                   context.lease_token, user_id)
+                record = result["record"]
+                candidate = normalize_new_context_proposals(
+                    snapshot, [item[1] for item in group], scope_mapping,
+                    build_id=context.build_id, acceptance_time=acceptance_time,
+                    current_sources=sources)
+                canonical = record["normalized_decisions"]
+                candidate_items = candidate.get("validated") or []
+                for item in candidate_items:
+                    item["source_version"] = source_key[3]
+                candidate_by_key = {
+                    (item.get("response_scope", "unscoped"),
+                     item.get("response_ref", "")): item
+                    for item in candidate_items
+                }
+                candidate_signatures = sorted(_admission_signature(item)
+                                              for item in candidate_items)
+                canonical_signatures = sorted(_admission_signature(item)
+                                              for item in canonical)
+                if candidate_signatures != canonical_signatures:
+                    rejected.extend({"response_scope": item[0][0],
+                                     "response_ref": item[0][1],
+                                     "reason": "source_admission_candidate_differs"}
+                                    for item in group)
+                    continue
+                records[source_key] = record
+                ordered_group = sorted(
+                    group, key=lambda item: (_admission_signature(
+                        candidate_by_key[item[0]]),
+                        item[0][0], item[0][1]))
+                ordered_canonical = sorted(
+                    canonical, key=lambda item: (_admission_signature(item),
+                                                item.get("response_scope", ""),
+                                                item.get("response_ref", ""),
+                                                item.get("decision_key", "")))
+                for item, decision in zip(ordered_group, ordered_canonical):
+                    scope, response_ref = item[0]
+                    bindings.setdefault(scope, {})[response_ref] = {
+                        "context_id": decision["context_id"],
+                        "decision_key": decision["decision_key"],
+                        "owner_id": user_id, "kind": "context", "revision": 0,
+                        "status": "active", "lifecycle_status": "active",
+                    }
+                    if decision["decision_key"] not in seen_decisions:
+                        decisions.append(copy.deepcopy(decision))
+                        refs.append(_admission_ref(record, decision))
+                        seen_decisions.add(decision["decision_key"])
+            _lease_owner_check(conn, store, context.build_id,
+                               context.lease_token, user_id)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    for ref in refs:
+        if ref["decision_key"] in seen_decisions and not any(
+                item["decision_key"] == ref["decision_key"] for item in decisions):
+            key = (ref["source_email_id"], ref["source_mailbox_user_id"],
+                   ref["source_timestamp"], ref["source_version"])
+            record = records.get(key)
+            if record is not None:
+                decision = next(item for item in record["normalized_decisions"]
+                                if item["decision_key"] == ref["decision_key"])
+                decisions.append(copy.deepcopy(decision))
+    discovery["records"] = records
+    return {"decisions": decisions, "refs": refs,
+            "recovery_refs": list(discovery["pending_refs"]),
+            "bindings": bindings,
+            "rejected": rejected,
+            "unresolved": list(discovery["unresolved"]),
+            "incomplete": bool(rejected or discovery["unresolved"] or
+                                unknown_source)}
+
+
+def _source_for_ref(ref, sources):
+    wanted = (ref["source_email_id"], ref["source_mailbox_user_id"],
+              ref["source_timestamp"], ref["source_version"])
+    matches = [source for source in sources if _source_key(source) == wanted]
+    if len(matches) != 1:
+        raise FrozenCheckpointError("source admission is not currently provable")
+    return matches[0]
+
+
+def _apply_admission_one(store, context, user_id, ref, sources):
+    _validate_admission_ref(ref)
+    source = _source_for_ref(ref, sources)
+    conn = store._connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
+        record = get_briefing_context_admission(conn, user_id, source)
+        if (record is None or record["build_id"] != ref["original_build_id"] or
+                record["acceptance_time"] != ref["acceptance_time"] or
+                record["manifest_digest"] != ref["manifest_digest"]):
+            raise FrozenCheckpointError("source admission manifest changed")
+        result = apply_briefing_context_admission(
+            conn, user_id, source, list(sources),
+            decision_key=ref["decision_key"])
+        for bucket in ("applied", "reused"):
+            for item in result.get(bucket) or []:
+                if (item.get("context_id") != ref["context_id"] or
+                        item.get("decision_key") != ref["decision_key"]):
+                    raise FrozenCheckpointError("source admission result changed")
+        _lease_owner_check(conn, store, context.build_id,
+                           context.lease_token, user_id)
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def _make_response(db, context, user_id, as_of, sources, writer_inputs,
-                   source_fingerprint, input_payload, write_fn, acceptance_time):
+                   source_fingerprint, input_payload, write_fn, acceptance_time,
+                   discovery):
     snapshot = copy.deepcopy(input_payload["snapshot"])
     snapshot_digest = _snapshot_manifest_digest(snapshot, user_id, as_of)
     response_inputs = {
@@ -374,6 +771,39 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                 not _source_clock(payload.get("acceptance_time"))):
             raise FrozenCheckpointError("frozen memory response changed")
         _validate_saved_application(payload.get("application"))
+        application = payload["application"]
+        creates = [item for item in application["decisions"]
+                   if item.get("kind") == "context" and
+                   item.get("action") == "create"]
+        application_version = application.get("application_version")
+        if (application_version is not None and
+                (isinstance(application_version, bool) or
+                 not isinstance(application_version, int) or
+                 application_version not in {1, ADMISSION_APPLICATION_VERSION})):
+            raise FrozenCheckpointError("frozen response application version is incompatible")
+        if creates and application_version != ADMISSION_APPLICATION_VERSION:
+            raise FrozenCheckpointError("frozen response predates source-admission application")
+        if application_version == ADMISSION_APPLICATION_VERSION:
+            admission_refs = application.get("admission_refs")
+            _validate_admission_refs(admission_refs, discovery["records"])
+            recovery_refs = application.get("recovery_refs")
+            _validate_admission_refs(recovery_refs, discovery["records"])
+            ref_keys = {ref["decision_key"] for ref in admission_refs}
+            recovery_keys = {ref["decision_key"] for ref in recovery_refs}
+            if not recovery_keys.issubset(ref_keys):
+                raise FrozenCheckpointError(
+                    "frozen recovery reference is not an admission reference")
+            creates = [item for item in application["decisions"]
+                       if item.get("kind") == "context" and
+                       item.get("action") == "create"]
+            if any(item.get("decision_key") not in ref_keys for item in creates):
+                raise FrozenCheckpointError(
+                    "frozen source admission decision is not referenced")
+            if any(ref_key not in {
+                    item.get("decision_key") for item in creates}
+                   for ref_key in ref_keys):
+                raise FrozenCheckpointError(
+                    "frozen source admission reference has no decision")
         values = context.freeze_many([(RESPONSE_STAGE, response_inputs,
                                        payload, SCHEMA_VERSION)])
         return copy.deepcopy(values[0])
@@ -404,24 +834,10 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                  "reason": "unsupported_mutation_shape"})
     accounting["accepted"] = supported
 
-    # All valid source-backed response-local proposals receive server-owned
-    # identity before storage normalization. Conflicts remain rejected.
-    admission = validate_new_context_proposals(
-        snapshot, proposals, sources, frozen_mapping=None,
-        build_id=context.build_id, acceptance_time=acceptance_time,
-        require_application_binding=False)
-    bindings = {}
-    for pending in admission.get("pending") or []:
-        scope = str(pending.get("response_scope") or "unscoped")
-        response_ref = str(pending.get("response_ref") or "").strip()
-        if not response_ref:
-            continue
-        bindings.setdefault(scope, {})[response_ref] = {
-            "context_id": str(uuid.uuid4()),
-            "decision_key": str(uuid.uuid4()),
-            "owner_id": user_id, "kind": "context", "revision": 0,
-            "status": "active", "lifecycle_status": "active",
-        }
+    source_admissions = _freeze_source_admissions(
+        context.store, context, user_id, snapshot, sources, proposals,
+        envelope_errors, discovery, acceptance_time)
+    bindings = source_admissions["bindings"]
 
     # Composition is intentionally not implemented for multiple updates to
     # one item. Keep all affected proposals visible as rejected accounting.
@@ -465,23 +881,20 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
         if item.get("kind") == "event" and item.get("action") == "update":
             normalized.append(dict(item, decision_key=str(uuid.uuid4())))
 
-    create_result = normalize_new_context_proposals(
-        snapshot, proposals, bindings, build_id=context.build_id,
-        acceptance_time=acceptance_time, current_sources=sources)
-    normalized.extend(create_result.get("validated") or [])
-    normalized_rejected.extend(create_result.get("rejected") or [])
+    normalized.extend(source_admissions["decisions"])
 
     rejected = list(accounting.get("rejected") or []) + normalized_rejected
-    rejected.extend(admission.get("rejected") or [])
-    rejected.extend(admission.get("conflicts") or [])
-    rejected.extend(create_result.get("conflicts") or [])
+    rejected.extend(source_admissions["rejected"])
     application = {
+        "application_version": ADMISSION_APPLICATION_VERSION,
         "decisions": normalized,
+        "admission_refs": source_admissions["refs"],
+        "recovery_refs": source_admissions["recovery_refs"],
         "rejected": rejected,
         "unaccounted": list(accounting.get("unaccounted") or []),
         "reviewed_refs": list(accounting.get("reviewed_refs") or []),
         "incomplete": bool(rejected or accounting.get("unaccounted") or
-                            create_result.get("incomplete")),
+                            source_admissions["incomplete"]),
     }
     payload = {
         "user_id": user_id,
@@ -535,25 +948,51 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
     input_payload = _freeze_input(
         db, checkpoint_context, owner, local_day, sources, settings,
         source_fingerprint)
+    store, _ = _store_for_context(checkpoint_context)
+    discovery = _discover_source_admissions(
+        store, checkpoint_context, owner, sources)
     response_payload = _make_response(
         db, checkpoint_context, owner, local_day, sources, settings,
-        source_fingerprint, input_payload, write_fn, normalized_time)
+        source_fingerprint, input_payload, write_fn, normalized_time,
+        discovery)
     snapshot = copy.deepcopy(input_payload["snapshot"])
     application = response_payload["application"]
     applied, reused, rejected = [], [], list(application.get("rejected") or [])
-    store, _ = _store_for_context(checkpoint_context)
+    admission_refs = list(application.get("admission_refs") or [])
+    admission_keys = {ref["decision_key"] for ref in admission_refs}
+    recovery_applied, recovery_reused = [], []
+    recovery_keys = {ref["decision_key"] for ref in
+                     application.get("recovery_refs") or []}
     for decision in application.get("decisions") or []:
         item = dict(decision)
+        if item.get("decision_key") in admission_keys:
+            continue
         item["acceptance_time"] = response_payload["acceptance_time"]
         result = _apply_one(store, checkpoint_context, owner, snapshot,
                             item, sources)
         applied.extend(result.get("applied") or [])
         reused.extend(result.get("reused") or [])
         rejected.extend(result.get("rejected") or [])
+    for ref in admission_refs:
+        result = _apply_admission_one(
+            store, checkpoint_context, owner, ref, sources)
+        applied.extend(result.get("applied") or [])
+        reused.extend(result.get("reused") or [])
+        rejected.extend(result.get("rejected") or [])
+        recovery_applied.extend(result.get("applied") or [])
+        recovery_reused.extend(result.get("reused") or [])
+    recovery = {
+        "applied": [item for item in recovery_applied
+                    if item.get("decision_key") in recovery_keys],
+        "reused": [item for item in recovery_reused
+                   if item.get("decision_key") in recovery_keys],
+        "unresolved": list(discovery.get("unresolved") or []),
+    }
     incomplete = bool(rejected or application.get("unaccounted") or
-                      application.get("incomplete"))
+                      application.get("incomplete") or recovery["unresolved"])
     memory = {
         "applied": applied, "reused": reused, "rejected": rejected,
+        "recovery": recovery,
         "unaccounted": list(application.get("unaccounted") or []),
         "reviewed_refs": list(application.get("reviewed_refs") or []),
         "incomplete": incomplete,
