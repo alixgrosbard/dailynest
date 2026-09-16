@@ -121,13 +121,6 @@ class MultiUserScheduler:
 
         print(f"[Scheduler] Scheduled digests for {scheduled_count} households")
 
-        # Schedule per-user Week Ahead jobs (still per-user — household
-        # refactor for the Sunday recap is a future task).
-        try:
-            self._load_week_ahead_jobs()
-        except Exception as e:
-            print(f"[Scheduler] Week Ahead loader failed: {e}")
-
         # Stamp the successful-reload timestamp BEFORE catch-up so the
         # admin health badge can distinguish "scheduler is alive" from
         # "catch-up loop hung." Catch-up failures don't invalidate the
@@ -149,14 +142,6 @@ class MultiUserScheduler:
         call sites; use _load_household_jobs directly.
         """
         return self._load_household_jobs()
-
-    def _load_week_ahead_jobs(self):
-        """No-op placeholder. Week Ahead was retired in favor of Sunday
-        Lookahead (which auto-replaces the Sunday daily digest at the user's
-        chosen digest_time). Kept as a hook so a future per-household Sunday
-        recap refactor has an obvious home.
-        """
-        return
 
     def _cleanup_legacy_per_user_jobs(self):
         """Remove any in-memory `digest_<user_id>` jobs left over from before
@@ -802,22 +787,6 @@ class MultiUserScheduler:
                 _job_trigger_source='scheduled')
         except Exception as e:
             print(f"[Scheduler] Legacy _run_user_digest error for {user_id}: {e}")
-            import traceback
-            traceback.print_exc()
-
-    def _run_week_ahead(self, user_id: str):
-        """Run the Week Ahead email for a specific user. (Retired path,
-        kept for any in-flight legacy job objects.)
-        """
-        try:
-            from billing import get_subscription_status
-            billing = get_subscription_status(user_id)
-            if billing.get('status', '') == 'canceled':
-                return
-            from main import run_week_ahead_for_user
-            run_week_ahead_for_user(user_id)
-        except Exception as e:
-            print(f"[Scheduler] Error running Week Ahead for user {user_id}: {e}")
             import traceback
             traceback.print_exc()
 
