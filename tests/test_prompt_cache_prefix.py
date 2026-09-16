@@ -734,6 +734,23 @@ class TestBenchmarkQuality:
         assert bq.compare_expected_facts([fact], [wrong_time])['missing'] == [fact]
         assert bq.compare_expected_facts([fact], [missing_cancel])['missing'] == [fact]
 
+    def test_optional_cancellation_is_narrow_and_consumed_once(self):
+        fact = {'kind': 'event', 'source_email_id': 'source-1',
+                'date': '2025-09-09', 'time': '', 'child': 'Avery',
+                'optional': True, 'terms': ['practice', 'field', 'mowing'],
+                'term_groups': [['practice canceled', 'practice cancelled']]}
+        row = {'kind': 'event', 'source_email_id': 'source-1',
+               'title': 'practice canceled', 'detail': 'field closed for mowing',
+               'date': '2025-09-09', 'time': '', 'child': 'Avery'}
+        assert bq.compare_expected_facts([fact], [])['matches'] is True
+        assert bq.compare_expected_facts([fact], [row])['matches'] is True
+        wrong_date = [dict(row, date='2025-09-10')]
+        wrong_child = [dict(row, child='Rowan')]
+        duplicate = [row, dict(row)]
+        assert bq.compare_expected_facts([fact], wrong_date)['needs_review'] is True
+        assert bq.compare_expected_facts([fact], wrong_child)['needs_review'] is True
+        assert bq.compare_expected_facts([fact], duplicate)['needs_review'] is True
+
 
 # --------------------------------------------------------------------------
 # Flag registry

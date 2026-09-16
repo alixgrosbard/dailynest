@@ -187,6 +187,7 @@ _EXPECTED_FACTS = {
         {'kind': 'event', 'source_email_id': 'bench-002', 'date': '2025-09-22', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['book', 'fair', 'library']},
         {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up'], 'term_groups': [['4:00', '4pm']]},
         {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
+        {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-09', 'time': '', 'child': 'Avery', 'optional': True, 'terms': ['practice', 'field', 'mowing'], 'term_groups': [['practice canceled', 'practice cancelled']]},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
@@ -196,6 +197,7 @@ _EXPECTED_FACTS = {
     ],
     'B': [
         {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
+        {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-09', 'time': '', 'child': 'Avery', 'optional': True, 'terms': ['practice', 'field', 'mowing'], 'term_groups': [['practice canceled', 'practice cancelled']]},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},

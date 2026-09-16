@@ -235,7 +235,8 @@ def compare_expected_facts(expected_facts, actual_rows):
             if found is not None:
                 break
         if found is None:
-            missing.append(fact)
+            if not fact.get('optional'):
+                missing.append(fact)
         else:
             used.add(found)
             if fact.get('row_group'):
