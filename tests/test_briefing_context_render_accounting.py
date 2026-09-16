@@ -2,12 +2,17 @@ import copy
 import base64
 import json
 import re
+import socket
+import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from digest_sender import DigestSender
 from oneshot_digest import render_oneshot_artifact, render_oneshot_html
+from tests.test_briefing_context_normal_render import _ReadOnlyConnection
 
 
 def _source(source_id, mailbox, body):
@@ -225,6 +230,171 @@ def test_empty_context_helper_output_is_not_a_visible_survivor(temp_db):
     assert result["accounting"]["visible_row_count"] == 0
 
 
+def test_readable_context_without_item_id_still_counts_as_final_survivor(temp_db):
+    owner = temp_db.create_user(
+        "accounting-missing-id@example.com", "accounting-missing-id-google")
+    result = _artifact(temp_db, owner, _parsed([{
+        "section": "Today", "memory_ref": "mem-readable",
+        "revision": 0, "title": "Readable without canonical ID",
+        "fields": {"description": "Still visible."},
+    }]))
+
+    assert 'data-dn-context-row="' in result["html"]
+    assert "Readable without canonical ID" in result["text"]
+    assert result["accounting"]["context_visible_count"] == 1
+    assert result["accounting"]["context_truth"] == [{
+        "item_id": None, "memory_ref": "mem-readable", "revision": 0,
+        "section": "Today",
+    }]
+
+
+def test_duplicate_context_ids_use_distinct_emitted_occurrences_for_survivors(
+        temp_db, monkeypatch):
+    owner = temp_db.create_user(
+        "accounting-duplicate-id@example.com", "accounting-duplicate-id-google")
+    _context(temp_db, owner, "ctx-duplicate", "mail-duplicate", "First copy.")
+    fact = _fact(temp_db, owner, "ctx-duplicate")
+    rows = [
+        _row(fact, "Today", fields={**fact["fields"], "description": "First copy."}),
+        _row(fact, "Today", fields={**fact["fields"], "description": "Second copy."}),
+    ]
+    original_finalize = DigestSender._briefing_changes_finalize
+
+    def remove_one_context(self, html, letter_text=None):
+        marker = 'data-dn-context-id="ctx-duplicate"'
+        start = html.index("<table", html.index(marker) - 200)
+        end = html.index("</table>", start) + len("</table>")
+        html = html[:start] + html[end:]
+        return html, letter_text
+
+    monkeypatch.setattr(DigestSender, "_briefing_changes_finalize",
+                        remove_one_context)
+    try:
+        result = _artifact(temp_db, owner, _parsed(rows))
+    finally:
+        monkeypatch.setattr(DigestSender, "_briefing_changes_finalize",
+                            original_finalize)
+
+    assert result["html"].count('data-dn-context-id="ctx-duplicate"') == 1
+    assert result["accounting"]["context_visible_count"] == 1
+    assert result["accounting"]["text_visible_row_count"] == 2
+    assert result["accounting"]["context_text_parity"] == "mismatch"
+    assert result["accounting"]["visible_counts_coherent"] is False
+
+
+@pytest.mark.parametrize("bad_value", [{"nested": "id"}, ["id"], True])
+def test_accounting_diagnostics_never_stringify_nested_identity_or_revision(
+        temp_db, bad_value):
+    owner = temp_db.create_user(
+        "accounting-diagnostics@example.com", "accounting-diagnostics-google")
+    result = _artifact(temp_db, owner, _parsed([{
+        "section": "Today", "item_id": bad_value,
+        "memory_ref": {"secret": "do-not-leak"},
+        "revision": {"raw": "revision-payload"},
+        "title": "Readable malformed identity", "fields": {},
+    }]))
+
+    accounting = result["accounting"]
+    assert accounting["context_input_status"] == "supplied"
+    assert accounting["context_truth"][0]["item_id"] is None
+    assert accounting["context_truth"][0]["memory_ref"] is None
+    assert accounting["context_truth"][0]["revision"] is None
+    assert accounting["context_rejections"][0]["item_id"] is None
+    assert accounting["context_rejections"][0]["memory_ref"] is None
+    assert "do-not-leak" not in json.dumps(accounting)
+    assert "revision-payload" not in json.dumps(accounting)
+
+
+def test_malformed_context_container_is_invalid_not_empty_input(temp_db):
+    owner = temp_db.create_user(
+        "accounting-invalid-container@example.com",
+        "accounting-invalid-container-google")
+    result = _artifact(temp_db, owner, _parsed(
+        {"section": "Today", "title": "Not a row list"}))
+
+    accounting = result["accounting"]
+    assert accounting["context_input_status"] == "invalid"
+    assert accounting["context_rejections"] == [{
+        "item_id": None, "memory_ref": None,
+        "reason": "invalid_input_container",
+    }]
+
+
+def test_unavailable_accounting_counts_are_explicitly_unavailable(temp_db):
+    owner = temp_db.create_user(
+        "accounting-unavailable@example.com", "accounting-unavailable-google")
+    sender = DigestSender(None, "https://dailynest.io", temp_db, user_id=owner)
+    sender._v2_renderer_accounting({"_memory_context_rows": []})
+    accounting = sender._v2_renderer_accounting({"_memory_context_rows": []})
+
+    assert accounting["context_count_available"] is False
+    assert accounting["operational_count_available"] is False
+    assert accounting["visible_count_available"] is False
+    assert accounting["context_visible_count"] is None
+    assert accounting["operational_visible_count"] is None
+    assert accounting["visible_row_count"] is None
+
+
+def test_context_recursive_keep_restores_outer_emission_ledger(temp_db, monkeypatch):
+    owner = temp_db.create_user(
+        "accounting-recursive-keep@example.com", "accounting-recursive-keep-google")
+    sender = DigestSender(None, "https://dailynest.io", temp_db, user_id=owner)
+    sender._v2_rendered_context_rows = ["outer-row"]
+    sender._v2_rendered_context_items = [{"item_id": "outer-id"}]
+    sender._v2_rendered_context_markers = ["outer-marker"]
+    sender._v2_context_rejection_records = [{"reason": "outer"}]
+    sender._memory_context_rejections = [{"reason": "outer"}]
+    sender._v2_context_occurrence_next = 1
+    sender.FINAL_BYTE_BUDGET = 1
+    monkeypatch.setattr(sender, "_generate_html_v2", lambda *_args: (
+        setattr(sender, "_v2_rendered_context_rows", ["inner-row"]) or
+        setattr(sender, "_v2_rendered_context_items", [{"item_id": "inner-id"}]) or
+        setattr(sender, "_v2_rendered_context_markers", ["inner-marker"]) or
+        setattr(sender, "_memory_context_rejections", [{"reason": "inner"}]) or
+        "inner"))
+    monkeypatch.setattr(sender, "_is_oneshot_render", lambda: False)
+
+    kept = sender._v2_compact_rerender_if_needed("outer", {}, 0)
+
+    assert kept == "outer"
+    assert sender._v2_rendered_context_rows == ["outer-row"]
+    assert sender._v2_rendered_context_items == [{"item_id": "outer-id"}]
+    assert sender._v2_rendered_context_markers == ["outer-marker"]
+    assert sender._memory_context_rejections == [{"reason": "outer"}]
+
+
+def test_context_recursive_discarded_outer_uses_inner_emission_ledger(
+        temp_db, monkeypatch):
+    owner = temp_db.create_user(
+        "accounting-recursive-discard@example.com",
+        "accounting-recursive-discard-google")
+    sender = DigestSender(None, "https://dailynest.io", temp_db, user_id=owner)
+    sender._v2_rendered_context_rows = ["outer-row"]
+    sender._v2_rendered_context_items = [{"item_id": "outer-id"}]
+    sender._v2_rendered_context_markers = ["outer-marker"]
+    sender._memory_context_rejections = [{"reason": "outer"}]
+    sender._v2_context_occurrence_next = 1
+    sender.FINAL_BYTE_BUDGET = 10
+
+    def inner_render(*_args):
+        sender._v2_rendered_context_rows = ["inner-row"]
+        sender._v2_rendered_context_items = [{"item_id": "inner-id"}]
+        sender._v2_rendered_context_markers = ["inner-marker"]
+        sender._memory_context_rejections = [{"reason": "inner"}]
+        return "i"
+
+    monkeypatch.setattr(sender, "_generate_html_v2", inner_render)
+    monkeypatch.setattr(sender, "_is_oneshot_render", lambda: False)
+
+    kept = sender._v2_compact_rerender_if_needed("outer-too-large", {}, 0)
+
+    assert kept == "i"
+    assert sender._v2_rendered_context_rows == ["inner-row"]
+    assert sender._v2_rendered_context_items == [{"item_id": "inner-id"}]
+    assert sender._v2_rendered_context_markers == ["inner-marker"]
+    assert sender._memory_context_rejections == [{"reason": "inner"}]
+
+
 def test_readable_unknown_context_is_visible_but_rejection_is_bounded_and_stable(
         temp_db):
     owner = temp_db.create_user("accounting-unknown@example.com", "accounting-unknown-google")
@@ -337,8 +507,51 @@ def test_accounting_render_is_sql_read_only(temp_db, monkeypatch):
     fact = _fact(temp_db, owner, "ctx-read-only")
     state_before = temp_db.get_briefing_memory_snapshot(owner, "2026-09-15")
     bytes_before = Path(temp_db.db_path).read_bytes()
+    original_connection = temp_db._connection
+    sqlite_attempts = []
+
+    @contextmanager
+    def read_only_connection():
+        with original_connection() as connection:
+            yield _ReadOnlyConnection(connection, sqlite_attempts)
+
+    monkeypatch.setattr(temp_db, "_connection", read_only_connection)
+    transport_attempts = []
+
+    def deny_transport(name):
+        def blocked(*args, **kwargs):
+            transport_attempts.append(name)
+            raise AssertionError(name)
+        return blocked
+
+    monkeypatch.setattr(socket, "create_connection",
+                        deny_transport("socket.create_connection"))
+    monkeypatch.setattr(socket.socket, "connect",
+                        deny_transport("socket.socket.connect"))
+    monkeypatch.setattr(socket.socket, "connect_ex",
+                        deny_transport("socket.socket.connect_ex"))
+    monkeypatch.setattr(socket.socket, "sendto",
+                        deny_transport("socket.socket.sendto"))
+    monkeypatch.setattr(socket.socket, "send",
+                        deny_transport("socket.socket.send"))
+    monkeypatch.setattr(socket.socket, "sendall",
+                        deny_transport("socket.socket.sendall"))
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        deny_transport("urllib.request.urlopen"))
+    try:
+        import requests
+    except ImportError:
+        requests = None
+    if requests is not None:
+        monkeypatch.setattr(
+            requests.sessions.Session, "request",
+            deny_transport("requests.sessions.Session.request"))
+
     result = _artifact(temp_db, owner, _parsed([_row(fact, "Today")]))
 
     assert result["accounting"]["visible_row_count"] == 1
+    assert sqlite_attempts == []
+    assert transport_attempts == []
+    temp_db._connection = original_connection
     assert temp_db.get_briefing_memory_snapshot(owner, "2026-09-15") == state_before
     assert Path(temp_db.db_path).read_bytes() == bytes_before
