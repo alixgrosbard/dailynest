@@ -9,6 +9,8 @@ commit or roll back work outside their own savepoint.
 import copy
 import hashlib
 import json
+import re
+import sqlite3
 from datetime import datetime, timezone
 
 from briefing_memory import (
@@ -16,6 +18,7 @@ from briefing_memory import (
     _context_source_identity,
     _context_source_version,
     _context_source_clock,
+    _context_fields,
     _context_evidence,
     _memory_fingerprint,
     _source_clock,
@@ -27,10 +30,115 @@ from briefing_memory import (
 
 
 ADMISSION_SCHEMA = 1
+_SOURCE_VERSION_RE = re.compile(r"[0-9a-f]{64}\Z")
 _SOURCE_FIELDS = (
     "source_email_id", "source_mailbox_user_id", "source_timestamp",
     "source_version",
 )
+
+
+class RetryableSQLiteConflict(RuntimeError):
+    """The caller's deferred SQLite snapshot lost a write-lock race."""
+
+
+def _strict_text(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} is invalid")
+    return value
+
+
+def _strict_clock(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} is invalid")
+    normalized = _source_clock(value)
+    if not normalized or normalized != value:
+        raise ValueError(f"{label} is invalid")
+    return normalized
+
+
+def _strict_revision(value, label="revision"):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} is invalid")
+    return value
+
+
+def _reject_source_body_keys(value):
+    """Reject accidental raw-source/provider payloads at any nesting level."""
+    if isinstance(value, dict):
+        if set(value) & {"body", "raw_source", "source_body", "provider_payload"}:
+            raise ValueError("source body is not admissible in an admission manifest")
+        for child in value.values():
+            _reject_source_body_keys(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_source_body_keys(child)
+
+
+def _validate_stored_decision_shape(decision, source, acceptance_time):
+    if not isinstance(decision, dict):
+        raise ValueError("stored admission decision is invalid")
+    allowed = {
+        "kind", "action", "context_id", "decision_key", "revision", "fields",
+        "source_email_id", "source_mailbox_user_id", "source_timestamp",
+        "source_version", "evidence_quote", "field_quotes", "evidence_records",
+        "response_ref", "response_scope", "acceptance_time",
+    }
+    if not set(decision) <= allowed:
+        raise ValueError("stored admission decision fields are invalid")
+    for field in ("kind", "action", "context_id", "decision_key",
+                  "source_email_id", "source_mailbox_user_id", "source_version",
+                  "evidence_quote", "response_ref", "response_scope",
+                  "acceptance_time"):
+        _strict_text(decision.get(field), f"decision {field}")
+    if decision["kind"] != "context" or decision["action"] != "create":
+        raise ValueError("stored admission decision identity is invalid")
+    if _strict_revision(decision.get("revision")) != 0:
+        raise ValueError("stored admission decision revision is invalid")
+    _strict_clock(decision["source_timestamp"], "decision source_timestamp")
+    _strict_clock(decision["acceptance_time"], "decision acceptance_time")
+    if decision["acceptance_time"] != acceptance_time:
+        raise ValueError("stored admission decision acceptance binding is invalid")
+    if (decision["source_email_id"] != source["source_email_id"] or
+            decision["source_mailbox_user_id"] != source["source_mailbox_user_id"] or
+            decision["source_timestamp"] != source["source_timestamp"] or
+            decision["source_version"] != source["source_version"]):
+        raise ValueError("stored admission decision source binding is invalid")
+    if not _SOURCE_VERSION_RE.fullmatch(decision["source_version"]):
+        raise ValueError("stored admission source version is invalid")
+    fields, error = _context_fields(decision)
+    if error or fields != decision.get("fields"):
+        raise ValueError("stored admission decision fields are invalid")
+    evidence = decision.get("evidence_records")
+    field_quotes = decision.get("field_quotes")
+    if not isinstance(evidence, dict) or not isinstance(field_quotes, dict):
+        raise ValueError("stored admission evidence is invalid")
+    if set(evidence) != set(fields):
+        raise ValueError("stored admission evidence fields are invalid")
+    expected_quote_fields = set(fields) - {"context_type"}
+    if set(field_quotes) != expected_quote_fields:
+        raise ValueError("stored admission field quotes are invalid")
+    for field, value in fields.items():
+        item = evidence.get(field)
+        if not isinstance(item, dict) or item.get("value") != value:
+            raise ValueError("stored admission evidence is invalid")
+        if field == "context_type":
+            if set(item) != {"value", "evidence_status"} or item["evidence_status"] != "metadata":
+                raise ValueError("stored admission metadata evidence is invalid")
+            continue
+        required = {"value", "source_mailbox_user_id", "source_email_id",
+                    "source_timestamp", "source_version", "evidence_quote",
+                    "evidence_status"}
+        if set(item) != required or item["evidence_status"] != "verified":
+            raise ValueError("stored admission evidence is invalid")
+        if item["source_mailbox_user_id"] != source["source_mailbox_user_id"] or \
+                item["source_email_id"] != source["source_email_id"] or \
+                item["source_timestamp"] != source["source_timestamp"] or \
+                item["source_version"] != source["source_version"]:
+            raise ValueError("stored admission evidence binding is invalid")
+        _strict_text(item["evidence_quote"], "stored evidence quote")
+        if field_quotes[field] != item["evidence_quote"]:
+            raise ValueError("stored admission field quote is invalid")
+    _reject_source_body_keys(decision)
 
 
 def _now_clock():
@@ -108,6 +216,8 @@ def _compact_decision(decision):
 
 
 def _canonical_record(row):
+    if not isinstance(row, dict):
+        row = dict(row)
     try:
         manifest = json.loads(row["manifest_json"])
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -121,7 +231,10 @@ def _canonical_record(row):
     if isinstance(raw_schema, bool) or not isinstance(raw_schema, int):
         raise ValueError("stored admission schema is invalid")
     schema = int(raw_schema)
-    if schema != ADMISSION_SCHEMA or manifest.get("schema_version") != schema:
+    if (schema != ADMISSION_SCHEMA or
+            isinstance(manifest.get("schema_version"), bool) or
+            not isinstance(manifest.get("schema_version"), int) or
+            manifest.get("schema_version") != schema):
         raise ValueError("stored admission schema is incompatible")
     decisions = manifest.get("decisions")
     if not isinstance(decisions, list) or not decisions:
@@ -131,42 +244,42 @@ def _canonical_record(row):
             any(not isinstance(source[field], str) or not source[field].strip()
                 for field in _SOURCE_FIELDS)):
         raise ValueError("stored admission source binding is invalid")
-    payload = _manifest_payload(
-        source, str(manifest.get("build_id") or ""),
-        str(manifest.get("acceptance_time") or ""), decisions)
+    build_id = manifest.get("build_id")
+    acceptance_time = manifest.get("acceptance_time")
+    _strict_text(build_id, "stored admission build_id")
+    _strict_clock(acceptance_time, "stored admission acceptance_time")
+    if not _SOURCE_VERSION_RE.fullmatch(source["source_version"]):
+        raise ValueError("stored admission source version is invalid")
+    _strict_clock(source["source_timestamp"], "stored admission source_timestamp")
+    _strict_text(row.get("user_id"), "stored admission owner")
+    for field in ("original_build_id", "accepted_at", "manifest_checksum",
+                  "manifest_digest"):
+        _strict_text(row.get(field), f"stored admission {field}")
+    payload = _manifest_payload(source, build_id, acceptance_time, decisions)
     expected = _digest(payload)
     if row.get("manifest_checksum") != expected or row.get("manifest_digest") != expected:
         raise ValueError("stored admission checksum is invalid")
-    if (str(row.get("source_email_id") or "") != str(source.get("source_email_id") or "") or
-            str(row.get("source_mailbox_user_id") or "") != str(source.get("source_mailbox_user_id") or "") or
-            str(row.get("source_timestamp") or "") != str(source.get("source_timestamp") or "") or
-            str(row.get("source_version") or "") != str(source.get("source_version") or "") or
-            str(row.get("original_build_id") or "") != str(manifest.get("build_id") or "") or
-            str(row.get("accepted_at") or "") != str(manifest.get("acceptance_time") or "")):
+    if (row.get("source_email_id") != source.get("source_email_id") or
+            row.get("source_mailbox_user_id") != source.get("source_mailbox_user_id") or
+            row.get("source_timestamp") != source.get("source_timestamp") or
+            row.get("source_version") != source.get("source_version") or
+            row.get("original_build_id") != build_id or
+            row.get("accepted_at") != acceptance_time):
         raise ValueError("stored admission identity disagrees with canonical manifest")
     keys = []
     contexts = []
+    refs = []
     for decision in decisions:
         if not isinstance(decision, dict):
             raise ValueError("stored admission decision is invalid")
-        key = str(decision.get("decision_key") or "").strip()
-        context_id = str(decision.get("context_id") or "").strip()
-        if not key or not context_id or decision.get("kind") != "context" or decision.get("action") != "create":
-            raise ValueError("stored admission decision identity is invalid")
-        if (decision.get("revision") != 0 or
-                decision.get("source_email_id") != source["source_email_id"] or
-                decision.get("source_mailbox_user_id") != source["source_mailbox_user_id"] or
-                decision.get("source_timestamp") != source["source_timestamp"] or
-                decision.get("source_version") != source["source_version"] or
-                decision.get("acceptance_time") != manifest["acceptance_time"] or
-                not str(decision.get("response_ref") or "").strip() or
-                not isinstance(decision.get("fields"), dict) or
-                not decision.get("fields") or
-                not isinstance(decision.get("evidence_records"), dict)):
-            raise ValueError("stored admission decision binding is invalid")
+        _validate_stored_decision_shape(decision, source, acceptance_time)
+        key = decision["decision_key"]
+        context_id = decision["context_id"]
         keys.append(key)
         contexts.append(context_id)
-    if len(set(keys)) != len(keys) or len(set(contexts)) != len(contexts):
+        refs.append((decision["response_scope"], decision["response_ref"]))
+    if (len(set(keys)) != len(keys) or len(set(contexts)) != len(contexts) or
+            len(set(refs)) != len(refs)):
         raise ValueError("stored admission has conflicting decision identities")
     state = str(row.get("state") or "")
     if state not in {"pending", "complete"}:
@@ -206,6 +319,34 @@ def _validate_record_source(record, current_sources):
         if expected != decision.get("evidence_records"):
             raise ValueError("stored admission evidence is invalid")
     return source
+
+
+def _validate_complete_receipts(conn, record, source):
+    """A complete row is only readable when every canonical receipt is sound."""
+    for decision in record["normalized_decisions"]:
+        if not _receipt_and_context_match(conn, record["user_id"], record,
+                                          decision, source):
+            raise ValueError("completed admission is missing a valid receipt")
+
+
+def _validate_existing_receipts(conn, record, source):
+    """Reject any existing corrupt receipt; pending missing receipts are normal."""
+    canonical_keys = {decision["decision_key"]
+                      for decision in record["normalized_decisions"]}
+    existing_keys = {
+        row[0] for row in _execute(
+            conn, "SELECT decision_key FROM briefing_memory_receipts "
+            "WHERE user_id=? AND build_id=?",
+            (record["user_id"], record["build_id"]))
+    }
+    if not existing_keys <= canonical_keys:
+        raise ValueError("stored admission receipt has an unknown decision key")
+    matches = []
+    for decision in record["normalized_decisions"]:
+        matches.append(_receipt_and_context_match(
+            conn, record["user_id"], record, decision, source))
+    if record["state"] == "complete" and not all(matches):
+        raise ValueError("completed admission is missing a valid receipt")
 
 
 def _validate_candidate(user_id, snapshot, proposals, current_sources,
@@ -260,17 +401,28 @@ def _validate_candidate(user_id, snapshot, proposals, current_sources,
     return source_fields, stamp, payload
 
 
-def _lock_admission_key(conn, user_id, source_fields):
-    """SQLite serializes the owning database write transaction."""
-    return None
-
-
-def _lock_or_begin(conn, savepoint):
+def _lock_or_begin(conn, savepoint, owner, source_fields, tx_state):
     if not conn.in_transaction:
         _execute(conn, "BEGIN IMMEDIATE")
-        return True
-    _execute(conn, f"SAVEPOINT {savepoint}")
-    return False
+        tx_state["started"] = True
+    else:
+        _execute(conn, f"SAVEPOINT {savepoint}")
+        tx_state["savepoint"] = True
+    # A SAVEPOINT does not upgrade a deferred SQLite transaction.  Even a
+    # zero-row write against the admission table does, while touching no
+    # customer/user row.  If another writer won after this connection read
+    # its snapshot, SQLite's real lock error is surfaced as retryable rather
+    # than silently restarting the caller.
+    _execute(conn, "UPDATE briefing_memory_source_admissions "
+                  "SET source_timestamp=source_timestamp "
+                  "WHERE user_id=? AND source_email_id=? AND "
+                  "source_mailbox_user_id=? AND source_timestamp=? AND "
+                  "source_version=? AND 0", (
+                      owner, source_fields["source_email_id"],
+                      source_fields["source_mailbox_user_id"],
+                      source_fields["source_timestamp"],
+                      source_fields["source_version"]))
+    return tx_state["started"]
 
 
 def _release_or_rollback(conn, savepoint, started, *, rollback=False):
@@ -283,6 +435,14 @@ def _release_or_rollback(conn, savepoint, started, *, rollback=False):
     _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
 
 
+def _abort_operation(conn, savepoint, started, *, savepoint_created=False):
+    if started:
+        conn.rollback()
+    elif savepoint_created and conn.in_transaction:
+        _execute(conn, f"ROLLBACK TO SAVEPOINT {savepoint}")
+        _execute(conn, f"RELEASE SAVEPOINT {savepoint}")
+
+
 def get_briefing_context_admission(conn, user_id, source):
     """Read one immutable admission by the exact current source version."""
     owner = str(user_id or "").strip()
@@ -290,18 +450,32 @@ def get_briefing_context_admission(conn, user_id, source):
         raise ValueError("owner and source are required")
     source_id, mailbox, clock = _source_key(source)
     source_version = _context_source_version(source)
-    row = _fetchone_dict(_execute(
-        conn, "SELECT * FROM briefing_memory_source_admissions "
-        "WHERE user_id=? AND source_email_id=? AND source_mailbox_user_id=? "
-        "AND source_timestamp=? AND source_version=?",
-        (owner, source_id, mailbox, clock, source_version)))
-    if row is None:
-        return None
-    record = _canonical_record(row)
-    if record["user_id"] != owner:
-        raise ValueError("stored admission owner is invalid")
-    _validate_record_source(record, [source])
-    return copy.deepcopy(record)
+    started_read = False
+    try:
+        if not conn.in_transaction:
+            _execute(conn, "BEGIN")
+            started_read = True
+        row = _fetchone_dict(_execute(
+            conn, "SELECT * FROM briefing_memory_source_admissions "
+            "WHERE user_id=? AND source_email_id=? AND source_mailbox_user_id=? "
+            "AND source_timestamp=? AND source_version=?",
+            (owner, source_id, mailbox, clock, source_version)))
+        if row is None:
+            result = None
+        else:
+            record = _canonical_record(row)
+            if record["user_id"] != owner:
+                raise ValueError("stored admission owner is invalid")
+            actual_source = _validate_record_source(record, [source])
+            _validate_existing_receipts(conn, record, actual_source)
+            result = copy.deepcopy(record)
+        if started_read:
+            conn.commit()
+        return result
+    except Exception:
+        if started_read:
+            conn.rollback()
+        raise
 
 
 def freeze_briefing_context_admission(conn, user_id, snapshot, proposals,
@@ -313,10 +487,11 @@ def freeze_briefing_context_admission(conn, user_id, snapshot, proposals,
     source_fields, stamp, payload = _validate_candidate(
         owner, snapshot, proposals, current_sources, source_id,
         source_mailbox_user_id, frozen_mapping, build_id, acceptance_time)
-    _lock_admission_key(conn, owner, source_fields)
     savepoint = "dn_memory_admission_freeze"
-    started = _lock_or_begin(conn, savepoint)
+    started = False
+    tx_state = {"started": False, "savepoint": False}
     try:
+        started = _lock_or_begin(conn, savepoint, owner, source_fields, tx_state)
         owner_row = _execute(conn, "SELECT 1 FROM users WHERE id=?", (owner,)).fetchone()
         if owner_row is None:
             raise ValueError("wrong owner")
@@ -331,7 +506,8 @@ def freeze_briefing_context_admission(conn, user_id, snapshot, proposals,
             record = _canonical_record(row)
             if record["user_id"] != owner:
                 raise ValueError("stored admission owner is invalid")
-            _validate_record_source(record, current_sources)
+            actual_source = _validate_record_source(record, current_sources)
+            _validate_existing_receipts(conn, record, actual_source)
             _release_or_rollback(conn, savepoint, started)
             return {"outcome": "reused", "record": copy.deepcopy(record)}
         checksum = _digest(payload)
@@ -355,8 +531,18 @@ def freeze_briefing_context_admission(conn, user_id, snapshot, proposals,
         record = _canonical_record(row)
         _release_or_rollback(conn, savepoint, started)
         return {"outcome": "created", "record": copy.deepcopy(record)}
+    except sqlite3.OperationalError as exc:
+        _abort_operation(conn, savepoint, tx_state["started"],
+                         savepoint_created=tx_state["savepoint"])
+        message = str(exc).lower()
+        if "locked" in message or "busy" in message:
+            raise RetryableSQLiteConflict(
+                "SQLite admission write authority lost; retry in a fresh transaction"
+            ) from exc
+        raise
     except Exception:
-        _release_or_rollback(conn, savepoint, started, rollback=True)
+        _abort_operation(conn, savepoint, tx_state["started"],
+                         savepoint_created=tx_state["savepoint"])
         raise
 
 
@@ -374,6 +560,12 @@ def _receipt_and_context_match(conn, owner, admission, decision, source):
         (owner, build_id, decision["decision_key"])))
     if receipt is None:
         return False
+    if (receipt.get("user_id") != owner or
+            receipt.get("build_id") != build_id or
+            receipt.get("decision_key") != decision["decision_key"] or
+            not isinstance(receipt.get("input_fingerprint"), str) or
+            not isinstance(receipt.get("result_json"), str)):
+        raise ValueError("stored admission receipt identity is invalid")
     if receipt.get("input_fingerprint") != expected:
         raise ValueError("stored admission receipt fingerprint is invalid")
     try:
@@ -383,7 +575,9 @@ def _receipt_and_context_match(conn, owner, admission, decision, source):
     if (not isinstance(result, dict) or
             str(result.get("context_id") or "") != str(decision["context_id"]) or
             str(result.get("decision_key") or "") != str(decision["decision_key"]) or
-            result.get("action") != "create"):
+            result.get("action") != "create" or
+            _strict_revision(result.get("revision"), "stored admission receipt revision") != 0 or
+            result.get("acceptance_time") != acceptance_time):
         raise ValueError("stored admission receipt identity is invalid")
     context = _fetchone_dict(_execute(
         conn, "SELECT * FROM briefing_context_facts WHERE user_id=? AND context_id=?",
@@ -441,10 +635,11 @@ def apply_briefing_context_admission(conn, user_id, source, current_sources, *,
     if actual_clock != clock or _context_source_version(actual_source) != source_version:
         raise ValueError("current source version or clock mismatch")
     source = actual_source
-    _lock_admission_key(conn, owner, source_fields)
     savepoint = "dn_memory_admission_apply"
-    started = _lock_or_begin(conn, savepoint)
+    started = False
+    tx_state = {"started": False, "savepoint": False}
     try:
+        started = _lock_or_begin(conn, savepoint, owner, source_fields, tx_state)
         row = _fetchone_dict(_execute(
             conn, "SELECT * FROM briefing_memory_source_admissions "
             "WHERE user_id=? AND source_email_id=? AND source_mailbox_user_id=? "
@@ -457,18 +652,17 @@ def apply_briefing_context_admission(conn, user_id, source, current_sources, *,
                     "source_complete": False, "remaining_decision_keys": []}
         record = _canonical_record(row)
         source = _validate_record_source(record, current_sources)
+        _validate_existing_receipts(conn, record, source)
         decisions = record["normalized_decisions"]
         selected = next((d for d in decisions if str(d.get("decision_key")) == key), None)
-        remaining = [str(d["decision_key"]) for d in decisions]
+        remaining = ([] if record["state"] == "complete" else
+                     [str(d["decision_key"]) for d in decisions])
         if selected is None:
             _release_or_rollback(conn, savepoint, started)
             return _admission_result("rejected", record, remaining=remaining,
                                      reason="decision_key_not_in_admission")
         if record["state"] == "complete":
-            missing = [str(d["decision_key"]) for d in decisions
-                       if not _receipt_and_context_match(conn, owner, record, d, source)]
-            if missing:
-                raise ValueError("completed admission is missing a valid receipt")
+            _validate_complete_receipts(conn, record, source)
         outcome = apply_memory_decisions(
             conn, owner, {"owner_id": owner, "facts": [], "manifest": {}},
             [copy.deepcopy(selected)], [source], record["build_id"],
@@ -502,12 +696,23 @@ def apply_briefing_context_admission(conn, user_id, source, current_sources, *,
         return _admission_result(result_bucket, record, remaining=still_remaining,
                                  decision=selected,
                                  outcome=(outcome.get("reused") or outcome.get("applied") or [None])[0])
+    except sqlite3.OperationalError as exc:
+        _abort_operation(conn, savepoint, tx_state["started"],
+                         savepoint_created=tx_state["savepoint"])
+        message = str(exc).lower()
+        if "locked" in message or "busy" in message:
+            raise RetryableSQLiteConflict(
+                "SQLite admission write authority lost; retry in a fresh transaction"
+            ) from exc
+        raise
     except Exception:
-        _release_or_rollback(conn, savepoint, started, rollback=True)
+        _abort_operation(conn, savepoint, tx_state["started"],
+                         savepoint_created=tx_state["savepoint"])
         raise
 
 
 __all__ = [
+    "RetryableSQLiteConflict",
     "get_briefing_context_admission",
     "freeze_briefing_context_admission",
     "apply_briefing_context_admission",
