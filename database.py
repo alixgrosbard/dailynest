@@ -19291,7 +19291,6 @@ class Database:
         except Exception as e:
             print(f"[DB] count_active_household_members failed: {e}")
             return 0
-            return minted
 
     def household_earliest_active_member_created_at(self, household_id: str):
         """MIN(created_at) across a household's active members -- when the
