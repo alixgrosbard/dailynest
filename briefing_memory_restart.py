@@ -46,6 +46,7 @@ from briefing_memory_composition import (
     validate_frozen_context_update_chain,
 )
 from briefing_memory_composition import _projection as _composition_projection
+from briefing_memory_display import bind_memory_context_display
 from briefing_state import _source_clock
 from database import Database
 
@@ -1361,11 +1362,33 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         "reviewed_refs": list(application.get("reviewed_refs") or []),
         "incomplete": incomplete,
     }
+    # Display rows are a post-application server binding.  Never carry
+    # provider-supplied rows through the frozen response; only the explicit
+    # request transport may result in a row, and only at its current receipt
+    # revision.
+    fresh_snapshot = db.get_briefing_memory_snapshot(owner, local_day)
+    display = bind_memory_context_display(
+        response_payload["parsed"].get("_memory_context_display_requests"),
+        snapshot, application, memory, fresh_snapshot, owner,
+        bindings=response_payload.get("bindings"),
+        untrusted_rows=response_payload["parsed"].get("_memory_context_rows"),
+        response_scope=response_payload["parsed"].get("_memory_response_scope"),
+    )
+    memory["display"] = display
+    memory["incomplete"] = bool(memory["incomplete"] or display["incomplete"])
+    parsed = copy.deepcopy(response_payload["parsed"])
+    # Keep genuinely legacy responses byte-compatible when the transport key
+    # is absent.  If a response did carry display transport or an untrusted
+    # row list, replace it with the server result explicitly.
+    if ("_memory_context_display_requests" in parsed or
+            "_memory_context_rows" in parsed):
+        parsed["_memory_context_rows"] = display["rows"]
+        parsed["_memory_context_display_errors"] = display["errors"]
     summary_inputs = {
         "source_config_fingerprint": source_fingerprint,
         "snapshot_manifest_digest": response_payload["snapshot_manifest_digest"],
     }
     checkpoint_context.save(SUMMARY_STAGE, summary_inputs, memory,
                             SCHEMA_VERSION)
-    return {"parsed": copy.deepcopy(response_payload["parsed"]),
+    return {"parsed": parsed,
             "memory": memory, "build_id": checkpoint_context.build_id}
