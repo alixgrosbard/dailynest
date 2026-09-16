@@ -171,6 +171,31 @@ def test_multipart_mixed_preserves_independent_body_segments_once(tmp_path):
     assert "Alternative HTML duplicate" not in result["emails"][0]["body"]
 
 
+def test_alternative_prefers_whole_plain_subtree_without_losing_siblings(tmp_path):
+    plain_subtree = {
+        "mime_type": "multipart/mixed", "filename": "", "headers": [],
+        "body": {}, "parts": [
+            _part("text/plain", content="Plain segment one"),
+            _part("text/plain", content="Plain segment two"),
+        ],
+    }
+    alternative = {
+        "mime_type": "multipart/alternative", "filename": "", "headers": [],
+        "body": {}, "parts": [
+            plain_subtree,
+            _part("text/html", content="HTML alternative"),
+        ],
+    }
+    message = _message("msg-1", parts=[alternative])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"][0]["body"] == "Plain segment one\n\nPlain segment two"
+    assert "HTML alternative" not in result["emails"][0]["body"]
+
+
 def test_attached_multipart_and_all_children_are_excluded_from_body(tmp_path):
     attached = {
         "mime_type": "multipart/mixed", "filename": "archive.eml",
@@ -204,6 +229,58 @@ def test_plaintext_urls_are_counted_as_unfetched_limits(tmp_path):
     assert result["report"]["limitations"]["linked_urls_fetched"] is False
 
 
+def test_unselected_html_urls_and_full_html_archive_are_retained(tmp_path):
+    html = '<p>HTML sibling <a href="https://school.example/calendar">calendar</a></p>'
+    alternative = {
+        "mime_type": "multipart/alternative", "filename": "", "headers": [],
+        "body": {}, "parts": [
+            _part("text/plain", content="Plain body"), _part("text/html", content=html)
+        ],
+    }
+    message = _message("msg-1", parts=[alternative])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    email = result["emails"][0]
+
+    assert email["body"] == "Plain body"
+    assert email["raw_html"] == html
+    assert email["fixture_metadata"]["urls"]["present_count"] == 1
+
+
+def test_multiple_html_body_parts_are_archived_and_inventoried(tmp_path):
+    first = '<a href="https://school.example/one">one</a>'
+    second = '<a href="https://school.example/two">two</a>'
+    message = _message("msg-1", parts=[
+        _part("text/html", content=first), _part("text/html", content=second)
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    email = result["emails"][0]
+
+    assert first in email["raw_html"] and second in email["raw_html"]
+    assert email["fixture_metadata"]["urls"]["present_count"] == 2
+
+
+def test_attached_html_is_not_body_or_html_archive(tmp_path):
+    attached = _part("text/html", filename="attached.html", attachment_id="a1",
+                      content="Attached HTML must not be trusted")
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="Real body"), attached
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    email = result["emails"][0]
+
+    assert email["body"] == "Real body"
+    assert "Attached HTML" not in email["raw_html"]
+
+
 def test_invalid_base64_is_visible_and_not_replaced_by_content(tmp_path):
     message = _message("msg-1", parts=[
         _part("text/plain", content="would be unsafe fallback", data="not-base64!")
@@ -215,6 +292,20 @@ def test_invalid_base64_is_visible_and_not_replaced_by_content(tmp_path):
 
     assert result["emails"] == []
     assert any(error["code"] == "unparseable_body" for error in result["report"]["errors"])
+
+
+def test_standard_base64_alphabet_is_not_accepted_as_base64url(tmp_path):
+    message = _message("msg-1", parts=[
+        _part("text/plain", data="YWJ+")
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"] == []
+    assert any(error["code"] == "unparseable_body"
+               for error in result["report"]["errors"])
 
 
 def test_missing_mime_type_is_visible(tmp_path):
@@ -309,6 +400,31 @@ def test_invalid_date_only_clock_is_visible(tmp_path):
     assert any(error["code"] == "unparseable_clock" for error in result["report"]["errors"])
 
 
+def test_internal_date_float_is_rejected_instead_of_rounded(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    message["internal_date"] = 1760000000000.0
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"] == []
+    assert any(error["code"] == "unparseable_clock"
+               for error in result["report"]["errors"])
+
+
+def test_iso_clock_preserves_fractional_precision(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    message.pop("internal_date")
+    message["source_timestamp"] = "2025-10-09T08:53:20.123456Z"
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"][0]["source_timestamp"] == "2025-10-09T08:53:20.123456Z"
+
+
 def test_missing_or_ambiguous_identity_is_visible(tmp_path):
     missing = _message("msg-1", parts=[_part("text/plain", content="Body")], headers=[])
     ambiguous = _message("msg-2", parts=[_part("text/plain", content="Body")], headers=[
@@ -365,6 +481,7 @@ def test_scope_and_fetch_boundaries_are_copied_verbatim_and_output_is_json_safe(
     assert result["scope"]["gmail_date_semantics"] == manifest["gmail_date_semantics"]
     assert result["scope"]["timezone"] == manifest["timezone"]
     assert result["scope"]["max_results_requested"] == 7
+    assert result["report"]["evaluation_status"] == "NOT_EVALUATION_READY"
 
 
 def test_omitted_candidates_or_open_page_token_make_scope_incomplete(tmp_path):

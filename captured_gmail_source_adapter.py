@@ -14,7 +14,7 @@ import binascii
 import copy
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -133,21 +133,25 @@ def _parse_sender_date(value: str) -> bool:
 
 
 def _normalize_clock(value, *, epoch_milliseconds=False) -> tuple[datetime | None, str]:
-    if epoch_milliseconds and isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float) and not value.is_integer():
-            return None, ""
-        if value <= 0 or value != value or value in (float("inf"), float("-inf")):
+    if epoch_milliseconds and isinstance(value, int) and not isinstance(value, bool):
+        if value <= 0:
             return None, ""
         try:
-            instant = datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+            seconds, milliseconds = divmod(value, 1000)
+            instant = (datetime.fromtimestamp(seconds, tz=timezone.utc) +
+                       timedelta(milliseconds=milliseconds))
         except (OverflowError, OSError, ValueError):
             return None, ""
         return instant, _format_clock(instant)
+    if epoch_milliseconds and isinstance(value, (float, bool)):
+        # Gmail internalDate is an integer millisecond clock.  Do not accept
+        # a floating-point approximation or boolean as an identity source.
+        return None, ""
+    if epoch_milliseconds and isinstance(value, str) and value.isdigit():
+        return _normalize_clock(int(value), epoch_milliseconds=True)
     raw = _nonempty_string(value)
     if not raw:
         return None, ""
-    if epoch_milliseconds and raw.isdigit():
-        return _normalize_clock(int(raw), epoch_milliseconds=True)
     # Date-only values are not receipt clocks.  Naive date-times are accepted
     # because the existing state canonicalizer treats them as UTC wall time.
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
@@ -163,17 +167,30 @@ def _normalize_clock(value, *, epoch_milliseconds=False) -> tuple[datetime | Non
 
 
 def _format_clock(instant: datetime) -> str:
-    timespec = "milliseconds" if instant.microsecond else "seconds"
-    return instant.isoformat(timespec=timespec).replace("+00:00", "Z")
+    if instant.microsecond:
+        # Preserve the source clock's exact instant.  Gmail's integer
+        # internalDate is millisecond precision, while ISO capture wrappers
+        # may carry more precision and must not be silently truncated.
+        value = instant.isoformat(timespec="microseconds")
+        value = value[:-6].rstrip("0").rstrip(".") + value[-6:]
+    else:
+        value = instant.isoformat(timespec="seconds")
+    return value.replace("+00:00", "Z")
 
 
 def _decode_base64url(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("encoded body is not text")
-    if re.search(r"\s", value) or len(value) % 4 == 1:
+    if (re.search(r"\s", value) or
+            not re.fullmatch(r"[A-Za-z0-9_-]*={0,2}", value)):
+        raise ValueError("invalid base64url")
+    unpadded = value.rstrip("=")
+    padding = len(value) - len(unpadded)
+    required_padding = (-len(unpadded)) % 4
+    if len(unpadded) % 4 == 1 or (padding and padding != required_padding):
         raise ValueError("invalid base64url")
     try:
-        raw = base64.b64decode(value + "=" * (-len(value) % 4),
+        raw = base64.b64decode(unpadded + "=" * required_padding,
                                altchars=b"-_", validate=True)
         return raw.decode("utf-8")
     except (ValueError, UnicodeError, binascii.Error) as exc:
@@ -386,9 +403,12 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
         local_errors.append({"code": "ambiguous_mailbox_identity", "record_index": index})
 
     selected_parts: list[tuple[str, str, str]] = []
+    archived_html_parts: list[str] = []
     attachment_count = 0
     inline_image_count = 0
     url_count = 0
+    decoded_parts: dict[int, tuple[str, bool]] = {}
+    decoded_part_errors: set[int] = set()
 
     def part_is_attached(part: dict, inherited: bool) -> bool:
         body_meta = part.get("body") if isinstance(part.get("body"), dict) else {}
@@ -401,8 +421,23 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
             body_meta.get("attachmentId") or
             headers.get("content-disposition", "").casefold().startswith("attachment"))
 
+    def decode_text_part(part: dict, mime: str) -> tuple[str, bool]:
+        key = id(part)
+        if key in decoded_parts:
+            return decoded_parts[key]
+        try:
+            decoded = _body_text(part)
+        except ValueError as exc:
+            if key not in decoded_part_errors:
+                local_errors.append({"code": "unparseable_body", "record_index": index,
+                                     "mime_type": mime, "reason": str(exc)})
+                decoded_part_errors.add(key)
+            decoded = ("", False)
+        decoded_parts[key] = decoded
+        return decoded
+
     def walk_inventory(part: dict, inherited: bool = False):
-        nonlocal attachment_count, inline_image_count
+        nonlocal attachment_count, inline_image_count, url_count
         mime = _mime_type(part)
         attached = part_is_attached(part, inherited)
         if mime.startswith("image/"):
@@ -411,9 +446,19 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
             attachment_count += 1
         elif mime and not mime.startswith("text/") and not mime.startswith("multipart/"):
             attachment_count += 1
+        body_meta = part.get("body") if isinstance(part.get("body"), dict) else {}
         if attached and mime.startswith("multipart/") and (
-                part.get("filename") or (part.get("body") or {}).get("attachment_id")):
+                part.get("filename") or body_meta.get("attachment_id") or
+                body_meta.get("attachmentId")):
             attachment_count += 1
+        if not attached and mime in {"text/plain", "text/html"}:
+            content, _encoded = decode_text_part(part, mime)
+            if mime == "text/html":
+                if content:
+                    archived_html_parts.append(content)
+                    url_count += _url_count(content)
+            elif content:
+                url_count += _plain_url_count(content)
         for child in _children(part):
             walk_inventory(child, attached)
 
@@ -426,11 +471,15 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
             return []
         children = list(_children(part))
         if mime == "multipart/alternative":
-            alternatives = []
-            for child in children:
-                alternatives.extend(walk_body(child))
-            plain = next((item for item in alternatives if item[0] == "text/plain"), None)
-            return [plain] if plain else alternatives[:1]
+            # Pick one complete representation subtree.  Flattening all
+            # children before choosing a plain leaf loses distinct body
+            # segments when a representation itself is multipart/mixed.
+            alternatives = [walk_body(child) for child in children]
+            plain = next((group for group in alternatives
+                          if any(item[0] == "text/plain" for item in group)), None)
+            if plain is not None:
+                return plain
+            return next((group for group in alternatives if group), [])
         if mime.startswith("multipart/"):
             selected = []
             for child in children:
@@ -445,23 +494,18 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
             for child in children:
                 selected.extend(walk_body(child))
             return selected
-        try:
-            content, _encoded = _body_text(part)
-        except ValueError as exc:
-            local_errors.append({"code": "unparseable_body", "record_index": index,
-                                 "mime_type": mime, "reason": str(exc)})
-            return []
+        content, _encoded = decode_text_part(part, mime)
         return [(mime, content, str(part.get("part_id") or ""))] if content else []
 
     walk_inventory(payload)
     selected_parts = walk_body(payload)
-    for mime, content, _part_id in selected_parts:
-        url_count += _url_count(content) if mime == "text/html" else _plain_url_count(content)
     body = "\n\n".join(
         _html_to_text(content) if mime == "text/html" else content
         for mime, content, _part_id in selected_parts)
-    raw_html = next((content for mime, content, _part_id in selected_parts
-                     if mime == "text/html"), "")
+    # Keep every nonattachment HTML fragment as a source archive, including
+    # unselected alternatives.  The writer body may prefer plain text, but
+    # that choice must not erase captured HTML links or provenance.
+    raw_html = "\n\n".join(archived_html_parts)
     if not body.strip():
         local_errors.append({"code": "missing_body", "record_index": index})
     errors.extend(local_errors)
@@ -598,6 +642,11 @@ def adapt_captured_gmail_mime(manifest_path: str | Path,
         partial = True
     report = {
         "status": "invalid" if errors else "ok",
+        "evaluation_ready": False,
+        "evaluation_status": "NOT_EVALUATION_READY",
+        "evaluation_note": (
+            "Generic capture conversion only; requires a separately approved "
+            "source-selection manifest for evaluation."),
         "errors": errors,
         "id_agreement": id_agreement,
         "counts": {
