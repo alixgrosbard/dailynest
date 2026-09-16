@@ -45,6 +45,8 @@ def _tracked_py_files():
         rel = rel.strip()
         if not rel or rel.startswith('tests/') or rel.startswith('scripts/'):
             continue
+        if not os.path.isfile(os.path.join(REPO, rel)):
+            continue
         files.append(rel)
     return files
 

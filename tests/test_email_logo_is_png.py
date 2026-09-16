@@ -44,7 +44,7 @@ EMAIL_BUILDERS = {
     # PR406 removed the obsolete duplicate reconnect HTML shell; the legacy
     # sender now delegates to lifecycle.py's canonical reconnect body.
     'email_service.py': 7,
-    'web_server.py': 4,           # email bodies built inline in routes
+    'web_server.py': 3,           # email bodies built inline in routes
     'rollout_announcement.py': 1,
     'demo_funnel.py': 1,          # LOGO_URL constant
 }

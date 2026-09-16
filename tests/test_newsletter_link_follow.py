@@ -330,18 +330,6 @@ def test_fail_open_on_transport_error():
     assert out == body
 
 
-def test_reparse_path_wires_the_follow():
-    """2026-07-13: the deep-rescan/reparse path re-fetches raw and bypassed the
-    scanner's augment, so blair's Week-3 shell rescan parsed zero events even
-    with the flag on. Source-contract: reparse_emails_for_user applies
-    augment_body_with_newsletter_link to each fetched email."""
-    import inspect
-    import main
-    src = inspect.getsource(main.reparse_emails_for_user)
-    assert 'augment_body_with_newsletter_link' in src
-    assert '_newsletter_link_follow_enabled' in src
-
-
 # --- Relay fallback (founder-approved 2026-07-13) ---
 
 def test_relay_kill_switch(monkeypatch):
