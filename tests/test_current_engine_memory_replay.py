@@ -9,6 +9,17 @@ from current_engine_memory_rehearsal import isolated_rehearsal
 from current_engine_memory_replay import run_offline_replay
 
 
+def _semantic_operational(snapshot):
+    details = {}
+    for table, rows in snapshot["rows"].items():
+        details[table] = [
+            {key: value for key, value in row.items()
+             if key not in {"event_id", "item_id", "id"}}
+            for row in rows
+        ]
+    return {"counts": snapshot["counts"], "rows": details}
+
+
 def _source(message_id, body, day="2026-09-15"):
     return {
         "gmail_id": message_id,
@@ -98,8 +109,10 @@ def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
         assert result["arms"]["memory"]["provider_calls"]
         baseline_days = result["arms"]["baseline"]["days"]
         memory_days = result["arms"]["memory"]["days"]
-        assert [baseline_days[day]["persistence"]["after"] for day in baseline_days] == [
-            memory_days[day]["persistence"]["after"] for day in memory_days]
+        assert [_semantic_operational(baseline_days[day]["persistence"]["after"])
+                for day in baseline_days] == [
+                    _semantic_operational(memory_days[day]["persistence"]["after"])
+                    for day in memory_days]
         for arm in result["arms"].values():
             for day in arm["days"].values():
                 evidence = day["evidence"]
@@ -229,7 +242,8 @@ def test_replaying_same_frozen_fixture_in_fresh_arms_is_deterministic():
                 first_day = first_arm["days"][day]
                 second_day = second_arm["days"][day]
                 assert first_day["evidence"]["source_hash"] == second_day["evidence"]["source_hash"]
-                assert first_day["persistence"]["after"] == second_day["persistence"]["after"]
+                assert _semantic_operational(first_day["persistence"]["after"]) == \
+                    _semantic_operational(second_day["persistence"]["after"])
                 assert first_day["memory"]["incomplete"] == second_day["memory"]["incomplete"]
     finally:
         shutil.rmtree(first_root, ignore_errors=True)

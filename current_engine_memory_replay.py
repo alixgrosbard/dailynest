@@ -197,11 +197,28 @@ def _checkpoint_context(db, day, user_id, arm, sources):
 def _operational_snapshot(db, user_id):
     with db._connection() as conn:
         rows = {}
+        details = {}
         for table in ("pending_events", "action_items", "digest_history"):
             rows[table] = conn.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (user_id,)
             ).fetchone()[0]
-    return {"counts": rows}
+        queries = {
+            "pending_events": (
+                ("event_id", "title", "start_time", "end_time", "confirmed",
+                 "source_email_id"), "pending_events"),
+            "action_items": (
+                ("item_id", "task", "deadline", "done", "source_email_id"),
+                "action_items"),
+            "digest_history": (
+                ("id", "email_count", "items_extracted"), "digest_history"),
+        }
+        for table, (columns, source_table) in queries.items():
+            selected = ", ".join(columns)
+            result = conn.execute(
+                f"SELECT {selected} FROM {source_table} WHERE user_id = ? "
+                "ORDER BY rowid", (user_id,)).fetchall()
+            details[table] = [dict(zip(columns, row)) for row in result]
+    return {"counts": rows, "rows": details}
 
 
 def _typed_event_updates(value):
