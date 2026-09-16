@@ -150,6 +150,60 @@ def test_text_attachment_is_not_promoted_to_email_body(tmp_path):
     assert result["emails"][0]["fixture_metadata"]["attachments"]["present_count"] == 1
 
 
+def test_multipart_mixed_preserves_independent_body_segments_once(tmp_path):
+    alternative = {
+        "mime_type": "multipart/alternative", "filename": "", "headers": [],
+        "body": {}, "parts": [
+            _part("text/plain", content="Alternative body"),
+            _part("text/html", content="Alternative HTML duplicate"),
+        ],
+    }
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="First body"), alternative,
+        _part("text/plain", content="Third body"),
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"][0]["body"] == "First body\n\nAlternative body\n\nThird body"
+    assert "Alternative HTML duplicate" not in result["emails"][0]["body"]
+
+
+def test_attached_multipart_and_all_children_are_excluded_from_body(tmp_path):
+    attached = {
+        "mime_type": "multipart/mixed", "filename": "archive.eml",
+        "headers": [], "body": {"attachment_id": "archive-1"},
+        "parts": [_part("text/plain", content="Attached child must not appear")],
+    }
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="Real body"), attached,
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"][0]["body"] == "Real body"
+    assert "Attached child" not in result["emails"][0]["body"]
+    assert result["emails"][0]["fixture_metadata"]["attachments"]["present_count"] >= 1
+
+
+def test_plaintext_urls_are_counted_as_unfetched_limits(tmp_path):
+    message = _message("msg-1", parts=[_part(
+        "text/plain", content="See https://school.example/a and https://school.example/b")])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    urls = result["emails"][0]["fixture_metadata"]["urls"]
+
+    assert urls["present_count"] == 2
+    assert urls["unfetched_count"] == 2
+    assert result["report"]["limitations"]["linked_urls_fetched"] is False
+
+
 def test_invalid_base64_is_visible_and_not_replaced_by_content(tmp_path):
     message = _message("msg-1", parts=[
         _part("text/plain", content="would be unsafe fallback", data="not-base64!")
@@ -161,6 +215,18 @@ def test_invalid_base64_is_visible_and_not_replaced_by_content(tmp_path):
 
     assert result["emails"] == []
     assert any(error["code"] == "unparseable_body" for error in result["report"]["errors"])
+
+
+def test_missing_mime_type_is_visible(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    message["payload"]["parts"][0].pop("mime_type")
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"] == []
+    assert any(error["code"] == "unknown_mime" for error in result["report"]["errors"])
 
 
 def test_manifest_and_mime_ids_must_be_unique_and_exactly_agree(tmp_path):
@@ -212,6 +278,35 @@ def test_required_headers_clock_and_provider_aliases_are_normalized(tmp_path):
     assert email["sender"] == email["source_sender"]
     assert email["source_body"] == email["body"] == "Body"
     assert message == original
+
+
+def test_conflicting_mailbox_and_clock_aliases_are_visible(tmp_path):
+    message = _message("provider-123", parts=[_part("text/plain", content="Body")])
+    message.update({
+        "source_timestamp": "2025-10-09T08:53:20.001Z",
+        "mailbox_user_id": "other-mailbox",
+    })
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-xyz")
+    codes = {error["code"] for error in result["report"]["errors"]}
+
+    assert "ambiguous_mailbox_identity" in codes
+    assert "ambiguous_clock" in codes
+    assert result["emails"] == []
+
+
+def test_invalid_date_only_clock_is_visible(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    message["source_timestamp"] = "2025-10-09"
+    message.pop("internal_date")
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert any(error["code"] == "unparseable_clock" for error in result["report"]["errors"])
 
 
 def test_missing_or_ambiguous_identity_is_visible(tmp_path):
@@ -270,3 +365,20 @@ def test_scope_and_fetch_boundaries_are_copied_verbatim_and_output_is_json_safe(
     assert result["scope"]["gmail_date_semantics"] == manifest["gmail_date_semantics"]
     assert result["scope"]["timezone"] == manifest["timezone"]
     assert result["scope"]["max_results_requested"] == 7
+
+
+def test_omitted_candidates_or_open_page_token_make_scope_incomplete(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    manifest = _manifest([message])
+    manifest.update({"candidate_count": 3, "selected_count": 1,
+                     "omitted_candidate_count": 2, "next_page_token": "page-2"})
+    manifest_path, records_path, _ = _write_fixture(tmp_path, manifest, [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["report"]["completeness"] == "partial"
+    assert result["report"]["scope_completeness"]["complete"] is False
+    assert set(result["report"]["scope_completeness"]["limitations"]) == {
+        "omitted_candidates", "next_page_token"
+    }

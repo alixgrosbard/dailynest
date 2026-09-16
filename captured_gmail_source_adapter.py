@@ -27,9 +27,8 @@ _HEADER_ALIASES = {
     "date": ("date", "Date"),
     "to": ("to", "To"),
 }
-_INTERNAL_CLOCK_ALIASES = (
-    "internal_date", "internalDate", "received_at", "source_timestamp",
-)
+_CLOCK_ALIASES = ("internal_date", "internalDate", "received_at", "source_timestamp")
+_MAILBOX_ALIASES = ("source_mailbox_user_id", "mailbox_user_id", "source_mailbox_id")
 _MIME_ALIASES = ("mime_type", "mimeType", "content_type", "Content-Type")
 _PARTS_ALIASES = ("parts", "children")
 _CONTENT_ALIASES = ("base64_url_content", "base64UrlContent", "data",
@@ -133,30 +132,39 @@ def _parse_sender_date(value: str) -> bool:
         return False
 
 
-def _normalize_clock(value) -> str:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        # Gmail internalDate is epoch milliseconds.  Reject non-finite and
-        # implausibly small values rather than treating them as seconds.
-        if value <= 0 or value != value or value == float("inf"):
-            return ""
+def _normalize_clock(value, *, epoch_milliseconds=False) -> tuple[datetime | None, str]:
+    if epoch_milliseconds and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not value.is_integer():
+            return None, ""
+        if value <= 0 or value != value or value in (float("inf"), float("-inf")):
+            return None, ""
         try:
             instant = datetime.fromtimestamp(value / 1000, tz=timezone.utc)
         except (OverflowError, OSError, ValueError):
-            return ""
-        return instant.isoformat(timespec="seconds").replace("+00:00", "Z")
+            return None, ""
+        return instant, _format_clock(instant)
     raw = _nonempty_string(value)
     if not raw:
-        return ""
-    if raw.isdigit():
-        return _normalize_clock(int(raw))
+        return None, ""
+    if epoch_milliseconds and raw.isdigit():
+        return _normalize_clock(int(raw), epoch_milliseconds=True)
+    # Date-only values are not receipt clocks.  Naive date-times are accepted
+    # because the existing state canonicalizer treats them as UTC wall time.
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        return None, ""
     try:
         instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        return ""
+        return None, ""
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
-    return instant.astimezone(timezone.utc).isoformat(
-        timespec="seconds").replace("+00:00", "Z")
+    instant = instant.astimezone(timezone.utc)
+    return instant, _format_clock(instant)
+
+
+def _format_clock(instant: datetime) -> str:
+    timespec = "milliseconds" if instant.microsecond else "seconds"
+    return instant.isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
 def _decode_base64url(value: str) -> str:
@@ -232,6 +240,11 @@ def _url_count(value: str) -> int:
         return parser.count
     except Exception:
         return 0
+
+
+def _plain_url_count(value: str) -> int:
+    values = re.findall(r"https?://[^\s<>\"']+", str(value or ""), flags=re.IGNORECASE)
+    return len(dict.fromkeys(value.rstrip(".,;:!?)]}") for value in values))
 
 
 def _source_class(record: dict) -> str:
@@ -339,69 +352,116 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
     if sender_date and not _parse_sender_date(sender_date):
         local_errors.append({"code": "unparseable_header", "field": "date",
                              "record_index": index})
-    clock_value = next((record[key] for key in _INTERNAL_CLOCK_ALIASES
-                        if key in record and record[key] not in (None, "")), None)
-    clock = _normalize_clock(clock_value)
-    if not clock:
+    clock_candidates = []
+    for key in _CLOCK_ALIASES:
+        if key not in record:
+            continue
+        instant, normalized = _normalize_clock(
+            record[key], epoch_milliseconds=key in {"internal_date", "internalDate", "received_at"})
+        if not normalized:
+            local_errors.append({"code": "unparseable_clock", "field": key,
+                                 "record_index": index})
+        else:
+            clock_candidates.append((instant, normalized))
+    if not clock_candidates:
         local_errors.append({"code": "unparseable_clock", "record_index": index})
+        clock = ""
+    elif len({instant for instant, _normalized in clock_candidates}) != 1:
+        local_errors.append({"code": "ambiguous_clock", "record_index": index})
+        clock = ""
+    else:
+        clock = max((normalized for _instant, normalized in clock_candidates), key=len)
 
-    text_parts: list[tuple[str, str, bool]] = []
-    html_parts: list[tuple[str, str, bool]] = []
+    mailbox_candidates = [mailbox_user_id]
+    for key in _MAILBOX_ALIASES:
+        if key not in record:
+            continue
+        value = record[key]
+        if not isinstance(value, str) or not value.strip():
+            local_errors.append({"code": "unparseable_mailbox_identity", "field": key,
+                                 "record_index": index})
+        else:
+            mailbox_candidates.append(value.strip())
+    if len(set(mailbox_candidates)) != 1:
+        local_errors.append({"code": "ambiguous_mailbox_identity", "record_index": index})
+
+    selected_parts: list[tuple[str, str, str]] = []
     attachment_count = 0
     inline_image_count = 0
     url_count = 0
 
-    def walk(part: dict):
-        nonlocal attachment_count, inline_image_count, url_count
-        mime = _mime_type(part)
+    def part_is_attached(part: dict, inherited: bool) -> bool:
         body_meta = part.get("body") if isinstance(part.get("body"), dict) else {}
-        part_headers = {
+        headers = {
             str(header.get("name") or "").casefold(): str(header.get("value") or "")
             for header in part.get("headers") or [] if isinstance(header, dict)
         }
-        disposition = part_headers.get("content-disposition", "").casefold()
-        is_attachment = bool(part.get("filename") or body_meta.get("attachment_id") or
-                             body_meta.get("attachmentId") or
-                             disposition.startswith("attachment"))
+        return inherited or bool(
+            part.get("filename") or body_meta.get("attachment_id") or
+            body_meta.get("attachmentId") or
+            headers.get("content-disposition", "").casefold().startswith("attachment"))
+
+    def walk_inventory(part: dict, inherited: bool = False):
+        nonlocal attachment_count, inline_image_count
+        mime = _mime_type(part)
+        attached = part_is_attached(part, inherited)
         if mime.startswith("image/"):
             inline_image_count += 1
-        elif is_attachment and mime and not mime.startswith("multipart/"):
+        elif attached and mime and not mime.startswith("multipart/"):
             attachment_count += 1
         elif mime and not mime.startswith("text/") and not mime.startswith("multipart/"):
             attachment_count += 1
-        if mime in {"text/plain", "text/html"} and not is_attachment:
-            try:
-                content, encoded = _body_text(part)
-            except ValueError as exc:
-                local_errors.append({"code": "unparseable_body",
-                                     "record_index": index,
-                                     "mime_type": mime,
-                                     "reason": str(exc)})
-                content = ""
-                encoded = False
-            if content:
-                item = (content, str(part.get("part_id") or ""), encoded)
-                (text_parts if mime == "text/plain" else html_parts).append(item)
-                if mime == "text/html":
-                    url_count += _url_count(content)
+        if attached and mime.startswith("multipart/") and (
+                part.get("filename") or (part.get("body") or {}).get("attachment_id")):
+            attachment_count += 1
         for child in _children(part):
-            walk(child)
+            walk_inventory(child, attached)
 
-    walk(payload)
-    body = ""
-    raw_html = ""
-    if html_parts:
-        raw_html = html_parts[0][0]
-    if text_parts:
-        # DFS order is deterministic.  Only one alternative is selected.
-        body = text_parts[0][0]
-    elif html_parts:
-        raw_html = html_parts[0][0]
+    def walk_body(part: dict, inherited: bool = False):
+        mime = _mime_type(part)
+        if not mime:
+            local_errors.append({"code": "unknown_mime", "record_index": index})
+            return []
+        if part_is_attached(part, inherited):
+            return []
+        children = list(_children(part))
+        if mime == "multipart/alternative":
+            alternatives = []
+            for child in children:
+                alternatives.extend(walk_body(child))
+            plain = next((item for item in alternatives if item[0] == "text/plain"), None)
+            return [plain] if plain else alternatives[:1]
+        if mime.startswith("multipart/"):
+            selected = []
+            for child in children:
+                selected.extend(walk_body(child))
+            return selected
+        if mime not in {"text/plain", "text/html"}:
+            return []
+        body_meta = part.get("body") if isinstance(part.get("body"), dict) else {}
+        if children and not any(key in body_meta and body_meta[key] is not None
+                                for key in _CONTENT_ALIASES + _DECODED_ALIASES):
+            selected = []
+            for child in children:
+                selected.extend(walk_body(child))
+            return selected
         try:
-            body = _html_to_text(raw_html)
+            content, _encoded = _body_text(part)
         except ValueError as exc:
             local_errors.append({"code": "unparseable_body", "record_index": index,
-                                 "mime_type": "text/html", "reason": str(exc)})
+                                 "mime_type": mime, "reason": str(exc)})
+            return []
+        return [(mime, content, str(part.get("part_id") or ""))] if content else []
+
+    walk_inventory(payload)
+    selected_parts = walk_body(payload)
+    for mime, content, _part_id in selected_parts:
+        url_count += _url_count(content) if mime == "text/html" else _plain_url_count(content)
+    body = "\n\n".join(
+        _html_to_text(content) if mime == "text/html" else content
+        for mime, content, _part_id in selected_parts)
+    raw_html = next((content for mime, content, _part_id in selected_parts
+                     if mime == "text/html"), "")
     if not body.strip():
         local_errors.append({"code": "missing_body", "record_index": index})
     errors.extend(local_errors)
@@ -452,8 +512,7 @@ def _convert_record(record: dict, manifest_record: dict, index: int,
 def adapt_captured_gmail_mime(manifest_path: str | Path,
                               records_path: str | Path, *,
                               mailbox_user_id: str,
-                              allowed_source_classes: Iterable[str] = (),
-                              roster_path: str | Path | None = None) -> dict:
+                              allowed_source_classes: Iterable[str] = ()) -> dict:
     """Convert captured Gmail MIME JSON into strict, local writer input.
 
     The returned value is JSON-compatible.  ``report.errors`` is intentionally
@@ -516,6 +575,18 @@ def adapt_captured_gmail_mime(manifest_path: str | Path,
             continue
         if any(token in key.casefold() for token in ("boundary", "since", "until", "before", "after")):
             scope[key] = copy.deepcopy(value)
+    scope_limitations = []
+    omitted = manifest.get("omitted_candidate_count")
+    if isinstance(omitted, (int, float)) and omitted > 0:
+        scope_limitations.append("omitted_candidates")
+    if manifest.get("next_page_token") not in (None, ""):
+        scope_limitations.append("next_page_token")
+    candidate_count = manifest.get("candidate_count")
+    selected_count = manifest.get("selected_count")
+    if (isinstance(candidate_count, int) and isinstance(selected_count, int)
+            and candidate_count > selected_count + int(omitted or 0)):
+        scope_limitations.append("unaccounted_candidates")
+    scope_complete = not scope_limitations
     valid_emails = emails
     # A strict boundary never hands a writer a silently partial corpus.  Keep
     # the valid count in the report for accounting, but require the caller to
@@ -523,7 +594,7 @@ def adapt_captured_gmail_mime(manifest_path: str | Path,
     if errors:
         emails = []
     partial = any(email["fixture_metadata"]["completeness"] == "partial" for email in valid_emails)
-    if excluded:
+    if excluded or not scope_complete:
         partial = True
     report = {
         "status": "invalid" if errors else "ok",
@@ -545,6 +616,8 @@ def adapt_captured_gmail_mime(manifest_path: str | Path,
             "mime_record_count": len(records_doc["responses"]),
         },
         "excluded": excluded,
+        "scope_completeness": {"complete": scope_complete,
+                                "limitations": scope_limitations},
         "completeness": "partial" if partial or errors else "complete",
         "limitations": {
             "attachments_fetched": False,
