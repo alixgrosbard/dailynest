@@ -247,9 +247,11 @@ def test_daily_marks_conflicting_same_target_repeats_without_dropping_either():
     assert len(parsed["_memory_context_display_conflicts"]) == 1
     assert parsed["_memory_context_display_conflicts"][0]["reason"] == \
         "conflicting_duplicate_display_request"
+    assert parsed["_memory_context_display_conflicts"][0]["response_scope"] == \
+        parsed["_memory_response_scope"]
 
 
-def test_source_correction_retry_keeps_display_transport_from_selected_response():
+def _citation_repair_payloads(display_requests):
     email = _email()
     registry = source_binding.build_registry([email], _user()["email"],
                                              mailbox_user_id="u1")
@@ -275,15 +277,35 @@ def test_source_correction_retry_keeps_display_transport_from_selected_response(
             }],
             "action_items": [],
         }],
-        "context_display_requests": [{
-            "section": "Tomorrow", "response_ref": "new", "title": "New"
-        }],
+        "context_display_requests": display_requests,
     }
+    return email, bad, corrected
+
+
+def test_source_correction_retry_keeps_unchanged_display_transport():
+    email, bad, corrected = _citation_repair_payloads([{
+        "section": "Today", "response_ref": "old", "title": "Old"
+    }])
     parsed, _resp, _data, _used_lean = _run_daily(
         _Client([bad, corrected]), emails=[email], snapshot=_snapshot())
 
     assert [item["response_ref"] for item in
-            parsed["_memory_context_display_requests"]] == ["new"]
+            parsed["_memory_context_display_requests"]] == ["old"]
+
+
+@pytest.mark.parametrize("replacement", [
+    [],
+    [{"section": "Tomorrow", "response_ref": "new", "title": "New"}],
+])
+def test_source_correction_retry_falls_back_when_display_is_deleted_or_changed(
+        replacement):
+    email, bad, corrected = _citation_repair_payloads(replacement)
+    parsed, _resp, used_data, _used_lean = _run_daily(
+        _Client([bad, corrected]), emails=[email], snapshot=_snapshot())
+
+    assert [item["response_ref"] for item in
+            parsed["_memory_context_display_requests"]] == ["old"]
+    assert used_data == bad
 
 
 def test_empty_memory_snapshot_still_transports_new_request():
@@ -385,6 +407,28 @@ def test_gathered_union_keeps_distinct_same_wording_response_refs():
     assert [item["response_ref"] for item in
             parsed["_memory_context_display_requests"]] == ["ctx-a", "ctx-b"]
     assert parsed.get("_memory_context_display_conflicts") is None
+
+
+def test_gathered_union_preserves_conflict_marker_even_without_surviving_request():
+    payloads = [
+        {"summary": "one", "events": [], "action_items": [],
+         "context_display_requests": [
+             {"section": "Today", "response_ref": "ctx", "title": "First"},
+             {"section": "Today", "response_ref": "ctx", "title": "Second"},
+         ]},
+        {"summary": "two", "events": [], "action_items": [],
+         "context_display_requests": [{
+             "section": "Later", "response_ref": "clean", "title": "Keep"
+         }]},
+    ]
+    parsed = od._brief_gathered(
+        _user(), [{"name": "Sam"}], [_email("source-1"), _email("source-2")],
+        "2026-09-15", _Client(payloads), "test-model", "u1",
+        one_brain=True, chunk_size=1, memory_snapshot=_snapshot())
+
+    assert parsed["_memory_context_display_conflicts"]
+    assert parsed["_memory_context_display_conflicts"][0]["response_ref"] == \
+        "ctx"
 
 
 def test_no_memory_daily_output_has_no_display_transport_keys():

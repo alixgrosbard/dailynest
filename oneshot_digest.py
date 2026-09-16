@@ -1924,6 +1924,9 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
     for error in parsed.get('_memory_context_display_errors') or []:
         if isinstance(error, dict):
             error['response_scope'] = scope
+    for conflict in parsed.get('_memory_context_display_conflicts') or []:
+        if isinstance(conflict, dict):
+            conflict['response_scope'] = scope
     _stamp_memory_proposal_errors(parsed, emails, scope)
     return parsed
 
@@ -4713,6 +4716,31 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         parsed = _stamp_memory_response_scope(
             parsed, emails, memory_snapshot, caller)
     original_parsed = deepcopy(parsed)
+
+    def _display_semantics(result):
+        """Keep citation repair from rewriting writer-selected context."""
+        requests = []
+        for request in result.get('_memory_context_display_requests') or []:
+            if not isinstance(request, dict):
+                continue
+            requests.append({key: deepcopy(value) for key, value in request.items()
+                             if key not in ('response_scope',
+                                            '_memory_response_scope')})
+        conflicts = []
+        for conflict in result.get('_memory_context_display_conflicts') or []:
+            if isinstance(conflict, dict):
+                conflicts.append({key: deepcopy(value)
+                                  for key, value in conflict.items()
+                                  if key not in ('response_scope',
+                                                 '_memory_response_scope')})
+        errors = []
+        for error in result.get('_memory_context_display_errors') or []:
+            if isinstance(error, dict):
+                errors.append({key: deepcopy(value) for key, value in error.items()
+                               if key not in ('response_scope',
+                                              '_memory_response_scope')})
+        return requests, conflicts, errors
+
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -4763,6 +4791,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 )})
             for key in ('events', 'action_items')
             for row in parsed.get(key) or [] if isinstance(row, dict)]
+        semantic_before = (semantic_before, _display_semantics(parsed))
         correction = (
             'Your JSON has invalid source citations: %s. Return the COMPLETE '
             'JSON again. Every current email row must cite an exact SOURCE ref '
@@ -4820,6 +4849,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 )})
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
+        semantic_after = (semantic_after, _display_semantics(retry_parsed))
         if semantic_after != semantic_before:
             return (_ship_without_proven_links(
                         original_parsed,
@@ -14404,6 +14434,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         memory_context_display_errors = []
         memory_context_display_error_keys = set()
         memory_context_display_conflicts = []
+        memory_context_display_conflict_keys = set()
         memory_context_display_seen = {}
         memory_context_display_transport_seen = False
         ambiguous_proposal_keys = set()
@@ -14451,6 +14482,19 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 if key not in memory_context_display_error_keys:
                     memory_context_display_error_keys.add(key)
                     memory_context_display_errors.append(error)
+            for conflict in parsed.get('_memory_context_display_conflicts') or []:
+                if not isinstance(conflict, dict):
+                    continue
+                conflict = dict(conflict)
+                scope = str(conflict.get('response_scope') or
+                            parsed.get('_memory_response_scope') or
+                            'unscoped').strip() or 'unscoped'
+                conflict['response_scope'] = scope
+                key = json.dumps(conflict, sort_keys=True, default=str,
+                                 separators=(',', ':'))
+                if key not in memory_context_display_conflict_keys:
+                    memory_context_display_conflict_keys.add(key)
+                    memory_context_display_conflicts.append(conflict)
             if parsed.get('summary'):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
