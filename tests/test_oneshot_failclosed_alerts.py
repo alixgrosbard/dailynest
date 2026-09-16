@@ -115,6 +115,31 @@ def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
         'missed@example.com')
 
 
+def test_cloudflare_origin_blip_stays_quiet_during_automatic_recovery(
+        monkeypatch):
+    """The 2026-09-15 19:14 UTC production payload for Yvonne Pearse:
+    Cloudflare 520 fronting api.x.ai, not the model itself unwell."""
+    sent = []
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    payload = (
+        "oneshot_digest.brief_chunks chunk 1 failed: Error code: 520 - "
+        "{'type': 'https://developers.cloudflare.com/support/troubleshooting/"
+        "http-status-codes/cloudflare-5xx-errors/error-520/', "
+        "'title': 'Error 520: Web server is returning an unknown error', "
+        "'status': 520, 'error_code': 520, 'error_name': 'unknown_origin_error', "
+        "'zone': 'api.x.ai', 'cloudflare_error': True, 'retryable': True, "
+        "'retry_after': 60}")
+    assert oneshot_digest._transient_failclosed_error(payload) is True
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for ypearse@gmail.com',
+        payload, automatic_recovery=True)
+    assert sent_ok is False
+    assert sent == []
+
+
 def test_unexpected_failure_emails_even_with_automatic_recovery(monkeypatch):
     sent = []
     monkeypatch.setattr(

@@ -407,6 +407,66 @@ def test_messages_create_temperature_retry_still_works():
     assert len(client.calls) == 2
 
 
+def test_messages_create_cloudflare_blip_logs_the_failed_attempt(
+        db, monkeypatch):
+    """The one-shot Cloudflare 520 retry (main, 2026-09-15) and the
+    failed-call telemetry (Step G) have to compose: the first attempt is
+    a real failed call and gets its row, the retry then succeeds and adds
+    no failure row."""
+    import oneshot_digest
+
+    class _Client:
+        def __init__(self):
+            self.calls = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            if len(self.calls) == 1:
+                raise Exception(
+                    "Error code: 520 - {'error_code': 520, 'zone': "
+                    "'api.x.ai', 'retryable': True, 'retry_after': 60, "
+                    "'cloudflare': True}")
+            return 'ok'
+
+    waits = []
+    monkeypatch.setattr(
+        oneshot_digest.time, 'sleep', lambda s: waits.append(s))
+    client = _Client()
+    out = oneshot_digest._messages_create(
+        client, model='grok-4.6', max_tokens=8)
+    assert out == 'ok'
+    assert len(client.calls) == 2
+    assert waits == [60]
+    rows = _rows(db)
+    assert len(rows) == 1
+    assert rows[0]['caller'] == 'oneshot_digest.call_failed'
+    assert rows[0]['failed_calls'] == 1
+
+
+def test_messages_create_cloudflare_blip_twice_logs_both_attempts(
+        db, monkeypatch):
+    import oneshot_digest
+
+    class _Client:
+        def __init__(self):
+            self.calls = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            raise Exception(
+                "Error code: 520 - {'error_code': 520, 'zone': 'api.x.ai', "
+                "'retryable': True, 'retry_after': 60, 'cloudflare': True}")
+
+    monkeypatch.setattr(oneshot_digest.time, 'sleep', lambda s: None)
+    with pytest.raises(Exception):
+        oneshot_digest._messages_create(
+            _Client(), model='grok-4.6', max_tokens=8)
+    rows = _rows(db)
+    assert sum(r['failed_calls'] for r in rows) == 2
+
+
 # ---------------------------------------------------------------------------
 # llm_pricing.estimate_usd / cost_basis / classify_caller
 # ---------------------------------------------------------------------------

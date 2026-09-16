@@ -1421,6 +1421,53 @@ def test_messages_create_retries_without_temperature():
     assert 'temperature' not in client.calls[1]
 
 
+def test_messages_create_retries_once_on_cloudflare_blip(monkeypatch):
+    class _Client:
+        def __init__(self):
+            self.calls = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            if len(self.calls) == 1:
+                raise Exception(
+                    "Error code: 520 - {'error_code': 520, 'zone': "
+                    "'api.x.ai', 'retryable': True, 'retry_after': 60, "
+                    "'unknown_origin_error': True, 'cloudflare': True}")
+            return 'ok'
+
+    waits = []
+    monkeypatch.setattr(
+        oneshot_digest.time, 'sleep', lambda s: waits.append(s))
+    client = _Client()
+    out = oneshot_digest._messages_create(
+        client, model='grok-4.6', max_tokens=8)
+    assert out == 'ok'
+    assert len(client.calls) == 2
+    assert waits == [60]
+
+
+def test_messages_create_does_not_retry_schema_error(monkeypatch):
+    class _Client:
+        def __init__(self):
+            self.calls = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            raise Exception('Invalid response schema: required field is missing')
+
+    waits = []
+    monkeypatch.setattr(
+        oneshot_digest.time, 'sleep', lambda s: waits.append(s))
+    client = _Client()
+    with pytest.raises(Exception):
+        oneshot_digest._messages_create(
+            client, model='grok-4.6', max_tokens=8)
+    assert len(client.calls) == 1
+    assert waits == []
+
+
 def test_response_text_skips_thinking_block():
     thinking = MagicMock(spec=['type'])
     thinking.type = 'thinking'
