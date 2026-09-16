@@ -188,7 +188,12 @@ def test_one_family_cannot_spend_the_whole_night():
     mailbox = {'g%d' % i: _mail('Unrelated', 'Nothing to do with it')
                for i in range(10)}
     log = []
-    budget = slc.Budget(max_calls=3, max_seconds=600)
+    budget = slc.Budget(
+        max_calls=3,
+        max_seconds=600,
+        clock=lambda: datetime.utcnow().replace(
+            hour=3, minute=0, second=0, microsecond=0),
+    )
 
     result = _run_cleanup(db, _reader(mailbox, log), budget=budget,
                              save_cursor=False)

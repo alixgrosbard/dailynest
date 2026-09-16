@@ -741,7 +741,8 @@ class TestWatchdogFirstDigestPending:
         monkeypatch.delenv(FLAG, raising=False)
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd4@example.com', 'g-wd4')
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
+        _add_job(temp_db, uid, 'initial_scan', 'success',
+                 created_at_utc=self._noon() - timedelta(minutes=90))
         out = mdw.check_missed_digests(
             temp_db, now_utc=self._noon(), enabled=True,
             send_alert_fn=lambda s, b: None)
