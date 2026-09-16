@@ -100,14 +100,14 @@ def test_brief_daily_normalizes_exclusive_existing_and_new_targets_with_server_s
 
     requests = parsed["_memory_context_display_requests"]
     assert [{key: value for key, value in item.items()
-             if key != "_memory_response_scope"} for item in requests] == [
+             if key != "response_scope"} for item in requests] == [
         {"section": "Today", "memory_ref": "mem-1", "revision": 4,
              "title": "Pickup policy", "fields": {"child": "Sam"}},
         {"section": "Tomorrow", "response_ref": "new-1",
              "fields": {"description": "Call the office"}},
     ]
     assert parsed["_memory_response_scope"].startswith("scope_")
-    assert all(item["_memory_response_scope"] ==
+    assert all(item["response_scope"] ==
                parsed["_memory_response_scope"] for item in requests)
     assert all("forged-scope" not in repr(item) for item in requests)
 
@@ -236,7 +236,7 @@ def test_gathered_union_preserves_same_local_ref_in_distinct_server_scopes():
 
     requests = parsed["_memory_context_display_requests"]
     assert len(requests) == 2
-    assert {item["_memory_response_scope"] for item in requests}.__len__() == 2
+    assert {item["response_scope"] for item in requests}.__len__() == 2
     assert all(item["response_ref"] == "ctx1" for item in requests)
 
 

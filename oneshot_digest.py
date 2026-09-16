@@ -1919,8 +1919,8 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
             proposal.pop('response_scope', None)
     for request in parsed.get('_memory_context_display_requests') or []:
         if isinstance(request, dict):
-            request['_memory_response_scope'] = scope
-            request.pop('response_scope', None)
+            request['response_scope'] = scope
+            request.pop('_memory_response_scope', None)
     for error in parsed.get('_memory_context_display_errors') or []:
         if isinstance(error, dict):
             error['response_scope'] = scope
@@ -14396,7 +14396,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 if not isinstance(request, dict):
                     continue
                 request = dict(request)
-                scope = str(request.get('_memory_response_scope') or
+                scope = str(request.get('response_scope') or
+                            request.get('_memory_response_scope') or
                             parsed.get('_memory_response_scope') or
                             'unscoped').strip() or 'unscoped'
                 identity = (request.get('memory_ref') or
