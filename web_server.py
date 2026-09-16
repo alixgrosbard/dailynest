@@ -613,11 +613,12 @@ _AD_LABELS = {
 
 
 def _notify_new_signup(user_id: str):
-    """Email the founder the moment a new customer finishes signing up.
+    """Email the founder when a new customer account is created.
 
-    Called once per user from _fire_first_digest_async, behind the same
-    atomic claim that guarantees a single first digest, so it cannot
-    double-send across the onboarding and /billing/success paths.
+    The two callers sit immediately after the two real account-creation
+    doors: email-first /start and Google-first OAuth. Existing, resumed,
+    adopted, and invited-partner accounts do not reach those calls, so a
+    login or first briefing cannot masquerade as another signup.
 
     Includes the paid-ad attribution captured at landing (utm_* columns on
     users) so the answer to "is the spend working" is in the email itself
@@ -650,7 +651,7 @@ def _notify_new_signup(user_id: str):
         origin = 'Organic / direct (no paid attribution)'
 
     when = datetime.now().strftime('%b %d, %-I:%M %p')
-    subject = f"New customer ready for first briefing: {name or email}"
+    subject = f"New signup: {name or email}"
     details = (
         f"Who:    {name or '(no name)'} <{email}>\n"
         f"Came from: {origin}\n"
@@ -668,7 +669,7 @@ def _notify_new_signup(user_id: str):
                 'padding:20px;max-width:520px;">'
                 '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
                 'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">'
-                'Ready for first briefing</p>'
+                'New signup</p>'
                 f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
                 f'{name or email}</h2>'
                 '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
@@ -3907,8 +3908,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     "Your day's clear" digest as her first-ever email). The first REAL
     digest is then the next regularly scheduled one, gated in
     main.run_digest_for_household on backfill completion. The mailbox
-    guard, the claim, and the founder alert are unchanged; on-schedule mode
-    never releases the claim (there is no send here to fail).
+    guard and the claim are unchanged; on-schedule mode never releases the
+    claim (there is no send here to fail).
     """
     if not user_id:
         return
@@ -4016,17 +4017,6 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                 _email = _u.get('email', uid)
             except Exception:
                 _email = uid
-
-            # NEW-CUSTOMER ALERT. Rides the same atomic claim that guarantees
-            # one first-digest per user, so it fires exactly once no matter
-            # which path got here (onboarding completion or /billing/success)
-            # and never double-sends. Inside the thread so a slow or failing
-            # send can't delay the page the customer is looking at, and fully
-            # swallowed so alerting can never break a signup.
-            try:
-                _notify_new_signup(uid)
-            except Exception as _e:
-                print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
             # Phase 1: May 1 / 120-day-floor backfill. Non-fatal, but alert
             # the founder so a Dani-shape failure (signup OK but 0 digests)
@@ -4301,6 +4291,17 @@ def auth_callback():
         except Exception as _kid_err:
             print(f"[kids-first] commit after OAuth failed (non-fatal): "
                   f"{_kid_err!r}")
+
+        # Google-first signup creates the account inside handle_oauth_callback.
+        # Alert only for that newly-created row, after any kids captured before
+        # Gmail have been committed. Partner invites returned earlier above;
+        # returning and adopted accounts report is_new_user=False.
+        if result.get('is_new_user'):
+            try:
+                _notify_new_signup(result.get('user_id'))
+            except Exception as _signup_alert_err:
+                print(f"[NewSignup] alert failed for user="
+                      f"{result.get('user_id')}: {_signup_alert_err!r}")
 
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
@@ -9190,8 +9191,18 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
-    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
-                                 ip, send_link_now)
+    response = _signup_after_account(
+        db, db.get_user(user_id) or {'id': user_id, 'email': email},
+        ip, send_link_now)
+    # Email-first signup creates the account here, before Gmail or a first
+    # briefing. Alert after _signup_after_account has committed any kids that
+    # were captured on the public form, but only on this new-row branch.
+    try:
+        _notify_new_signup(user_id)
+    except Exception as _signup_alert_err:
+        print(f"[NewSignup] alert failed for user={user_id}: "
+              f"{_signup_alert_err!r}")
+    return response
 
 
 def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):

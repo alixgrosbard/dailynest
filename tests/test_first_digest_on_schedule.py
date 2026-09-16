@@ -196,7 +196,8 @@ class TestFireFirstDigest:
         onboarding_job = next(j for j in jobs
                               if j['trigger_source'] == 'onboarding')
         assert calls['digest'][0]['job_id'] == onboarding_job['id']
-        assert calls['notify'] == [uid]
+        assert calls['notify'] == [], \
+            'signup alerts belong to account creation, not briefing work'
 
     def test_flag_on_creates_only_the_initial_scan_job_and_never_sends(
             self, app, temp_db, monkeypatch):
@@ -218,7 +219,8 @@ class TestFireFirstDigest:
         assert len(calls['initial_scan']) == 1
         assert calls['initial_scan'][0]['job_id'] is None, \
             'the scan must own its job identity'
-        assert calls['notify'] == [uid], 'founder alert unchanged'
+        assert calls['notify'] == [], \
+            'a first briefing must not impersonate a new signup'
 
     def test_flag_on_claim_still_single_fire(self, app, temp_db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')
