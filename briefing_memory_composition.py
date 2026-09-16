@@ -268,6 +268,9 @@ def _validate_chain_shape(chain: dict) -> dict:
                            "source_timestamp", "source_version", "evidence_quote",
                            "evidence_records", "field_quotes"}:
             raise ContextCompositionError("frozen context step source is invalid")
+        if (source.get("evidence_records") != step.get("evidence_records") or
+                source.get("field_quotes") != step.get("field_quotes")):
+            raise ContextCompositionError("frozen context source proof changed")
         source_clock = _source_clock(source.get("source_timestamp"))
         if not source_clock:
             raise ContextCompositionError("frozen context step source clock is invalid")

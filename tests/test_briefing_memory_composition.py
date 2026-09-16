@@ -209,10 +209,10 @@ def test_distinct_context_targets_cannot_share_a_chain(memory_case):
     first_ref = facts["ctx-pickup"]["memory_ref"]
     second_ref = facts["ctx-second"]["memory_ref"]
     one = _source("mail-3", "2026-09-14 08:00:00", "Title: One.")
-    two = _source("mail-4", "2026-09-14 09:00:00", "Description: Two.")
+    two = _source("mail-4", "2026-09-14 09:00:00", "Title: One.")
     result = compose_context_update_chain(
         snapshot, [_update(first_ref, one, {"title": "One"}),
-                   _update(second_ref, two, {"description": "Two."})], [one, two],
+                   _update(second_ref, two, {"title": "One"})], [one, two],
         owner_id=owner, build_id="composition-build", acceptance_time="2026-09-15 03:00:00")
     assert result["complete"] is False and result["chain"] is None
     assert any(item.get("reason") == "single_target_required" for item in result["rejected"])
@@ -248,11 +248,11 @@ def test_checksum_valid_evidence_binding_mismatch_is_rejected_before_apply(memor
     malformed["steps"][0]["evidence_records"]["title"][field] = value
     malformed["steps"][0]["decision"]["evidence_records"]["title"][field] = value
     malformed["digest"] = _digest({key: value for key, value in malformed.items() if key != "digest"})
-    with pytest.raises(ContextCompositionError, match="evidence binding"):
+    with pytest.raises(ContextCompositionError, match="(?:evidence binding|source proof)"):
         validate_frozen_context_update_chain(malformed)
     with database._connection() as conn:
         conn.execute("BEGIN")
-        with pytest.raises(ContextCompositionError, match="evidence binding"):
+        with pytest.raises(ContextCompositionError, match="(?:evidence binding|source proof)"):
             apply_context_update_chain(conn, malformed, [source], owner_id=owner)
         assert conn.execute(
             "SELECT revision FROM briefing_context_facts WHERE context_id='ctx-pickup'"
@@ -262,6 +262,25 @@ def test_checksum_valid_evidence_binding_mismatch_is_rejected_before_apply(memor
             (owner, "composition-build"),
         ).fetchone()[0] == 0
         conn.rollback()
+
+
+@pytest.mark.parametrize("container, field, value", [
+    ("source_evidence", "source_email_id", "other-mail"),
+    ("source_quotes", "title", "Title: Other."),
+])
+def test_checksum_valid_duplicate_source_proof_cannot_disagree(memory_case, container, field, value):
+    _, _, snapshot, _ = memory_case
+    ref = snapshot["facts"][0]["memory_ref"]
+    source = _source("mail-1", "2026-09-13 09:00:00", "Title: One.")
+    chain = _chain(memory_case, [_update(ref, source, {"title": "One"})], [source])["chain"]
+    malformed = copy.deepcopy(chain)
+    if container == "source_evidence":
+        malformed["steps"][0]["source"]["evidence_records"]["title"][field] = value
+    else:
+        malformed["steps"][0]["source"]["field_quotes"][field] = value
+    malformed["digest"] = _digest({key: value for key, value in malformed.items() if key != "digest"})
+    with pytest.raises(ContextCompositionError, match="(?:source proof|evidence binding)"):
+        validate_frozen_context_update_chain(malformed)
 
 
 def test_caller_transaction_survives_and_unrelated_writes_commit(memory_case):
@@ -371,6 +390,13 @@ def test_partial_commit_then_trigger_failure_preserves_caller_write_and_retries(
         conn.execute("UPDATE users SET display_name=? WHERE id=?", ("survives", owner))
         with pytest.raises(Exception, match="deny second step"):
             apply_context_update_chain(conn, chain, sources, step_index=1, owner_id=owner)
+        assert conn.execute(
+            "SELECT revision FROM briefing_context_facts WHERE context_id='ctx-pickup'"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT count(*) FROM briefing_memory_receipts WHERE user_id=? AND build_id=?",
+            (owner, "composition-build"),
+        ).fetchone()[0] == 1
         conn.execute("UPDATE users SET display_name=? WHERE id=?", ("survives-after", owner))
         conn.commit()
     with database._connection() as conn:
@@ -526,3 +552,38 @@ def test_real_sqlite_write_conflict_is_retryable_and_does_not_commit_partial_sta
     finally:
         first.close()
         second.close()
+
+
+def test_real_wal_deferred_snapshot_conflict_is_retryable_then_fresh_retry_succeeds(memory_case):
+    database, owner, snapshot, _ = memory_case
+    ref = snapshot["facts"][0]["memory_ref"]
+    source = _source("mail-1", "2026-09-13 09:00:00", "Title: One.")
+    chain = _chain(memory_case, [_update(ref, source, {"title": "One"})], [source])["chain"]
+    reader = sqlite3.connect(database.db_path, timeout=0.05)
+    writer = sqlite3.connect(database.db_path, timeout=0.05)
+    try:
+        reader.execute("PRAGMA journal_mode=WAL")
+        reader.execute("BEGIN")
+        reader.execute(
+            "SELECT revision FROM briefing_context_facts WHERE user_id=? AND context_id=?",
+            (owner, "ctx-pickup"),
+        ).fetchone()
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE users SET display_name=? WHERE id=?", ("snapshot-writer", owner))
+        writer.commit()
+        with pytest.raises(RetryableSQLiteConflict, match="busy"):
+            apply_context_update_chain(reader, chain, [source], owner_id=owner)
+        assert reader.in_transaction
+        assert reader.execute(
+            "SELECT count(*) FROM briefing_memory_receipts WHERE user_id=? AND build_id=?",
+            (owner, "composition-build"),
+        ).fetchone()[0] == 0
+        reader.rollback()
+    finally:
+        reader.close()
+        writer.close()
+    with database._connection() as conn:
+        conn.execute("BEGIN")
+        retried = apply_context_update_chain(conn, chain, [source], owner_id=owner)
+        assert retried["complete"] is True and retried["applied"]
+        conn.commit()
