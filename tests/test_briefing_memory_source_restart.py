@@ -225,6 +225,74 @@ def test_unknown_admission_marker_blocks_other_new_groups(tmp_path):
             (user_id,)).fetchone()[0] == 0
 
 
+def test_unknown_source_proposal_blocks_valid_group(tmp_path):
+    db = Database(db_path=str(tmp_path / "memory.db"))
+    user_id = db.create_user("unknown-source@example.com", "unknown-source-google")
+    db, context = _build(tmp_path, user_id, "2026-09-15T07:00:00-04:00")
+    source = _source()
+    valid = _proposal(source, ref="valid")
+    unknown = _proposal(source, ref="unknown")
+    unknown.update(source_email_id="missing-mail", evidence_quote="not present",
+                   field_quotes={"instructions": "not present"})
+
+    def writer(_snapshot, _sources):
+        return {
+            "summary": "Pickup is covered.", "events": [], "action_items": [],
+            "_memory_new_context_proposals": [valid, unknown],
+        }
+
+    result = run_memory_stage(
+        db, context, user_id, DAY, [source], {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["applied"] == []
+    assert result["memory"]["incomplete"] is True
+    assert any(item.get("source_status") == "unknown"
+               for item in result["memory"]["rejected"])
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM briefing_memory_source_admissions WHERE user_id=?",
+            (user_id,)).fetchone()[0] == 0
+
+
+def test_duplicate_ref_across_sources_blocks_both_but_not_third_source(tmp_path):
+    db = Database(db_path=str(tmp_path / "memory.db"))
+    user_id = db.create_user("duplicate-sources@example.com", "duplicate-sources-google")
+    db, context = _build(tmp_path, user_id, "2026-09-15T07:00:00-04:00")
+    source_a = _source(gmail_id="source-a", mailbox="mailbox-a",
+                       body="Aunt Maya may pick up Jack")
+    source_b = _source(gmail_id="source-b", mailbox="mailbox-b",
+                       body="Uncle Theo may pick up Jack")
+    source_c = _source(gmail_id="source-c", mailbox="mailbox-c",
+                       body="Grandma Lee may pick up Jack")
+    proposals = [
+        _proposal(source_a, ref="conflict"),
+        _proposal(source_b, ref="conflict"),
+        _proposal(source_a, ref="valid-a"),
+        _proposal(source_c, ref="valid-c"),
+    ]
+
+    def writer(_snapshot, _sources):
+        return {
+            "summary": "Pickup is covered.", "events": [], "action_items": [],
+            "_memory_new_context_proposals": proposals,
+        }
+
+    result = run_memory_stage(
+        db, context, user_id, DAY,
+        [source_a, source_b, source_c], {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert len(result["memory"]["applied"]) == 1
+    assert result["memory"]["applied"][0]["source_email_id"] == "source-c"
+    assert result["memory"]["incomplete"] is True
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM briefing_memory_source_admissions WHERE user_id=?",
+            (user_id,)).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM briefing_context_facts WHERE user_id=?",
+            (user_id,)).fetchone()[0] == 1
+
+
 @pytest.mark.parametrize("change", [
     ("ref", "frozen source admission decision changed"),
     ("version", "application version is incompatible"),

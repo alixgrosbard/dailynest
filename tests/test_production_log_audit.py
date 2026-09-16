@@ -7,8 +7,12 @@ worse than not having one.
 """
 
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -443,13 +447,69 @@ class TestReadUnitsOnThisRepo(unittest.TestCase):
     """Reads the real repository, so the git plumbing is exercised for
     real rather than only against a fixture."""
 
-    def test_units_are_fewer_than_raw_commits(self):
+    def test_non_merge_units_are_present_in_raw_commits(self):
         units, why = pla.read_units(4)
         if units is None:
             self.skipTest(f'no git history here: {why}')
         commits, _ = pla.read_git_log(4)
         self.assertTrue(units, 'expected some history')
-        self.assertLessEqual(len(units), len(commits or []))
+        raw_shas = {c['sha'].lower() for c in (commits or [])}
+        for unit in units:
+            if not unit.get('is_merge'):
+                self.assertIn(unit['sha'].lower(), raw_shas)
+
+    def test_merge_unit_can_have_no_raw_commits_in_window(self):
+        """A landing merge can be in-window while its members are older.
+
+        `read_units` dates the first-parent landing. `read_git_log` dates and
+        filters the individual non-merge commits. The two readers therefore
+        cannot be compared by total count at a rolling date boundary.
+        """
+        now = datetime.now(timezone.utc)
+        in_window = (now + timedelta(minutes=1)).isoformat()
+        before_window = (now - timedelta(days=10)).isoformat()
+
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            subprocess.run(
+                ['git', 'config', 'user.email', 'audit@example.invalid'],
+                cwd=repo, check=True)
+            subprocess.run(
+                ['git', 'config', 'user.name', 'audit'],
+                cwd=repo, check=True)
+
+            def commit(message, stamp):
+                env = dict(os.environ, GIT_AUTHOR_DATE=stamp,
+                           GIT_COMMITTER_DATE=stamp)
+                subprocess.run(
+                    ['git', 'commit', '--allow-empty', '-qm', message],
+                    cwd=repo, env=env, check=True)
+
+            commit('base', before_window)
+            subprocess.run(['git', 'switch', '-q', '-c', 'topic'],
+                           cwd=repo, check=True)
+            commit('topic member before window', before_window)
+            subprocess.run(['git', 'switch', '-q', '-'],
+                           cwd=repo, check=True)
+            commit('main member before window', before_window)
+            env = dict(os.environ, GIT_AUTHOR_DATE=in_window,
+                       GIT_COMMITTER_DATE=in_window)
+            subprocess.run(
+                ['git', 'merge', '--no-ff', '-q', 'topic', '-m',
+                 'landing merge in window'],
+                cwd=repo, env=env, check=True)
+
+            with mock.patch.object(pla, 'fetch_branch', return_value=None):
+                units, why = pla.read_units(4, repo_dir=repo, branch='HEAD')
+                commits, raw_why = pla.read_git_log(
+                    4, repo_dir=repo, branch='HEAD')
+
+            self.assertIsNone(why)
+            self.assertIsNone(raw_why)
+            self.assertEqual(len(units), 1)
+            self.assertTrue(units[0]['is_merge'])
+            self.assertEqual(len(commits), 0)
+            self.assertGreaterEqual(len(units[0]['shas']), 2)
 
     def test_every_unit_carries_itself_in_its_sha_set(self):
         units, why = pla.read_units(4)

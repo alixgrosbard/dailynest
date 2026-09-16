@@ -530,7 +530,7 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
         key = (_proposal_scope(proposal),
                str(proposal.get("response_ref") or
                    proposal.get("proposal_ref") or "").strip())
-        by_ref[key] = proposal
+        by_ref.setdefault(key, []).append(proposal)
 
     source_index = discovery["source_index"]
     blocked_groups = set()
@@ -542,9 +542,10 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
     for item in pending:
         key = (str(item.get("response_scope") or "unscoped"),
                str(item.get("response_ref") or "").strip())
-        raw = by_ref.get(key)
-        if raw is None:
+        raws = by_ref.get(key) or []
+        if not raws:
             continue
+        raw = raws[0]
         source, source_error = _context_source(raw, sources)
         if source_error:
             unknown_source = True
@@ -555,24 +556,30 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
     for item in validation.get("rejected") or []:
         key = (str(item.get("response_scope") or "unscoped"),
                str(item.get("response_ref") or "").strip())
-        raw = by_ref.get(key)
-        if raw is None:
+        raws = by_ref.get(key) or []
+        if not raws:
             continue
-        source_id, mailbox = _context_source_identity(raw)
-        identity_matches = [candidate for candidate in source_index
-                            if candidate[:2] == (source_id, mailbox)]
-        if len(identity_matches) == 1:
-            # Proof validation can fail for a bad clock or quote even when the
-            # proposal identifies a real source. That entire source group is
-            # incomplete and cannot be certified from the valid subset.
-            blocked_groups.add(identity_matches[0])
-        else:
-            # An absent identity cannot be safely attached to a group, so no
-            # new source group may be certified in this response. A fully
-            # shaped proposal for an unrelated source remains independently
-            # rejected without freezing that unrelated source as a group.
-            if not source_id or not mailbox:
+        statuses = []
+        for raw in raws:
+            source_id, mailbox = _context_source_identity(raw)
+            identity_matches = [candidate for candidate in source_index
+                                if candidate[:2] == (source_id, mailbox)]
+            statuses.append(len(identity_matches) == 1)
+            if len(identity_matches) == 1:
+                # Proof validation can fail for a bad clock or quote even when
+                # the proposal identifies a real source. That entire source
+                # group is incomplete and cannot be certified from a subset.
+                blocked_groups.add(identity_matches[0])
+            else:
+                # An absent, unknown, or ambiguous identity cannot be safely
+                # attached to a group, so no new source group may be certified
+                # in this response. Proof validation must not downgrade this.
                 unknown_source = True
+        for rejection in rejected:
+            if (rejection.get("response_scope") == key[0] and
+                    rejection.get("response_ref") == key[1]):
+                rejection["source_status"] = (
+                    "known" if statuses and all(statuses) else "unknown")
 
     for marker in marker_errors:
         if marker.get("source_status") != "known":
