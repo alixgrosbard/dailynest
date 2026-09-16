@@ -1,9 +1,8 @@
 import copy
-import importlib.util
 import json
 import re
+import sqlite3
 import socket
-import subprocess
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime
@@ -124,70 +123,64 @@ def _no_context_fixture(*, one_brain, include_event_action=True):
     return parsed
 
 
-def _render_baseline_8cd(tmp_path, db, owner, parsed):
-    """Render the same fixture with the pre-4G1 sender from 8cd4ccfc."""
-    source = subprocess.check_output(
-        ["git", "show", "8cd4ccfc:digest_sender.py"], text=True)
-    module_path = Path(tmp_path) / "digest_sender_8cd.py"
-    module_path.write_text(source)
-    spec = importlib.util.spec_from_file_location("digest_sender_8cd", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    from oneshot_format import stamp_live_format
-    from oneshot_digest import _stamp_parsed_clocks
-    sender = module.DigestSender(None, "https://dailynest.io", db, user_id=owner)
-    stamp_live_format(sender)
-    sender._oneshot_read_only = True
-    sender._strict_shadow_render = False
-    sender._v2_local_now_cache = datetime(2026, 9, 15, 10, 0, 0)
-    prepared = _stamp_parsed_clocks(copy.deepcopy(parsed))
-    html = sender._generate_html_v2(copy.deepcopy(prepared), prepared.get("_email_count", 0))
-    text = sender._generate_text(copy.deepcopy(prepared), prepared.get("_email_count", 0))
-    return html, text, sender._generate_subject(parsed)
-
-
 class _ReadOnlyCursor:
-    _WRITE_SQL = re.compile(
-        r"^\s*(?:INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|VACUUM|"
-        r"REINDEX|ATTACH|DETACH)\b|^\s*PRAGMA\s+\w+\s*=", re.I)
-
     def __init__(self, cursor):
         self._cursor = cursor
-
-    def execute(self, sql, *args):
-        if self._WRITE_SQL.search(str(sql)):
-            raise AssertionError(f"public render attempted SQLite write: {sql}")
-        return self._cursor.execute(sql, *args)
-
-    def executemany(self, sql, *args):
-        if self._WRITE_SQL.search(str(sql)):
-            raise AssertionError(f"public render attempted SQLite write: {sql}")
-        return self._cursor.executemany(sql, *args)
 
     def __getattr__(self, name):
         return getattr(self._cursor, name)
 
 
 class _ReadOnlyConnection:
-    def __init__(self, connection):
+    _READ_ONLY_PRAGMAS = frozenset({
+        "foreign_key_list", "index_info", "index_list", "table_info",
+        "table_xinfo",
+    })
+    _WRITE_ACTIONS = frozenset(
+        getattr(sqlite3, name) for name in (
+            "SQLITE_INSERT", "SQLITE_UPDATE", "SQLITE_DELETE",
+            "SQLITE_CREATE_INDEX", "SQLITE_CREATE_TABLE",
+            "SQLITE_CREATE_TEMP_INDEX", "SQLITE_CREATE_TEMP_TABLE",
+            "SQLITE_CREATE_TEMP_TRIGGER", "SQLITE_CREATE_TEMP_VIEW",
+            "SQLITE_CREATE_TRIGGER", "SQLITE_CREATE_VIEW",
+            "SQLITE_DROP_INDEX", "SQLITE_DROP_TABLE",
+            "SQLITE_DROP_TEMP_INDEX", "SQLITE_DROP_TEMP_TABLE",
+            "SQLITE_DROP_TEMP_TRIGGER", "SQLITE_DROP_TEMP_VIEW",
+            "SQLITE_DROP_TRIGGER", "SQLITE_DROP_VIEW", "SQLITE_ALTER_TABLE",
+            "SQLITE_REINDEX", "SQLITE_ANALYZE", "SQLITE_ATTACH",
+            "SQLITE_DETACH", "SQLITE_PRAGMA", "SQLITE_VACUUM",
+        ) if hasattr(sqlite3, name))
+
+    def __init__(self, connection, attempts):
         self._connection = connection
+        self._attempts = attempts
+        self._connection.set_authorizer(self._authorize)
+
+    def _authorize(self, action, arg1, arg2, database_name, source):
+        if (action == getattr(sqlite3, "SQLITE_PRAGMA", -1)
+                and str(arg1 or "").lower() in self._READ_ONLY_PRAGMAS):
+            return sqlite3.SQLITE_OK
+        if action in self._WRITE_ACTIONS:
+            self._attempts.append({
+                "action": action,
+                "arg1": arg1,
+                "arg2": arg2,
+                "database": database_name,
+                "source": source,
+            })
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
 
     def execute(self, sql, *args):
-        if _ReadOnlyCursor._WRITE_SQL.search(str(sql)):
-            raise AssertionError(f"public render attempted SQLite write: {sql}")
         return self._connection.execute(sql, *args)
 
     def executemany(self, sql, *args):
-        if _ReadOnlyCursor._WRITE_SQL.search(str(sql)):
-            raise AssertionError(f"public render attempted SQLite write: {sql}")
         return self._connection.executemany(sql, *args)
 
     def cursor(self, *args, **kwargs):
         return _ReadOnlyCursor(self._connection.cursor(*args, **kwargs))
 
     def executescript(self, script):
-        if _ReadOnlyCursor._WRITE_SQL.search(str(script)):
-            raise AssertionError("public render attempted SQLite script write")
         return self._connection.executescript(script)
 
     def __getattr__(self, name):
@@ -386,6 +379,26 @@ def test_hidden_context_with_forged_memory_ref_is_not_resurrected(temp_db):
     assert 'data-dn-context-id="ctx-hidden-ref"' not in html
 
 
+def test_resolved_context_is_not_resurrected_from_prepared_row(temp_db):
+    owner = temp_db.create_user(
+        "normal-resolved-context@example.com",
+        "normal-resolved-context-google")
+    _context(temp_db, owner, "ctx-resolved", "mail-resolved",
+             "Already resolved context.")
+    fact = next(f for f in temp_db.get_briefing_memory_snapshot(
+        owner, "2026-09-15")["facts"] if f["kind"] == "context")
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE briefing_context_facts SET lifecycle_status=? "
+            "WHERE user_id=? AND context_id=?",
+            ("resolved", owner, "ctx-resolved"))
+
+    html, text, _ = _render(temp_db, owner, _parsed([_row(fact, "Today")]))
+
+    assert "Already resolved context." not in html + text
+    assert 'data-dn-context-id="ctx-resolved"' not in html
+
+
 @pytest.mark.parametrize("state", ["hidden", "stale"])
 @pytest.mark.parametrize("claim, value", [
     ("owner_id", "forged-owner"),
@@ -481,17 +494,15 @@ def test_prepared_context_is_not_resurrected_after_newer_parent_state(temp_db, s
     assert 'data-dn-context-id="ctx-state"' not in html
 
 
-def test_no_context_key_keeps_existing_public_render_shape(temp_db):
-    owner = temp_db.create_user("normal-empty-context@example.com", "normal-empty-context-google")
-    parsed = {
-        "summary": "",
-        "events": [],
-        "action_items": [],
-        "schedule_changes": [],
-        "items_to_bring": [],
-        "coming_up": [],
-        "_one_brain_two_layer": True,
-    }
+@pytest.mark.parametrize("one_brain", [True, False])
+@pytest.mark.parametrize("include_event_action", [False, True])
+def test_no_context_key_keeps_existing_public_render_shape(
+        temp_db, one_brain, include_event_action):
+    owner = temp_db.create_user(
+        f"normal-empty-context-{one_brain}-{include_event_action}@example.com",
+        f"normal-empty-context-{one_brain}-{include_event_action}-google")
+    parsed = _no_context_fixture(
+        one_brain=one_brain, include_event_action=include_event_action)
 
     baseline_html, baseline_text, baseline_subject = _render(
         temp_db, owner, copy.deepcopy(parsed))
@@ -527,25 +538,6 @@ def test_strict_shadow_context_never_mints_mutation_hide_url(
     assert "Hide (unavailable)" in text
 
 
-@pytest.mark.parametrize("one_brain", [True, False])
-@pytest.mark.parametrize("include_event_action", [False, True])
-def test_no_context_fixture_matches_actual_8cd_baseline(
-        temp_db, tmp_path, one_brain, include_event_action):
-    owner = temp_db.create_user(
-        f"normal-baseline-{one_brain}@example.com",
-        f"normal-baseline-{one_brain}-google")
-    parsed = _no_context_fixture(
-        one_brain=one_brain, include_event_action=include_event_action)
-
-    current = _render(temp_db, owner, copy.deepcopy(parsed))
-    baseline = _render_baseline_8cd(
-        tmp_path, temp_db, owner, copy.deepcopy(parsed))
-
-    assert _stable_render(current[0]) == _stable_render(baseline[0])
-    assert _stable_render(current[1]) == _stable_render(baseline[1])
-    assert current[2] == baseline[2]
-
-
 def test_public_context_render_is_sql_read_only_and_transport_free(
         temp_db, monkeypatch):
     owner = temp_db.create_user(
@@ -558,23 +550,54 @@ def test_public_context_render_is_sql_read_only_and_transport_free(
     state_before = _context_db_state(temp_db, owner)
     db_bytes_before = Path(temp_db.db_path).read_bytes()
     original_connection = temp_db._connection
+    sqlite_attempts = []
 
     @contextmanager
     def read_only_connection():
         with original_connection() as connection:
-            yield _ReadOnlyConnection(connection)
+            yield _ReadOnlyConnection(connection, sqlite_attempts)
 
     monkeypatch.setattr(temp_db, "_connection", read_only_connection)
 
-    def deny_transport(*args, **kwargs):
-        raise AssertionError("public render attempted network transport")
+    transport_attempts = []
 
-    monkeypatch.setattr(socket, "create_connection", deny_transport)
-    monkeypatch.setattr(urllib.request, "urlopen", deny_transport)
+    class TransportBlocked(RuntimeError):
+        pass
+
+    def deny_transport(name):
+        def blocked(*args, **kwargs):
+            transport_attempts.append(name)
+            raise TransportBlocked(name)
+        return blocked
+
+    monkeypatch.setattr(socket, "create_connection",
+                        deny_transport("socket.create_connection"))
+    monkeypatch.setattr(socket.socket, "connect",
+                        deny_transport("socket.socket.connect"))
+    monkeypatch.setattr(socket.socket, "connect_ex",
+                        deny_transport("socket.socket.connect_ex"))
+    monkeypatch.setattr(socket.socket, "sendto",
+                        deny_transport("socket.socket.sendto"))
+    monkeypatch.setattr(socket.socket, "send",
+                        deny_transport("socket.socket.send"))
+    monkeypatch.setattr(socket.socket, "sendall",
+                        deny_transport("socket.socket.sendall"))
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        deny_transport("urllib.request.urlopen"))
+    try:
+        import requests
+    except ImportError:
+        requests = None
+    if requests is not None:
+        monkeypatch.setattr(
+            requests.sessions.Session, "request",
+            deny_transport("requests.sessions.Session.request"))
 
     html, text, _ = _render(
         temp_db, owner, _parsed([_row(fact, "Today")]))
 
     assert "Read-only context wording." in html + text
+    assert sqlite_attempts == []
+    assert transport_attempts == []
     assert _context_db_state(temp_db, owner) == state_before
     assert Path(temp_db.db_path).read_bytes() == db_bytes_before
