@@ -31,6 +31,7 @@ def test_paired_loader_reads_every_mailbox_without_smart_scanner(
     import main
     import oneshot_digest
 
+    assert not hasattr(main, 'SmartScanner')
     calls = []
 
     def fetch(uid, days, **kwargs):
@@ -38,11 +39,6 @@ def test_paired_loader_reads_every_mailbox_without_smart_scanner(
         return [_mail(uid, subject=f'Mail for {uid}', body=f'body {uid}')]
 
     monkeypatch.setattr(oneshot_digest, '_fetch_window_emails', fetch)
-    monkeypatch.setattr(
-        main, 'SmartScanner',
-        lambda *a, **kw: (_ for _ in ()).throw(
-            AssertionError('Digest 2.0 must not construct SmartScanner')))
-
     primary = temp_db.get_user(u1)
     loaded = main._household_oneshot_source_loader(
         temp_db, primary, days=2)('current', '2026-09-16')

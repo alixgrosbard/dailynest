@@ -1576,7 +1576,7 @@ def test_admin_shadow_routes_exist():
     assert 'run_new_user_dual_trial' not in live
     assert 'sender._oneshot_path = True' in main_src
     assert 'stamp_live_format(sender)' in main_src
-    assert 'user_on_live_path(target_email)' in src
+    assert 'user_on_live_path' not in live
     assert "@app.route('/admin/oneshot-cutover')" in src
     oneshot_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
