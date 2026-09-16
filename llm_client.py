@@ -80,16 +80,11 @@ def is_grok_model(model):
     return (model or '').strip().lower().startswith('grok-')
 
 
-# Image-OCR reasoning-effort experiment (AI-cost plan, Step E). Grok's
-# native Chat Completions / Responses APIs take `reasoning_effort` in
-# low|medium|high|xhigh, default high, and it cannot be turned off. On the
-# Anthropic-shaped /v1/messages door this codebase actually calls, the
-# documented control is only `thinking: {type: enabled, budget_tokens: N}`
-# (third-party typings; xAI's own docs do not confirm), and whether a plain
-# body field `reasoning_effort` is even accepted there is UNKNOWN — that is
-# the whole reason `image_effort_bench.py` exists instead of just flipping
-# a flag. This env var only ever touches the OCR image-read call
-# (`sms_media.ocr_image_outcome`); the writer's own reasoning is untouched.
+# Image-OCR reasoning-effort experiment (AI-cost plan, Step E). Explicit
+# low/medium/high Grok OCR uses xAI's native Responses API; this env var only
+# touches `sms_media.ocr_image_outcome`, never the writer's reasoning. The
+# legacy Anthropic-shaped route remains only for unsupported media formats and
+# budget experiments, where native effort cannot be claimed as applied.
 IMAGE_REASONING_EFFORT_ENV = 'IMAGE_OCR_REASONING_EFFORT'
 _IMAGE_REASONING_LEVELS = ('low', 'medium', 'high')
 
@@ -146,10 +141,10 @@ def reasoning_kwargs(effort, model):
     name (so a stray env value can never leak a `reasoning_effort` or
     `thinking` field onto an Anthropic call, which would 400).
 
-    `low|medium|high` maps to `extra_body={'reasoning_effort': effort}` —
-    the field xAI's OWN docs document, but only on its native APIs, not on
-    this Anthropic-shaped one; this is the thing the bench exists to
-    verify actually lands. `budget:<N>` maps to the Anthropic-shaped
+    `low|medium|high` maps to `extra_body={'reasoning_effort': effort}` only
+    for the retained legacy media fallback. Native JPEG/PNG OCR bypasses this
+    helper and uses the documented Responses `reasoning` field. `budget:<N>`
+    maps to the Anthropic-shaped
     `thinking` control instead, clamped to a 1,024-token floor (the SDK's
     own minimum) so a tiny requested budget cannot silently become an
     invalid request.
@@ -193,21 +188,44 @@ def usage_summary(resp):
     """
     out = {'input_tokens': None, 'output_tokens': None,
            'cache_read_input_tokens': None, 'reasoning_tokens': None,
-           'raw': None}
+           'billed_usd': None, 'input_includes_cache': None,
+           'reasoning_effort_applied': None, 'transport': None, 'raw': None}
     try:
         usage = getattr(resp, 'usage', None)
+        out['input_includes_cache'] = getattr(
+            resp, 'input_includes_cache', False)
+        out['reasoning_effort_applied'] = getattr(
+            resp, 'reasoning_effort_applied', None)
+        out['transport'] = getattr(resp, 'transport', None)
         if usage is None:
             return out
         out['input_tokens'] = _usage_get(usage, 'input_tokens')
         out['output_tokens'] = _usage_get(usage, 'output_tokens')
         out['cache_read_input_tokens'] = _usage_get(
             usage, 'cache_read_input_tokens')
+        if out['cache_read_input_tokens'] is None:
+            input_details = _usage_get(usage, 'input_tokens_details')
+            out['cache_read_input_tokens'] = _usage_get(
+                input_details, 'cached_tokens')
         details = _usage_get(usage, 'output_tokens_details')
         reasoning = (_usage_get(details, 'reasoning_tokens')
                     if details is not None else None)
         if reasoning is None:
             reasoning = _usage_get(usage, 'reasoning_tokens')
         out['reasoning_tokens'] = reasoning
+        ticks = _usage_get(usage, 'cost_in_usd_ticks')
+        if ticks is not None:
+            try:
+                out['billed_usd'] = float(ticks) / 1e10
+            except (TypeError, ValueError):
+                pass
+        if out['billed_usd'] is None:
+            cost = _usage_get(usage, 'cost_usd')
+            if cost is not None:
+                try:
+                    out['billed_usd'] = float(cost)
+                except (TypeError, ValueError):
+                    pass
 
         raw = None
         dump = getattr(usage, 'model_dump', None)
@@ -280,6 +298,131 @@ class _RemapClient:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+DEFAULT_XAI_RESPONSES_BASE_URL = 'https://api.x.ai/v1'
+
+
+def image_responses_transport(effort, model):
+    """Whether this explicit Grok OCR experiment uses xAI's native API."""
+    return (oneshot_xai_enabled() and effort in _IMAGE_REASONING_LEVELS
+            and is_grok_model(resolve_model(model)))
+
+
+class _ResponseTextBlock:
+    type = 'text'
+
+    def __init__(self, text):
+        self.text = text
+
+
+class _ImageResponsesReply:
+    """The small Anthropic-shaped surface the OCR caller already consumes."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.model = _usage_get(raw, 'model')
+        self.usage = _usage_get(raw, 'usage')
+        self.input_includes_cache = True
+        self.transport = 'xai_responses'
+        self.reasoning_effort_applied = _usage_get(
+            _usage_get(raw, 'reasoning'), 'effort')
+        self.content = []
+        self.failure_reason = ''
+        status = str(_usage_get(raw, 'status') or '')
+        incomplete = _usage_get(raw, 'incomplete_details')
+        incomplete_reason = str(_usage_get(incomplete, 'reason') or '')
+        if status == 'incomplete' and incomplete_reason in (
+                'max_output_tokens', 'max_tokens'):
+            self.stop_reason = 'max_tokens'
+        elif status == 'incomplete':
+            self.stop_reason = 'incomplete'
+            self.failure_reason = incomplete_reason or 'incomplete'
+        elif status == 'completed':
+            self.stop_reason = 'end_turn'
+        else:
+            self.stop_reason = status or 'unknown'
+            self.failure_reason = status or 'unknown_status'
+
+        for item in (_usage_get(raw, 'output') or []):
+            for part in (_usage_get(item, 'content') or []):
+                kind = _usage_get(part, 'type')
+                if kind == 'output_text':
+                    text = _usage_get(part, 'text')
+                    if isinstance(text, str):
+                        self.content.append(_ResponseTextBlock(text))
+                elif kind == 'refusal':
+                    self.stop_reason = 'refusal'
+                    self.failure_reason = 'refusal'
+
+
+class _ImageResponsesMessages:
+    def __init__(self, inner, effort):
+        self._inner = inner
+        self._effort = effort
+
+    @staticmethod
+    def _input(messages):
+        translated = []
+        for message in messages or []:
+            content = []
+            for block in message.get('content', []):
+                if block.get('type') == 'text':
+                    content.append({'type': 'input_text',
+                                    'text': block.get('text', '')})
+                elif block.get('type') == 'image':
+                    source = block.get('source') or {}
+                    content.append({
+                        'type': 'input_image',
+                        'image_url': 'data:{media};base64,{data}'.format(
+                            media=source.get('media_type', ''),
+                            data=source.get('data', '')),
+                    })
+            translated.append({'role': message.get('role', 'user'),
+                               'content': content})
+        return translated
+
+    def create(self, **kwargs):
+        response = self._inner.responses.create(
+            model=resolve_model(kwargs.get('model')),
+            input=self._input(kwargs.get('messages')),
+            max_output_tokens=kwargs.get('max_tokens'),
+            reasoning={'effort': self._effort},
+            store=False,
+        )
+        return _ImageResponsesReply(response)
+
+
+class _ImageResponsesClient:
+    """OCR-only Messages facade backed by xAI's documented Responses API."""
+
+    native_image_responses = True
+
+    def __init__(self, inner, effort):
+        self._inner = inner
+        self.messages = _ImageResponsesMessages(inner, effort)
+
+
+def make_image_client(effort, model, timeout=120.0, api_key=None, **kwargs):
+    """Return native xAI Responses only for explicit Grok OCR efforts.
+
+    Unset/default and unsupported budget experiments keep the existing
+    Anthropic-shaped client untouched, including their serialized requests.
+    """
+    if not image_responses_transport(effort, model):
+        return make_client(timeout=timeout, api_key=api_key, **kwargs)
+    import openai
+    key = (api_key or os.environ.get('XAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('explicit Grok image effort needs XAI_API_KEY')
+    native_kwargs = dict(kwargs)
+    native_kwargs.update({
+        'api_key': key,
+        'base_url': DEFAULT_XAI_RESPONSES_BASE_URL,
+        'timeout': timeout,
+        'max_retries': 0,
+    })
+    return _ImageResponsesClient(openai.OpenAI(**native_kwargs), effort)
 
 
 # A vendor swap changes how long a call takes, and every timeout in this

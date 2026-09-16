@@ -433,6 +433,7 @@ class TestLogPromptCache:
 # --------------------------------------------------------------------------
 
 import prompt_cache_bench as pcb
+import benchmark_quality as bq
 
 
 class TestPromptCacheBench:
@@ -478,8 +479,144 @@ class TestPromptCacheBench:
         monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
 
         report = pcb.run(execute=True, runs=1)
-        assert report['cache']['verdict'] == 'cache reuse demonstrated'
-        assert report['letters']['quality_verdict'] == 'same rows'
+        # A cache hit cannot turn an unbound, incomplete model response into
+        # a passing cost claim.
+        assert report['cache']['all_runs_reuse'] is True
+        assert report['letters']['quality_verdict'] == 'incomplete or invalid rows'
+        assert report['verdict'] == 'not demonstrated'
+
+
+class TestBenchmarkQuality:
+
+    def test_normalizes_one_brain_rows_with_source_date_time_and_child(self):
+        emails = [{
+            'gmail_id': 'source-1',
+            'subject': 'Avery soccer practice',
+            'date': 'Mon, 08 Sep 2025 09:12:00 -0400',
+            'body': 'Avery has soccer practice on September 18 at 5:00pm.',
+        }]
+        data = {
+            'events': [{
+                'title': ' Avery: Soccer Practice ',
+                'date': '2025-09-18', 'time': '5:00 pm', 'child': 'Avery',
+                'source_subject': 'Avery soccer practice',
+                'source_email_num': 1,
+            }],
+            'action_items': [],
+        }
+
+        rows, invalid = bq.normalize_one_brain_rows(
+            data, emails, [{'name': 'Avery'}])
+
+        assert invalid == []
+        assert rows == [{
+            'kind': 'event', 'source_email_id': 'source-1',
+            'title': 'avery soccer practice', 'date': '2025-09-18',
+            'time': '17:00', 'child': 'Avery', 'detail': '',
+        }]
+
+    def test_rejects_row_without_proven_source_identity(self):
+        rows, invalid = bq.normalize_one_brain_rows(
+            {'events': [{'title': 'Soccer practice', 'date': '2025-09-18',
+                         'time': '17:00', 'child': 'Avery'}]},
+            [], [{'name': 'Avery'}])
+
+        assert rows == []
+        assert invalid[0]['reason'] == 'missing source identity'
+
+    def test_rejects_raw_row_the_production_normalizer_would_drop(self):
+        rows, invalid = bq.normalize_one_brain_rows(
+            {'events': [{'title': '', 'date': '2025-09-18', 'child': 'Avery'}],
+             'action_items': 'not a list'}, [], [{'name': 'Avery'}])
+
+        assert rows == []
+        assert {item['reason'] for item in invalid} == {
+            'missing title', 'unsupported row list'}
+
+    def test_rejects_malformed_normalized_date_instead_of_slicing_it(self):
+        rows, invalid = bq.normalize_one_brain_rows(
+            {'events': [{'title': 'Soccer practice', 'date': 'not-a-date',
+                         'child': 'Avery', 'source_subject': 'Soccer practice',
+                         'source_email_num': 1}]},
+            [{'gmail_id': 'source-1', 'subject': 'Soccer practice', 'body': ''}],
+            [{'name': 'Avery'}])
+
+        assert rows == []
+        assert invalid[0]['reason'] == 'missing or malformed event date'
+
+    def test_normalizes_and_binds_grouped_writer_rows(self):
+        from oneshot_source_binding import build_registry
+        emails = [{'gmail_id': 'source-1', 'subject': 'Soccer practice moved',
+                   'body': 'Avery soccer practice is Wednesday September 18 at 5:00 pm.'}]
+        ref = build_registry(emails, 'bench@example.com').entries[0].source_ref
+        data = {'source_groups': [{'source_ref': ref, 'events': [{
+            'title': 'Avery soccer practice', 'date': '2025-09-18',
+            'time': '5:00 pm', 'child': 'Avery', 'description': 'Bring cleats.',
+            'source_evidence': {'identity': 'Avery soccer practice',
+                                'date': 'Wednesday September 18',
+                                'time': '5:00 pm'},
+        }], 'action_items': []}]}
+
+        rows, invalid = bq.normalize_one_brain_rows(
+            data, emails, [{'name': 'Avery'}], scope='bench@example.com')
+
+        assert invalid == []
+        assert rows[0]['source_email_id'] == 'source-1'
+        assert rows[0]['detail'] == 'bring cleats'
+
+    def test_rejects_unknown_child_inside_group_before_normalization(self):
+        from oneshot_source_binding import build_registry
+        emails = [{'gmail_id': 'source-1', 'subject': 'Soccer practice moved',
+                   'body': 'Avery soccer practice is Wednesday September 18 at 5:00 pm.'}]
+        ref = build_registry(emails, 'bench@example.com').entries[0].source_ref
+        data = {'source_groups': [{'source_ref': ref, 'events': [{
+            'title': 'Soccer practice', 'date': '2025-09-18',
+            'time': '5:00 pm', 'child': 'Unknown',
+            'source_evidence': {'identity': 'Avery soccer practice',
+                                'date': 'Wednesday September 18',
+                                'time': '5:00 pm'},
+        }], 'action_items': []}]}
+
+        rows, invalid = bq.normalize_one_brain_rows(
+            data, emails, [{'name': 'Avery'}], scope='bench@example.com')
+
+        assert rows == []
+        assert invalid[0]['reason'] == 'missing or unknown child'
+
+    def test_compare_counts_duplicate_rows_and_reports_missing_fact(self):
+        expected = [
+            {'kind': 'event', 'source_email_id': 'source-1',
+             'title': 'soccer practice', 'date': '2025-09-18',
+             'time': '17:00', 'child': 'Avery'},
+            {'kind': 'event', 'source_email_id': 'source-1',
+             'title': 'soccer practice', 'date': '2025-09-18',
+             'time': '17:00', 'child': 'Avery'},
+        ]
+        comparison = bq.compare_semantic_rows(expected, expected[:1])
+
+        assert comparison['matches'] is False
+        assert comparison['missing'] == [expected[0]]
+        assert comparison['unexpected'] == []
+
+    def test_expected_fact_requires_source_date_child_and_meaningful_title_words(self):
+        expected = [{
+            'kind': 'event', 'source_email_id': 'source-1',
+            'date': '2025-09-18', 'time': '17:00', 'child': 'Avery',
+            'title_terms': ['soccer', 'practice'],
+        }]
+        actual = [{
+            'kind': 'event', 'source_email_id': 'source-1',
+            'title': 'Avery soccer practice', 'date': '2025-09-18',
+            'time': '17:00', 'child': 'Avery',
+        }]
+
+        assert bq.compare_expected_facts(expected, actual)['matches'] is True
+        wrong_child = [dict(actual[0], child='Rowan')]
+        assert bq.compare_expected_facts(expected, wrong_child)['missing'] == expected
+        extra = actual + [dict(actual[0], title='hallucinated extra')]
+        comparison = bq.compare_expected_facts(expected, extra)
+        assert comparison['unexpected']
+        assert comparison['needs_review'] is True
 
 
 # --------------------------------------------------------------------------

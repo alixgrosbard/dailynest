@@ -221,7 +221,9 @@ def test_usage_summary_on_none_usage():
     out = llm_client.usage_summary(Resp())
     assert out == {'input_tokens': None, 'output_tokens': None,
                    'cache_read_input_tokens': None,
-                   'reasoning_tokens': None, 'raw': None}
+                   'reasoning_tokens': None, 'raw': None,
+                   'input_includes_cache': False, 'billed_usd': None,
+                   'reasoning_effort_applied': None, 'transport': None}
 
 
 def test_usage_summary_object_with_details():
@@ -323,7 +325,7 @@ def test_request_is_byte_identical_when_flag_unset(monkeypatch):
     assert out.reasoning_effort == ''
 
 
-def test_request_carries_extra_body_when_flag_is_low_and_xai_on(
+def test_injected_legacy_client_carries_low_control_body(
         monkeypatch):
     monkeypatch.setenv('IMAGE_OCR_REASONING_EFFORT', 'low')
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
@@ -356,13 +358,13 @@ def test_rejected_reasoning_control_falls_back_and_retries(monkeypatch):
     err = _StatusError(400, 'Unknown parameter: reasoning_effort')
     client = _ScriptedCaptureClient([err, _Resp('Picture Day Oct 3')])
     out = sms_media.ocr_image_outcome(
-        JPEG, 'image/jpeg', client=client, reasoning_effort='low')
+        JPEG, 'image/jpeg', client=client, reasoning_effort='budget:2048')
     assert out.status == sms_media.STATUS_TEXT
     assert out.attempts == 2
     assert len(client.calls) == 2
-    assert out.reasoning_effort == 'rejected:low'
-    assert 'extra_body' in client.calls[0]
-    assert 'extra_body' not in client.calls[1]
+    assert out.reasoning_effort == 'rejected:budget:2048'
+    assert 'thinking' in client.calls[0]
+    assert 'thinking' not in client.calls[1]
     assert any('provider rejected the reasoning control' in line
               for line in out.log)
 
@@ -392,7 +394,7 @@ def test_invalid_image_error_does_not_trigger_the_fallback(monkeypatch):
              "pixels (23x19), which is below the minimum of 512 pixels.'}")
     client = _ScriptedCaptureClient([err, _Resp('never')])
     out = sms_media.ocr_image_outcome(
-        JPEG, 'image/jpeg', client=client, reasoning_effort='low')
+        JPEG, 'image/jpeg', client=client, reasoning_effort='budget:2048')
     assert out.status == sms_media.STATUS_FAILED
     assert out.reason == 'provider_rejected'
     assert out.attempts == 1
@@ -408,12 +410,12 @@ def test_rejection_fallback_consumes_budget_not_a_fresh_one(monkeypatch):
                                      _Resp('third try')])
     monkeypatch.setattr(sms_media, '_sleep', lambda s: None)
     out = sms_media.ocr_image_outcome(
-        JPEG, 'image/jpeg', client=client, reasoning_effort='low')
+        JPEG, 'image/jpeg', client=client, reasoning_effort='budget:2048')
     assert out.status == sms_media.STATUS_TEXT
     assert out.attempts == 3
     assert len(client.calls) == 3
-    assert 'extra_body' not in client.calls[1]
-    assert 'extra_body' not in client.calls[2]
+    assert 'thinking' not in client.calls[1]
+    assert 'thinking' not in client.calls[2]
 
 
 def test_second_400_after_the_strip_is_a_normal_terminal_failure(
@@ -427,13 +429,13 @@ def test_second_400_after_the_strip_is_a_normal_terminal_failure(
                              'pixels (reasoning unrelated)')
     client = _ScriptedCaptureClient([err1, err2, _Resp('never')])
     out = sms_media.ocr_image_outcome(
-        JPEG, 'image/jpeg', client=client, reasoning_effort='low')
+        JPEG, 'image/jpeg', client=client, reasoning_effort='budget:2048')
     assert out.status == sms_media.STATUS_FAILED
     assert out.reason == 'provider_rejected'
     assert out.retryable is False
     assert out.attempts == 2
     assert len(client.calls) == 2
-    assert out.reasoning_effort == 'rejected:low'
+    assert out.reasoning_effort == 'rejected:budget:2048'
     assert sum('provider rejected the reasoning control' in line
                for line in out.log) == 1
 
@@ -664,7 +666,7 @@ def test_run_execute_passes_when_effort_applied_and_cheaper(monkeypatch):
         report['summary']['default']['estimated_cost_usd']
 
 
-def test_run_execute_keeps_current_when_candidate_misses_a_stable_fact(
+def test_run_execute_keeps_current_when_candidate_misses_a_fact_once(
         monkeypatch):
     by_png = _by_png()
     value_to_arm = _value_to_arm()
@@ -677,14 +679,17 @@ def test_run_execute_keeps_current_when_candidate_misses_a_stable_fact(
                 'reasoning_tokens': 20, 'raw': {}},
     }
     DROPPED_FACT = 'Saturday, October 4'
+    seen = 0
 
     def fake_ocr(png, content_type, client=None, attempts_used=0,
                 caller='', reasoning_effort=None):
+        nonlocal seen
         case = by_png[png]
         arm = value_to_arm.get(reasoning_effort, 'default')
         lines = list(case['drawn_lines'])
-        if arm == 'low' and case['name'] == 'narrow_flyer':
+        if arm == 'low' and case['name'] == 'narrow_flyer' and seen == 0:
             lines = [ln for ln in lines if DROPPED_FACT not in ln]
+            seen += 1
         usage = dict(usage_by_arm[arm])
         return sms_media.OcrOutcome(
             _correct_status(case), text='\n'.join(lines), attempts=1,
@@ -719,6 +724,33 @@ def test_run_execute_unverifiable_when_no_signal_differs(monkeypatch):
         execute=True, arms=('default', 'low'), repeats=2)
     assert report['effort_evidence']['applied'] is None
     assert report['verdict'] == 'keep current reasoning: effort not verifiably applied'
+
+
+def test_run_execute_blocks_a_candidate_fact_missing_in_both_arms(monkeypatch):
+    by_png = _by_png()
+    value_to_arm = _value_to_arm()
+    dropped = 'Saturday, October 4'
+
+    def fake_ocr(png, content_type, client=None, attempts_used=0,
+                 caller='', reasoning_effort=None):
+        case = by_png[png]
+        arm = value_to_arm.get(reasoning_effort, 'default')
+        lines = [line for line in case['drawn_lines'] if dropped not in line]
+        usage = {'input_tokens': 500,
+                 'output_tokens': 100 if arm == 'low' else 200,
+                 'cache_read_input_tokens': None,
+                 'reasoning_tokens': 20 if arm == 'low' else 100, 'raw': {}}
+        return sms_media.OcrOutcome(
+            _correct_status(case), text='\n'.join(lines), attempts=1,
+            reasoning_effort=reasoning_effort or '', usage=usage,
+            thinking_chars=usage['reasoning_tokens'] * 3)
+
+    monkeypatch.setattr(sms_media, 'ocr_image_outcome', fake_ocr)
+    report = image_effort_bench.run(
+        execute=True, arms=('default', 'low'), repeats=2)
+    assert report['verdict'] == 'keep current reasoning'
+    assert any('candidate missed required OCR facts' in reason
+               for reason in report['reasons'])
 
 
 def test_run_execute_rejected_by_endpoint(monkeypatch):
@@ -791,6 +823,120 @@ def test_run_execute_never_raises_on_a_call_that_throws(monkeypatch):
     assert report['executed'] is True
     for call in report['calls']:
         assert call['status'] == 'error'
+
+
+def test_effort_evidence_does_not_treat_more_output_as_low_applied():
+    evidence = image_effort_bench._effort_evidence(
+        {'reasoning_tokens': None, 'thinking_chars_total': 0,
+         'output_tokens': 100, 'rejected_controls': 0},
+        {'reasoning_tokens': None, 'thinking_chars_total': 0,
+         'output_tokens': 140, 'rejected_controls': 0})
+    assert evidence['applied'] is None
+    assert evidence['outcome'] == 'unverifiable'
+
+
+def test_estimate_cost_accounts_for_cached_input_at_cached_rate():
+    # xAI's response reports 500k normal input separately from 500k cached
+    # input. At $2/M and $0.50/M this is $1.25, not the old $1 estimate.
+    assert image_effort_bench._estimate_cost_usd(
+        'grok-4.6', 500_000, 0, 500_000) == pytest.approx(1.25)
+
+
+def test_run_execute_fails_closed_when_an_arm_has_a_missing_ocr_output(
+        monkeypatch):
+    by_png = _by_png()
+    value_to_arm = _value_to_arm()
+
+    def fake_ocr(png, content_type, client=None, attempts_used=0,
+                 caller='', reasoning_effort=None):
+        case = by_png[png]
+        arm = value_to_arm.get(reasoning_effort, 'default')
+        if arm == 'default' and case['name'] == 'narrow_flyer':
+            raise RuntimeError('provider is down')
+        usage = {'input_tokens': 500,
+                 'output_tokens': 100 if arm == 'low' else 200,
+                 'cache_read_input_tokens': None,
+                 'reasoning_tokens': 20 if arm == 'low' else 100,
+                 'raw': {}}
+        return sms_media.OcrOutcome(
+            _correct_status(case), text='\n'.join(case['drawn_lines']),
+            attempts=1, reasoning_effort=reasoning_effort or '', usage=usage,
+            thinking_chars=usage['reasoning_tokens'] * 3)
+
+    monkeypatch.setattr(sms_media, 'ocr_image_outcome', fake_ocr)
+    report = image_effort_bench.run(
+        execute=True, arms=('default', 'low'), repeats=1)
+    assert report['verdict'] == 'keep current reasoning'
+    assert any('missing or incomplete OCR output' in reason
+               for reason in report['reasons'])
+
+
+def test_letter_check_compares_source_bound_rows_instead_of_titles(
+        monkeypatch):
+    by_png = _by_png()
+    value_to_arm = _value_to_arm()
+
+    def fake_ocr(png, content_type, client=None, attempts_used=0,
+                 caller='', reasoning_effort=None):
+        case = by_png[png]
+        arm = value_to_arm.get(reasoning_effort, 'default')
+        usage = {'input_tokens': 500,
+                 'output_tokens': 100 if arm == 'low' else 200,
+                 'cache_read_input_tokens': None,
+                 'reasoning_tokens': 20 if arm == 'low' else 100,
+                 'raw': {}}
+        return sms_media.OcrOutcome(
+            _correct_status(case), text='\n'.join(case['drawn_lines']),
+            attempts=1, reasoning_effort=reasoning_effort or '', usage=usage,
+            thinking_chars=usage['reasoning_tokens'] * 3)
+
+    def fake_rows(transcript, case_name, arm, model=None, today_iso=None):
+        return ([{'kind': 'event', 'source_email_id': f'bench-{case_name}',
+                  'title': 'fall festival',
+                  'date': '2025-09-20' if arm == 'low' else '2025-09-19',
+                  'time': '', 'child': 'Family'}], [], {})
+
+    monkeypatch.setattr(sms_media, 'ocr_image_outcome', fake_ocr)
+    monkeypatch.setattr(image_effort_bench, '_letter_rows_from_transcript',
+                        fake_rows)
+    report = image_effort_bench.run(
+        execute=True, arms=('default', 'low'), repeats=1, letter=True)
+    assert report['verdict'] == 'keep current reasoning'
+    assert report['letter']['golden_missing']
+    assert 'letter_date_mismatches' not in report['letter']
+
+
+def test_letter_golden_rejects_swapped_dates_and_wrong_child():
+    rows = [
+        {'kind': 'event', 'title': 'picture day',
+         'date': '2025-10-10', 'time': '', 'child': 'Family',
+         'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'early dismissal',
+         'date': '2025-10-03', 'time': '', 'child': 'Family',
+         'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'board game night',
+         'date': '2025-10-17', 'time': '', 'child': 'Family',
+         'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'fall festival',
+         'date': '2025-10-24', 'time': '', 'child': 'Avery',
+         'source_email_id': 'bench-image_calendar'},
+    ]
+    missing = image_effort_bench._letter_golden_missing(
+        rows, 'image_calendar')
+    assert {row['fact'] for row in missing} == {
+        'picture day', 'early dismissal', 'fall festival'}
+
+
+def test_letter_golden_rejects_extra_same_date_wrong_title_or_child():
+    rows = [
+        {'kind': 'event', 'title': 'picture day', 'date': '2025-10-03',
+         'time': '', 'child': 'Family', 'source_email_id': 'bench-image_calendar'},
+        {'kind': 'event', 'title': 'picture day reminder', 'date': '2025-10-03',
+         'time': '', 'child': 'Avery', 'source_email_id': 'bench-image_calendar'},
+    ]
+    extras = image_effort_bench._letter_unexpected_rows(
+        rows, 'image_calendar')
+    assert len(extras) == 1
 
 
 # ---------------------------------------------------------------------------

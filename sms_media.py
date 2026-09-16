@@ -147,6 +147,9 @@ _OCR_JPEG_QUALITY = 80
 # Content types we can hand to the Claude image block. Kept in sync with the
 # webhook's download allowlist — anything else never reaches OCR.
 SUPPORTED_IMAGE_TYPES = ('image/jpeg', 'image/png', 'image/gif', 'image/webp')
+# xAI Responses image understanding accepts JPEG and PNG. GIF/WEBP stay on
+# the existing Messages route; flattening or resampling could discard frames.
+NATIVE_RESPONSE_IMAGE_TYPES = ('image/jpeg', 'image/png')
 
 # Bound the OCR output. A flyer is a paragraph or two; this cap keeps a
 # pathological image (dense newspaper page) from blowing the downstream
@@ -158,6 +161,12 @@ MAX_OCR_TOKENS = 1500
 # Grok's thinking tokens are spent out of the same `max_tokens` budget, not
 # that the flyer itself is that long.
 MAX_OCR_TOKENS_RETRY = 6000
+
+
+def _native_image_transport(effort, model, content_type):
+    """Use xAI Responses only for documented image formats."""
+    return (content_type in NATIVE_RESPONSE_IMAGE_TYPES
+            and llm_client.image_responses_transport(effort, model))
 
 _OCR_PROMPT = (
     "This is a photo a parent texted in. Transcribe ALL the readable text you "
@@ -213,7 +222,7 @@ def _model():
         return 'claude-sonnet-4-6'
 
 
-def _make_ocr_client():
+def _make_ocr_client(effort=None, model=None):
     """The image-read client owns its retries, so the SDK's are OFF here.
 
     `make_client` forwards kwargs to anthropic.Anthropic, whose default
@@ -222,7 +231,8 @@ def _make_ocr_client():
     plan names. This is the ONLY client with SDK retries disabled; the
     writer, scanner, parser and checker keep theirs.
     """
-    return llm_client.make_client(timeout=120.0, max_retries=0)
+    return llm_client.make_image_client(
+        effort, model or _model(), timeout=120.0, max_retries=0)
 
 
 _REASONING_REJECT_MARKERS = (
@@ -314,12 +324,26 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     model = _model()
     effort = (llm_client.image_reasoning_effort() if reasoning_effort is None
              else reasoning_effort)
-    extra = llm_client.reasoning_kwargs(effort, model)
+    native_responses = _native_image_transport(effort, model, ctype)
+    # An injected legacy client is a test/recovery seam. Keep its exact
+    # Anthropic-shaped contract; the production candidate is constructed
+    # below when no client was supplied, or passed as the marked adapter.
+    if client is not None and not getattr(client, 'native_image_responses', False):
+        native_responses = False
+    # Explicit Grok effort uses the documented native Responses transport.
+    # Do not also send the retired Anthropic-compatibility body field.
+    extra = {} if native_responses else llm_client.reasoning_kwargs(effort, model)
     # The label reported on the outcome and in the fallback log line — the
     # request literally carries no reasoning control when `extra` is
     # empty, so nothing was asked for regardless of what `effort` says.
-    effort_label = effort if extra else ''
-    has_reasoning_kwargs = bool(extra)
+    if (effort in ('low', 'medium', 'high') and not native_responses
+            and ctype not in NATIVE_RESPONSE_IMAGE_TYPES):
+        # Legacy support for this format is retained, but it cannot prove
+        # that the native effort control was applied.
+        effort_label = f'legacy_unverified:{effort}'
+    else:
+        effort_label = effort if (native_responses or extra) else ''
+    has_reasoning_kwargs = bool(extra) or native_responses
     request = {
         'model': model,
         'max_tokens': max_tokens if max_tokens is not None else MAX_OCR_TOKENS,
@@ -361,7 +385,10 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
         try:
             # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic()
             # — the picture-to-words path missed when the org went dark.
-            client = client or _make_ocr_client()
+            # The request shape and constructed client must agree. GIF/WEBP
+            # retain their legacy Messages client even when LOW was requested.
+            client = client or _make_ocr_client(
+                effort if native_responses else 'default', model)
             cap_used = request['max_tokens']
             response = client.messages.create(**request)
             response_max_tokens = cap_used
@@ -371,7 +398,8 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
                     and cap_used < MAX_OCR_TOKENS_RETRY):
                 try:
                     from claude_usage import log as _log_claude
-                    _log_claude(response, caller=caller, model=model)
+                    _log_claude(response, caller=caller,
+                                model=getattr(response, 'model', None) or model)
                 except Exception:
                     pass
                 truncated_response = response
@@ -415,6 +443,10 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
                 log_lines.append(line)
                 request.pop('extra_body', None)
                 request.pop('thinking', None)
+                if native_responses:
+                    client = llm_client.make_image_client(
+                        'default', model, timeout=120.0, max_retries=0)
+                    native_responses = False
                 has_reasoning_kwargs = False
                 effort_label = f'rejected:{effort_label}'
                 if attempt < MAX_ATTEMPTS:
@@ -464,7 +496,8 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
         # triggered the escalation (the `response is None` fallback above).
         try:
             from claude_usage import log as _log_claude
-            _log_claude(response, caller=caller, model=model)
+            _log_claude(response, caller=caller,
+                        model=getattr(response, 'model', None) or model)
         except Exception:
             pass
 
@@ -497,6 +530,15 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
               f"keeping the partial text, marking it uncertain")
         return OcrOutcome(STATUS_UNCERTAIN, text=text, reason='truncated',
                           attempts=attempt, stop_reason=stop_reason,
+                          duration_ms=duration_ms, log=tuple(log_lines),
+                          reasoning_effort=effort_label, usage=usage_dict,
+                          thinking_chars=think_chars,
+                          max_tokens=response_max_tokens)
+    failure_reason = getattr(response, 'failure_reason', '')
+    if failure_reason:
+        return OcrOutcome(STATUS_FAILED, reason='provider_incomplete',
+                          retryable=False, attempts=attempt,
+                          stop_reason=stop_reason, error_type=failure_reason,
                           duration_ms=duration_ms, log=tuple(log_lines),
                           reasoning_effort=effort_label, usage=usage_dict,
                           thinking_chars=think_chars,

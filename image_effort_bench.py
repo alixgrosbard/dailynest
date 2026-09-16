@@ -4,26 +4,20 @@ well as the current default, for less money?
 WHY THIS EXISTS
 
 Image OCR (`sms_media.ocr_image_outcome`) is the one Grok call in this
-codebase that reads a picture instead of writing prose, and xAI's own docs
-say `reasoning_effort` defaults to HIGH and cannot be turned off on its
-native endpoints. Whether that control is even accepted on the
-Anthropic-shaped `/v1/messages` door this app actually calls is UNKNOWN —
-third-party typings document only `thinking: {type: enabled,
-budget_tokens: N}` there, and xAI's own docs never confirm a plain
-`reasoning_effort` body field on that endpoint. `llm_client.reasoning_kwargs`
-already fails closed to `{}` on any doubt (non-Grok model, xAI off, no
-effort asked for), and `sms_media.ocr_image_outcome` already strips a
-rejected control and keeps reading — this module is the PROOF, not another
-flag flip: does asking for LOW actually change what comes back, and if it
-does, is the transcription still good enough to build a real letter from.
+codebase that reads a picture instead of writing prose. The default arm
+keeps the existing request unchanged. Explicit LOW, MEDIUM, and HIGH arms
+use xAI's documented native Responses OCR transport, which returns the
+provider's echoed reasoning setting and usage. This module compares that
+documented candidate against today's default without claiming they are the
+same transport. It only passes when the provider confirms the requested
+setting, every required picture fact survives, the source-bound letter rows
+survive, and the complete measured or estimated cost is lower.
 
 WHAT THIS COSTS
 
 `execute=1` calls `sms_media.ocr_image_outcome` once per (arm, case,
 repeat) — with the default `arms=('default','low')` and `repeats=2` and
-the 12-case pack, that's 48 image reads, each a few cents at grok-4.6 list
-price (ESTIMATE: $2.00 / 1M input tokens, $6.00 / 1M output tokens,
-reasoning tokens bill as output). `letter=1` adds two writer calls per arm
+the 12-case pack, that's 48 image reads. `letter=1` adds two writer calls per arm
 (one per `image_calendar` / `correction` case) to prove the transcription
 still survives the real letter pipeline. Nothing is emailed to a customer
 and nothing is written to a customer table; `spawn()` saves one JSON
@@ -36,8 +30,8 @@ made-up kids ("Avery", "Rowan") at a made-up school ("Maple Street
 Elementary"). No customer name, photo, or content appears anywhere here.
 This also never proves anything about a real parent's real flyer; it
 proves whether the SAME twelve invented pictures come back the same way
-at two different reasoning efforts, which is the only question a fixed
-test pack can honestly answer.
+under today's default and an explicit native reasoning setting. It cannot
+certify the larger activation pack or real parent-photo readiness.
 """
 
 import calendar as _calendar_mod
@@ -58,6 +52,7 @@ except Exception:  # noqa: BLE001
     ImageFont = None
 
 import oneshot_digest
+from llm_pricing import estimate_usd as _price_estimate_usd, price_for as _price_for
 
 BENCH_EMAIL = 'sam.rivera.bench@example.com'
 
@@ -721,16 +716,27 @@ def relation_holds(transcript, anchor, fact, max_gap):
 # Bench run
 # ---------------------------------------------------------------------------
 
-def _estimate_cost_usd(input_tokens, output_tokens):
-    """ESTIMATE only, grok-4.6 list price. None when neither figure was
-    ever reported, so a report can tell "we don't know the cost" apart
-    from "the cost was zero"."""
+def _estimate_cost_usd(model, input_tokens, output_tokens,
+                       cache_read_input_tokens=0,
+                       cache_write_input_tokens=0,
+                       input_includes_cache=False):
+    """Use the shared price table, including cached input at its actual
+    rate. Missing usage stays unknown instead of looking free."""
     if input_tokens is None and output_tokens is None:
         return None
-    it = input_tokens or 0
-    ot = output_tokens or 0
-    return round(it / 1_000_000 * _GROK_INPUT_RATE_PER_M
-                + ot / 1_000_000 * _GROK_OUTPUT_RATE_PER_M, 6)
+    # The shared estimator expects non-Anthropic cache tokens inside input.
+    # Legacy xAI's Anthropic-shaped door reports them separately; native
+    # Responses reports total input. The transport marks that distinction.
+    effective_input = (input_tokens or 0)
+    price = _price_for(model)
+    if (price and price.get('provider') != 'anthropic'
+            and not input_includes_cache):
+        effective_input += ((cache_read_input_tokens or 0) +
+                            (cache_write_input_tokens or 0))
+    cost = _price_estimate_usd(
+        model, effective_input, output_tokens, cache_read_input_tokens,
+        cache_write_input_tokens)
+    return round(cost, 6) if cost is not None else None
 
 
 def _facts_found_missed(transcript, expected_facts):
@@ -771,15 +777,27 @@ def _resolved_model_and_provider():
 
 
 _LETTER_CATEGORIES = ('image_calendar', 'correction')
+_LETTER_GOLDEN_ROWS = {
+    'image_calendar': {
+        'picture day': ('2025-10-03', '', ('picture', 'day')),
+        'early dismissal': ('2025-10-10', '', ('early', 'dismissal')),
+        'board game night': ('2025-10-17', '', ('board', 'game', 'night')),
+        'fall festival': ('2025-10-24', '', ('fall', 'festival')),
+    },
+    'correction': {'fall picnic': ('2025-09-20', '11:00', ('fall', 'picnic'))},
+}
 
 
-def _letter_dates_from_transcript(transcript, case_name, arm, model=None,
-                                  today_iso='2025-09-15'):
+def _letter_rows_from_transcript(transcript, case_name, arm, model=None,
+                                 today_iso='2025-09-15'):
     """One writer call over a synthetic email whose body IS the OCR
     transcript, mirroring how the real pipeline hands a texted photo's
-    transcription to the writer. Returns {title_or_task.lower(): date}."""
+    transcription to the writer. Returns source-bound normalized rows and
+    any invalid-row diagnostics."""
     email = {
-        'gmail_id': f'bench-{arm}-{case_name}',
+        # Both arms read the same synthetic email. The arm belongs in the
+        # caller label, never the source identity being compared.
+        'gmail_id': f'bench-{case_name}',
         'sender': 'Maple Street Elementary <office@maplestreet.example.org>',
         'subject': f'Attached: {case_name}',
         'date': 'Mon, 15 Sep 2025 08:00:00 -0400',
@@ -799,57 +817,106 @@ def _letter_dates_from_transcript(transcript, case_name, arm, model=None,
         pass
     text = oneshot_digest._response_text(resp)
     data = oneshot_digest._extract_json(text)
-    merged = {}
-    for ev in (data.get('events') or []):
-        if isinstance(ev, dict) and ev.get('title'):
-            merged[str(ev['title']).strip().lower()] = ev.get('date')
-    for item in (data.get('action_items') or []):
-        if isinstance(item, dict) and item.get('task'):
-            merged[str(item['task']).strip().lower()] = item.get('deadline')
-    return merged
+    # This is deliberately the same one-brain normalization and source-proof
+    # path the product uses. Raw writer JSON and title-keyed date maps hid
+    # malformed old-schema rows and treated a paraphrased title as a date
+    # mismatch. The shared helper returns every valid source-bound semantic
+    # row plus diagnostics that must block a benchmark pass.
+    from benchmark_quality import normalize_one_brain_rows
+    rows, invalid = normalize_one_brain_rows(data, [email], KIDS,
+                                              scope=PROFILE['email'])
+    import llm_client
+    evidence = {
+        'stop_reason': str(getattr(resp, 'stop_reason', '') or ''),
+        'response_text': text,
+        'usage': llm_client.usage_summary(resp),
+    }
+    if evidence['stop_reason'] == 'max_tokens':
+        invalid.append({'reason': 'writer response truncated'})
+    return rows, invalid, evidence
 
 
-def _effort_evidence(default_summary, candidate_summary):
-    """Was the candidate arm's request actually answered differently by
-    the provider? Order of evidence, strongest first: an outright
-    rejection of the control; a reported reasoning-token count on both
-    sides (the most direct signal); a >20% swing in how much visible
-    thinking or output came back (a proxy, when the provider never names
-    reasoning tokens at all); otherwise honestly unverifiable."""
+def _letter_golden_missing(rows, case_name):
+    """Which source-backed dated facts from this image failed to become a
+    real one-brain row? Require source fact terms, its date, kind, and the
+    source's Family audience. This accepts harmless wording around those
+    terms but cannot mistake two swapped calendar dates for a pass.
+    """
+    missing = []
+    unmatched = list(rows)
+    for source_fact, (expected_date, expected_time, terms) in _LETTER_GOLDEN_ROWS[case_name].items():
+        found = next((row for row in unmatched
+                      if row.get('kind') == 'event'
+                      and row.get('source_email_id') == f'bench-{case_name}'
+                      and row.get('date') == expected_date
+                      and row.get('time') == expected_time
+                      and row.get('child') == 'Family'
+                      and all(term in normalize(row.get('title'))
+                              for term in terms)), None)
+        if not found:
+            missing.append({'fact': source_fact, 'date': expected_date,
+                            'time': expected_time, 'terms': list(terms),
+                            'child': 'Family'})
+        else:
+            unmatched.remove(found)
+    return missing
+
+
+def _letter_unexpected_rows(rows, case_name):
+    """Rows with a date the pictured source never states are hallucinated
+    or malformed for this deliberately bounded synthetic email."""
+    unmatched = list(rows)
+    for expected_date, expected_time, terms in _LETTER_GOLDEN_ROWS[case_name].values():
+        found = next((row for row in unmatched
+                      if row.get('kind') == 'event'
+                      and row.get('source_email_id') == f'bench-{case_name}'
+                      and row.get('date') == expected_date
+                      and row.get('time') == expected_time
+                      and row.get('child') == 'Family'
+                      and all(term in normalize(row.get('title'))
+                              for term in terms)), None)
+        if found:
+            unmatched.remove(found)
+    return unmatched
+
+
+def _effort_evidence(default_summary, candidate_summary, expected_effort=None):
+    """Was the candidate request demonstrably honored?
+
+    A provider-reported reasoning-token count is evidence. Text, thinking
+    text, output length, and cost are outcomes, not proof: they can move in
+    either direction for ordinary OCR variance, including a LOW request that
+    costs more. Without a provider signal, say so plainly.
+    """
     if (candidate_summary.get('rejected_controls') or 0) > 0:
         return {'applied': False, 'outcome': 'rejected',
                 'note': 'rejected by endpoint (HTTP 400)'}
 
+    echoed = candidate_summary.get('provider_echoed_efforts') or []
+    if expected_effort in ('low', 'medium', 'high'):
+        transports = candidate_summary.get('transports') or []
+        if any(str(value).startswith('legacy') for value in transports):
+            return {'applied': None, 'outcome': 'legacy_unverified',
+                    'note': ('candidate fell back to legacy OCR transport; '
+                             'provider did not confirm the setting')}
+        if (len(echoed) == candidate_summary.get('calls')
+                and set(echoed) == {expected_effort}):
+            return {'applied': True, 'outcome': 'provider_confirmed',
+                    'note': f'provider confirms {expected_effort} setting'}
+
     d_rt = default_summary.get('reasoning_tokens')
     c_rt = candidate_summary.get('reasoning_tokens')
     if d_rt is not None and c_rt is not None:
-        applied = c_rt < 0.8 * d_rt if d_rt else (c_rt != d_rt)
+        # This bench asks whether a lower effort is honored. More reported
+        # reasoning is not evidence for that claim, even though it differs.
+        applied = bool(d_rt) and c_rt < 0.8 * d_rt
         return {'applied': applied,
                 'outcome': 'applied' if applied else 'not_honored',
                 'note': f'reasoning tokens default={d_rt} candidate={c_rt}'}
 
-    d_tc = default_summary.get('thinking_chars_total') or 0
-    c_tc = candidate_summary.get('thinking_chars_total') or 0
-    d_ot = default_summary.get('output_tokens')
-    c_ot = candidate_summary.get('output_tokens')
-
-    def _pct_diff(a, b):
-        if not a:
-            return None
-        return abs(a - b) / a
-
-    tc_diff = _pct_diff(d_tc, c_tc)
-    ot_diff = _pct_diff(d_ot, c_ot) if (d_ot is not None
-                                        and c_ot is not None) else None
-    if ((tc_diff is not None and tc_diff > 0.20)
-            or (ot_diff is not None and ot_diff > 0.20)):
-        return {'applied': True,
-                'note': (f'thinking_chars default={d_tc} candidate={c_tc}; '
-                        f'output_tokens default={d_ot} candidate={c_ot}')}
-
-    return {'applied': None,
-            'note': ('unverifiable: provider reports no reasoning field '
-                    'and outputs are the same size')}
+    return {'applied': None, 'outcome': 'unverifiable',
+            'note': ('unverifiable: provider reports no reasoning field; '
+                     'output size and visible thinking are not proof')}
 
 
 def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
@@ -874,6 +941,12 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
         return {
             'bench': 'image_effort_bench',
             'executed': False,
+            'scope': {
+                'image_cases': len(pack), 'letter_cases': 2,
+                'claim': 'synthetic OCR and writer comparison only',
+                'does_not_certify': ('the larger activation pack or real '
+                                    'parent-photo readiness'),
+            },
             'provider': provider,
             'model': resolved_model,
             'arms': list(arms),
@@ -907,9 +980,17 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
             'relations_failed_total': 0, 'none_correct_count': 0,
             'input_tokens': None, 'output_tokens': None,
             'cache_read_input_tokens': None,
+            'cache_write_input_tokens': None,
             'reasoning_tokens': None, 'reasoning_tokens_seen': False,
             'thinking_chars_total': 0, 'elapsed_s': 0.0,
             'rejected_controls': 0,
+            'incomplete_outputs': [],
+            'incomplete_costs': [],
+            'input_includes_cache': None,
+            'provider_echoed_efforts': [],
+            'transports': [],
+            'billed_calls': 0,
+            'billed_usd': 0.0,
             '_missed_by_case': {},
         }
         per_arm[arm] = agg
@@ -932,6 +1013,12 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                     }
                     calls.append(record)
                     agg['calls'] += 1
+                    agg['incomplete_outputs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'reason': 'error'})
+                    agg['incomplete_costs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'reason': 'error'})
                     continue
                 elapsed = time.monotonic() - started
 
@@ -949,16 +1036,20 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                     'status': outcome.status, 'reason': outcome.reason,
                     'attempts': outcome.attempts,
                     'duration_ms': outcome.duration_ms,
+                    'stop_reason': outcome.stop_reason,
                     'usage': outcome.usage,
+                    'usage_raw': (outcome.usage or {}).get('raw'),
                     'thinking_chars': outcome.thinking_chars,
                     'reasoning_effort': outcome.reasoning_effort,
                     'facts_found': found, 'facts_missed': missed,
                     'relations_failed': rel_failed,
                     'none_correct': none_correct,
                     'transcript_chars': len(text),
+                    # Every input is invented, so retain the full OCR result
+                    # as the audit artifact rather than forcing a paid rerun
+                    # to inspect a call that happened to pass.
+                    'transcript': text,
                 }
-                if missed or rel_failed:
-                    record['transcript'] = text[:600]
                 calls.append(record)
 
                 agg['calls'] += 1
@@ -970,7 +1061,58 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                 agg['relations_failed_total'] += len(rel_failed)
                 if none_correct:
                     agg['none_correct_count'] += 1
+                output_complete = (
+                    outcome.status == 'no_text' if case['expect_none'] else
+                    (outcome.status == 'text' and bool(text.strip())))
+                if outcome.stop_reason == 'max_tokens':
+                    output_complete = False
+                if not output_complete:
+                    agg['incomplete_outputs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'status': outcome.status,
+                        'reason': outcome.reason or 'missing_output'})
                 usage = outcome.usage or {}
+                numeric_usage = (usage.get('input_tokens') is not None and
+                                 usage.get('output_tokens') is not None)
+                if not numeric_usage:
+                    agg['incomplete_costs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'reason': 'missing numeric usage'})
+                if outcome.attempts > 1:
+                    # OcrOutcome reports usage for the final response only.
+                    # Until every paid retry is reported separately, its total
+                    # cost is unknown and cannot support a cheaper verdict.
+                    agg['incomplete_costs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'reason': 'retry usage is not fully accounted'})
+                includes_cache = usage.get('input_includes_cache')
+                if includes_cache is not None:
+                    includes_cache = bool(includes_cache)
+                    prior = agg['input_includes_cache']
+                    if prior is not None and prior != includes_cache:
+                        agg['incomplete_costs'].append({
+                            'case': case['name'], 'repeat': repeat_index,
+                            'reason': 'mixed cache accounting'})
+                    agg['input_includes_cache'] = includes_cache
+                elif (usage.get('cache_read_input_tokens') or 0) > 0:
+                    agg['incomplete_costs'].append({
+                        'case': case['name'], 'repeat': repeat_index,
+                        'reason': 'cache accounting marker missing'})
+                echoed_effort = usage.get('reasoning_effort_applied')
+                if echoed_effort is not None:
+                    agg['provider_echoed_efforts'].append(str(echoed_effort))
+                transport = usage.get('transport')
+                if transport is not None:
+                    agg['transports'].append(str(transport))
+                billed_usd = usage.get('billed_usd')
+                if billed_usd is not None:
+                    try:
+                        agg['billed_usd'] += float(billed_usd)
+                        agg['billed_calls'] += 1
+                    except (TypeError, ValueError):
+                        agg['incomplete_costs'].append({
+                            'case': case['name'], 'repeat': repeat_index,
+                            'reason': 'invalid billed cost'})
                 if usage.get('input_tokens') is not None:
                     agg['input_tokens'] = ((agg['input_tokens'] or 0)
                                            + usage['input_tokens'])
@@ -981,6 +1123,17 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                     agg['cache_read_input_tokens'] = (
                         (agg['cache_read_input_tokens'] or 0)
                         + usage['cache_read_input_tokens'])
+                raw_usage = usage.get('raw')
+                cache_write = None
+                if isinstance(raw_usage, dict):
+                    cache_write = raw_usage.get('cache_creation_input_tokens')
+                    if cache_write is None:
+                        details = raw_usage.get('input_tokens_details') or {}
+                        if isinstance(details, dict):
+                            cache_write = details.get('cache_write_tokens')
+                if cache_write is not None:
+                    agg['cache_write_input_tokens'] = (
+                        (agg['cache_write_input_tokens'] or 0) + cache_write)
                 if usage.get('reasoning_tokens') is not None:
                     agg['reasoning_tokens'] = (
                         (agg['reasoning_tokens'] or 0)
@@ -1011,6 +1164,19 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
 
         reasoning_tokens = (agg['reasoning_tokens']
                             if agg['reasoning_tokens_seen'] else None)
+        estimated_cost = _estimate_cost_usd(
+            resolved_model, agg['input_tokens'], agg['output_tokens'],
+            agg['cache_read_input_tokens'], agg['cache_write_input_tokens'],
+            bool(agg['input_includes_cache']))
+        if agg['billed_calls'] == agg['calls'] and agg['calls']:
+            comparison_cost = round(agg['billed_usd'], 6)
+            cost_basis = 'billed'
+        else:
+            comparison_cost = estimated_cost
+            cost_basis = 'estimate'
+            if agg['billed_calls']:
+                agg['incomplete_costs'].append({
+                    'reason': 'mixed billed and estimated call costs'})
         summary[arm] = {
             'calls': agg['calls'],
             'attempts_total': agg['attempts_total'],
@@ -1023,12 +1189,20 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
             'input_tokens': agg['input_tokens'],
             'output_tokens': agg['output_tokens'],
             'cache_read_input_tokens': agg['cache_read_input_tokens'],
+            'cache_write_input_tokens': agg['cache_write_input_tokens'],
             'reasoning_tokens': reasoning_tokens,
             'thinking_chars_total': agg['thinking_chars_total'],
             'elapsed_s': round(agg['elapsed_s'], 3),
-            'estimated_cost_usd': _estimate_cost_usd(
-                agg['input_tokens'], agg['output_tokens']),
+            'estimated_cost_usd': estimated_cost,
+            'billed_cost_usd': (round(agg['billed_usd'], 6)
+                                if agg['billed_calls'] else None),
+            'cost_usd': comparison_cost,
+            'cost_basis': cost_basis,
             'rejected_controls': agg['rejected_controls'],
+            'incomplete_outputs': agg['incomplete_outputs'],
+            'incomplete_costs': agg['incomplete_costs'],
+            'provider_echoed_efforts': agg['provider_echoed_efforts'],
+            'transports': agg['transports'],
         }
 
     default_arm = 'default' if 'default' in arms else None
@@ -1043,7 +1217,8 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
     if default_arm and candidate_arm:
         default_summary = summary[default_arm]
         candidate_summary = summary[candidate_arm]
-        effort_evidence = _effort_evidence(default_summary, candidate_summary)
+        effort_evidence = _effort_evidence(
+            default_summary, candidate_summary, ARMS[candidate_arm])
 
         default_missed = {(m['case'], m['fact'])
                           for m in missed_every_repeat_by_arm[default_arm]}
@@ -1057,6 +1232,17 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                 candidate_only.append({'case': cf[0], 'fact': cf[1]})
 
         passes = True
+        incomplete = (default_summary['incomplete_outputs']
+                      + candidate_summary['incomplete_outputs'])
+        if incomplete:
+            passes = False
+            reasons.append('missing or incomplete OCR output: ' +
+                           str(incomplete))
+        incomplete_costs = (default_summary['incomplete_costs']
+                            + candidate_summary['incomplete_costs'])
+        if incomplete_costs:
+            passes = False
+            reasons.append('cost is incomplete: ' + str(incomplete_costs))
         if effort_evidence.get('applied') is not True:
             passes = False
             if effort_evidence.get('applied') is None:
@@ -1072,6 +1258,19 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
             passes = False
             reasons.append('candidate missed facts the default always '
                            f'found: {candidate_only}')
+        if candidate_summary['facts_missed_total']:
+            passes = False
+            candidate_misses = [
+                {'case': call['case'], 'repeat': call['repeat'],
+                 'facts': call.get('facts_missed', [])}
+                for call in calls if call.get('arm') == candidate_arm
+                and call.get('facts_missed')]
+            reasons.append('candidate missed required OCR facts: ' +
+                           str(candidate_misses))
+        if candidate_summary['relations_failed_total']:
+            passes = False
+            reasons.append('candidate failed required OCR relations: ' +
+                           str(candidate_summary['relations_failed_total']))
         if (candidate_summary['relations_failed_total']
                 > default_summary['relations_failed_total']):
             passes = False
@@ -1097,12 +1296,15 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                            f'(default={tiny_logo_default} '
                            f'candidate={tiny_logo_candidate})')
 
-        cand_cost = candidate_summary.get('estimated_cost_usd')
-        def_cost = default_summary.get('estimated_cost_usd')
+        cand_cost = candidate_summary.get('cost_usd')
+        def_cost = default_summary.get('cost_usd')
         if cand_cost is None or def_cost is None or not (cand_cost < def_cost):
             passes = False
             reasons.append('candidate estimated cost was not lower than '
-                           f'default (candidate={cand_cost} default={def_cost})')
+                               f'default (candidate={cand_cost} default={def_cost})')
+        elif candidate_summary['cost_basis'] != default_summary['cost_basis']:
+            reasons.append('cost comparison mixes provider-billed and '
+                           'list-price-estimated totals')
 
         if letter:
             letter_cases = [c for c in pack
@@ -1115,39 +1317,51 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
                         case['name'], '')
                     try:
                         letter_results[(a, case['name'])] = (
-                            _letter_dates_from_transcript(
+                            _letter_rows_from_transcript(
                                 transcript, case['name'], a))
                     except Exception as e:              # noqa: BLE001
                         letter_errors[(a, case['name'])] = (
                             f'{type(e).__name__}: {e}')
 
-            mismatches = []
+            unexpected_rows = []
+            invalid_rows = []
+            golden_missing = []
             for case in letter_cases:
-                d = letter_results.get((default_arm, case['name']), {})
-                c = letter_results.get((candidate_arm, case['name']), {})
-                for title in sorted(set(d) | set(c)):
-                    if title in d and title in c:
-                        if d[title] != c[title]:
-                            mismatches.append({
-                                'case': case['name'], 'title': title,
-                                'default_date': d[title],
-                                'candidate_date': c[title],
-                            })
-                    else:
-                        mismatches.append({
-                            'case': case['name'], 'title': title,
-                            'only_in': default_arm if title in d
-                            else candidate_arm,
-                        })
+                missing = ([], [{'reason': 'missing output'}], {})
+                default_rows, default_invalid, default_evidence = letter_results.get(
+                    (default_arm, case['name']), missing)
+                candidate_rows, candidate_invalid, candidate_evidence = letter_results.get(
+                    (candidate_arm, case['name']), missing)
+                if default_invalid or candidate_invalid:
+                    invalid_rows.append({
+                        'case': case['name'], 'default': default_invalid,
+                        'candidate': candidate_invalid})
+                for arm_name, rows in ((default_arm, default_rows),
+                                       (candidate_arm, candidate_rows)):
+                    missing_facts = _letter_golden_missing(rows, case['name'])
+                    if missing_facts:
+                        golden_missing.append({
+                            'case': case['name'], 'arm': arm_name,
+                            'missing': missing_facts})
+                    extras = _letter_unexpected_rows(rows, case['name'])
+                    if extras:
+                        unexpected_rows.append({
+                            'case': case['name'], 'arm': arm_name,
+                            'rows': extras})
             letter_report = {
-                'letter_date_mismatches': mismatches,
+                'unexpected_rows': unexpected_rows,
+                'invalid_rows': invalid_rows,
+                'golden_missing': golden_missing,
                 'errors': {f'{a}:{c}': e
                           for (a, c), e in letter_errors.items()},
+                'evidence': {f'{a}:{c}': result[2]
+                             for (a, c), result in letter_results.items()},
             }
-            if mismatches:
+            if (letter_errors or invalid_rows or golden_missing
+                    or unexpected_rows):
                 passes = False
-                reasons.append(f'letter-pipeline date mismatches: '
-                               f'{mismatches}')
+                reasons.append('letter pipeline had missing, invalid, or '
+                               'different source-backed rows')
 
         if passes:
             verdict = 'passes'
@@ -1168,6 +1382,14 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
     report = {
         'bench': 'image_effort_bench',
         'executed': True,
+        'scope': {
+                'image_cases': len(pack), 'letter_cases': 2 if letter else 0,
+            'letter_repeat_scope': ('first OCR repeat only' if letter else
+                                    'no writer calls'),
+            'claim': 'synthetic OCR and writer comparison only',
+            'does_not_certify': ('the larger activation pack or real '
+                                'parent-photo readiness'),
+        },
         'provider': provider,
         'model': resolved_model,
         'arms': list(arms),

@@ -36,6 +36,8 @@ import threading
 import time
 
 import oneshot_digest
+import benchmark_quality
+import llm_pricing
 
 BENCH_EMAIL = 'sam.rivera.bench@example.com'
 
@@ -56,9 +58,9 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-001',
         'sender': 'Maple Street Elementary <office@maplestreet.example.org>',
         'subject': '2nd Grade Curriculum Night — Thursday',
-        'date': 'Mon, 08 Sep 2025 09:12:00 -0400',
+        'date': 'Mon, 01 Sep 2025 09:12:00 -0400',
         'body': (
-            'Dear 2nd Grade Families, please join Ms. Okafor this Thursday '
+            'Dear 2nd Grade Families, please join Ms. Okafor on Thursday, September 11 '
             'at 6:30pm in Room 214 for Curriculum Night. We will walk '
             'through the fall reading and math units, share how homework '
             'will be assigned this year, and answer questions about the '
@@ -71,7 +73,7 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-002',
         'sender': 'Maple Street PTA <pta@maplestreet.example.org>',
         'subject': 'Fall Book Fair volunteers needed',
-        'date': 'Tue, 09 Sep 2025 14:03:00 -0400',
+        'date': 'Tue, 02 Sep 2025 14:03:00 -0400',
         'body': (
             'The Fall Book Fair runs September 22-26 in the library. We '
             'still need volunteers for the Tuesday and Wednesday afternoon '
@@ -85,10 +87,10 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-003',
         'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
         'subject': 'Avery — practice moved to Wednesday this week',
-        'date': 'Wed, 10 Sep 2025 08:45:00 -0400',
+        'date': 'Wed, 03 Sep 2025 08:45:00 -0400',
         'body': (
             'Hi Rivera family, a quick note that Avery\'s U8 soccer practice '
-            'this week is moved from Tuesday to Wednesday at 5:00pm because '
+            'on Wednesday, September 10 at 5:00pm because '
             'the field is closed for mowing on Tuesday. Same location, same '
             'gear — cleats, shin guards, and a water bottle. Please have '
             'Avery there by 4:50pm so we can start warmups on time. Game '
@@ -99,7 +101,7 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-004',
         'sender': 'Maple Street Pre-K <prek@maplestreet.example.org>',
         'subject': 'Rowan — Pre-K photo day is next Monday',
-        'date': 'Wed, 10 Sep 2025 16:20:00 -0400',
+        'date': 'Wed, 03 Sep 2025 16:20:00 -0400',
         'body': (
             'Pre-K photo day is Monday, September 15. Please dress Rowan in '
             'a solid color that is not white, and send the order form back '
@@ -113,9 +115,9 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-005',
         'sender': 'Maple Street Elementary <office@maplestreet.example.org>',
         'subject': 'Early dismissal Friday for staff development',
-        'date': 'Thu, 11 Sep 2025 10:00:00 -0400',
+        'date': 'Thu, 04 Sep 2025 10:00:00 -0400',
         'body': (
-            'This Friday is an early dismissal day for staff development. '
+            'Friday, September 12 is an early dismissal day for staff development. '
             'All students, including Pre-K, will be released at 12:15pm '
             'instead of the usual 3:00pm. Aftercare is not available that '
             'day. Please make arrangements for pickup or an alternate ride '
@@ -127,7 +129,7 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-006',
         'sender': 'Maple Street Cafeteria <cafeteria@maplestreet.example.org>',
         'subject': 'Lunch account balance reminder',
-        'date': 'Thu, 11 Sep 2025 12:30:00 -0400',
+        'date': 'Thu, 04 Sep 2025 12:30:00 -0400',
         'body': (
             'This is a reminder that the school lunch account for the '
             'Rivera household has a balance of $4.50, which will cover about '
@@ -140,9 +142,9 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-007',
         'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
         'subject': 'Avery — Saturday game moved to 10am',
-        'date': 'Fri, 12 Sep 2025 09:00:00 -0400',
+        'date': 'Fri, 05 Sep 2025 09:00:00 -0400',
         'body': (
-            'Quick update: Saturday\'s soccer game against the Riverside '
+            'Quick update: Saturday, September 13\'s soccer game against the Riverside '
             'Wildcats has moved from 9am to 10am at the same field '
             '(Maple Street Park, Field 2). Please arrive by 9:40am for '
             'warmups. Bring a labeled water bottle since it is expected to '
@@ -153,11 +155,11 @@ _BENCH_EMAILS = [
         'gmail_id': 'bench-008',
         'sender': 'Maple Street Pre-K <prek@maplestreet.example.org>',
         'subject': 'Rowan — permission slip for nature walk due Monday',
-        'date': 'Fri, 12 Sep 2025 15:10:00 -0400',
+        'date': 'Fri, 05 Sep 2025 15:10:00 -0400',
         'body': (
             'Pre-K is taking a short nature walk around the school pond on '
-            'Wednesday morning. Please sign and return the attached '
-            'permission slip by Monday so Rowan can join. Closed-toe shoes '
+            'Wednesday, September 17 morning. Please sign and return the attached '
+            'permission slip by Monday, September 15 so Rowan can join. Closed-toe shoes '
             'are required; no need for anything else. Students who do not '
             'return the slip will stay with the other class for the '
             'morning.'
@@ -170,7 +172,36 @@ WINDOW_B = _BENCH_EMAILS[2:8]
 
 # Deliberately a Monday, not a Sunday: this bench measures the writer's
 # ordinary daily-brief prompt, not the Sunday-planning block.
-TODAY_ISO_DEFAULT = '2025-09-15'
+TODAY_ISO_DEFAULT = '2025-09-08'
+
+
+# Facts deliberately name source ids, dates, clocks and children.  A title may
+# be phrased naturally, but it must retain these meaningful terms.  Every
+# source fact remains separate so two facts from one email cannot collapse.
+_EXPECTED_FACTS = {
+    'A': [
+        {'kind': 'event', 'source_email_id': 'bench-001', 'date': '2025-09-11', 'time': '18:30', 'child': 'Avery', 'terms': ['curriculum', 'night', 'room 214', 'reading', 'math', 'homework']},
+        {'kind': 'event', 'source_email_id': 'bench-002', 'date': '2025-09-22', 'time': '', 'child': 'Family', 'terms': ['book', 'fair', 'library']},
+        {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up']},
+        {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
+        {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
+        {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
+        {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'terms': ['early', 'dismissal', 'aftercare', 'pickup']},
+        {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
+    ],
+    'B': [
+        {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
+        {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
+        {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
+        {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'terms': ['early', 'dismissal', 'aftercare', 'pickup']},
+        {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
+        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-13', 'time': '10:00', 'child': 'Avery', 'terms': ['soccer', 'game', 'riverside', '9:40', 'water']},
+        {'kind': 'event', 'source_email_id': 'bench-008', 'date': '2025-09-17', 'time': '', 'child': 'Rowan', 'terms': ['nature', 'walk', 'pond', 'closed-toe shoes']},
+        {'kind': 'action', 'source_email_id': 'bench-008', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['permission', 'slip', 'sign', 'return']},
+    ],
+}
 
 
 def _emails_for_window(name):
@@ -277,7 +308,6 @@ def run(execute=False, runs=1, model=None):
         }
 
     calls = []
-    parsed_by_layout_window = {}
     for layout in ('single', 'split'):
         for run_index in range(runs):
             for window in ('A', 'B'):
@@ -289,6 +319,7 @@ def run(execute=False, runs=1, model=None):
                 started = time.monotonic()
                 try:
                     call_model = oneshot_digest._oneshot_model(model)
+                    record['model'] = call_model
                     client = oneshot_digest._oneshot_client(call_model)
                     kw = oneshot_digest._oneshot_create_kwargs(
                         call_model, prompt)
@@ -298,14 +329,36 @@ def run(execute=False, runs=1, model=None):
                     input_tokens = getattr(usage, 'input_tokens', None)
                     output_tokens = getattr(usage, 'output_tokens', None)
                     cached = oneshot_digest.cached_input_tokens(resp)
+                    cache_written = getattr(usage, 'cache_creation_input_tokens', None)
+                    stop_reason = getattr(resp, 'stop_reason', None)
                     text = oneshot_digest._response_text(resp)
                     try:
                         data = oneshot_digest._extract_json(text)
-                        titles = _row_titles(data)
+                        rows, invalid_rows = benchmark_quality.normalize_one_brain_rows(
+                            data, _emails_for_window(window), KIDS,
+                            scope=BENCH_EMAIL)
+                        fact_check = benchmark_quality.compare_expected_facts(
+                            _EXPECTED_FACTS[window], rows)
                     except Exception as parse_err:
                         data = None
-                        titles = []
+                        rows, invalid_rows = [], [{'reason': 'response parse failed'}]
+                        fact_check = {'matches': False, 'missing': _EXPECTED_FACTS[window],
+                                      'matched': [], 'expected_count': len(_EXPECTED_FACTS[window])}
                         record['parse_error'] = str(parse_err)
+                    # The writer's xAI route uses Anthropic-shaped usage:
+                    # cache reads are separate from its uncached input count.
+                    # The generic helper otherwise assumes xAI reports a
+                    # total, so adapt the count before asking it for math.
+                    priced_input = input_tokens
+                    cache_value = cached or 0
+                    if provider == 'xai' and input_tokens is not None:
+                        priced_input = input_tokens + cache_value
+                        record['cache_tokens_outside_input'] = True
+                    cost = (llm_pricing.estimate_usd(
+                        call_model, priced_input, output_tokens, cache_value,
+                        cache_written or 0)
+                        if input_tokens is not None and output_tokens is not None
+                        else None)
                     try:
                         oneshot_digest._log_oneshot_call(
                             resp, 'prompt_cache_bench', call_model, None)
@@ -316,30 +369,49 @@ def run(execute=False, runs=1, model=None):
                         'cached_tokens': cached,
                         'output_tokens': output_tokens,
                         'elapsed_seconds': round(elapsed, 3),
-                        'titles': titles,
+                        'cache_write_tokens': cache_written,
+                        'stop_reason': stop_reason,
+                        'estimated_cost_usd': cost,
+                        'rows': rows,
+                        'invalid_rows': invalid_rows,
+                        'fact_check': fact_check,
+                        'raw_response': text,
                     })
-                    parsed_by_layout_window[(layout, window, run_index)] = (
-                        titles)
                 except Exception as e:
                     record['error'] = f'{type(e).__name__}: {e}'
                 calls.append(record)
 
-    def _second_call_cached(layout):
-        for rec in calls:
-            if (rec.get('layout') == layout and rec.get('window') == 'B'
-                    and rec.get('run_index') == 0):
-                return rec.get('cached_tokens')
-        return None
-
-    split_second = _second_call_cached('split') or 0
-    single_second = _second_call_cached('single') or 0
-    verdict = ('cache reuse demonstrated'
-               if split_second > 0 and split_second > single_second
-               else 'no cache reuse observed')
-
-    single_titles = parsed_by_layout_window.get(('single', 'A', 0), [])
-    split_titles = parsed_by_layout_window.get(('split', 'A', 0), [])
-    letters = _letters_compare(single_titles, split_titles)
+    second_calls = {(rec.get('layout'), rec.get('run_index')): rec for rec in calls
+                    if rec.get('window') == 'B'}
+    cache_pairs = [
+        {'run_index': run_index,
+         'split_cached_tokens': (second_calls.get(('split', run_index)) or {}).get('cached_tokens'),
+         'single_cached_tokens': (second_calls.get(('single', run_index)) or {}).get('cached_tokens')}
+        for run_index in range(runs)]
+    cache_all = bool(cache_pairs) and all(
+        isinstance(pair['split_cached_tokens'], (int, float))
+        and pair['split_cached_tokens'] > 0
+        and pair['split_cached_tokens'] > (pair['single_cached_tokens'] or 0)
+        for pair in cache_pairs)
+    costs = {}
+    for layout in ('single', 'split'):
+        layout_costs = [rec.get('estimated_cost_usd') for rec in calls
+                        if rec.get('layout') == layout]
+        costs[layout] = (sum(layout_costs)
+                         if len(layout_costs) == 2 * runs
+                         and all(cost is not None for cost in layout_costs)
+                         else None)
+    quality_ok = bool(calls) and all(
+        not rec.get('error') and not rec.get('parse_error')
+        and rec.get('stop_reason') != 'max_tokens'
+        and not rec.get('invalid_rows')
+        and (rec.get('fact_check') or {}).get('matches') is True
+        and not (rec.get('fact_check') or {}).get('needs_review')
+        for rec in calls)
+    cost_lower = (costs['split'] is not None and costs['single'] is not None
+                  and costs['split'] < costs['single'])
+    verdict = ('pass' if quality_ok and cache_all and cost_lower
+               else 'not demonstrated')
 
     return {
         'bench': 'prompt_cache_bench',
@@ -347,13 +419,30 @@ def run(execute=False, runs=1, model=None):
         'provider': provider,
         'model': resolved_model,
         'runs': runs,
+        'scope': {
+            'synthetic_email_count': len(_BENCH_EMAILS),
+            'windows': {'A': len(WINDOW_A), 'B': len(WINDOW_B)},
+            'activation_ready': False,
+            'not_certified': ('This synthetic eight-email, two-window check '
+                              'does not certify the larger 40-original, '
+                              '12-letter activation pack.'),
+        },
+        'models_observed': sorted({str(rec.get('model')) for rec in calls
+                                   if rec.get('model')}),
         'calls': calls,
         'cache': {
-            'split_second_call_cached_tokens': split_second,
-            'single_second_call_cached_tokens': single_second,
-            'verdict': verdict,
+            'second_call_pairs': cache_pairs,
+            'all_runs_reuse': cache_all,
+            'verdict': ('cache reuse demonstrated' if cache_all
+                        else 'no cache reuse observed'),
         },
-        'letters': letters,
+        'cost': {'single_total_estimated_usd': costs['single'],
+                 'split_total_estimated_usd': costs['split'],
+                 'lower_total_cost': cost_lower},
+        'letters': {'quality_verdict': ('complete valid source facts'
+                                        if quality_ok else 'incomplete or invalid rows'),
+                    'complete_valid_content': quality_ok},
+        'verdict': verdict,
     }
 
 
@@ -365,8 +454,7 @@ def spawn(runs=1, model=None):
         print(f'[prompt-cache-bench] starting runs={runs} model={model or "config"}')
         try:
             report = run(execute=True, runs=runs, model=model)
-            verdict = (report.get('cache') or {}).get(
-                'verdict', 'unknown')
+            verdict = report.get('verdict', 'unknown')
             payload = json.dumps(report, indent=1, default=str)
             escaped = (payload.replace('&', '&amp;').replace('<', '&lt;'))
             oneshot_digest.save_shadow_artifact(
