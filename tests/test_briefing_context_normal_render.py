@@ -1,7 +1,13 @@
 import copy
+import importlib.util
 import json
 import re
+import socket
+import subprocess
+import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -68,13 +74,14 @@ def _parsed(rows, one_brain=True):
     }
 
 
-def _render(db, owner, parsed):
+def _render(db, owner, parsed, *, strict_shadow=False):
     return render_oneshot_html(
         db,
         owner,
         parsed,
         base_url="https://dailynest.io",
         now=datetime(2026, 9, 15, 10, 0, 0),
+        strict_shadow=strict_shadow,
     )
 
 
@@ -94,6 +101,97 @@ def _stable_render(value):
         r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
         "<uuid>", value)
     return re.sub(r"([?&](?:t|d)=)[^&\" ]+", r"\1<token>", value)
+
+
+def _no_context_fixture(*, one_brain, include_event_action=True):
+    parsed = {
+        "summary": "",
+        "events": ([{
+            "title": "Soccer practice", "date": "2026-09-15",
+            "time": "4:00 PM", "child": "Jack", "location": "Field",
+            "description": "Practice", "gmail_id": "fixture-event",
+        }] if include_event_action else []),
+        "action_items": ([{
+            "task": "Pack cleats", "deadline": "2026-09-15",
+            "child": "Jack", "gmail_id": "fixture-action",
+        }] if include_event_action else []),
+        "schedule_changes": [],
+        "items_to_bring": [],
+        "coming_up": [],
+    }
+    if one_brain:
+        parsed["_one_brain_two_layer"] = True
+    return parsed
+
+
+def _render_baseline_8cd(tmp_path, db, owner, parsed):
+    """Render the same fixture with the pre-4G1 sender from 8cd4ccfc."""
+    source = subprocess.check_output(
+        ["git", "show", "8cd4ccfc:digest_sender.py"], text=True)
+    module_path = Path(tmp_path) / "digest_sender_8cd.py"
+    module_path.write_text(source)
+    spec = importlib.util.spec_from_file_location("digest_sender_8cd", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    from oneshot_format import stamp_live_format
+    from oneshot_digest import _stamp_parsed_clocks
+    sender = module.DigestSender(None, "https://dailynest.io", db, user_id=owner)
+    stamp_live_format(sender)
+    sender._oneshot_read_only = True
+    sender._strict_shadow_render = False
+    sender._v2_local_now_cache = datetime(2026, 9, 15, 10, 0, 0)
+    prepared = _stamp_parsed_clocks(copy.deepcopy(parsed))
+    html = sender._generate_html_v2(copy.deepcopy(prepared), prepared.get("_email_count", 0))
+    text = sender._generate_text(copy.deepcopy(prepared), prepared.get("_email_count", 0))
+    return html, text, sender._generate_subject(parsed)
+
+
+class _ReadOnlyCursor:
+    _WRITE_SQL = re.compile(
+        r"^\s*(?:INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|VACUUM|"
+        r"REINDEX|ATTACH|DETACH)\b|^\s*PRAGMA\s+\w+\s*=", re.I)
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def execute(self, sql, *args):
+        if self._WRITE_SQL.search(str(sql)):
+            raise AssertionError(f"public render attempted SQLite write: {sql}")
+        return self._cursor.execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        if self._WRITE_SQL.search(str(sql)):
+            raise AssertionError(f"public render attempted SQLite write: {sql}")
+        return self._cursor.executemany(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+
+class _ReadOnlyConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, *args):
+        if _ReadOnlyCursor._WRITE_SQL.search(str(sql)):
+            raise AssertionError(f"public render attempted SQLite write: {sql}")
+        return self._connection.execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        if _ReadOnlyCursor._WRITE_SQL.search(str(sql)):
+            raise AssertionError(f"public render attempted SQLite write: {sql}")
+        return self._connection.executemany(sql, *args)
+
+    def cursor(self, *args, **kwargs):
+        return _ReadOnlyCursor(self._connection.cursor(*args, **kwargs))
+
+    def executescript(self, script):
+        if _ReadOnlyCursor._WRITE_SQL.search(str(script)):
+            raise AssertionError("public render attempted SQLite script write")
+        return self._connection.executescript(script)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
 
 
 def test_public_one_brain_dispatch_renders_bound_contexts_in_writer_order(temp_db):
@@ -405,3 +503,78 @@ def test_no_context_key_keeps_existing_public_render_shape(temp_db):
     assert baseline_subject == with_context_key_subject
     assert "data-dn-context-id" not in baseline_html
     assert "memory_context" not in baseline_html + baseline_text
+
+
+@pytest.mark.parametrize("one_brain", [True, False])
+def test_strict_shadow_context_never_mints_mutation_hide_url(
+        temp_db, one_brain):
+    owner = temp_db.create_user(
+        f"normal-strict-shadow-{one_brain}@example.com",
+        f"normal-strict-shadow-{one_brain}-google")
+    _context(temp_db, owner, "ctx-strict-shadow", "mail-strict-shadow",
+             "Readable shadow wording.")
+    fact = next(f for f in temp_db.get_briefing_memory_snapshot(
+        owner, "2026-09-15")["facts"] if f["kind"] == "context")
+
+    html, text, _ = _render(
+        temp_db, owner, _parsed([_row(fact, "Today")], one_brain=one_brain),
+        strict_shadow=True)
+
+    assert "Readable shadow wording." in html + text
+    assert "/email/mail-strict-shadow?" in html + text
+    assert "/briefing/context/ctx-strict-shadow/hide?" not in html + text
+    assert 'aria-disabled="true"' in html
+    assert "Hide (unavailable)" in text
+
+
+@pytest.mark.parametrize("one_brain", [True, False])
+@pytest.mark.parametrize("include_event_action", [False, True])
+def test_no_context_fixture_matches_actual_8cd_baseline(
+        temp_db, tmp_path, one_brain, include_event_action):
+    owner = temp_db.create_user(
+        f"normal-baseline-{one_brain}@example.com",
+        f"normal-baseline-{one_brain}-google")
+    parsed = _no_context_fixture(
+        one_brain=one_brain, include_event_action=include_event_action)
+
+    current = _render(temp_db, owner, copy.deepcopy(parsed))
+    baseline = _render_baseline_8cd(
+        tmp_path, temp_db, owner, copy.deepcopy(parsed))
+
+    assert _stable_render(current[0]) == _stable_render(baseline[0])
+    assert _stable_render(current[1]) == _stable_render(baseline[1])
+    assert current[2] == baseline[2]
+
+
+def test_public_context_render_is_sql_read_only_and_transport_free(
+        temp_db, monkeypatch):
+    owner = temp_db.create_user(
+        "normal-read-only-context@example.com",
+        "normal-read-only-context-google")
+    _context(temp_db, owner, "ctx-read-only", "mail-read-only",
+             "Read-only context wording.")
+    fact = next(f for f in temp_db.get_briefing_memory_snapshot(
+        owner, "2026-09-15")["facts"] if f["kind"] == "context")
+    state_before = _context_db_state(temp_db, owner)
+    db_bytes_before = Path(temp_db.db_path).read_bytes()
+    original_connection = temp_db._connection
+
+    @contextmanager
+    def read_only_connection():
+        with original_connection() as connection:
+            yield _ReadOnlyConnection(connection)
+
+    monkeypatch.setattr(temp_db, "_connection", read_only_connection)
+
+    def deny_transport(*args, **kwargs):
+        raise AssertionError("public render attempted network transport")
+
+    monkeypatch.setattr(socket, "create_connection", deny_transport)
+    monkeypatch.setattr(urllib.request, "urlopen", deny_transport)
+
+    html, text, _ = _render(
+        temp_db, owner, _parsed([_row(fact, "Today")]))
+
+    assert "Read-only context wording." in html + text
+    assert _context_db_state(temp_db, owner) == state_before
+    assert Path(temp_db.db_path).read_bytes() == db_bytes_before

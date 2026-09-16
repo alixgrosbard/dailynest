@@ -26401,6 +26401,8 @@ class DigestSender:
         return lines
 
     def _v2_context_hide_url(self, item: Dict) -> str:
+        if getattr(self, '_strict_shadow_render', False):
+            return ''
         owned = self._v2_owned_context(item)
         if not owned or not self.user_id:
             return ''
