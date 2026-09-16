@@ -66,6 +66,11 @@ _SAFE_MEMORY_FIELD_NAMES = frozenset({
     "context_type", "title", "name", "description", "instructions",
     "policy", "contact", "audience", "school", "program", "child",
 })
+_SAFE_MEMORY_MARKER_FIELDS = frozenset({
+    "reason", "source_status", "proposal_index", "response_ref",
+    "response_scope", "source_email_id", "source_mailbox_user_id",
+    "source_timestamp", "source_version", "fields",
+})
 
 
 def _safe_memory_identity(value):
@@ -103,13 +108,55 @@ def _sanitize_memory_error(value):
                 if safe_fields:
                     result[key] = safe_fields
         elif key == "source_status":
-            if value[key] in {"known", "unknown"}:
+            if isinstance(value[key], str) and value[key] in {"known", "unknown"}:
                 result[key] = value[key]
         elif key == "reason":
             reason = _safe_memory_identity(value[key])
             if reason is not None and len(reason) <= 96:
                 result[key] = reason
     result.setdefault("reason", "memory_decision_rejected")
+    return result
+
+
+def _sanitize_memory_marker(value):
+    """Preserve the established compact source-admission marker contract."""
+    if not isinstance(value, dict):
+        return {"reason": "malformed_memory_proposal_error",
+                "source_status": "unknown"}
+    result = {}
+    for key in _SAFE_MEMORY_MARKER_FIELDS:
+        if key not in value:
+            continue
+        if key in {"response_ref", "response_scope", "source_email_id",
+                   "source_mailbox_user_id"}:
+            safe = _safe_memory_identity(value[key])
+            if safe is not None:
+                result[key] = safe
+        elif key in {"source_timestamp", "source_version"}:
+            safe = value[key]
+            if isinstance(safe, str) and safe.strip() and len(safe) <= 128 and not any(
+                    ord(char) < 32 for char in safe):
+                result[key] = safe.strip()
+        elif key == "proposal_index":
+            if value[key] is None or (isinstance(value[key], int) and
+                                      not isinstance(value[key], bool) and value[key] >= 0):
+                result[key] = value[key]
+        elif key == "source_status":
+            result[key] = (value[key] if isinstance(value[key], str) and
+                           value[key] in {"known", "unknown"} else "unknown")
+        elif key == "fields" and isinstance(value[key], (list, tuple)):
+            fields = sorted({field for field in value[key]
+                             if isinstance(field, str) and field in _SAFE_MEMORY_FIELD_NAMES})
+            result[key] = fields
+        elif key == "reason":
+            safe = _safe_memory_identity(value[key])
+            if safe is not None and len(safe) <= 96:
+                result[key] = safe
+    result.setdefault("reason", "memory_proposal_rejected")
+    result.setdefault("source_status", "unknown")
+    result.setdefault("proposal_index", None)
+    result.setdefault("response_ref", "")
+    result.setdefault("response_scope", "unscoped")
     return result
 
 
@@ -437,7 +484,7 @@ def _validate_saved_application(application):
             any(not isinstance(item, dict) for item in application["rejected"])):
         raise FrozenCheckpointError("frozen memory response application is invalid")
     chains = application.get("composition_chains")
-    if chains is not None and (not isinstance(chains, list) or
+    if "composition_chains" in application and (not isinstance(chains, list) or
                                any(not isinstance(chain, dict) for chain in chains)):
         raise FrozenCheckpointError("frozen memory composition chains are invalid")
 
@@ -546,6 +593,9 @@ def _validate_saved_compositions(application, snapshot, *, owner_id, build_id,
                      if isinstance(item, dict) and item.get("decision_key")}
     ordinary_refs = {item.get("memory_ref") for item in application.get("decisions") or []
                      if isinstance(item, dict) and item.get("memory_ref")}
+    ordinary_context_ids = {str(item.get("context_id") or item.get("item_id") or "")
+                            for item in application.get("decisions") or []
+                            if isinstance(item, dict) and item.get("kind") == "context"}
     seen_refs, seen_keys = set(), set()
     for chain in chains:
         try:
@@ -561,6 +611,7 @@ def _validate_saved_compositions(application, snapshot, *, owner_id, build_id,
         if fact is None or fact.get("kind") != "context":
             raise FrozenCheckpointError("frozen memory composition target changed")
         if (ref in seen_refs or ref in ordinary_refs or
+                target["context_id"] in ordinary_context_ids or
                 any(step["decision_key"] in ordinary_keys
                                     for step in normalized["steps"]) or
                 any(step["decision_key"] in seen_keys for step in normalized["steps"])):
@@ -1031,9 +1082,14 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
     mutations, reviewed, proposals, envelope_errors = _decision_parts(parsed)
     accounting = validate_memory_decisions(
         snapshot, mutations, sources, reviewed_refs=reviewed)
-    accounting.setdefault("rejected", []).extend(envelope_errors)
     accounting["rejected"] = [_sanitize_memory_error(item)
                                 for item in accounting.get("rejected") or []]
+    safe_envelope_errors = [(_sanitize_memory_marker(item)
+                             if isinstance(item, dict) and
+                             ("source_status" in item or "proposal_index" in item)
+                             else _sanitize_memory_error(item))
+                            for item in envelope_errors]
+    accounting.setdefault("rejected", []).extend(safe_envelope_errors)
     explicit_target_errors = _unknown_raw_target_errors(snapshot, mutations)
     if any(error["reason"] == "malformed_memory_target"
            for error in explicit_target_errors):
@@ -1045,6 +1101,20 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
     accounting["rejected"].extend(
         error for error in explicit_target_errors
         if (error["reason"], error.get("memory_ref")) not in existing_target_errors)
+    if explicit_target_errors:
+        # An unknown or malformed target makes the whole context mutation set
+        # uncertifiable. Preserve unrelated event decisions, but do not apply
+        # a known context sibling as a supposedly complete response.
+        affected_refs = {str(item.get("memory_ref") or "") for item in
+                         accounting.get("accepted") or []
+                         if item.get("kind") == "context" and
+                         item.get("action") == "update"}
+        accounting["accepted"] = [item for item in accounting.get("accepted") or []
+                                   if not (item.get("kind") == "context" and
+                                           item.get("action") == "update")]
+        accounting["unaccounted"] = list(dict.fromkeys(
+            list(accounting.get("unaccounted") or []) +
+            [ref for ref in affected_refs if ref]))
 
     # The validators intentionally know about broader memory wire formats.
     # This private stage only applies context and supported event schedule
@@ -1062,6 +1132,21 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                 {"memory_ref": item.get("memory_ref"),
                  "reason": "unsupported_mutation_shape"})
     accounting["accepted"] = supported
+
+    event_counts = {}
+    for item in accounting.get("accepted") or []:
+        if item.get("kind") == "event" and item.get("action") == "update":
+            ref = str(item.get("memory_ref") or "")
+            event_counts[ref] = event_counts.get(ref, 0) + 1
+    event_conflict_refs = {ref for ref, count in event_counts.items() if count > 1}
+    if event_conflict_refs:
+        accounting["accepted"] = [item for item in accounting.get("accepted") or []
+                                   if not (item.get("kind") == "event" and
+                                           str(item.get("memory_ref") or "") in
+                                           event_conflict_refs)]
+        accounting["rejected"].extend(
+            {"memory_ref": ref, "reason": "multiple_updates_require_composition"}
+            for ref in sorted(event_conflict_refs))
 
     source_admissions = _freeze_source_admissions(
         context.store, context, user_id, snapshot, sources, proposals,
@@ -1103,7 +1188,8 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
 
     rejected = [_sanitize_memory_error(item)
                 for item in (list(accounting.get("rejected") or []) +
-                             normalized_rejected + source_admissions["rejected"])]
+                             normalized_rejected)]
+    rejected.extend(copy.deepcopy(source_admissions["rejected"]))
     application = {
         "application_version": ADMISSION_APPLICATION_VERSION,
         "decisions": normalized,

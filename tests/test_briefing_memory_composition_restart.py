@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import sqlite3
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -98,15 +99,33 @@ def _writer_three(snapshot, sources):
             "_memory_decisions": {"reviewed_refs": [], "mutations": mutations}}
 
 
-def test_actual_brief_daily_response_freezes_reversed_two_step_chain(tmp_path):
+def test_real_brief_daily_provider_double_freezes_reversed_two_step_chain(tmp_path):
     db, owner, context = _stage(tmp_path)
     sources = _sources()
-    calls = []
+    import oneshot_digest
+    user = db.get_user(owner)
+    client = MagicMock()
+
+    class Response:
+        def __init__(self, text):
+            self.content = [type("Block", (), {"text": text})()]
+
+    def actual_writer(snapshot, frozen_sources):
+        # The provider receives the deliberately reversed source order and
+        # emits mutations in that same order. The helper must re-order by clock.
+        raw = _writer_two(snapshot, frozen_sources)
+        raw["memory_decisions"] = raw.pop("_memory_decisions")
+        client.messages.create.return_value = Response(json.dumps(raw))
+        parsed, _response, _data, used_lean = oneshot_digest._brief_daily(
+            user, [], frozen_sources, "2026-09-15", client, "model", owner, "",
+            "composition.restart", one_brain=True, memory_snapshot=snapshot)
+        assert used_lean is False
+        return parsed
     result = run_memory_stage(
         db, context, owner, "2026-09-15", list(reversed(sources)), {"provider": "test"},
-        lambda snapshot, frozen: _writer_two(snapshot, frozen, calls=calls),
+        actual_writer,
         acceptance_time="2026-09-15 12:00:00")
-    assert len(calls) == 1
+    assert client.messages.create.call_count == 1
     assert result["memory"]["incomplete"] is False
     assert len(result["memory"]["applied"]) == 2
     fact = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
@@ -148,6 +167,33 @@ def test_three_step_chain_applies_in_source_clock_order(tmp_path):
     assert fact["fields"]["policy"] == "Pickup ends at six"
 
 
+def test_composition_and_source_admission_apply_as_separate_frozen_units(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    def writer(snapshot, frozen):
+        result = _writer_two(snapshot, frozen)
+        source = frozen[0]
+        result["_memory_new_context_proposals"] = [{
+            "response_ref": "new-pickup", "reason": "Remember this pickup note.",
+            "fields": {"context_type": "pickup", "instructions": source["body"]},
+            "source_email_id": source["gmail_id"],
+            "source_mailbox_user_id": source["source_mailbox_user_id"],
+            "source_timestamp": source["source_timestamp"],
+            "evidence_quote": source["body"],
+            "field_quotes": {"instructions": source["body"]},
+        }]
+        return result
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", sources, {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is False
+    assert len(result["memory"]["composition"]["applied"]) == 2
+    assert len(result["memory"]["applied"]) == 3
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM briefing_context_facts WHERE user_id=?",
+                            (owner,)).fetchone()[0] == 2
+
+
 def test_known_target_wrong_kind_or_action_blocks_valid_sibling(tmp_path):
     db, owner, context = _stage(tmp_path)
     def writer(snapshot, frozen):
@@ -174,6 +220,11 @@ def test_unknown_nested_target_is_explicit_and_never_certifies_response(tmp_path
             {"memory_ref": {"secret": "provider body"}, "kind": "context",
              "action": "update", "fields": {"title": "bad"}},
         ]
+        result["_memory_proposal_errors"] = [{
+            "reason": "invalid_field_type",
+            "source_status": {"secret": "provider body"},
+            "proposal_index": [], "response_ref": {"raw": "payload"},
+        }]
         return result
     result = run_memory_stage(
         db, context, owner, "2026-09-15", _sources(), {"provider": "test"}, writer,
@@ -182,7 +233,10 @@ def test_unknown_nested_target_is_explicit_and_never_certifies_response(tmp_path
     assert any(item.get("reason") == "malformed_memory_target" and
                item.get("source_status") == "unknown"
                for item in result["memory"]["rejected"])
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 0
     assert all("provider body" not in json.dumps(item)
+               for item in result["memory"]["rejected"])
+    assert any(item.get("source_status") == "unknown"
                for item in result["memory"]["rejected"])
 
 
@@ -319,6 +373,90 @@ def test_saved_chain_tampering_fails_before_second_writer_call(tmp_path):
                          lambda snapshot, frozen: _writer_two(snapshot, frozen, calls=calls),
                          acceptance_time="2026-09-15 13:00:00")
     assert calls == []
+
+
+def test_explicit_null_composition_container_is_not_legacy_absence(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                     lambda snapshot, frozen: _writer_two(snapshot, frozen),
+                     acceptance_time="2026-09-15 12:00:00")
+    with sqlite3.connect(db.db_path) as conn:
+        row = conn.execute("SELECT payload FROM briefing_checkpoints WHERE build_id=? AND stage_key=?",
+                           (context.build_id, "memory-stage-response-v1")).fetchone()
+        payload = json.loads(row[0])
+        payload["application"]["composition_chains"] = None
+        payload_text = json.dumps(payload, sort_keys=True)
+        conn.execute("UPDATE briefing_checkpoints SET payload=?, checksum=? WHERE build_id=? AND stage_key=?",
+                     (payload_text, hashlib.sha256(payload_text.encode()).hexdigest(),
+                      context.build_id, "memory-stage-response-v1"))
+    with pytest.raises(FrozenCheckpointError, match="composition chains"):
+        run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                         lambda *_: pytest.fail("writer must not run"),
+                         acceptance_time="2026-09-15 13:00:00")
+
+
+def test_saved_chain_rejects_ordinary_decision_same_context_id_without_ref(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                     lambda snapshot, frozen: _writer_two(snapshot, frozen),
+                     acceptance_time="2026-09-15 12:00:00")
+    with sqlite3.connect(db.db_path) as conn:
+        row = conn.execute("SELECT payload FROM briefing_checkpoints WHERE build_id=? AND stage_key=?",
+                           (context.build_id, "memory-stage-response-v1")).fetchone()
+        payload = json.loads(row[0])
+        payload["application"]["decisions"].append({
+            "kind": "context", "action": "update", "context_id": "ctx-pickup",
+            "item_id": "ctx-pickup", "decision_key": "ordinary-overlap"})
+        payload_text = json.dumps(payload, sort_keys=True)
+        conn.execute("UPDATE briefing_checkpoints SET payload=?, checksum=? WHERE build_id=? AND stage_key=?",
+                     (payload_text, hashlib.sha256(payload_text.encode()).hexdigest(),
+                      context.build_id, "memory-stage-response-v1"))
+    with pytest.raises(FrozenCheckpointError, match="composition target"):
+        run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                         lambda *_: pytest.fail("writer must not run"),
+                         acceptance_time="2026-09-15 13:00:00")
+
+
+@pytest.mark.parametrize("tamper", ["owner", "build", "acceptance", "snapshot", "duplicate"])
+def test_saved_chain_binding_matrix_rejects_checksum_valid_tampering(tmp_path, tamper):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                     lambda snapshot, frozen: _writer_two(snapshot, frozen),
+                     acceptance_time="2026-09-15 12:00:00")
+    with sqlite3.connect(db.db_path) as conn:
+        row = conn.execute("SELECT payload FROM briefing_checkpoints WHERE build_id=? AND stage_key=?",
+                           (context.build_id, "memory-stage-response-v1")).fetchone()
+        payload = json.loads(row[0])
+        chain = payload["application"]["composition_chains"][0]
+        if tamper == "owner":
+            chain["owner_id"] = "other-owner"
+            chain.pop("digest")
+            chain["digest"] = _digest(chain)
+        elif tamper == "build":
+            chain["build_id"] = "other-build"
+            chain.pop("digest")
+            chain["digest"] = _digest(chain)
+        elif tamper == "acceptance":
+            chain["acceptance_time"] = "2026-09-16 12:00:00"
+            chain.pop("digest")
+            chain["digest"] = _digest(chain)
+        elif tamper == "snapshot":
+            chain["target"]["snapshot"]["fields"]["title"] = "forged"
+            chain.pop("digest")
+            chain["digest"] = _digest(chain)
+        else:
+            payload["application"]["composition_chains"].append(copy.deepcopy(chain))
+        payload_text = json.dumps(payload, sort_keys=True)
+        conn.execute("UPDATE briefing_checkpoints SET payload=?, checksum=? WHERE build_id=? AND stage_key=?",
+                     (payload_text, hashlib.sha256(payload_text.encode()).hexdigest(),
+                      context.build_id, "memory-stage-response-v1"))
+    with pytest.raises(FrozenCheckpointError):
+        run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                         lambda *_: pytest.fail("writer must not run"),
+                         acceptance_time="2026-09-15 13:00:00")
 
 
 def test_legacy_response_without_composition_chains_keeps_old_semantics(tmp_path):
