@@ -282,6 +282,48 @@ def test_duplicate_context_ids_use_distinct_emitted_occurrences_for_survivors(
     assert result["accounting"]["visible_counts_coherent"] is False
 
 
+@pytest.mark.parametrize("claim", ["item_id", "memory_ref"])
+def test_overlong_identity_claim_cannot_gain_canonical_context_authority(
+        temp_db, claim):
+    owner = temp_db.create_user(
+        f"accounting-overlong-{claim}@example.com",
+        f"accounting-overlong-{claim}-google")
+    context_id = "c" * 128 if claim == "item_id" else "ctx-overlong"
+    _context(temp_db, owner, context_id, "mail-overlong", "Stay readable.")
+    fact = _fact(temp_db, owner, context_id)
+    overlong = (fact["item_id"] if claim == "item_id"
+                else fact["memory_ref"]) + "x"
+    prepared = _row(fact, "Today", **{claim: overlong})
+
+    result = _artifact(temp_db, owner, _parsed([prepared]))
+
+    assert "Stay readable." in result["html"] + result["text"]
+    assert result["accounting"]["context_visible_count"] == 1
+    assert result["accounting"]["context_rejections"] == [{
+        "item_id": overlong[:128] if claim == "item_id" else context_id,
+        "memory_ref": overlong[:128] if claim == "memory_ref" else fact["memory_ref"],
+        "reason": "unknown_identity",
+    }]
+    assert f"/briefing/context/{context_id}/hide?" not in result["html"]
+
+
+@pytest.mark.parametrize("claim", ["item_id", "memory_ref"])
+def test_control_character_identity_claim_is_readable_but_unbound(
+        temp_db, claim):
+    owner = temp_db.create_user(
+        f"accounting-control-{claim}@example.com",
+        f"accounting-control-{claim}-google")
+    _context(temp_db, owner, "ctx-control", "mail-control", "Control-safe wording.")
+    fact = _fact(temp_db, owner, "ctx-control")
+    prepared = _row(fact, "Today", **{claim: fact[claim] + "\x00"})
+
+    result = _artifact(temp_db, owner, _parsed([prepared]))
+
+    assert "Control-safe wording." in result["html"] + result["text"]
+    assert result["accounting"]["context_visible_count"] == 1
+    assert f"/briefing/context/{fact['item_id']}/hide?" not in result["html"]
+
+
 @pytest.mark.parametrize("bad_value", [{"nested": "id"}, ["id"], True])
 def test_accounting_diagnostics_never_stringify_nested_identity_or_revision(
         temp_db, bad_value):
@@ -393,6 +435,37 @@ def test_context_recursive_discarded_outer_uses_inner_emission_ledger(
     assert sender._v2_rendered_context_items == [{"item_id": "inner-id"}]
     assert sender._v2_rendered_context_markers == ["inner-marker"]
     assert sender._memory_context_rejections == [{"reason": "inner"}]
+
+
+@pytest.mark.parametrize("tier", ["compact", "hard_fit"])
+def test_context_recursive_exception_restores_outer_ledger_and_rejections(
+        temp_db, monkeypatch, tier):
+    owner = temp_db.create_user(
+        f"accounting-recursive-error-{tier}@example.com",
+        f"accounting-recursive-error-{tier}-google")
+    sender = DigestSender(None, "https://dailynest.io", temp_db, user_id=owner)
+    sender._v2_rendered_context_rows = ["outer-row"]
+    sender._v2_rendered_context_items = [{"item_id": "outer-id"}]
+    sender._v2_rendered_context_markers = ["outer-marker"]
+    sender._memory_context_rejections = [{"reason": "outer"}]
+    sender._v2_context_occurrence_next = 1
+    sender.FINAL_BYTE_BUDGET = 1
+    sender.HARD_FIT_CEILING = 1
+    monkeypatch.setattr(sender, "_generate_html_v2",
+                        lambda *_args: (_ for _ in ()).throw(
+                            RuntimeError("discarded recursive render")))
+    monkeypatch.setattr(sender, "_is_oneshot_render", lambda: False)
+
+    if tier == "compact":
+        kept = sender._v2_compact_rerender_if_needed("outer", {}, 0)
+    else:
+        kept = sender._v2_hard_fit_rerender_if_needed("outer", {}, 0)
+
+    assert kept == "outer"
+    assert sender._v2_rendered_context_rows == ["outer-row"]
+    assert sender._v2_rendered_context_items == [{"item_id": "outer-id"}]
+    assert sender._v2_rendered_context_markers == ["outer-marker"]
+    assert sender._memory_context_rejections == [{"reason": "outer"}]
 
 
 def test_readable_unknown_context_is_visible_but_rejection_is_bounded_and_stable(

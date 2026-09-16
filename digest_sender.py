@@ -26257,7 +26257,7 @@ class DigestSender:
             return None
         if item.get('_memory_context_identity_rejected'):
             return None
-        context_id = self._v2_context_scalar(item.get('item_id'))
+        context_id = self._v2_context_identity(item.get('item_id'))
         if not context_id:
             return None
         # The supplied row is approved display content, but any explicit
@@ -26266,7 +26266,7 @@ class DigestSender:
         # stored row that happens to share its item_id.
         if any(
                 key in item and item.get(key) not in (None, '') and
-                self._v2_context_scalar(item.get(key)) != expected
+                self._v2_context_identity(item.get(key)) != expected
                 for key, expected in (
                     ('owner_id', self.user_id),
                     ('kind', 'context'),
@@ -26276,12 +26276,12 @@ class DigestSender:
         stored = self._v2_context_fact_for_identity(item)
         if not stored:
             return None
-        explicit_ref = self._v2_context_scalar(item.get('memory_ref'))
+        explicit_ref = self._v2_context_identity(item.get('memory_ref'))
         if explicit_ref is None:
             return None
         if explicit_ref != str(stored.get('memory_ref') or '').strip():
             return None
-        explicit_context_id = self._v2_context_scalar(item.get('context_id'))
+        explicit_context_id = self._v2_context_identity(item.get('context_id'))
         if item.get('context_id') not in (None, '') and explicit_context_id is None:
             return None
         if explicit_context_id and explicit_context_id != context_id:
@@ -26292,7 +26292,7 @@ class DigestSender:
         """Read a context by this sender's owner and the supplied item ID."""
         if not isinstance(item, dict) or not self.db or not self.user_id:
             return None
-        context_id = self._v2_context_scalar(item.get('item_id'))
+        context_id = self._v2_context_identity(item.get('item_id'))
         if not context_id:
             return None
         try:
@@ -26306,6 +26306,16 @@ class DigestSender:
                          and str(fact.get('item_id') or '') == context_id), None)
         except Exception:
             return None
+
+    @staticmethod
+    def _v2_context_identity(value, limit=128):
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        if (not value or len(value) > limit
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            return None
+        return value
 
     @staticmethod
     def _v2_context_scalar(value, limit=128):
@@ -26567,7 +26577,7 @@ class DigestSender:
         occurrence_marker = f'context-{occurrence}'
         row_html = (
             f'<table class="dn-row" data-dn-context-row="{occurrence_marker}" '
-            f'data-dn-context-id="{_esc(self._v2_context_scalar(item.get("item_id")) or "")}">'
+            f'data-dn-context-id="{_esc(self._v2_context_identity(item.get("item_id")) or "")}">'
             '<tr><td class="dn-row-cell">'
             f'<div class="dn-row-title">{_esc(title)}{kid_html}</div>'
             f'{detail_block}'
