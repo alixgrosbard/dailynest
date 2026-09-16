@@ -2047,7 +2047,7 @@ Rules:{classroom_rule}
    ("Camp Birchwood: last day", not "Last day"). Use a short context bullet when complete; otherwise preserve
    every source-backed operational time, location, requirement,
    condition, and consequence relevant to that event or task. Never collapse
-   a timed instruction into a vague relative phrase. Dated actions get the
+   a timed instruction into a vague relative phrase; a description never restates the date or time already in its event header, but keeps a distinct secondary operational time. Dated actions get the
    same header + detail. Action titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
