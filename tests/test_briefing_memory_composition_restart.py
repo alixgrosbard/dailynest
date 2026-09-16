@@ -1,0 +1,349 @@
+"""Coordinator integration tests for frozen existing-context chains."""
+
+import copy
+import hashlib
+import json
+import sqlite3
+
+import pytest
+
+from briefing_checkpoints import (CheckpointContext, Checkpoints, FrozenCheckpointError,
+                                   LeaseLostError)
+from briefing_memory_restart import run_memory_stage
+from briefing_memory_composition import _digest
+from database import Database
+
+
+def _source(source_id, stamp, body):
+    return {"gmail_id": source_id, "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": stamp, "subject": "Family context", "body": body}
+
+
+def _stage(tmp_path):
+    db = Database(str(tmp_path / "composition-restart.db"))
+    owner = db.create_user("composition-restart@example.com", "composition-restart-google")
+    original = _source("mail-0", "2026-09-12 09:00:00",
+                       "Pickup policy: Maya may pick up Jack. Contact: 555-0100.")
+    seed = {"kind": "context", "action": "create", "context_id": "ctx-pickup",
+            "decision_key": "seed", "revision": 0,
+            "fields": {"context_type": "pickup", "description": "Maya may pick up Jack.",
+                        "contact": "555-0100"},
+            "source_email_id": original["gmail_id"],
+            "source_mailbox_user_id": original["source_mailbox_user_id"],
+            "source_timestamp": original["source_timestamp"],
+            "evidence_quote": original["body"],
+            "field_quotes": {"description": original["body"], "contact": original["body"]}}
+    assert db.apply_memory_decisions(
+        owner, {"owner_id": owner, "facts": [], "manifest": {}}, [seed], [original],
+        "seed-build", acceptance_time="2026-09-12 12:00:00")["applied"]
+    user = db.get_user(owner)
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = store.claim(user["household_id"], "2026-09-15T07:00:00-04:00", "daily", 1,
+                        "composition-worker", input_manifest={"source": "context"},
+                        pipeline_version="briefing-pipeline-v1")
+    assert claim.acquired
+    return db, owner, CheckpointContext(store, claim.build_id, claim.lease_token)
+
+
+def _writer_two(snapshot, sources, *, invalid=False, calls=None):
+    ref = snapshot["facts"][0]["memory_ref"]
+    mutation_by_source = {
+        "mail-1": ("title from source", {"title": "Pickup plan"}, "title"),
+        "mail-2": ("contact from source", {"contact": "555-0199"}, "contact"),
+    }
+    mutations = []
+    for source in sources:
+        reason, fields, field = mutation_by_source[source["gmail_id"]]
+        mutations.append({
+            "kind": "context", "action": "update", "memory_ref": ref, "revision": 0,
+            "reason": reason, "fields": fields,
+            "source_email_id": source["gmail_id"],
+            "source_mailbox_user_id": source["source_mailbox_user_id"],
+            "source_timestamp": source["source_timestamp"],
+            "evidence_quote": source["body"], "field_quotes": {field: source["body"]},
+        })
+    if invalid:
+        mutations[1]["fields"] = {"contact": 123}
+    result = {"summary": "Pickup is covered.", "events": [], "action_items": [],
+              "_memory_decisions": {"reviewed_refs": [], "mutations": mutations}}
+    if calls is not None:
+        calls.append(copy.deepcopy(result))
+    return result
+
+
+def _sources():
+    return [
+        _source("mail-1", "2026-09-13 09:00:00", "Title: Pickup plan."),
+        _source("mail-2", "2026-09-14 09:00:00", "Contact: 555-0199."),
+    ]
+
+
+def _writer_three(snapshot, sources):
+    ref = snapshot["facts"][0]["memory_ref"]
+    values = [(sources[0], {"title": "Pickup plan"}, "title"),
+              (sources[1], {"contact": "555-0199"}, "contact"),
+              (sources[2], {"policy": "Pickup ends at six"}, "policy")]
+    mutations = []
+    for source, fields, label in values:
+        mutations.append({
+            "kind": "context", "action": "update", "memory_ref": ref,
+            "revision": 0, "reason": f"{label} from source", "fields": fields,
+            "source_email_id": source["gmail_id"],
+            "source_mailbox_user_id": source["source_mailbox_user_id"],
+            "source_timestamp": source["source_timestamp"],
+            "evidence_quote": source["body"],
+            "field_quotes": {label: source["body"]},
+        })
+    return {"summary": "Pickup is covered.", "events": [], "action_items": [],
+            "_memory_decisions": {"reviewed_refs": [], "mutations": mutations}}
+
+
+def test_actual_brief_daily_response_freezes_reversed_two_step_chain(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    calls = []
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", list(reversed(sources)), {"provider": "test"},
+        lambda snapshot, frozen: _writer_two(snapshot, frozen, calls=calls),
+        acceptance_time="2026-09-15 12:00:00")
+    assert len(calls) == 1
+    assert result["memory"]["incomplete"] is False
+    assert len(result["memory"]["applied"]) == 2
+    fact = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
+    assert fact["revision"] == 2
+    assert fact["fields"]["title"] == "Pickup plan"
+    assert fact["fields"]["contact"] == "555-0199"
+    assert fact["evidence_records"]["description"]["source_email_id"] == "mail-0"
+
+
+def test_invalid_sibling_is_frozen_as_incomplete_and_good_subset_is_not_applied(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", sources, {"provider": "test"},
+        lambda snapshot, frozen: _writer_two(snapshot, frozen, invalid=True),
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is True
+    assert result["memory"]["applied"] == []
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 0
+    assert any(item.get("reason") == "invalid_field_type" for item in result["memory"]["rejected"])
+    assert sum(item.get("reason") == "invalid_field_type"
+               for item in result["memory"]["rejected"]) == 1
+    assert all("Contact: 555-0199." not in json.dumps(item)
+               for item in result["memory"]["rejected"])
+
+
+def test_three_step_chain_applies_in_source_clock_order(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources() + [_source("mail-3", "2026-09-15 09:00:00",
+                                     "Policy: Pickup ends at six.")]
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", list(reversed(sources)), {"provider": "test"},
+        lambda snapshot, frozen: _writer_three(snapshot, list(reversed(frozen))),
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is False
+    assert len(result["memory"]["composition"]["applied"]) == 3
+    fact = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
+    assert fact["revision"] == 3
+    assert fact["fields"]["policy"] == "Pickup ends at six"
+
+
+def test_known_target_wrong_kind_or_action_blocks_valid_sibling(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    def writer(snapshot, frozen):
+        result = _writer_two(snapshot, frozen)
+        result["_memory_decisions"]["mutations"][1]["kind"] = "event"
+        result["_memory_decisions"]["mutations"][1]["action"] = "bogus"
+        return result
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", _sources(), {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is True
+    assert result["memory"]["applied"] == []
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 0
+    assert any(item.get("reason") == "memory_identity_mismatch"
+               for item in result["memory"]["rejected"])
+
+
+def test_unknown_nested_target_is_explicit_and_never_certifies_response(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    def writer(snapshot, frozen):
+        result = _writer_two(snapshot, frozen)
+        result["_memory_decisions"]["mutations"] = [
+            result["_memory_decisions"]["mutations"][0],
+            {"memory_ref": {"secret": "provider body"}, "kind": "context",
+             "action": "update", "fields": {"title": "bad"}},
+        ]
+        return result
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", _sources(), {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is True
+    assert any(item.get("reason") == "malformed_memory_target" and
+               item.get("source_status") == "unknown"
+               for item in result["memory"]["rejected"])
+    assert all("provider body" not in json.dumps(item)
+               for item in result["memory"]["rejected"])
+
+
+def test_chain_crash_after_step_one_resumes_without_writer(tmp_path, monkeypatch):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources() + [_source("mail-3", "2026-09-15 09:00:00",
+                                     "Policy: Pickup ends at six.")]
+    import briefing_memory_restart as restart
+    original_apply = restart._apply_composition_step
+    calls = []
+    def crash(store, stage_context, stage_owner, chain, step_index, current_sources):
+        if step_index == 1:
+            raise RuntimeError("crash after first composition step")
+        return original_apply(store, stage_context, stage_owner, chain, step_index,
+                              current_sources)
+    monkeypatch.setattr(restart, "_apply_composition_step", crash)
+    with pytest.raises(RuntimeError, match="crash after first"):
+        run_memory_stage(
+            db, context, owner, "2026-09-15", sources, {"provider": "test"},
+            lambda snapshot, frozen: _writer_three(snapshot, frozen),
+            acceptance_time="2026-09-15 12:00:00")
+    fact = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
+    assert fact["revision"] == 1
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM briefing_memory_receipts WHERE build_id=?",
+                            (context.build_id,)).fetchone()[0] == 1
+    monkeypatch.setattr(restart, "_apply_composition_step", original_apply)
+    resumed_context = CheckpointContext(
+        Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600),
+        context.build_id, context.lease_token)
+    result = run_memory_stage(
+        db, resumed_context, owner, "2026-09-15", sources, {"provider": "test"},
+        lambda snapshot, frozen: calls.append(True),
+        acceptance_time="2026-09-15 13:00:00")
+    assert calls == []
+    assert len(result["memory"]["reused"]) == 1
+    assert len(result["memory"]["applied"]) == 2
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 3
+
+
+def test_chain_lease_loss_after_step_one_preserves_partial_commit(tmp_path, monkeypatch):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources() + [_source("mail-3", "2026-09-15 09:00:00",
+                                     "Policy: Pickup ends at six.")]
+    import briefing_memory_restart as restart
+    original_apply = restart._apply_composition_step
+    def lose_lease(store, stage_context, stage_owner, chain, step_index, current_sources):
+        result = original_apply(store, stage_context, stage_owner, chain, step_index,
+                                current_sources)
+        if step_index == 0:
+            with sqlite3.connect(db.db_path) as conn:
+                conn.execute("UPDATE briefing_builds SET lease_expires_at=? WHERE build_id=?",
+                             ("2000-01-01T00:00:00+00:00", context.build_id))
+        return result
+    monkeypatch.setattr(restart, "_apply_composition_step", lose_lease)
+    with pytest.raises(LeaseLostError):
+        run_memory_stage(
+            db, context, owner, "2026-09-15", sources, {"provider": "test"},
+            _writer_three, acceptance_time="2026-09-15 12:00:00")
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 1
+
+
+def test_chain_parent_hide_undo_then_newer_state_stops_remaining_without_writer(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources() + [_source("mail-3", "2026-09-15 09:00:00",
+                                     "Policy: Pickup ends at six.")]
+    import briefing_memory_restart as restart
+    original_apply = restart._apply_composition_step
+    def stop_before_second(store, stage_context, stage_owner, chain, step_index, current_sources):
+        if step_index == 1:
+            raise RuntimeError("stop after first")
+        return original_apply(store, stage_context, stage_owner, chain, step_index,
+                              current_sources)
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(restart, "_apply_composition_step", stop_before_second)
+    with pytest.raises(RuntimeError, match="stop after first"):
+        run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                         _writer_three, acceptance_time="2026-09-15 12:00:00")
+    monkeypatch.undo()
+    newest = _source("mail-new", "2026-09-14 12:00:00", "Contact: 555-0111.")
+    fact = db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]
+    external = {"kind": "context", "action": "update", "memory_ref": fact["memory_ref"],
+                "context_id": "ctx-pickup", "item_id": "ctx-pickup", "revision": 1,
+                "decision_key": "external-newer", "reason": "new contact",
+                "fields": {"contact": "555-0111"}, "source_email_id": newest["gmail_id"],
+                "source_mailbox_user_id": newest["source_mailbox_user_id"],
+                "source_timestamp": newest["source_timestamp"], "evidence_quote": newest["body"],
+                "field_quotes": {"contact": newest["body"]}}
+    assert db.apply_memory_decisions(owner, fact and {"owner_id": owner, "facts": [fact],
+                                                       "manifest": {"supplied_refs": [fact["memory_ref"]]}},
+                                     [external], [newest], "external-build",
+                                     acceptance_time="2026-09-15 12:40:00")["applied"]
+    assert db.hide_briefing_context(owner, "ctx-pickup", decision_id="hide-between",
+                                    applied_at="2026-09-15 12:41:00")["applied"]
+    assert db.undo_briefing_context_hide(owner, "ctx-pickup", "hide-between",
+                                         applied_at="2026-09-15 12:42:00")["applied"]
+    resumed = CheckpointContext(Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600),
+                                context.build_id, context.lease_token)
+    calls = []
+    result = run_memory_stage(db, resumed, owner, "2026-09-15", sources,
+                              {"provider": "test"}, lambda *_: calls.append(True),
+                              acceptance_time="2026-09-15 13:00:00")
+    assert calls == []
+    assert result["memory"]["incomplete"] is True
+    assert result["memory"]["composition"]["rejected"][0]["reason"] == "context_state_changed"
+
+
+def test_saved_chain_tampering_fails_before_second_writer_call(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                     lambda snapshot, frozen: _writer_two(snapshot, frozen),
+                     acceptance_time="2026-09-15 12:00:00")
+    with sqlite3.connect(db.db_path) as conn:
+        row = conn.execute(
+            "SELECT payload FROM briefing_checkpoints WHERE build_id=? AND stage_key=?",
+            (context.build_id, "memory-stage-response-v1"),
+        ).fetchone()
+        payload = json.loads(row[0])
+        payload["application"]["composition_chains"][0]["owner_id"] = "other-owner"
+        chain = payload["application"]["composition_chains"][0]
+        chain.pop("digest")
+        chain["digest"] = _digest(chain)
+        payload_text = json.dumps(payload, sort_keys=True)
+        conn.execute("UPDATE briefing_checkpoints SET payload=? WHERE build_id=? AND stage_key=?",
+                     (payload_text, context.build_id,
+                      "memory-stage-response-v1"))
+        conn.execute("UPDATE briefing_checkpoints SET checksum=? WHERE build_id=? AND stage_key=?",
+                     (hashlib.sha256(payload_text.encode()).hexdigest(), context.build_id,
+                      "memory-stage-response-v1"))
+    calls = []
+    with pytest.raises(FrozenCheckpointError):
+        run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                         lambda snapshot, frozen: _writer_two(snapshot, frozen, calls=calls),
+                         acceptance_time="2026-09-15 13:00:00")
+    assert calls == []
+
+
+def test_legacy_response_without_composition_chains_keeps_old_semantics(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    source = _sources()[0]
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", [source], {"provider": "test"},
+        lambda snapshot, frozen: {"summary": "Covered", "events": [], "action_items": [],
+                                  "_memory_decisions": {"mutations": [{
+                                      "kind": "context", "action": "update",
+                                      "memory_ref": snapshot["facts"][0]["memory_ref"],
+                                      "revision": 0, "reason": "one update",
+                                      "fields": {"title": "Pickup plan"},
+                                      "source_email_id": source["gmail_id"],
+                                      "source_mailbox_user_id": source["source_mailbox_user_id"],
+                                      "source_timestamp": source["source_timestamp"],
+                                      "evidence_quote": source["body"],
+                                      "field_quotes": {"title": source["body"]},
+                                  }]}},
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["applied"]
+    calls = []
+    resumed = run_memory_stage(
+        db, context, owner, "2026-09-15", [source], {"provider": "test"},
+        lambda snapshot, frozen: calls.append(True),
+        acceptance_time="2026-09-15 13:00:00")
+    assert resumed["memory"]["reused"]
+    assert calls == []
