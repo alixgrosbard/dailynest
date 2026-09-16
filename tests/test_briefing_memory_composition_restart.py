@@ -240,6 +240,59 @@ def test_unknown_nested_target_is_explicit_and_never_certifies_response(tmp_path
                for item in result["memory"]["rejected"])
 
 
+@pytest.mark.parametrize("unknown_target", [
+    "unknown-memory-ref", {"nested": "provider body"},
+])
+def test_unknown_target_appended_to_intact_chain_blocks_every_context_write(
+        tmp_path, unknown_target):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    def writer(snapshot, frozen):
+        result = _writer_two(snapshot, frozen)
+        result["_memory_decisions"]["mutations"].append({
+            "memory_ref": unknown_target, "kind": "context", "action": "update",
+            "fields": {"title": "untrusted"},
+        })
+        return result
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", sources, {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["incomplete"] is True
+    assert result["memory"]["applied"] == []
+    assert result["memory"]["composition"]["applied"] == []
+    assert db.get_briefing_memory_snapshot(owner, "2026-09-15")["facts"][0]["revision"] == 0
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM briefing_memory_receipts WHERE build_id=?",
+                            (context.build_id,)).fetchone()[0] == 0
+
+
+def test_compact_proposal_marker_keeps_bounded_source_diagnostics_once(tmp_path):
+    db, owner, context = _stage(tmp_path)
+    source = _sources()[0]
+    def writer(_snapshot, _frozen):
+        return {"summary": "Covered", "events": [], "action_items": [],
+                "_memory_proposal_errors": [{
+                    "reason": "invalid_field_type", "source_status": "unknown",
+                    "proposal_index": 2, "response_ref": "proposal-2",
+                    "response_scope": "daily", "source_email_id": source["gmail_id"],
+                    "source_mailbox_user_id": source["source_mailbox_user_id"],
+                    "source_timestamp": source["source_timestamp"],
+                    "source_version": "version-2",
+                }]}
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", [source], {"provider": "test"}, writer,
+        acceptance_time="2026-09-15 12:00:00")
+    matches = [item for item in result["memory"]["rejected"]
+               if item.get("proposal_index") == 2]
+    assert matches == [{
+        "reason": "invalid_field_type", "source_status": "unknown",
+        "proposal_index": 2, "response_ref": "proposal-2", "response_scope": "daily",
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"], "source_version": "version-2",
+    }]
+
+
 def test_chain_crash_after_step_one_resumes_without_writer(tmp_path, monkeypatch):
     db, owner, context = _stage(tmp_path)
     sources = _sources() + [_source("mail-3", "2026-09-15 09:00:00",
@@ -394,6 +447,88 @@ def test_explicit_null_composition_container_is_not_legacy_absence(tmp_path):
         run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
                          lambda *_: pytest.fail("writer must not run"),
                          acceptance_time="2026-09-15 13:00:00")
+
+
+@pytest.mark.parametrize("application_version", [1, 2])
+def test_genuine_legacy_saved_rejected_multiupdate_replays_without_writer(
+        tmp_path, application_version):
+    db, owner, context = _stage(tmp_path)
+    sources = _sources()
+    run_memory_stage(db, context, owner, "2026-09-15", sources, {"provider": "test"},
+                     lambda snapshot, frozen: _writer_two(snapshot, frozen),
+                     acceptance_time="2026-09-15 12:00:00")
+    with sqlite3.connect(db.db_path) as conn:
+        row = conn.execute("SELECT payload FROM briefing_checkpoints WHERE build_id=? AND stage_key=?",
+                           (context.build_id, "memory-stage-response-v1")).fetchone()
+        payload = json.loads(row[0])
+        application = payload["application"]
+        application.pop("composition_chains", None)
+        application["application_version"] = application_version
+        application["decisions"] = []
+        application["admission_refs"] = []
+        application["recovery_refs"] = []
+        application["rejected"] = [{
+            "memory_ref": payload["parsed"]["_memory_decisions"]["mutations"][0]["memory_ref"],
+            "reason": "multiple_updates_require_composition",
+        }]
+        application["incomplete"] = True
+        payload_text = json.dumps(payload, sort_keys=True)
+        conn.execute("UPDATE briefing_checkpoints SET payload=?, checksum=? WHERE build_id=? AND stage_key=?",
+                     (payload_text, hashlib.sha256(payload_text.encode()).hexdigest(),
+                      context.build_id, "memory-stage-response-v1"))
+    calls = []
+    result = run_memory_stage(
+        db, context, owner, "2026-09-15", sources, {"provider": "test"},
+        lambda *_: calls.append(True), acceptance_time="2026-09-15 13:00:00")
+    assert calls == []
+    assert result["memory"]["incomplete"] is True
+    assert result["memory"]["applied"] == []
+    assert any(item.get("reason") == "multiple_updates_require_composition"
+               for item in result["memory"]["rejected"])
+
+
+def test_duplicate_event_updates_remain_rejected_without_partial_application(tmp_path):
+    db = Database(str(tmp_path / "event-duplicate.db"))
+    owner = db.create_user("event-composition@example.com", "event-composition-google")
+    db.add_pending_event("practice", "Practice", "2026-09-24 18:00:00",
+                         end_time="2026-09-24 20:00:00", user_id=owner,
+                         source_email_id="old-mail")
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_mailbox_user_id=? WHERE event_id=?",
+                     ("mailbox-a", "practice"))
+    old = _source("old-mail", "2026-09-04 12:00:00",
+                   "Practice is September 24 from 6 PM to 8 PM.")
+    assert db.register_briefing_item_source(owner, "event", "practice", old)
+    user = db.get_user(owner)
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = store.claim(user["household_id"], "2026-09-15T07:00:00-04:00", "daily", 1,
+                        "event-composition-worker", input_manifest={"source": "event"},
+                        pipeline_version="briefing-pipeline-v1")
+    context = CheckpointContext(store, claim.build_id, claim.lease_token)
+    source = _source("new-mail", "2026-09-08 12:00:00",
+                     "Practice is September 24 from 6:30 PM to 8:30 PM.")
+    def writer(snapshot, frozen):
+        fact = next(item for item in snapshot["facts"] if item["kind"] == "event")
+        mutation = {"kind": "event", "action": "update", "memory_ref": fact["memory_ref"],
+                    "item_id": "practice", "revision": fact["revision"],
+                    "reason": "New schedule confirmed", "values": {
+                        "start_time": "2026-09-24 18:30:00",
+                        "end_time": "2026-09-24 20:30:00"},
+                    "source_email_id": source["gmail_id"],
+                    "source_mailbox_user_id": source["source_mailbox_user_id"],
+                    "source_timestamp": source["source_timestamp"],
+                    "evidence_quote": source["body"],
+                    "field_quotes": {"start_time": source["body"],
+                                     "end_time": source["body"]}}
+        return {"summary": "Moved", "events": [], "action_items": [],
+                "_memory_decisions": {"mutations": [dict(mutation), dict(mutation)]}}
+    result = run_memory_stage(db, context, owner, "2026-09-15", [source],
+                              {"provider": "test"}, writer,
+                              acceptance_time="2026-09-15 12:00:00")
+    assert result["memory"]["applied"] == []
+    assert any(item.get("reason") == "multiple_updates_require_composition"
+               for item in result["memory"]["rejected"])
+    assert db.get_pending_event("practice")["start_time"] == "2026-09-24 18:00:00"
 
 
 def test_saved_chain_rejects_ordinary_decision_same_context_id_without_ref(tmp_path):

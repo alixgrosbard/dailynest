@@ -1089,7 +1089,10 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                              ("source_status" in item or "proposal_index" in item)
                              else _sanitize_memory_error(item))
                             for item in envelope_errors]
-    accounting.setdefault("rejected", []).extend(safe_envelope_errors)
+    marker_errors = [item for item in safe_envelope_errors
+                     if "proposal_index" in item]
+    accounting.setdefault("rejected", []).extend(
+        item for item in safe_envelope_errors if "proposal_index" not in item)
     explicit_target_errors = _unknown_raw_target_errors(snapshot, mutations)
     if any(error["reason"] == "malformed_memory_target"
            for error in explicit_target_errors):
@@ -1153,10 +1156,13 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
         envelope_errors, discovery, acceptance_time)
     bindings = source_admissions["bindings"]
 
-    composition_chains, _ = _freeze_compositions(
-        snapshot, mutations, accounting, owner_id=user_id,
-        build_id=context.build_id, sources=sources,
-        acceptance_time=acceptance_time)
+    if explicit_target_errors:
+        composition_chains = []
+    else:
+        composition_chains, _ = _freeze_compositions(
+            snapshot, mutations, accounting, owner_id=user_id,
+            build_id=context.build_id, sources=sources,
+            acceptance_time=acceptance_time)
 
     normalized = []
     normalized_rejected = []
@@ -1189,6 +1195,7 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
     rejected = [_sanitize_memory_error(item)
                 for item in (list(accounting.get("rejected") or []) +
                              normalized_rejected)]
+    rejected.extend(copy.deepcopy(marker_errors))
     rejected.extend(copy.deepcopy(source_admissions["rejected"]))
     application = {
         "application_version": ADMISSION_APPLICATION_VERSION,
