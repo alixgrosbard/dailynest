@@ -1703,6 +1703,13 @@ def _typed_memory_block(snapshot):
               '"source_mailbox_user_id": str, "evidence_quote": str, '
               '"source_timestamp": str, '
               '"field_quotes": {}}], '
+              '"context_display_requests": [{"section": "Today|Tomorrow|Later", '
+              '"memory_ref": "exact memory_ref", "revision": int, '
+              '"title|child": str, "fields": {"name|description|'
+              'instructions|policy|contact": str}}, '
+              '{"section": "Today|Tomorrow|Later", "response_ref": '
+              '"response-local ref", "title|child": str, "fields": '
+              '{"name|description|instructions|policy|contact": str}}], '
               '"new_context_proposals": [{"response_ref": "local ref", '
               '"reason": str, "fields": {"context_type|title|name|'
               'description|instructions|policy|contact|audience|school|'
@@ -1910,6 +1917,13 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
             # by the model or copied from a retry response.
             proposal['_memory_response_scope'] = scope
             proposal.pop('response_scope', None)
+    for request in parsed.get('_memory_context_display_requests') or []:
+        if isinstance(request, dict):
+            request['_memory_response_scope'] = scope
+            request.pop('response_scope', None)
+    for error in parsed.get('_memory_context_display_errors') or []:
+        if isinstance(error, dict):
+            error['response_scope'] = scope
     _stamp_memory_proposal_errors(parsed, emails, scope)
     return parsed
 
@@ -3974,6 +3988,153 @@ def _safe_memory_proposal_identity(value):
     return value
 
 
+_CONTEXT_DISPLAY_FIELDS = frozenset({
+    'title', 'name', 'child', 'description', 'instructions', 'policy',
+    'contact',
+})
+_CONTEXT_DISPLAY_SECTIONS = frozenset({'Today', 'Tomorrow', 'Later'})
+_CONTEXT_DISPLAY_REQUEST_FIELDS = frozenset({
+    'section', 'memory_ref', 'revision', 'response_ref', 'response_scope',
+    'title', 'child', 'fields',
+})
+_CONTEXT_DISPLAY_FORBIDDEN = frozenset({
+    'owner_id', 'context_id', 'item_id', 'id', 'build_id', 'decision_key',
+    'response_scope',
+    'lifecycle_status', 'status', 'applied_at', 'accepted_at', 'created_at',
+    'updated_at', 'receipt_key', 'receipt_id', 'source_email_id',
+    'source_mailbox_user_id', 'source_timestamp', 'evidence_quote',
+    'field_quotes', 'source_ref', 'source_kind', 'source_quote',
+    'source_evidence', 'source_subject', 'gmail_id', 'kind',
+    'acceptance_time', 'decision_scope', '_memory_ref', '_memory_revision',
+    '_memory_response_scope',
+})
+
+
+def _context_display_error(raw, reason, request_index):
+    """Return bounded diagnostics without copying provider payload values."""
+    raw = raw if isinstance(raw, dict) else {}
+    error = {
+        'reason': reason,
+        'request_index': (request_index if isinstance(request_index, int)
+                          and not isinstance(request_index, bool)
+                          and 0 <= request_index < 100000 else None),
+    }
+    for key in ('memory_ref', 'response_ref'):
+        value = _safe_memory_proposal_identity(raw.get(key))
+        if value:
+            error[key] = value
+    return error
+
+
+def _normalize_context_display_request(raw, request_index):
+    """Normalize one untrusted writer display request, or return its error."""
+    if not isinstance(raw, dict):
+        return None, _context_display_error(
+            raw, 'malformed_request', request_index)
+    forbidden = sorted(set(raw) - _CONTEXT_DISPLAY_REQUEST_FIELDS)
+    forbidden.extend(sorted(set(raw) & _CONTEXT_DISPLAY_FORBIDDEN))
+    forbidden = sorted(set(forbidden))
+    # A provider may echo a scope, but it is transport metadata and is
+    # always overwritten by the caller below.  It cannot make this request
+    # invalid or mint authority.
+    if 'response_scope' in forbidden:
+        forbidden.remove('response_scope')
+    memory_ref = _safe_memory_proposal_identity(raw.get('memory_ref'))
+    response_ref = _safe_memory_proposal_identity(raw.get('response_ref'))
+    has_memory = 'memory_ref' in raw
+    has_response = 'response_ref' in raw
+    if forbidden:
+        return None, _context_display_error(
+            raw, 'forbidden_metadata', request_index)
+    section = raw.get('section')
+    if section not in _CONTEXT_DISPLAY_SECTIONS:
+        return None, _context_display_error(
+            raw, 'invalid_section', request_index)
+    if has_memory and not memory_ref:
+        return None, _context_display_error(
+            raw, 'invalid_memory_ref', request_index)
+    if has_response and not response_ref:
+        return None, _context_display_error(
+            raw, 'invalid_response_ref', request_index)
+    if (has_memory and has_response) or (not has_memory and not has_response):
+        return None, _context_display_error(
+            raw, 'exclusive_target_required', request_index)
+    if memory_ref:
+        revision = raw.get('revision')
+        if (isinstance(revision, bool) or not isinstance(revision, int)
+                or revision < 0):
+            return None, _context_display_error(
+                raw, 'invalid_revision', request_index)
+    elif 'revision' in raw:
+        return None, _context_display_error(
+            raw, 'response_target_revision_forbidden', request_index)
+    title = raw.get('title')
+    child = raw.get('child')
+    for key, value in (('title', title), ('child', child)):
+        if value is not None and (not isinstance(value, str) or
+                                  not value.strip() or len(value) > 512):
+            return None, _context_display_error(
+                raw, 'invalid_display_words', request_index)
+    fields = raw.get('fields', {})
+    if not isinstance(fields, dict):
+        return None, _context_display_error(
+            raw, 'invalid_fields', request_index)
+    unknown_fields = set(fields) - _CONTEXT_DISPLAY_FIELDS
+    if unknown_fields:
+        return None, _context_display_error(
+            raw, 'forbidden_field', request_index)
+    safe_fields = {}
+    for key in sorted(fields):
+        value = fields[key]
+        if not isinstance(value, str) or not value.strip():
+            return None, _context_display_error(
+                raw, 'invalid_field_type', request_index)
+        if len(value) > 4096:
+            return None, _context_display_error(
+                raw, 'display_words_too_long', request_index)
+        safe_fields[key] = value.strip()
+    if not title and not (set(safe_fields) &
+                          {'name', 'description', 'instructions', 'policy',
+                           'contact'}):
+        return None, _context_display_error(
+            raw, 'display_words_required', request_index)
+    normalized = {'section': section}
+    if title:
+        normalized['title'] = title.strip()
+    if child:
+        normalized['child'] = child.strip()
+    if safe_fields:
+        normalized['fields'] = safe_fields
+    if memory_ref:
+        normalized.update({'memory_ref': memory_ref, 'revision': revision})
+    else:
+        normalized['response_ref'] = response_ref
+    return normalized, None
+
+
+def _normalize_context_display_requests(data):
+    """Normalize optional display transport from a provider response."""
+    if not isinstance(data, dict):
+        return None, None
+    raw_requests = data.get('context_display_requests')
+    if raw_requests is None and isinstance(data.get('memory_decisions'), dict):
+        raw_requests = data['memory_decisions'].get('context_display_requests')
+    if raw_requests is None:
+        return None, None
+    if not isinstance(raw_requests, (list, tuple)):
+        return [], [_context_display_error(
+            {}, 'malformed_request_container', None)]
+    requests = []
+    errors = []
+    for index, raw in enumerate(raw_requests):
+        request, error = _normalize_context_display_request(raw, index)
+        if request is not None:
+            requests.append(request)
+        if error is not None:
+            errors.append(error)
+    return requests, errors
+
+
 def _safe_memory_proposal_index(value):
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -4120,7 +4281,7 @@ def _stamp_memory_proposal_errors(parsed, emails, scope=None):
     return parsed
 
 
-def _normalize_parsed(data, children, one_brain=False):
+def _normalize_parsed(data, children, one_brain=False, memory_snapshot=None):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
@@ -4269,6 +4430,12 @@ def _normalize_parsed(data, children, one_brain=False):
             if isinstance(row, dict)],
     }
     if one_brain:
+        if memory_snapshot is not None:
+            display_requests, display_errors = \
+                _normalize_context_display_requests(data)
+            if display_requests is not None:
+                parsed['_memory_context_display_requests'] = display_requests
+                parsed['_memory_context_display_errors'] = display_errors or []
         if data.get('memory_decisions'):
             memory_decisions = data.get('memory_decisions')
             parsed['_memory_decisions'] = (dict(memory_decisions)
@@ -4475,7 +4642,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 memory_snapshot=None):
     """Validate writer citations once, then give one correction opportunity."""
     from digest_controls_config import enabled as _controls_v2
-    typed_parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    typed_parsed = _normalize_parsed(
+        data, children, one_brain=one_brain, memory_snapshot=memory_snapshot)
     if memory_snapshot is not None:
         typed_parsed = _bind_typed_memory_rows(typed_parsed, memory_snapshot)
         typed_parsed = _stamp_memory_response_scope(
@@ -4508,13 +4676,16 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                         rows.extend(row for row in grouped
                                     if isinstance(row, dict))
                 data[key] = rows
-        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        parsed = _normalize_parsed(
+            data, children, one_brain=one_brain,
+            memory_snapshot=memory_snapshot)
         if memory_snapshot is not None:
             parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
             parsed = _stamp_memory_response_scope(
                 parsed, emails, memory_snapshot, caller)
         return _ship_without_proven_links(parsed, error), resp, data
-    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    parsed = _normalize_parsed(
+        data, children, one_brain=one_brain, memory_snapshot=memory_snapshot)
     if memory_snapshot is not None:
         parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
         parsed = _stamp_memory_response_scope(
@@ -4609,7 +4780,9 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         except SourceBindingError as expand_error:
             return (_ship_without_proven_links(original_parsed, expand_error),
                     resp, data)
-        retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
+        retry_parsed = _normalize_parsed(
+            retry_data, children, one_brain=one_brain,
+            memory_snapshot=memory_snapshot)
         if memory_snapshot is not None:
             retry_parsed = _bind_typed_memory_rows(
                 retry_parsed, memory_snapshot)
@@ -14205,12 +14378,56 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         memory_proposal_conflicts = []
         memory_proposal_errors = []
         memory_proposal_error_keys = set()
+        memory_context_display_requests = []
+        memory_context_display_errors = []
+        memory_context_display_error_keys = set()
+        memory_context_display_conflicts = []
+        memory_context_display_seen = {}
+        memory_context_display_transport_seen = False
         ambiguous_proposal_keys = set()
         handled_coverage = None
         classroom_openings = []
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
+            if '_memory_context_display_requests' in parsed:
+                memory_context_display_transport_seen = True
+            for request in parsed.get('_memory_context_display_requests') or []:
+                if not isinstance(request, dict):
+                    continue
+                request = dict(request)
+                scope = str(request.get('_memory_response_scope') or
+                            parsed.get('_memory_response_scope') or
+                            'unscoped').strip() or 'unscoped'
+                identity = (request.get('memory_ref') or
+                            request.get('response_ref') or '')
+                target_kind = ('memory' if request.get('memory_ref')
+                               is not None else 'response')
+                key = (scope, target_kind, str(identity))
+                prior = memory_context_display_seen.get(key)
+                if prior is not None and prior != request:
+                    memory_context_display_conflicts.append({
+                        'response_scope': scope,
+                        'memory_ref': request.get('memory_ref'),
+                        'response_ref': request.get('response_ref'),
+                        'reason': 'conflicting_duplicate_display_request',
+                    })
+                else:
+                    memory_context_display_seen.setdefault(key, request)
+                memory_context_display_requests.append(request)
+            for error in parsed.get('_memory_context_display_errors') or []:
+                if not isinstance(error, dict):
+                    continue
+                error = dict(error)
+                scope = str(error.get('response_scope') or
+                            parsed.get('_memory_response_scope') or
+                            'unscoped').strip() or 'unscoped'
+                error['response_scope'] = scope
+                key = json.dumps(error, sort_keys=True, default=str,
+                                 separators=(',', ':'))
+                if key not in memory_context_display_error_keys:
+                    memory_context_display_error_keys.add(key)
+                    memory_context_display_errors.append(error)
             if parsed.get('summary'):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
@@ -14319,6 +14536,14 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_memory_proposal_conflicts'] = memory_proposal_conflicts
         if memory_proposal_errors:
             combined['_memory_proposal_errors'] = memory_proposal_errors
+        if memory_context_display_transport_seen:
+            combined['_memory_context_display_requests'] = \
+                memory_context_display_requests
+            combined['_memory_context_display_errors'] = \
+                memory_context_display_errors
+        if memory_context_display_conflicts:
+            combined['_memory_context_display_conflicts'] = \
+                memory_context_display_conflicts
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
