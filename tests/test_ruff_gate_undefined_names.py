@@ -1,4 +1,4 @@
-"""Regression pins for the 6 NameError-class bugs the minimal ruff CI gate
+"""Regression pins for the remaining NameError-class bugs the minimal ruff CI gate
 (PR #341, item 1.4 of the codebase-cleanup project) found on its first run.
 
 Each bug was a name referenced with no import or no definition in scope —
@@ -17,11 +17,6 @@ before now actually runs.
     logged. Fixing it makes that logging start working.
   - database.Database.count_active_household_members: dead code after
     `return 0` referenced an undefined `minted`. Unreachable -- cleanup only.
-  - main.run_week_ahead_for_user: used `google_auth_httplib2` with only
-    `httplib2` imported. Reachable, and swallowed by the enclosing
-    `except Exception`, so the Week Ahead email's action-item re-scan has
-    been silently failing and falling back to events-only. Fixing it makes
-    that scan actually run again.
   - web_server.admin_backup_restore_drill: called `json.dumps` with no
     `json` import anywhere in the module. Reachable, and swallowed by its
     own `except Exception`, so the drill's quality-event log line never
@@ -144,20 +139,6 @@ def test_count_active_household_members_except_path_still_returns_zero(tmp_path,
 
     monkeypatch.setattr(db, '_connection', lambda: _BoomConn())
     assert db.count_active_household_members('some-household') == 0
-
-
-# ---------------------------------------------------------------------------
-# main.py -- `google_auth_httplib2` used with only `httplib2` imported
-# ---------------------------------------------------------------------------
-
-def test_run_week_ahead_imports_google_auth_httplib2():
-    src = inspect.getsource(_main.run_week_ahead_for_user)
-    assert 'import google_auth_httplib2' in src, (
-        "run_week_ahead_for_user uses google_auth_httplib2.AuthorizedHttp "
-        "but no longer imports the module -- the Gmail action-item re-scan "
-        "would silently fail again")
-    assert 'httplib2' in src.split('import google_auth_httplib2', 1)[1].split('\n', 1)[0], (
-        "httplib2 itself must still be imported on the same line")
 
 
 # ---------------------------------------------------------------------------

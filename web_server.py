@@ -43547,58 +43547,6 @@ def admin_rescan_all():
     }
 
 
-@app.route('/admin/send-week-ahead/<email>')
-def admin_send_week_ahead(email):
-    """Trigger a Week Ahead email for any user by email. Requires admin key.
-    Add ?test=1 to prepend TEST to subject line.
-    Add ?unsafe_sync=1 to run in the request thread and see errors inline —
-    it pins the ONE gunicorn sync worker for a full pipeline run. Same
-    retirement as /admin/send-digest."""
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    if request.args.get('sync'):
-        return {'error': 'sync mode blocks the only web worker; use '
-                         'unsafe_sync=1 only if you accept a site-wide '
-                         'stall'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-
-    user_id = user['id']
-    test_mode = request.args.get('test') == '1'
-    job_id = db.create_digest_job(user_id, trigger_source='admin_week_ahead')
-
-    if request.args.get('unsafe_sync'):
-        try:
-            from main import run_week_ahead_for_user
-            run_week_ahead_for_user(user_id, job_id=job_id, test_mode=test_mode)
-            return {'status': 'sent', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
-        except Exception as e:
-            import traceback
-            tb = traceback.format_exc()
-            app._last_error = tb
-            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
-
-    def run_bg(app_context, uid, jid, test):
-        with app_context:
-            try:
-                from main import run_week_ahead_for_user
-                run_week_ahead_for_user(uid, job_id=jid, test_mode=test)
-            except Exception as e:
-                import traceback
-                app._last_error = traceback.format_exc()
-
-    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id, test_mode), daemon=True)
-    thread.start()
-
-    return {'status': 'sending', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
-
-
 @app.route('/admin/demo-funnel/preview')
 def admin_demo_funnel_preview():
     """Render a demo briefing in the browser. ?b=1|2|3, optional ?email=
