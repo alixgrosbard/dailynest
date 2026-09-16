@@ -1,5 +1,7 @@
 # Briefing migration chain repair
 
+> Historical record only (2026-09-16). Verified main `f871bbf4b2e92f9b4759bee2d8e97cc250a8c010` retired the Alembic/PostgreSQL migration path. Do not treat this document or its test counts as a current migration instruction or SQLite memory gate.
+
 This is a code prerequisite for private current-engine memory work, not an instruction to migrate a live database. The owning change is [PR #423](https://github.com/alixgrosbard/dailynest/pull/423), separate from [memory PR #412](https://github.com/alixgrosbard/dailynest/pull/412).
 
 ## Historical ambiguity
