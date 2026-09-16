@@ -15524,6 +15524,8 @@ def ensure_one_brain_letter_has_row(
     """Search, recover stored truth, or fail before a zero-row letter ships."""
     parsed = parsed or {}
     emails = list(emails or [])
+    context_only_valid = _valid_bound_context_only_letter(
+        db, user_id, parsed, today_iso)
     try:
         from classroom_opening import freeze_for_send
         parsed['_classroom_opening_eligible'] = bool(freeze_for_send(
@@ -15531,6 +15533,7 @@ def ensure_one_brain_letter_has_row(
     except Exception:
         parsed['_classroom_opening_eligible'] = False
     if (not letter_has_any_row(parsed)
+            and not context_only_valid
             and not parsed.get('_classroom_opening_eligible')
             and not parsed.get('_empty_proven')
             and parsed.get('_empty_rescue') != 'error'):
@@ -15547,7 +15550,10 @@ def ensure_one_brain_letter_has_row(
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)
+    context_only_valid = _valid_bound_context_only_letter(
+        db, user_id, parsed, today_iso)
     if (not letter_has_any_row(parsed)
+            and not context_only_valid
             and not parsed.get('_classroom_opening_eligible')):
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
@@ -15557,6 +15563,107 @@ def ensure_one_brain_letter_has_row(
             today_iso=today_iso)
         parsed = hold_if_still_empty(parsed, user_email=user_email)
     return parsed, emails
+
+
+_BOUND_CONTEXT_IDENTITY_RE = re.compile(
+    r'^[A-Za-z0-9][A-Za-z0-9._:/+=@-]{0,127}$')
+
+
+def _bound_context_identity(value):
+    """Validate a canonical context identity without truncating or coercing."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if _BOUND_CONTEXT_IDENTITY_RE.fullmatch(value) else None
+
+
+def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
+    """Accept a complete server binding for a context-only letter only."""
+    if not isinstance(parsed, dict):
+        return False
+    rows = parsed.get('_memory_context_rows')
+    marker = parsed.get('_memory_context_binding')
+    if not isinstance(rows, list) or not rows or not isinstance(marker, dict):
+        return False
+    if (marker.get('schema_version') != 1 or
+            isinstance(marker.get('schema_version'), bool) or
+            not isinstance(marker.get('schema_version'), int) or
+            not isinstance(marker.get('owner_id'), str) or
+            marker.get('owner_id') != user_id or
+            not _bound_context_identity(marker.get('snapshot_digest')) or
+            isinstance(marker.get('error_count'), bool) or
+            not isinstance(marker.get('error_count'), int) or
+            marker.get('error_count') != 0 or
+            marker.get('incomplete') is not False or
+            not isinstance(marker.get('rows'), list) or
+            len(marker['rows']) != len(rows)):
+        return False
+    try:
+        snapshot = db.get_briefing_memory_snapshot(user_id, today_iso)
+    except Exception:
+        return False
+    if not isinstance(snapshot, dict) or snapshot.get('owner_id') != user_id:
+        return False
+    manifest = snapshot.get('manifest')
+    if (not isinstance(manifest, dict) or
+            marker.get('snapshot_digest') != manifest.get('input_digest')):
+        return False
+    facts = [fact for fact in snapshot.get('facts') or []
+             if isinstance(fact, dict) and fact.get('kind') == 'context'
+             and fact.get('owner_id', user_id) == user_id]
+    for index, (row, bound) in enumerate(zip(rows, marker['rows'])):
+        if (not isinstance(row, dict) or not isinstance(bound, dict) or
+                isinstance(bound.get('row_index'), bool) or
+                not isinstance(bound.get('row_index'), int) or
+                bound.get('row_index') != index or
+                bound.get('section') not in ('Today', 'Tomorrow', 'Later') or
+                row.get('section') != bound.get('section') or
+                _bound_context_identity(row.get('item_id')) != bound.get('item_id') or
+                _bound_context_identity(row.get('memory_ref')) != bound.get('memory_ref') or
+                isinstance(row.get('revision'), bool) or
+                not isinstance(row.get('revision'), int) or
+                isinstance(bound.get('expected_revision'), bool) or
+                not isinstance(bound.get('expected_revision'), int) or
+                row.get('revision') != bound.get('expected_revision') or
+                row.get('_memory_context_identity_rejected')):
+            return False
+        fact_matches = [fact for fact in facts
+                        if fact.get('item_id') == bound.get('item_id')
+                        and fact.get('memory_ref') == bound.get('memory_ref')]
+        if len(fact_matches) != 1:
+            return False
+        fact = fact_matches[0]
+        status = str(fact.get('status', fact.get('lifecycle_status', ''))).strip().casefold()
+        if status != 'active' or any(
+                isinstance(decision, dict) and not decision.get('undone_at')
+                and str(decision.get('decision_action') or '').casefold() == 'hide'
+                for decision in fact.get('parent_decision') or []):
+            return False
+        if fact.get('revision') != row.get('revision'):
+            return False
+        if not _bound_context_row_has_content(row):
+            return False
+    return True
+
+
+def _bound_context_row_has_content(row):
+    """Use the renderer's eligibility rule after strict input typing."""
+    if not isinstance(row, dict):
+        return False
+    for key in ('title', 'child'):
+        if key in row and row[key] not in (None, '') and not isinstance(row[key], str):
+            return False
+    fields = row.get('fields')
+    if fields is not None and not isinstance(fields, dict):
+        return False
+    for key in ('title', 'name', 'description', 'instructions', 'policy', 'contact'):
+        if isinstance(fields, dict) and key in fields and fields[key] not in (None, '') and not isinstance(fields[key], str):
+            return False
+    try:
+        from digest_sender import DigestSender
+        return DigestSender._v2_context_row_has_content(row)
+    except Exception:
+        return False
 
 
 def letter_has_any_row(parsed):
