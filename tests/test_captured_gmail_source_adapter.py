@@ -1,0 +1,272 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from captured_gmail_source_adapter import adapt_captured_gmail_mime
+
+
+def _write_fixture(tmp_path, manifest, responses, roster=None):
+    manifest_path = tmp_path / "manifest.json"
+    records_path = tmp_path / "records.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    records_path.write_text(json.dumps({"responses": responses}), encoding="utf-8")
+    roster_path = None
+    if roster is not None:
+        roster_path = tmp_path / "roster.json"
+        roster_path.write_text(json.dumps(roster), encoding="utf-8")
+    return manifest_path, records_path, roster_path
+
+
+def _part(mime_type, *, content=None, data=None, filename="", **body):
+    payload_body = dict(body)
+    if content is not None:
+        payload_body["content"] = content
+    if data is not None:
+        payload_body["base64_url_content"] = data
+    return {
+        "mime_type": mime_type,
+        "filename": filename,
+        "headers": [],
+        "parts": [],
+        "body": payload_body,
+    }
+
+
+def _message(message_id="msg-1", *, parts=None, headers=None, internal_date="1760000000000"):
+    if headers is None:
+        headers = [
+            {"name": "From", "value": "School <school@example.test>"},
+            {"name": "Subject", "value": "A school update"},
+            {"name": "Date", "value": "Wed, 08 Oct 2025 12:00:00 +0000"},
+            {"name": "To", "value": "parent@example.test"},
+        ]
+    return {
+        "id": message_id,
+        "thread_id": "thread-1",
+        "internal_date": internal_date,
+        "payload": {
+            "mime_type": "multipart/mixed" if len(parts or []) != 1 else parts[0]["mime_type"],
+            "headers": headers,
+            "parts": parts or [],
+            "body": {},
+        },
+    }
+
+
+def _manifest(messages, *, query="after:1", exclusions=None):
+    rows = []
+    for message in messages:
+        rows.append({
+            "id": message["id"],
+            "thread_id": message.get("thread_id", "thread-1"),
+            "email_ts": "2025-10-08T12:00:00Z",
+            "subject": "manifest subject",
+            "selection_reason": "bounded exact-window candidate; relevance pending",
+            **({"source_class": "marketing", "selection_reason": "excluded:marketing"}
+               if message.get("excluded") else {}),
+        })
+    result = {
+        "capture_version": "2",
+        "query": query,
+        "gmail_date_semantics": "internalDate is the receipt clock",
+        "timezone": "America/New_York",
+        "selection_policy": "exact supplied selection",
+        "candidate_count": len(rows),
+        "selected_count": len(rows),
+        "omitted_candidate_count": 0,
+        "cap": 100,
+        "per_record": rows,
+    }
+    if exclusions is not None:
+        result["exclusions"] = exclusions
+    return result
+
+
+def test_nested_multipart_prefers_one_plain_text_and_html_only_fallback(tmp_path):
+    nested = {
+        "mime_type": "multipart/related",
+        "filename": "",
+        "headers": [],
+        "body": {},
+        "parts": [{
+            "mime_type": "multipart/alternative",
+            "filename": "",
+            "headers": [],
+            "body": {},
+            "parts": [
+                _part("text/plain", data="UGxhaW4gZXZlbnQ="),
+                _part("text/html", content="<p>HTML duplicate event</p>"),
+            ],
+        }],
+    }
+    html_only = _message("msg-2", parts=[_part("text/html", content="<p>HTML only event</p>")])
+    first = _message("msg-1", parts=[nested])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([first, html_only]), [first, html_only])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["report"]["errors"] == []
+    assert [row["body"] for row in result["emails"]] == [
+        "Plain event", "HTML only event"]
+    assert "HTML duplicate event" not in result["emails"][0]["body"]
+
+
+def test_attachments_and_inline_images_are_metadata_only(tmp_path):
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="Visible text"),
+        _part("application/pdf", filename="schedule.pdf", attachment_id="a1",
+              base64_url_content="bm90IHRleHQ="),
+        _part("image/jpeg", filename="pixel.jpg", attachment_id="i1",
+              base64_url_content="/9j/4AAQ"),
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    email = result["emails"][0]
+
+    assert email["body"] == "Visible text"
+    assert "not text" not in email["body"]
+    assert email["fixture_metadata"]["attachments"]["unfetched_count"] == 1
+    assert email["fixture_metadata"]["inline_images"]["unfetched_count"] == 1
+    assert email["fixture_metadata"]["completeness"] == "partial"
+
+
+def test_text_attachment_is_not_promoted_to_email_body(tmp_path):
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="Visible text"),
+        _part("text/plain", filename="notes.txt", attachment_id="a1",
+              base64_url_content="U2Vuc2l0aXZlIGF0dGFjaG1lbnQ="),
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"][0]["body"] == "Visible text"
+    assert result["emails"][0]["fixture_metadata"]["attachments"]["present_count"] == 1
+
+
+def test_invalid_base64_is_visible_and_not_replaced_by_content(tmp_path):
+    message = _message("msg-1", parts=[
+        _part("text/plain", content="would be unsafe fallback", data="not-base64!")
+    ])
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["emails"] == []
+    assert any(error["code"] == "unparseable_body" for error in result["report"]["errors"])
+
+
+def test_manifest_and_mime_ids_must_be_unique_and_exactly_agree(tmp_path):
+    first = _message("msg-1", parts=[_part("text/plain", content="One")])
+    second = _message("msg-2", parts=[_part("text/plain", content="Two")])
+    manifest = _manifest([first, second])
+    manifest["per_record"].append(dict(manifest["per_record"][0]))
+    extra = _message("msg-extra", parts=[_part("text/plain", content="Extra")])
+    manifest_path, records_path, _ = _write_fixture(
+        tmp_path, manifest, [first, second, extra])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    codes = {error["code"] for error in result["report"]["errors"]}
+
+    assert "duplicate_manifest_id" in codes
+    assert "extra_mime_id" in codes
+    assert result["report"]["id_agreement"] is False
+    assert result["emails"] == []
+
+
+def test_any_invalid_record_rejects_the_partial_writer_corpus(tmp_path):
+    good = _message("msg-1", parts=[_part("text/plain", content="Good")])
+    bad = _message("msg-2", parts=[_part("text/plain", data="broken!")])
+    manifest_path, records_path, _ = _write_fixture(
+        tmp_path, _manifest([good, bad]), [good, bad])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+
+    assert result["report"]["status"] == "invalid"
+    assert result["report"]["counts"]["valid_before_strict_rejection"] == 1
+    assert result["emails"] == []
+
+
+def test_required_headers_clock_and_provider_aliases_are_normalized(tmp_path):
+    message = _message("provider-123", parts=[_part("text/plain", content="Body")])
+    original = copy.deepcopy(message)
+    manifest_path, records_path, _ = _write_fixture(tmp_path, _manifest([message]), [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-xyz")
+    email = result["emails"][0]
+
+    assert email["id"] == email["gmail_id"] == email["source_email_id"] == "provider-123"
+    assert email["source_mailbox_user_id"] == email["mailbox_user_id"] == "mailbox-xyz"
+    assert email["source_timestamp"] == email["received_at"] == "2025-10-09T08:53:20Z"
+    assert email["subject"] == email["source_subject"]
+    assert email["sender"] == email["source_sender"]
+    assert email["source_body"] == email["body"] == "Body"
+    assert message == original
+
+
+def test_missing_or_ambiguous_identity_is_visible(tmp_path):
+    missing = _message("msg-1", parts=[_part("text/plain", content="Body")], headers=[])
+    ambiguous = _message("msg-2", parts=[_part("text/plain", content="Body")], headers=[
+        {"name": "From", "value": "one@example.test"},
+        {"name": "From", "value": "two@example.test"},
+        {"name": "Subject", "value": "Subject"},
+        {"name": "Date", "value": "not a date"},
+    ])
+    manifest_path, records_path, _ = _write_fixture(
+        tmp_path, _manifest([missing, ambiguous]), [missing, ambiguous])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    codes = {error["code"] for error in result["report"]["errors"]}
+
+    assert "missing_header" in codes
+    assert "ambiguous_header" in codes
+    assert "unparseable_header" in codes
+
+
+def test_allowed_exclusion_is_accounted_for_without_being_offered(tmp_path):
+    kept = _message("msg-1", parts=[_part("text/plain", content="Kept")])
+    excluded = _message("msg-2", parts=[_part("text/plain", content="Excluded")])
+    excluded["excluded"] = True
+    manifest_path, records_path, _ = _write_fixture(
+        tmp_path, _manifest([kept, excluded]), [kept, excluded])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1",
+        allowed_source_classes={"marketing"})
+
+    assert [email["id"] for email in result["emails"]] == ["msg-1"]
+    assert result["report"]["counts"]["manifest_candidates"] == 2
+    assert result["report"]["counts"]["mime_records"] == 2
+    assert result["report"]["counts"]["offered"] == 1
+    assert result["report"]["counts"]["excluded"] == 1
+    assert result["report"]["counts"]["invalid"] == 0
+    assert result["report"]["accounting"]["candidate_count"] == 2
+    assert result["report"]["excluded"][0]["source_class"] == "marketing"
+
+
+def test_scope_and_fetch_boundaries_are_copied_verbatim_and_output_is_json_safe(tmp_path):
+    message = _message("msg-1", parts=[_part("text/plain", content="Body")])
+    manifest = _manifest([message], query="after:123 before:456 -label:foo")
+    manifest.update({"max_results_requested": 7, "next_page_token": None,
+                     "returned_page_count": 2})
+    manifest_path, records_path, _ = _write_fixture(tmp_path, manifest, [message])
+
+    result = adapt_captured_gmail_mime(
+        manifest_path, records_path, mailbox_user_id="mailbox-1")
+    json.dumps(result)
+
+    assert result["scope"]["query"] == "after:123 before:456 -label:foo"
+    assert result["scope"]["gmail_date_semantics"] == manifest["gmail_date_semantics"]
+    assert result["scope"]["timezone"] == manifest["timezone"]
+    assert result["scope"]["max_results_requested"] == 7
