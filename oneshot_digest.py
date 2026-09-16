@@ -14367,9 +14367,9 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
             build_id=None, acceptance_time=None,
             require_application_binding=False)
         admission = parsed['_memory_admission_accounting']
-        _sanitize_memory_admission_errors(admission)
         if proposal_conflicts:
             admission['conflicts'] = list(proposal_conflicts)
+        _sanitize_memory_admission_errors(admission)
         if proposal_errors:
             existing = {_memory_proposal_error_key(item)
                         for item in admission.get('rejected') or []

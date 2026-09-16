@@ -1755,6 +1755,28 @@ def test_accounting_keeps_distinct_malformed_sibling_indexes():
     assert [item['proposal_index'] for item in rejected] == [0, 1]
 
 
+def test_accounting_sanitizes_explicit_nested_proposal_conflicts():
+    import oneshot_digest
+
+    leak = 'DO_NOT_RETAIN_CONFLICT_BODY'
+    parsed = {
+        'summary': '', 'events': [], 'action_items': [],
+        '_memory_proposal_conflicts': [{
+            'reason': 'conflicting_duplicate_response_ref',
+            'response_scope': 's' * 129,
+            'response_ref': {'nested': leak},
+        }],
+    }
+    oneshot_digest._validate_memory_accounting(
+        parsed, _snapshot(owner='u1'), [])
+
+    conflict = parsed['_memory_admission_accounting']['conflicts'][0]
+    assert conflict['reason'] == 'conflicting_duplicate_response_ref'
+    assert conflict['response_scope'] == 'unscoped'
+    assert conflict['response_ref'] == ''
+    assert leak not in str(conflict)
+
+
 def test_actual_oversized_daily_writer_receives_typed_memory_snapshot(
         temp_db, monkeypatch):
     import digest_controls_config
