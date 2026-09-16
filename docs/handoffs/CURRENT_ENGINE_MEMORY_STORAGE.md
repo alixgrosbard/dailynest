@@ -1,6 +1,6 @@
 # Private current-engine memory storage
 
-> Current architecture (2026-09-16): verified main `f871bbf4b2e92f9b4759bee2d8e97cc250a8c010` intentionally retires the unused Postgres, dual-write, and Alembic paths. The current memory implementation and tests are SQLite-only, with schema kept inline in `Database._init_db`. The source-admission 4C draft remains unaccepted pending audit in `task-4c-review-pending-sqlite-sync.md`; historical PostgreSQL pass counts below are not current gates.
+> Current architecture (2026-09-16): exact published PR #412 head `8cd4ccfcf261d2415f8f60f347a7ec2ec0182019` is the accepted SQLite-only 4D source-admission integration. It supersedes the earlier 4C draft status; the durable 4D gate is accepted at 409 overlapping tests with one warning. The locally accepted composition helper is `e28d99eb`, while renderer integration remains unaccepted pending tests. The coordinator integration is active, but normal wiring, paging, lifecycle and harness gates remain unfinished. Full CI is red at 18,351 passed, 5 skipped, 56 xfailed, 12 xpassed, 9 warnings and 5 failed: the three health failures are diagnosed global Flask test-fixture pollution with a narrow local restoration repair pending main review, and Frances/SMS remain separate failures. No account grade or provider configuration is claimed; historical PostgreSQL, dual-write and Alembic results below are explicitly historical and are not current gates.
 
 ## Private restart coordinator
 
