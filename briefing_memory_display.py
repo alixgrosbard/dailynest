@@ -113,9 +113,10 @@ def _words(request: dict) -> tuple[dict, str | None]:
         return {}, "malformed_request"
     if any(key not in _REQUEST_FIELDS for key in request):
         return {}, "forged_display_identity"
-    if request.get("section") not in _SECTIONS:
+    section = request.get("section")
+    if not isinstance(section, str) or section not in _SECTIONS:
         return {}, "invalid_section"
-    output: dict[str, Any] = {"section": request["section"]}
+    output: dict[str, Any] = {"section": section}
     for key in ("title", "child"):
         if key in request:
             value = request[key]
@@ -372,13 +373,19 @@ def bind_memory_context_display(
                 memory_accounting, application, scope, response_ref, decision_key,
                 context_id)
             if receipt is None:
-                errors.append(_error("admission_not_applied", index, request, scope))
-                rows.append(_readable_fallback(safe_words))
+                bound_facts = [fact for fact in current
+                               if _identity(fact.get("item_id")) == context_id]
+                reason = ("inactive_parent_state" if len(bound_facts) == 1
+                          and _hidden(bound_facts[0]) else "admission_not_applied")
+                errors.append(_error(reason, index, request, scope))
                 continue
             expected_revision = _revision(receipt.get("revision", binding.get("revision")))
             if expected_revision is None:
-                errors.append(_error("invalid_receipt", index, request, scope))
-                rows.append(_readable_fallback(safe_words))
+                bound_facts = [fact for fact in current
+                               if _identity(fact.get("item_id")) == context_id]
+                reason = ("inactive_parent_state" if len(bound_facts) == 1
+                          and _hidden(bound_facts[0]) else "invalid_receipt")
+                errors.append(_error(reason, index, request, scope))
                 continue
             expected_ref = None
         else:
@@ -398,8 +405,7 @@ def bind_memory_context_display(
         if _revision(fact.get("revision")) != expected_revision:
             errors.append(_error("stale_revision", index, request))
             continue
-        identity_key = (("existing", expected_ref) if expected_ref is not None else
-                        ("new", f"{scope}\x1f{response_ref}"))
+        identity_key = (owner_id, context_id)
         if identity_key in ambiguous_identity:
             errors.append(_error("conflicting_repeat", index, request,
                                  request.get("response_scope") or response_scope))

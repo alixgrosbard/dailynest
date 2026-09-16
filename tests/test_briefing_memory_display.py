@@ -94,6 +94,30 @@ def test_new_request_requires_successfully_applied_admission_and_preserves_ident
     assert result["rows"][0]["revision"] == 0
 
 
+def test_hidden_known_new_admission_is_rejected_before_missing_receipt_fallback():
+    app = _app(admission_refs=[{"decision_key": "admit-key", "context_id": "ctx-new",
+                               "response_ref": "pickup-local", "response_scope": "scope-a"}])
+    bindings = {"scope-a": {"pickup-local": {"context_id": "ctx-new",
+                                                "decision_key": "admit-key",
+                                                "owner_id": "owner-a", "kind": "context",
+                                                "revision": 0}}}
+    result = bind_memory_context_display(
+        [{"section": "Today", "response_ref": "pickup-local",
+          "response_scope": "scope-a", "title": "Pickup plan"}], _snap(), app,
+        _memory(), _snap(_fact(memory_ref="mem-new", context_id="ctx-new",
+                               status="hidden")), "owner-a", bindings=bindings)
+    assert result["rows"] == []
+    assert result["errors"][0]["reason"] == "inactive_parent_state"
+
+
+def test_unhashable_section_is_a_bounded_transport_error():
+    result = bind_memory_context_display(
+        [{"section": {}, "memory_ref": "mem-pickup", "revision": 0,
+          "title": "Pickup plan"}], _snap(), _app(), _memory(), _snap(), "owner-a")
+    assert result["rows"] == []
+    assert result["errors"][0]["reason"] == "invalid_section"
+
+
 def test_reused_admission_allows_current_scope_alias_for_original_receipt_binding():
     fact = _fact(memory_ref="mem-new", context_id="ctx-new")
     app = _app(admission_refs=[{
@@ -112,6 +136,26 @@ def test_reused_admission_allows_current_scope_alias_for_original_receipt_bindin
         bindings=bindings, response_scope="current-build-scope")
     assert result["errors"] == []
     assert result["rows"][0]["item_id"] == "ctx-new"
+
+
+def test_existing_and_new_aliases_for_one_context_are_explicitly_deduplicated():
+    fact = _fact(memory_ref="mem-new", context_id="ctx-new")
+    app = _app(admission_refs=[{"decision_key": "admit-key", "context_id": "ctx-new",
+                               "response_ref": "pickup-local", "response_scope": "scope-a"}])
+    bindings = {"scope-a": {"pickup-local": {"context_id": "ctx-new",
+                                                "decision_key": "admit-key",
+                                                "owner_id": "owner-a", "kind": "context",
+                                                "revision": 0}}}
+    requests = [_request(memory_ref="mem-new"),
+                _request(memory_ref=None, revision=None, response_ref="pickup-local",
+                         response_scope="scope-a")]
+    result = bind_memory_context_display(
+        requests, _snap(fact), app,
+        _memory(applied=[{"decision_key": "admit-key", "context_id": "ctx-new",
+                           "revision": 0, "action": "create"}]),
+        _snap(fact), "owner-a", bindings=bindings)
+    assert len(result["rows"]) == 1
+    assert result["errors"][0]["reason"] == "duplicate_display_request"
 
 
 def test_partial_chain_and_current_parent_state_are_explicit_stale_rejections():
@@ -418,3 +462,63 @@ def test_actual_gathered_provider_union_binds_and_renders_artifact(tmp_path):
         strict_shadow=True)
     assert "Pickup plan" in artifact["html"]
     assert "Pickup plan" in artifact["text"]
+
+
+def test_cross_build_admission_reuse_binds_current_scope_alias(tmp_path):
+    db = Database(str(tmp_path / "display-cross-build.db"))
+    owner = db.create_user("display-cross@example.com", "display-cross-google")
+    source = {"gmail_id": "pickup-mail", "source_mailbox_user_id": "mailbox-a",
+              "source_timestamp": "2026-09-13 09:00:00", "subject": "Pickup",
+              "body": "Pickup policy: Aunt Maya may pick up Jack."}
+    def build(slot):
+        user = db.get_user(owner)
+        checkpoints = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+        claim = checkpoints.claim(user["household_id"], slot, "daily", 1, "worker",
+                                  input_manifest={"source": "pickup-mail"},
+                                  pipeline_version="briefing-pipeline-v1")
+        assert claim.acquired
+        return CheckpointContext(checkpoints, claim.build_id, claim.lease_token)
+    def proposal(scope="scope-a"):
+        return {"_memory_response_scope": scope, "response_ref": "pickup",
+                "reason": "Remember pickup.",
+                "fields": {"context_type": "pickup", "instructions": source["body"]},
+                "source_email_id": source["gmail_id"],
+                "source_mailbox_user_id": source["source_mailbox_user_id"],
+                "source_timestamp": source["source_timestamp"],
+                "evidence_quote": source["body"],
+                "field_quotes": {"instructions": source["body"]}}
+    first_context = build("2026-09-15T07:00:00-04:00")
+
+    def first_writer(snapshot, sources):
+        return {"summary": "Pickup", "events": [], "action_items": [],
+                "_memory_context_display_requests": [{
+                    "section": "Today", "response_ref": "pickup",
+                    "response_scope": "scope-a", "title": "Pickup plan",
+                    "fields": {"description": source["body"]},
+                }], "_memory_new_context_proposals": [proposal()]}
+
+    first = run_memory_stage(
+        db, first_context, owner, "2026-09-15", [source], {"provider": "test"},
+        first_writer, acceptance_time="2026-09-15 12:00:00")
+    assert first["memory"]["display"]["rows"]
+    context_id = first["memory"]["display"]["rows"][0]["item_id"]
+
+    second_context = build("2026-09-16T07:00:00-04:00")
+
+    def second_writer(snapshot, sources):
+        return {"summary": "Pickup", "events": [], "action_items": [],
+                "_memory_context_display_requests": [{
+                    "section": "Tomorrow", "response_ref": "pickup",
+                    "response_scope": "scope-new-build", "title": "Pickup plan",
+                    "fields": {"description": source["body"]},
+                }], "_memory_new_context_proposals": [proposal("scope-new-build")]}
+
+    second = run_memory_stage(
+        db, second_context, owner, "2026-09-16", [source], {"provider": "test"},
+        second_writer, acceptance_time="2026-09-16 12:00:00")
+    assert second["memory"]["display"]["rows"], second["memory"]["display"]
+    assert any("item_id" in row for row in second["memory"]["display"]["rows"]), \
+        second["memory"]["display"]["errors"]
+    assert next(row for row in second["memory"]["display"]["rows"]
+                if "item_id" in row)["item_id"] == context_id
+    assert second["memory"]["display"]["rows"][0]["section"] == "Tomorrow"
