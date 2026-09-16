@@ -6,6 +6,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 import base64
 import binascii
 import html
+import json
 import os
 import re
 import secrets
@@ -6133,17 +6134,10 @@ def dashboard():
 
     done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
-    # Dashboard v3 went to every user May 7 2026 (after a 4-day allowlist test);
-    # v2 (dashboard.html) is no longer rendered to anyone.
-    use_v3 = True
-
-    on_deck_items = []
-    today_label = ''
-    if use_v3:
-        today_label = datetime.now().strftime('%A, %b %-d')
-        on_deck_items = _build_on_deck_items(db, state_owner_uid)
-
-    template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
+    # Dashboard v3 went to every user May 7 2026.
+    today_label = datetime.now().strftime('%A, %b %-d')
+    on_deck_items = _build_on_deck_items(db, state_owner_uid)
+    template_name = 'dashboard_v3.html'
 
     # Household context for the "Add another inbox" pill, modal, banner (Phase 5)
     household_member_count = (
@@ -9527,8 +9521,8 @@ def view_digest(digest_id):
 def settings_pause():
     """Toggle digest active/paused state.
 
-    LEGACY: the old dashboard.html / dashboard_v3.html "Pause" button POSTs
-    here. The NEW vacation-pause feature (GET /settings/pause page +
+    LEGACY: the dashboard "Pause" button POSTs here. The NEW
+    vacation-pause feature (GET /settings/pause page +
     /settings/pause/set + /settings/pause/resume below) uses
     users.pause_until and never touches this route's state.
 
@@ -43724,6 +43718,7 @@ def admin_survey_stats():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    import sqlite3
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -46167,7 +46162,7 @@ _KNOWN_FLAGS = (
     # multi-topic bulletin. Prompt rule 2o + the deterministic backstop
     # (apply_community_news_deadline_guard) ride this one flag, same shape as
     # AVAILABILITY_DATE_SEMANTICS above. Real-model bench-proven 2026-08-10
-    # (community_news_bench.py) before this flag was flipped ON in Render.
+    # against real-model fixtures before this flag was flipped ON in Render.
     ('COMMUNITY_NEWS_DEADLINE_GUARD', 'bool', None),
     ('CONTENT_QUALITY_FIXES', 'bool', None),
     ('SC_MARKETING_HIDE', 'bool', None),

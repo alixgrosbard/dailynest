@@ -118,7 +118,6 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `learned_patterns.py` + `lup_aggregator.py` + `cron_lup_aggregator.py` | **Learned User Patterns (LUP) — the dismiss-learning system.** See `LUP.md`. Replaces the killed A1 sender-blocking. Allowlisted to 4 friendlies. |
 | `templates/settings_learning.html` | "What DailyNest has learned" page. User-facing audit + revoke surface for LUP. |
 | `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
-| `templates/dashboard.html` | Customer dashboard (v2 layout). No longer rendered to anyone — kept on disk only as a rollback artifact. The `dashboard()` route in `web_server.py` hardcodes `use_v3=True` for everyone. |
 | `templates/home_v4.html` | **The live customer home.** Settings-first layout. Rendered when the `HOME_V4` env flag is on (read at call time, so it can be reverted to `dashboard_v3.html` fleet-wide with no redeploy) or `?home_v4=1` forces a preview. `_home_v4_settings.html` is its settings partial. Do not assume it is on — check `/admin/flags`. |
 | `templates/dashboard_v3.html` | Customer dashboard v3. **Superseded by `home_v4.html`; kept on disk as the one-flip rollback target.** The `dashboard()` route still hardcodes `use_v3=True`, so this is what renders if `HOME_V4` is off. |
 | `render.yaml` | Documents all Render services (web + 3 cron). |
