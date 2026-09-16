@@ -191,6 +191,7 @@ def test_gmail_and_digest_sender_public_send_entries_hit_delivery_guard():
     root, db_path, output_dir = task_paths()
     try:
         with isolated_rehearsal(root, db_path, output_dir):
+            from database import Database
             from digest_sender import DigestSender
             # tests/conftest supplies a mock Gmail module globally; load the
             # real source entry point under an isolated module namespace.
@@ -198,9 +199,12 @@ def test_gmail_and_digest_sender_public_send_entries_hit_delivery_guard():
             with pytest.raises(RuntimeError, match='delivery'):
                 RealGmailClient.__new__(RealGmailClient).send_email(
                     'test@example.invalid', 'subject', '<p>body</p>')
+            sender = DigestSender(
+                None, 'https://dailynest.io', Database(str(db_path)),
+                user_id='rehearsal-user')
             with pytest.raises(RuntimeError, match='delivery'):
-                DigestSender.__new__(DigestSender).send_week_ahead(
-                    ['test@example.invalid'], [], [])
+                sender.generate_and_send(
+                    ['test@example.invalid'], {}, email_count=0)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
