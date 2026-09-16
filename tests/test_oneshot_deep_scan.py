@@ -232,19 +232,19 @@ def test_deep_scan_strips_foreign_org_prefix_before_persist():
     assert not any((t or '').startswith('Ramapo') for t in stored)
 
 
-def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
+def test_maybe_spawn_deep_scan_for_every_customer(monkeypatch):
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
-            'u1', 'alixgrosbard@gmail.com') is False
-        assert spawn.called is False
+            'u1', 'alixgrosbard@gmail.com') is True
+        assert spawn.called is True
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
             'u1', 'alixgrosbard@gmail.com') is True
         assert spawn.called is True
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
-            'u1', 'stranger@example.com') is False
+            'u1', 'stranger@example.com') is True
 
 
 # ---------------------------------------------------------------- first-send double-check

@@ -191,9 +191,6 @@ def automatic_advance_scope() -> set:
         return set()
     try:
         import letter_ledger_live
-        import oneshot_digest
-        if not oneshot_digest.oneshot_digest_enabled():
-            return set()
         if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
             return set()
         return set(letter_ledger_live.scope())

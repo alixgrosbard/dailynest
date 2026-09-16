@@ -68,19 +68,13 @@ def test_matches_new_layout_enabled_for_default(monkeypatch):
 # CHANGE 2 — main.py's resolved variant is unchanged by the refactor
 # ===========================================================================
 
-def test_main_uses_the_shared_resolver_not_inline_logic():
+def test_main_stamps_the_20_live_format():
     import inspect
 
     import main
-    src = inspect.getsource(main.run_digest_for_user)
-    # main.py now delegates to the single source of truth...
-    assert 'resolve_render_variant' in src
-    # ...and no longer flips the variant with the old inline new_layout_enabled
-    # block (which set render_variant = 'new' directly).
-    assert "render_variant = 'new'" not in src
-    # The auto-resolve (no subject prefix) contract is preserved.
-    assert '_auto_new_layout' in src
-    assert "'' if _auto_new_layout else" in src
+    src = inspect.getsource(main._run_oneshot_live_digest)
+    assert 'stamp_live_format(sender)' in src
+    assert 'resolve_render_variant' not in src
 
 
 def test_main_auto_resolve_matches_helper(monkeypatch):

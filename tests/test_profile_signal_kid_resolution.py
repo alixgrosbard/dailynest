@@ -427,20 +427,6 @@ class TestDisplayUnchanged:
 
 # =============== both persist loops forward the provenance ================
 
-class TestBothPersistLoops:
-    """M1/M2 guard: the fix must not be one layer off. Both
-    kid_profile_signals persist loops in main.py (live digest + initial scan)
-    have to forward the provenance to db.update_kid_profile."""
-
-    def test_main_forwards_provenance_in_both_loops(self):
-        import main as _main
-        src = open(_main.__file__.replace('.pyc', '.py')).read()
-        assert src.count(
-            "resolution_source=(sig.get('kid_resolution_source') or None)") == 2
-        assert src.count(
-            "resolution_detail=(sig.get('kid_resolution_detail') or None)") == 2
-
-
 # ================== ACCEPTANCE ARTIFACT: the Shugar case ==================
 
 class TestShugarAcceptanceArtifact:

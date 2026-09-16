@@ -5277,8 +5277,9 @@ class DigestSender:
                 # person to review. This is tied to the letter contract, not
                 # to today's founder-only allowlist, so a future narrow
                 # rollout cannot accidentally reintroduce a waiting room.
-                never_hold=self._one_brain_safety_gate_never_holds(
-                    parsed_data),
+                never_hold=(
+                    bool(getattr(self, '_oneshot_path', False))
+                    or self._one_brain_safety_gate_never_holds(parsed_data)),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "

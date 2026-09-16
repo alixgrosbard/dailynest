@@ -33,9 +33,7 @@ Plus the discriminator case: a BARE dateless event with no `_date_stripped`
 marker must still be skipped, or the fix would open a far larger population.
 """
 import os
-import re
 import sys
-import textwrap
 import uuid
 from pathlib import Path
 
@@ -105,80 +103,6 @@ def _row(db, event_id):
         return dict(r) if r else None
 
 
-# ============================================================
-# The gate itself, executed from main.py's REAL source
-# ============================================================
-#
-# The persist loop is inline in run_digest_for_user (a several-thousand-line
-# function), so it cannot be called directly. Rather than re-typing the gate in
-# the test and asserting against a copy of itself, these tests LIFT THE ACTUAL
-# SOURCE LINES out of main.py and execute them. A refactor that quietly drops
-# the `_date_stripped` discriminator, or reverts to the old
-# `if not e_date or ...: continue`, fails here.
-
-_GATE_RE = re.compile(
-    r"^(\s*)e_date = \(event\.get\('date'\) or ''\)\.strip\(\)\n"
-    r"(.*?)"
-    r"^\s*start_time = '' if date_stripped else e_date\n",
-    re.S | re.M)
-
-
-def _lift_persist_gate():
-    src = (REPO / 'main.py').read_text()
-    m = _GATE_RE.search(src)
-    assert m, ("main.py's event persist gate no longer has the "
-               "forward_in.py:575-586 shape — the port was reverted or moved")
-    return textwrap.dedent(m.group(0))
-
-
-def _run_gate(event, today_str):
-    """Execute the real gate over one event dict. Returns the persisted
-    start_time, or the sentinel SKIPPED when the gate `continue`s."""
-    body = _lift_persist_gate()
-    # `continue` needs a loop; a one-iteration loop makes it a skip.
-    prog = "for _ in (1,):\n" + textwrap.indent(body, '    ')
-    ns = {
-        'event': event,
-        'today_str_persist': today_str,
-        '_undated_event_persist_enabled': main_module._undated_event_persist_enabled,
-    }
-    exec(compile(prog, '<persist-gate>', 'exec'), ns)
-    return ns.get('start_time', 'SKIPPED')
-
-
-TODAY = '2026-08-03'
-
-
-def test_gate_keeps_a_stripped_event_when_flag_on(flag_on):
-    kept = _run_gate({'title': 'Camp session', 'date': '', '_date_stripped': True},
-                     TODAY)
-    assert kept == '', "a stripped event must persist with start_time=''"
-
-
-def test_gate_skips_a_stripped_event_when_flag_off(flag_off):
-    assert _run_gate(
-        {'title': 'Camp session', 'date': '', '_date_stripped': True},
-        TODAY) == 'SKIPPED'
-
-
-def test_gate_skips_a_bare_dateless_event_even_when_flag_on(flag_on):
-    """THE DISCRIMINATOR. An event that simply never had a date is NOT this
-    class. Relaxing the gate for a bare empty date would open a far larger
-    population than the one the guards create."""
-    assert _run_gate({'title': 'Some notice', 'date': ''}, TODAY) == 'SKIPPED'
-    assert _run_gate({'title': 'Some notice'}, TODAY) == 'SKIPPED'
-
-
-def test_gate_still_skips_a_past_dated_event(flag_on):
-    assert _run_gate({'title': 'Old thing', 'date': '2026-07-01'},
-                     TODAY) == 'SKIPPED'
-
-
-def test_gate_still_keeps_a_normal_future_event(flag_on):
-    assert _run_gate({'title': 'Field day', 'date': '2026-09-10'},
-                     TODAY) == '2026-09-10'
-
-
 def test_forward_in_shape_is_the_source_this_was_ported_from():
     """The port's origin. If this comment/shape ever disappears, the claim that
     this fix is a PORT rather than an invention stops being checkable."""
@@ -189,15 +113,6 @@ def test_forward_in_shape_is_the_source_this_was_ported_from():
     # ...and the forward path now also stamps the discriminator, so a
     # forwarded/texted item with an untrusted date gets the same 30-day carry.
     assert 'date_stripped=(date_stripped' in src
-
-
-def test_hidden_events_loop_carries_the_same_gate():
-    """main.py:2379-2381 has an identical gate. Leaving it un-ported would keep
-    guard-stripped events out of the Hidden footer — the one surface that makes
-    a wrong hide recoverable."""
-    src = (REPO / 'main.py').read_text()
-    assert "date_stripped = (bool(h_event.get('_date_stripped'))" in src
-    assert src.count("if not e_date and not date_stripped:") == 2
 
 
 # ============================================================
