@@ -220,8 +220,12 @@ def test_new_signup_still_emails_the_founder(monkeypatch):
     sent = []
 
     class FakeDB:
+        def __init__(self):
+            self.rows = {}
+
         def get_user(self, user_id):
             return {
+                'id': user_id,
                 'email': 'sam@example.com',
                 'display_name': 'Sam',
                 'utm_source': '',
@@ -231,6 +235,35 @@ def test_new_signup_still_emails_the_founder(monkeypatch):
 
         def get_user_children(self, user_id):
             return [{'name': 'Mia', 'school': 'PS 1'}]
+
+        def get_user_tokens(self, user_id):
+            return None
+
+        def get_lifecycle_send(self, user_id, campaign, step, episode_id):
+            return self.rows.get((user_id, campaign, step, episode_id))
+
+        def insert_lifecycle_send_if_absent(self, **kwargs):
+            key = (kwargs['user_id'], kwargs['campaign'], kwargs['step'],
+                   kwargs.get('episode_id') or '')
+            if key in self.rows:
+                return False
+            self.rows[key] = dict(kwargs, send_status=kwargs.get('send_status', 'queued'))
+            return True
+
+        def insert_lifecycle_send(self, **kwargs):
+            key = (kwargs['user_id'], kwargs['campaign'], kwargs['step'],
+                   kwargs.get('episode_id') or '')
+            row = self.rows.get(key)
+            if row and row.get('send_status') == 'claimed':
+                return False
+            self.rows[key] = dict(row or {}, **kwargs)
+            return True
+
+        def update_lifecycle_send_status(self, user_id, campaign, step,
+                                         episode_id, send_status,
+                                         provider_message_id=None):
+            row = self.rows[(user_id, campaign, step, episode_id)]
+            row['send_status'] = send_status
 
     import email_service
     import web_server

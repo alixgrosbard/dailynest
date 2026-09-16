@@ -1555,16 +1555,14 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
         print(f"[reauth-pause] job mark failed (non-fatal): {_je}")
     if newly:
         try:
-            from web_server import _send_admin_alert
-            _send_admin_alert(
-                f"Customer must reconnect Gmail: {email}",
-                f"What happened: DailyNest can no longer read {email}'s Gmail.\n\n"
-                f"What DailyNest did: Paused briefings and stopped automatic "
-                f"retries. The approved reconnect sequence will contact the "
-                f"customer when enabled.\n\n"
-                f"What you need to do: Nothing right now. If the customer does "
-                f"not reconnect, follow up from the admin page.\n\n"
-                f"Customer ID: {user_id}")
+            from founder_notify import queue_gmail_status_alert
+            fresh_user = db.get_user(user_id) or user or {
+                'id': user_id, 'email': email}
+            queue_gmail_status_alert(
+                db, fresh_user,
+                next_step='Review Admin if the customer needs a personal follow-up.',
+                episode_id=fresh_user.get('reconnect_episode_id') or
+                           fresh_user.get('reauth_required_at'))
         except Exception as _ae:
             print(f"[reauth-pause] founder alert failed (non-fatal): {_ae}")
     try:
@@ -1613,11 +1611,41 @@ def _maybe_send_reauth_email(db, user_id):
         print(f"[reauth-pause] {user.get('email')} not in "
               f"REAUTH_RESCUE_ACCOUNTS; reconnect email skipped")
         return
-    send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
+    try:
+        send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
+    except Exception as _send_err:
+        print(f"[reauth-pause] reconnect send failed (non-fatal): {_send_err}")
+        try:
+            from founder_notify import queue_recovery_alert
+            from lifecycle import build_reconnect_email
+            first_name = (user.get('display_name') or '').split()
+            built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                          user['email'])
+            queue_recovery_alert(
+                db, user, recovery_step='Gmail reconnect reminder',
+                subject=built['subject'], result='failed',
+                next_step='DailyNest will retry this reminder; check Admin if it keeps failing.',
+                event_step='legacy_reconnect_1')
+        except Exception as _ae:
+            print(f"[reauth-pause] founder receipt failed (non-fatal): {_ae}")
+        return
     try:
         db.mark_reauth_email_sent(user_id)
     except Exception as _me:
         print(f"[reauth-pause] mark_reauth_email_sent failed (non-fatal): {_me}")
+    try:
+        from founder_notify import queue_recovery_alert
+        from lifecycle import build_reconnect_email
+        first_name = (user.get('display_name') or '').split()
+        built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                      user['email'])
+        queue_recovery_alert(
+            db, user, recovery_step='Gmail reconnect reminder',
+            subject=built['subject'], result='sent',
+            next_step='Automatic reminders have stopped. Follow up personally if needed.',
+            event_step='legacy_reconnect_1')
+    except Exception as _me:
+        print(f"[reauth-pause] founder sent receipt failed (non-fatal): {_me}")
 
 
 def _first_send_gate_sentinel(db, user_id):
