@@ -143,10 +143,13 @@ def test_the_senders_subject_cannot_rescue_a_pitch(monkeypatch):
             row, row['task'], blob, CHILDREN) is True
 
 
-def test_a_kid_pill_the_writer_wrote_still_exempts(monkeypatch):
-    """Same rule as the parent-life floor: a pill on a row the writer
-    wrote this morning is the writer's word and is trusted; a pill on a
-    store-carried row is whatever an earlier morning guessed."""
+def test_kid_pill_does_not_exempt_unsupported_campaigns(monkeypatch):
+    """The kid pill alone is not evidence for a campaign row.
+
+    PR355 deliberately stopped trusting pills after a writer re-emitted
+    parent errands from Remember without a store marker. A field-trip row
+    whose own words name Bodey remains exempt.
+    """
     monkeypatch.delenv('ONESHOT_CREATOR_PITCH_FLOOR', raising=False)
     parsed = _letter(actions=[
         {'task': 'Confirm the gifting campaign package', 'child': 'Bodey'},
@@ -156,7 +159,11 @@ def test_a_kid_pill_the_writer_wrote_still_exempts(monkeypatch):
     ])
     titles = {f['title']
               for f in od.creator_pitch_findings(parsed, CHILDREN)}
-    assert titles == {'Confirm the other gifting campaign shipment'}
+    assert titles == {
+        'Confirm the gifting campaign package',
+        'Confirm the other gifting campaign shipment',
+    }
+    assert "Sign Bodey's field trip form" not in titles
 
 
 def test_teacher_and_school_rows_survive_their_needles(monkeypatch):

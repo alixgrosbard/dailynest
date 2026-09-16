@@ -316,11 +316,32 @@ def test_oneshot_html_shows_the_phase_in_days():
         assert text.lower().count('pre-k transition') >= 6
         assert 'September 10' in text
         assert 'September 22' in text
-        # Every event keeps the 7am three buttons even with no gmail_id.
-        assert html.count('<!--dn-acts:3-->') >= 8
-        assert html.count('+ Calendar') >= 8
-        assert html.count('See email') >= 8
-        assert html.count('>Hide<') >= 8
+        # Every event keeps the three visible controls in order even with no
+        # source id. Only +Calendar is a live link in a read-only shadow;
+        # See email and Hide stay visible but disabled and link-free.
+        from bs4 import BeautifulSoup, Comment
+        soup = BeautifulSoup(html, 'html.parser')
+        markers = soup.find_all(
+            string=lambda value: isinstance(value, Comment)
+            and value.startswith('dn-acts:'))
+        assert len(markers) == 8
+        for marker in markers:
+            assert marker == 'dn-acts:1'
+            row = marker.find_parent('tr')
+            controls = [tag for tag in row.select(
+                'a, [aria-disabled="true"]')
+                        if tag.get_text(strip=True) in
+                        ('+Calendar', 'See email', 'Hide')]
+            assert [tag.get_text(strip=True) for tag in controls] == [
+                '+Calendar', 'See email', 'Hide']
+            calendar, source, hide = controls
+            assert calendar.has_attr('href')
+            assert 'calendar.google.com' in calendar['href']
+            for unavailable in (source, hide):
+                assert unavailable.get('aria-disabled') == 'true'
+                assert not unavailable.has_attr('href')
+            assert source.get('title') == 'Original email unavailable'
+            assert 'Did it' not in row.get_text(' ', strip=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

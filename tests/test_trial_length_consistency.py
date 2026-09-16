@@ -74,6 +74,30 @@ def _read(rel):
         return fh.read()
 
 
+_JINJA_TAG = re.compile(r'\{%-?\s*(if|elif|else|endif)\b([^%]*?)-?%\}',
+                        re.I)
+
+
+def _legacy_plan_branch(src):
+    """Return the rendered legacy branch of the two-mode plan template."""
+    start = src.index('{% if signup_v2_on %}')
+    depth = 1
+    branch_start = None
+    for match in _JINJA_TAG.finditer(src, start + len('{% if signup_v2_on %}')):
+        kind = match.group(1).lower()
+        if kind == 'if':
+            depth += 1
+        elif kind == 'endif':
+            depth -= 1
+            if depth == 0:
+                if branch_start is None:
+                    raise AssertionError('SIGNUP_V2 has no legacy else branch')
+                return src[branch_start:match.start()]
+        elif kind == 'else' and depth == 1:
+            branch_start = match.end()
+    raise AssertionError('unterminated SIGNUP_V2 branch')
+
+
 def _trial_days():
     import billing
     return billing.trial_days_for_cohort(None)
@@ -154,7 +178,7 @@ class TestZeroDollarEmphasis:
             'the first number a visitor sees')
 
     def test_on_onboarding_it_sits_above_the_cadence_choice(self):
-        src = _read('templates/onboard/plan.html')
+        src = _legacy_plan_branch(_read('templates/onboard/plan.html'))
         zero = src.index('Pay nothing for 30 days')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option

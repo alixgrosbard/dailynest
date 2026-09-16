@@ -48,12 +48,15 @@ _ROUTE_ANCHOR = 'if card_free_trial_enabled()'
 class TestOnboardingBranch:
     def test_no_card_branch_exists_and_skips_stripe(self):
         src = _read('web_server.py')
+        helper_i = src.index('def _post_signup_landing():')
+        helper = src[helper_i:helper_i + 600]
+        assert "return url_for('dashboard', first_digest='1')" in helper
         i = src.index(_ROUTE_ANCHOR)
         window = src[i:i + 2600]
         assert '_fire_first_digest_async' in window, \
             'the no-card path must still fire the first digest'
-        assert "redirect(url_for('dashboard', first_digest='1'))" in window, \
-            'the no-card path must land on the dashboard like billing_success does'
+        assert 'redirect(_post_signup_landing())' in window, \
+            'the no-card path must use the shared post-signup landing helper'
         # The Stripe call must come AFTER the branch, not inside it.
         assert 'create_checkout_session' not in window.split('return redirect')[0]
 

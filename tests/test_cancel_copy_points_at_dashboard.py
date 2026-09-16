@@ -210,9 +210,13 @@ class TestScheduleScreenAgreesWithItsOwnHandler:
         # `or trial_experiment.user_skips_card(user)` (the trial_card_required
         # no_card arm shares this branch), and the branch grew a conversion
         # stamp, so the windows widened with it.
+        helper_i = src.index('def _post_signup_landing():')
+        helper = src[helper_i:helper_i + 600]
+        assert "return url_for('welcome')" in helper
+        assert "return url_for('dashboard', first_digest='1')" in helper
         i = src.index('if card_free_trial_enabled()')
         window = src[i:i + 2600]
-        assert "redirect(url_for('dashboard', first_digest='1'))" in window
+        assert 'redirect(_post_signup_landing())' in window
         assert 'create_checkout_session' in src[i + 2600:i + 5000]
 
     def test_the_first_digest_fires_before_stripe_either_way(self):
