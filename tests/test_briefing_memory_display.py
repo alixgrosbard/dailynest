@@ -7,7 +7,8 @@ import types
 import pytest
 
 from briefing_checkpoints import CheckpointContext, Checkpoints
-from briefing_memory_display import bind_memory_context_display
+from briefing_memory_display import (bind_memory_context_display,
+                                      memory_context_binding_digest)
 from briefing_memory_restart import run_memory_stage
 from database import Database
 from oneshot_digest import render_oneshot_artifact
@@ -143,6 +144,25 @@ def test_existing_request_binds_exact_frozen_identity_and_writer_words():
         "fields": {"description": "Aunt Maya picks up Jack."},
         "source": fact["source"],
     }]
+
+
+@pytest.mark.parametrize("change", [
+    lambda rows, marker: rows[0].update({"title": "Changed wording"}),
+    lambda rows, marker: rows[0]["source"].update({"source_id": "other-source"}),
+    lambda rows, marker: marker["rows"][0].update({"expected_revision": 99}),
+    lambda rows, marker: marker.update({"error_count": 1}),
+])
+def test_binding_digest_covers_words_identity_and_completeness(change):
+    fact = _fact()
+    result = bind_memory_context_display(
+        [_request()], _snap(fact), _app(), _memory(), _snap(fact), "owner-a")
+    marker = result["binding"]
+    assert marker["binding_digest"] == memory_context_binding_digest(
+        marker, result["rows"])
+    rows = copy.deepcopy(result["rows"])
+    changed_marker = copy.deepcopy(marker)
+    change(rows, changed_marker)
+    assert memory_context_binding_digest(changed_marker, rows) != marker["binding_digest"]
 
 
 def test_new_request_requires_successfully_applied_admission_and_preserves_identity():
@@ -523,6 +543,7 @@ def test_actual_gathered_provider_union_binds_and_renders_artifact(tmp_path):
     assert marker["schema_version"] == 1
     assert marker["owner_id"] == owner
     assert marker["snapshot_digest"]
+    assert marker["binding_digest"]
     assert marker["rows"] == [{"row_index": 0, "section": "Today",
                                "item_id": "ctx-gathered", "memory_ref": ref,
                                "expected_revision": 0}]

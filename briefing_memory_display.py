@@ -9,6 +9,8 @@ perform persistence, or manufacture identity from provider output.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -139,6 +141,29 @@ def _words(request: dict) -> tuple[dict, str | None]:
     return output, None
 
 
+def memory_context_binding_digest(marker: dict, rows: list[dict]) -> str:
+    """Hash the complete server binding without trusting it as authentication.
+
+    ``snapshot_digest`` is the frozen input provenance and may legitimately
+    differ from the current memory manifest after an admission or update.
+    This separate digest covers the exact owner, frozen provenance, readable
+    rows, row mapping, and completeness state so a normal-route consumer can
+    detect any alteration between binding and rendering.
+    """
+    material = {
+        "schema_version": marker["schema_version"],
+        "owner_id": marker["owner_id"],
+        "snapshot_digest": marker["snapshot_digest"],
+        "rows": rows,
+        "marker_rows": marker["rows"],
+        "error_count": marker["error_count"],
+        "incomplete": marker["incomplete"],
+    }
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=True, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _readable_fallback(words: dict) -> dict:
     """Keep valid writer wording while making both identity controls inert."""
     result = copy.deepcopy(words)
@@ -160,9 +185,11 @@ def _binding_marker(rows: list[dict], errors: list[dict], owner_id: str,
             bound_rows.append({"row_index": index, "section": section,
                                "item_id": item_id, "memory_ref": memory_ref,
                                "expected_revision": revision})
-    return {"schema_version": 1, "owner_id": safe_owner,
-            "snapshot_digest": safe_digest, "rows": bound_rows,
-            "error_count": len(errors), "incomplete": bool(errors)}
+    marker = {"schema_version": 1, "owner_id": safe_owner,
+              "snapshot_digest": safe_digest, "rows": bound_rows,
+              "error_count": len(errors), "incomplete": bool(errors)}
+    marker["binding_digest"] = memory_context_binding_digest(marker, rows)
+    return marker
 
 
 def _successes(memory: Any) -> list[dict]:
