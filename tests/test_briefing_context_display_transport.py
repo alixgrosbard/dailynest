@@ -10,6 +10,7 @@ import types
 import pytest
 
 import oneshot_digest as od
+import oneshot_source_binding as source_binding
 
 
 class _Response:
@@ -122,6 +123,8 @@ def test_brief_daily_normalizes_exclusive_existing_and_new_targets_with_server_s
     {"section": "Today", "response_ref": "new-1", "title": {"nested": "leak"}},
     {"section": "Today", "response_ref": "new-2", "title": "ok",
      "owner_id": "secret-owner"},
+    {"section": "Today", "response_ref": "new-3", "title": "ok",
+     "_memory_context_rows": [{"item_id": "forged"}]},
 ])
 def test_brief_daily_rejects_malformed_requests_without_nested_payload_leaks(bad):
     payload = {
@@ -184,6 +187,103 @@ def test_invalid_section_is_rejected_without_falling_back_to_a_section():
     assert parsed["_memory_context_display_requests"] == []
     assert parsed["_memory_context_display_errors"][0]["reason"] == \
         "invalid_section"
+
+
+@pytest.mark.parametrize("section", [["Today"], {"section": "Today"}, None])
+def test_non_scalar_or_missing_section_is_rejected_as_transport_error(section):
+    payload = {
+        "summary": "ok", "events": [], "action_items": [],
+        "context_display_requests": [{
+            "section": section, "response_ref": "bad", "title": "No"
+        }],
+    }
+    parsed, *_ = _run_daily(_Client([payload]), snapshot=_snapshot())
+
+    assert parsed["_memory_context_display_requests"] == []
+    assert parsed["_memory_context_display_errors"][0]["reason"] == \
+        "invalid_section"
+
+
+def test_fields_title_is_preserved_as_readable_transport_wording():
+    payload = {
+        "summary": "ok", "events": [], "action_items": [],
+        "context_display_requests": [{
+            "section": "Today", "response_ref": "title-field",
+            "fields": {"title": "Pickup policy"},
+        }],
+    }
+    parsed, *_ = _run_daily(_Client([payload]), snapshot=_snapshot())
+
+    assert parsed["_memory_context_display_requests"][0]["fields"] == {
+        "title": "Pickup policy"
+    }
+
+
+def test_explicit_null_display_container_is_not_treated_as_omission():
+    payload = {"summary": "ok", "events": [], "action_items": [],
+               "context_display_requests": None}
+    parsed, *_ = _run_daily(_Client([payload]), snapshot=_snapshot())
+
+    assert parsed["_memory_context_display_requests"] == []
+    assert parsed["_memory_context_display_errors"][0]["reason"] == \
+        "malformed_request_container"
+
+
+def test_daily_marks_conflicting_same_target_repeats_without_dropping_either():
+    payload = {
+        "summary": "ok", "events": [], "action_items": [],
+        "context_display_requests": [
+            {"section": "Today", "response_ref": "same", "title": "First"},
+            {"section": "Today", "response_ref": "same", "title": "Second"},
+            {"section": "Today", "response_ref": "other", "title": "First"},
+            {"section": "Today", "response_ref": "other", "title": "First"},
+        ],
+    }
+    parsed, *_ = _run_daily(_Client([payload]), snapshot=_snapshot())
+
+    assert [item["response_ref"] for item in
+            parsed["_memory_context_display_requests"]] == [
+                "same", "same", "other", "other"]
+    assert len(parsed["_memory_context_display_conflicts"]) == 1
+    assert parsed["_memory_context_display_conflicts"][0]["reason"] == \
+        "conflicting_duplicate_display_request"
+
+
+def test_source_correction_retry_keeps_display_transport_from_selected_response():
+    email = _email()
+    registry = source_binding.build_registry([email], _user()["email"],
+                                             mailbox_user_id="u1")
+    source_ref = registry.entries[0].source_ref
+    bad = {
+        "summary": "ok", "events": [{"title": "Pickup",
+                                        "source_kind": "email",
+                                        "source_ref": "bogus-ref"}],
+        "action_items": [],
+        "context_display_requests": [{
+            "section": "Today", "response_ref": "old", "title": "Old"
+        }],
+    }
+    corrected = {
+        "summary": "ok", "events": [], "action_items": [],
+        "source_groups": [{
+            "source_ref": source_ref,
+            "events": [{
+                "title": "Pickup",
+                "source_evidence": {
+                    "identity": "Please follow the pickup policy"
+                },
+            }],
+            "action_items": [],
+        }],
+        "context_display_requests": [{
+            "section": "Tomorrow", "response_ref": "new", "title": "New"
+        }],
+    }
+    parsed, _resp, _data, _used_lean = _run_daily(
+        _Client([bad, corrected]), emails=[email], snapshot=_snapshot())
+
+    assert [item["response_ref"] for item in
+            parsed["_memory_context_display_requests"]] == ["new"]
 
 
 def test_empty_memory_snapshot_still_transports_new_request():
@@ -264,6 +364,27 @@ def test_gathered_union_keeps_scoped_display_errors_alongside_valid_chunks():
     assert errors[0]["reason"] == "forbidden_metadata"
     assert "leak" not in repr(errors)
     assert errors[0]["response_scope"].startswith("scope_")
+
+
+def test_gathered_union_keeps_distinct_same_wording_response_refs():
+    payloads = [
+        {"summary": "one", "events": [], "action_items": [],
+         "context_display_requests": [{
+             "section": "Today", "response_ref": "ctx-a", "title": "Same wording"
+         }]},
+        {"summary": "two", "events": [], "action_items": [],
+         "context_display_requests": [{
+             "section": "Today", "response_ref": "ctx-b", "title": "Same wording"
+         }]},
+    ]
+    parsed = od._brief_gathered(
+        _user(), [{"name": "Sam"}], [_email("source-1"), _email("source-2")],
+        "2026-09-15", _Client(payloads), "test-model", "u1",
+        one_brain=True, chunk_size=1, memory_snapshot=_snapshot())
+
+    assert [item["response_ref"] for item in
+            parsed["_memory_context_display_requests"]] == ["ctx-a", "ctx-b"]
+    assert parsed.get("_memory_context_display_conflicts") is None
 
 
 def test_no_memory_daily_output_has_no_display_transport_keys():

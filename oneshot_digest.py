@@ -4047,7 +4047,7 @@ def _normalize_context_display_request(raw, request_index):
         return None, _context_display_error(
             raw, 'forbidden_metadata', request_index)
     section = raw.get('section')
-    if section not in _CONTEXT_DISPLAY_SECTIONS:
+    if not isinstance(section, str) or section not in _CONTEXT_DISPLAY_SECTIONS:
         return None, _context_display_error(
             raw, 'invalid_section', request_index)
     if has_memory and not memory_ref:
@@ -4095,7 +4095,7 @@ def _normalize_context_display_request(raw, request_index):
         safe_fields[key] = value.strip()
     if not title and not (set(safe_fields) &
                           {'name', 'description', 'instructions', 'policy',
-                           'contact'}):
+                           'contact', 'title'}):
         return None, _context_display_error(
             raw, 'display_words_required', request_index)
     normalized = {'section': section}
@@ -4115,24 +4115,44 @@ def _normalize_context_display_request(raw, request_index):
 def _normalize_context_display_requests(data):
     """Normalize optional display transport from a provider response."""
     if not isinstance(data, dict):
-        return None, None
+        return None, None, None
+    has_top_level = 'context_display_requests' in data
     raw_requests = data.get('context_display_requests')
-    if raw_requests is None and isinstance(data.get('memory_decisions'), dict):
-        raw_requests = data['memory_decisions'].get('context_display_requests')
-    if raw_requests is None:
-        return None, None
+    nested_decisions = data.get('memory_decisions')
+    if (not has_top_level and
+            isinstance(nested_decisions, dict) and
+            'context_display_requests' in nested_decisions):
+        raw_requests = nested_decisions.get('context_display_requests')
+    if raw_requests is None and not has_top_level and not (
+            isinstance(nested_decisions, dict) and
+            'context_display_requests' in nested_decisions):
+        return None, None, None
     if not isinstance(raw_requests, (list, tuple)):
         return [], [_context_display_error(
-            {}, 'malformed_request_container', None)]
+            {}, 'malformed_request_container', None)], []
     requests = []
     errors = []
+    conflicts = []
+    seen = {}
     for index, raw in enumerate(raw_requests):
         request, error = _normalize_context_display_request(raw, index)
         if request is not None:
             requests.append(request)
+            identity = (('memory' if 'memory_ref' in request else 'response'),
+                        request.get('memory_ref') or request.get('response_ref'))
+            prior = seen.get(identity)
+            if prior is not None and prior != request:
+                conflicts.append({
+                    'reason': 'conflicting_duplicate_display_request',
+                    'request_index': index,
+                    'memory_ref': request.get('memory_ref'),
+                    'response_ref': request.get('response_ref'),
+                })
+            else:
+                seen.setdefault(identity, request)
         if error is not None:
             errors.append(error)
-    return requests, errors
+    return requests, errors, conflicts
 
 
 def _safe_memory_proposal_index(value):
@@ -4431,11 +4451,13 @@ def _normalize_parsed(data, children, one_brain=False, memory_snapshot=None):
     }
     if one_brain:
         if memory_snapshot is not None:
-            display_requests, display_errors = \
+            display_requests, display_errors, display_conflicts = \
                 _normalize_context_display_requests(data)
             if display_requests is not None:
                 parsed['_memory_context_display_requests'] = display_requests
                 parsed['_memory_context_display_errors'] = display_errors or []
+                if display_conflicts:
+                    parsed['_memory_context_display_conflicts'] = display_conflicts
         if data.get('memory_decisions'):
             memory_decisions = data.get('memory_decisions')
             parsed['_memory_decisions'] = (dict(memory_decisions)
