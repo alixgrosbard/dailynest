@@ -243,3 +243,27 @@ def test_new_signup_still_emails_the_founder(monkeypatch):
     assert sent[0]['subject'] == 'New signup: Sam'
     assert 'Mia at PS 1' in sent[0]['html_body']
     assert 'Organic' in sent[0]['html_body']
+
+
+def test_google_signup_alerts_before_onboarding(client, monkeypatch, temp_db):
+    """The Google-first door creates users without touching /start."""
+    import web_server
+
+    uid = temp_db.create_user('google-new@example.com', 'g-new', 'Google New')
+    monkeypatch.setattr(
+        web_server, 'handle_oauth_callback',
+        lambda args: {
+            'user_id': uid,
+            'email': 'google-new@example.com',
+            'display_name': 'Google New',
+            'is_new_user': True,
+            'onboarding_complete': False,
+        },
+    )
+    alerted = []
+    monkeypatch.setattr(web_server, '_notify_new_signup', alerted.append)
+
+    response = client.get('/auth/callback?code=x&state=y')
+
+    assert response.status_code == 302
+    assert alerted == [uid]

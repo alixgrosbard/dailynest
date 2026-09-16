@@ -614,11 +614,12 @@ _AD_LABELS = {
 
 
 def _notify_new_signup(user_id: str):
-    """Email the founder the moment a new customer finishes signing up.
+    """Email the founder when a new customer account is created.
 
-    Called once per user from _fire_first_digest_async, behind the same
-    atomic claim that guarantees a single first digest, so it cannot
-    double-send across the onboarding and /billing/success paths.
+    The two callers sit immediately after the two real account-creation
+    doors: email-first /start and Google-first OAuth. Existing, resumed,
+    adopted, and invited-partner accounts do not reach those calls, so a
+    login or first briefing cannot masquerade as another signup.
 
     Includes the paid-ad attribution captured at landing (utm_* columns on
     users) so the answer to "is the spend working" is in the email itself
@@ -668,7 +669,8 @@ def _notify_new_signup(user_id: str):
                 '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
                 'padding:20px;max-width:520px;">'
                 '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
+                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">'
+                'New signup</p>'
                 f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
                 f'{name or email}</h2>'
                 '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
@@ -1544,8 +1546,8 @@ def _start_scheduler():
 
         # ============ MORNING QA REPORT ============
         # The founder's ONE merged morning email: what the evening spot-check
-        # found, what the overnight fixer handled (Production Log), and the
-        # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
+        # found and what the overnight fixer handled (Production Log). Runs
+        # daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
         # logged its work. Threaded like every other interval/cron job so the
         # assembly + Notion read + Resend send never hold APScheduler's
@@ -1559,7 +1561,8 @@ def _start_scheduler():
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import build_morning_report
+                from morning_report import (build_morning_report,
+                                            should_send_morning_report)
                 notion = None
                 try:
                     from notion_api import NotionClient
@@ -1567,6 +1570,9 @@ def _start_scheduler():
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
                 subject, html, text = build_morning_report(Database(), notion)
+                if not should_send_morning_report(subject):
+                    print("[Scheduler] morning QA report quiet (all clear)")
+                    return
                 from email_service import send_email
                 to = (os.environ.get('NOTIFY_EMAIL')
                       or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
@@ -3903,8 +3909,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     "Your day's clear" digest as her first-ever email). The first REAL
     digest is then the next regularly scheduled one, gated in
     main.run_digest_for_household on backfill completion. The mailbox
-    guard, the claim, and the founder alert are unchanged; on-schedule mode
-    never releases the claim (there is no send here to fail).
+    guard and the claim are unchanged; on-schedule mode never releases the
+    claim (there is no send here to fail).
     """
     if not user_id:
         return
@@ -4012,17 +4018,6 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                 _email = _u.get('email', uid)
             except Exception:
                 _email = uid
-
-            # NEW-CUSTOMER ALERT. Rides the same atomic claim that guarantees
-            # one first-digest per user, so it fires exactly once no matter
-            # which path got here (onboarding completion or /billing/success)
-            # and never double-sends. Inside the thread so a slow or failing
-            # send can't delay the page the customer is looking at, and fully
-            # swallowed so alerting can never break a signup.
-            try:
-                _notify_new_signup(uid)
-            except Exception as _e:
-                print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
             # Phase 1: May 1 / 120-day-floor backfill. Non-fatal, but alert
             # the founder so a Dani-shape failure (signup OK but 0 digests)
@@ -4297,6 +4292,17 @@ def auth_callback():
         except Exception as _kid_err:
             print(f"[kids-first] commit after OAuth failed (non-fatal): "
                   f"{_kid_err!r}")
+
+        # Google-first signup creates the account inside handle_oauth_callback.
+        # Alert only for that newly-created row, after any kids captured before
+        # Gmail have been committed. Partner invites returned earlier above;
+        # returning and adopted accounts report is_new_user=False.
+        if result.get('is_new_user'):
+            try:
+                _notify_new_signup(result.get('user_id'))
+            except Exception as _signup_alert_err:
+                print(f"[NewSignup] alert failed for user="
+                      f"{result.get('user_id')}: {_signup_alert_err!r}")
 
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
@@ -9179,8 +9185,18 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
-    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
-                                 ip, send_link_now)
+    response = _signup_after_account(
+        db, db.get_user(user_id) or {'id': user_id, 'email': email},
+        ip, send_link_now)
+    # Email-first signup creates the account here, before Gmail or a first
+    # briefing. Alert after _signup_after_account has committed any kids that
+    # were captured on the public form, but only on this new-row branch.
+    try:
+        _notify_new_signup(user_id)
+    except Exception as _signup_alert_err:
+        print(f"[NewSignup] alert failed for user={user_id}: "
+              f"{_signup_alert_err!r}")
+    return response
 
 
 def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
@@ -29843,9 +29859,9 @@ def admin_qa_morning_report():
     """The founder's ONE merged morning QA email (see morning_report.py).
 
     Combines yesterday's quality topline + digest-health deltas, the QA
-    findings persisted overnight, the Production Log rows a fixer agent handled
-    overnight (via Notion), and the hub-curated 'waiting on you' list. Reporter
-    only — reads state, never touches a send pipeline.
+    findings persisted overnight and the Production Log rows a fixer agent
+    handled overnight (via Notion). Reporter only — reads state, never touches
+    a send pipeline.
 
     Default (dry): returns the assembled subject + text as JSON so a preview
     never emails. Pass &send=1 to actually email NOTIFY_EMAIL. The scheduled

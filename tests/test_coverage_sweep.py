@@ -451,6 +451,21 @@ class TestTargets:
 # ---------------------------------------------------------------------------
 
 class TestReport:
+    def test_zero_result_sweep_does_not_email_the_founder(self, monkeypatch):
+        monkeypatch.setattr(
+            cs, 'run_sweep',
+            lambda db, **kwargs: {
+                'cards': [], 'skipped': '', 'executed': True,
+                'budget': {'calls': 0, 'max_calls': 50},
+            })
+        sent = []
+
+        result = cs.send_coverage_sweep(
+            object(), send_fn=lambda subject, body: sent.append(subject))
+
+        assert result['sent'] is False
+        assert sent == []
+
     def test_a_refusal_says_so_and_promises_a_retry(self):
         subject, text = cs.build_report(
             {'cards': [], 'skipped': 'it is 11:30 UTC, a send window',

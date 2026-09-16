@@ -92,7 +92,7 @@ class TestRunDigestQA:
         assert summary["sent"] is False
         assert summary["reviewed"] == 2
 
-    def test_regression_failure_forces_send_even_when_digests_clean(self):
+    def test_regression_failure_is_recorded_without_emailing_the_founder(self):
         calls = []
         def send_fn(subject, body):
             calls.append((subject, body))
@@ -100,11 +100,24 @@ class TestRunDigestQA:
             _make_db(), _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW,
             regression_summary={"total": 5, "failing": 1,
                                 "failing_titles": ["dupe events check"]})
+        assert summary["sent"] is False
+        assert calls == []
+        assert summary["subject"] == "Digest check: technical review needed"
+
+    def test_confirmed_catastrophic_problem_still_emails_once(self):
+        calls = []
+        client = _FakeClient(
+            '{"findings":[{"severity":"catastrophic",'
+            '"message":"Digest sent to the wrong family entirely"}]}')
+
+        summary = run_digest_qa(
+            _make_db(), client, lambda s, b: calls.append((s, b)),
+            today_iso="2026-06-06", now_utc=NOW)
+
         assert summary["sent"] is True
         assert len(calls) == 1
-        assert calls[0][0] == "Digest check: technical review needed"
-        assert "Needs review" in calls[0][1]
-        assert "dupe events check" in calls[0][1]
+        assert calls[0][0] == "Digest check: priority review needed"
+        assert "wrong family" in calls[0][1].lower()
 
     def test_paired_household_coverage_not_double_counted(self):
         # Two parents in one household share kids; coverage + no-camp count

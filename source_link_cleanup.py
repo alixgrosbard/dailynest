@@ -630,6 +630,19 @@ def send_cleanup_report(db, body_reader, send_fn=None, **kwargs):
         result['sent'] = False
         return result
 
+    # Intermediate dry-run receipts created most of the founder's alert
+    # volume while asking for no decision. Keep progress in the job result;
+    # email only the one completion receipt or a run that stopped in error.
+    has_failure = bool(
+        result.get('stopped_by')
+        or any(f.get('skipped') for f in result.get('families') or []))
+    if not result.get('fleet_complete') and not has_failure:
+        subject, text = build_report(result)
+        result['subject'] = subject
+        result['text'] = text
+        result['sent'] = False
+        return result
+
     subject, text = build_report(result)
     result['subject'] = subject
     result['text'] = text

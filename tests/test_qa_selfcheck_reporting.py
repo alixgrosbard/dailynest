@@ -112,18 +112,18 @@ class TestOutageIsNeverSilence:
         assert "0 of" not in body
         assert "are failing" not in body
 
-    def test_outage_forces_the_email_to_send_on_an_otherwise_clean_night(
+    def test_outage_is_recorded_but_does_not_email_the_founder(
             self, fix_on):
-        # run_digest_qa stays silent on clean nights. An outage is not a
-        # clean night.
+        # Technical diagnostics stay in the durable QA report. Founder email
+        # is reserved for confirmed priority customer problems.
         sent = []
         summary = run_digest_qa(
             _FakeDb(), None, lambda s, b: sent.append((s, b)),
             today_iso="2026-08-06",
             regression_summary=_outage_summary())
-        assert summary["sent"] is True
-        assert len(sent) == 1
-        assert "could not run" in sent[0][1].lower()
+        assert summary["sent"] is False
+        assert sent == []
+        assert summary["subject"] == "Digest check: technical review needed"
 
     def test_flag_off_keeps_the_old_silence(self, fix_off):
         sent = []
