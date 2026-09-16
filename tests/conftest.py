@@ -240,11 +240,14 @@ def app(temp_dir, monkeypatch):
     monkeypatch.setattr(Database, "__init__", _patched_init)
 
     from web_server import app as flask_app
-    flask_app.config.update({
+    # Restore every global app setting when this fixture ends. Health tests
+    # use the same app directly with production Host headers.
+    for key, value in {
         "TESTING": True,
         "SECRET_KEY": "test-secret-key",
         "SERVER_NAME": "localhost",
-    })
+    }.items():
+        monkeypatch.setitem(flask_app.config, key, value)
     yield flask_app
 
 

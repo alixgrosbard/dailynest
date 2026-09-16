@@ -23,8 +23,24 @@ new host-based rule.
 import web_server as ws
 
 
+_APP_CONFIG_BEFORE_FIXTURE = {
+    key: ws.app.config.get(key)
+    for key in ('TESTING', 'SECRET_KEY', 'SERVER_NAME')
+}
+
+
 def _client():
     return ws.app.test_client()
+
+
+def test_app_fixture_restores_all_mutated_global_config(app):
+    """The shared app fixture must not poison later host-based requests."""
+    assert app.config['SERVER_NAME'] == 'localhost'
+
+
+def test_app_fixture_config_is_restored_before_health_checks():
+    for key, value in _APP_CONFIG_BEFORE_FIXTURE.items():
+        assert ws.app.config.get(key) == value
 
 
 def test_health_never_redirects_for_join_subdomain_host():
