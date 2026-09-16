@@ -1910,6 +1910,7 @@ def _stamp_memory_response_scope(parsed, emails, memory_snapshot, caller):
             # by the model or copied from a retry response.
             proposal['_memory_response_scope'] = scope
             proposal.pop('response_scope', None)
+    _stamp_memory_proposal_errors(parsed, emails, scope)
     return parsed
 
 
@@ -3955,6 +3956,81 @@ def _normalize_new_context_proposal(raw):
     return out
 
 
+def _compact_memory_proposal_error(raw=None, *, reason,
+                                   proposal_index=None):
+    """Return the lossless, provider-safe error transport for one proposal.
+
+    This marker deliberately carries only response identity, source identity,
+    and field names.  It never retains the malformed provider object or any
+    source body.  ``source_status`` is refined to ``known`` at the source
+    boundary when the supplied source identity matches the current registry.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    fields = raw.get('fields')
+    invalid_fields = []
+    if isinstance(fields, dict):
+        invalid_fields = sorted(str(key) for key, value in fields.items()
+                                if not isinstance(value, str) or not value.strip())
+    response_ref = str(raw.get('response_ref') or
+                       raw.get('proposal_ref') or '').strip()
+    source_email_id = _real_gmail_id(
+        raw.get('source_email_id') or raw.get('source_id'))
+    source_mailbox = str(raw.get('source_mailbox_user_id') or
+                         raw.get('mailbox_user_id') or '').strip()
+    marker = {
+        'reason': str(reason),
+        'source_status': 'unknown',
+        'proposal_index': proposal_index,
+        'response_ref': response_ref,
+        'response_scope': 'unscoped',
+    }
+    if source_email_id:
+        marker['source_email_id'] = source_email_id
+    if source_mailbox:
+        marker['source_mailbox_user_id'] = source_mailbox
+    if invalid_fields:
+        marker['fields'] = invalid_fields
+    return marker
+
+
+def _memory_proposal_source_is_known(marker, emails):
+    source_id = str(marker.get('source_email_id') or '').strip()
+    mailbox = str(marker.get('source_mailbox_user_id') or '').strip()
+    if not source_id or not mailbox:
+        return False
+    for email in emails or []:
+        if not isinstance(email, dict):
+            continue
+        candidate_id = _real_gmail_id(
+            email.get('gmail_id') or email.get('id') or
+            email.get('source_email_id'))
+        candidate_mailbox = str(
+            email.get('source_mailbox_user_id') or
+            email.get('mailbox_user_id') or
+            email.get('source_mailbox_id') or '').strip()
+        if candidate_id == source_id and candidate_mailbox == mailbox:
+            return True
+    return False
+
+
+def _stamp_memory_proposal_errors(parsed, emails, scope=None):
+    """Stamp compact proposal errors with deterministic response scope."""
+    if not isinstance(parsed, dict):
+        return parsed
+    errors = parsed.get('_memory_proposal_errors') or []
+    if not isinstance(errors, list):
+        return parsed
+    for error in errors:
+        if not isinstance(error, dict):
+            continue
+        if scope:
+            error['response_scope'] = str(scope)
+        error['source_status'] = (
+            'known' if _memory_proposal_source_is_known(error, emails)
+            else 'unknown')
+    return parsed
+
+
 def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
@@ -4120,10 +4196,28 @@ def _normalize_parsed(data, children, one_brain=False):
         if isinstance(proposals, dict):
             proposals = [proposals]
         if proposals is not None:
-            normalized = [_normalize_new_context_proposal(raw)
-                          for raw in (proposals or [])]
+            errors = []
+            if not isinstance(proposals, (list, tuple)):
+                errors.append(_compact_memory_proposal_error(
+                    reason='malformed_proposal_container'))
+                proposals = []
+            normalized = []
+            for index, raw in enumerate(proposals or []):
+                item = _normalize_new_context_proposal(raw)
+                if item is None:
+                    errors.append(_compact_memory_proposal_error(
+                        raw, reason='malformed_proposal',
+                        proposal_index=index))
+                    continue
+                normalized.append(item)
+                if item.get('_invalid_field_types'):
+                    errors.append(_compact_memory_proposal_error(
+                        raw, reason='invalid_field_type',
+                        proposal_index=index))
             parsed['_memory_new_context_proposals'] = [
                 item for item in normalized if item is not None]
+            if errors:
+                parsed['_memory_proposal_errors'] = errors
         try:
             from sunday_planning import normalize_receipt
             parsed['already_handled'] = [
@@ -12729,7 +12823,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         one_brain=True,
                         chunk_size=ONE_BRAIN_DAILY_CHUNK,
                         require_all=True,
-                        checkpoint_context=checkpoint_context)
+                        checkpoint_context=checkpoint_context,
+                        memory_snapshot=memory_snapshot)
                     if parsed is None:
                         raise ValueError(
                             'complete daily writer returned no chunks')
@@ -13999,6 +14094,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         memory_new_context_proposals = []
         memory_proposal_by_key = {}
         memory_proposal_conflicts = []
+        memory_proposal_errors = []
+        memory_proposal_error_keys = set()
         ambiguous_proposal_keys = set()
         handled_coverage = None
         classroom_openings = []
@@ -14019,6 +14116,30 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 memory_mutations.extend(
                     item for item in (memory_data.get('mutations') or [])
                     if isinstance(item, dict))
+            for error in parsed.get('_memory_proposal_errors') or []:
+                if not isinstance(error, dict):
+                    continue
+                compact = _compact_memory_proposal_error(
+                    error, reason=error.get('reason') or
+                    'malformed_proposal',
+                    proposal_index=error.get('proposal_index'))
+                for key in ('response_scope', 'source_status',
+                            'response_ref', 'source_email_id',
+                            'source_mailbox_user_id'):
+                    if error.get(key):
+                        compact[key] = error[key]
+                if isinstance(error.get('fields'), list):
+                    compact['fields'] = sorted(
+                        str(field) for field in error['fields'])
+                error_key = tuple(
+                    (key, str(compact.get(key) or ''))
+                    for key in ('reason', 'source_status', 'proposal_index',
+                                'response_ref', 'response_scope',
+                                'source_email_id', 'source_mailbox_user_id')
+                ) + (('fields', tuple(compact.get('fields') or [])),)
+                if error_key not in memory_proposal_error_keys:
+                    memory_proposal_error_keys.add(error_key)
+                    memory_proposal_errors.append(compact)
             for conflict in parsed.get('_memory_proposal_conflicts') or []:
                 if not isinstance(conflict, dict):
                     continue
@@ -14103,6 +14224,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_memory_new_context_proposals'] = memory_new_context_proposals
         if memory_proposal_conflicts:
             combined['_memory_proposal_conflicts'] = memory_proposal_conflicts
+        if memory_proposal_errors:
+            combined['_memory_proposal_errors'] = memory_proposal_errors
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
         if ignored_source_ids:
@@ -14163,15 +14286,34 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
         snapshot, mutations, current_sources or [], reviewed_refs=reviewed)
     proposals = parsed.get('_memory_new_context_proposals') or []
     proposal_conflicts = parsed.get('_memory_proposal_conflicts') or []
-    if proposals or proposal_conflicts:
+    proposal_errors = parsed.get('_memory_proposal_errors') or []
+    if proposals or proposal_conflicts or proposal_errors:
         from briefing_memory import validate_new_context_proposals
         parsed['_memory_admission_accounting'] = validate_new_context_proposals(
             snapshot, proposals, current_sources or [], frozen_mapping=None,
             build_id=None, acceptance_time=None,
             require_application_binding=False)
+        admission = parsed['_memory_admission_accounting']
         if proposal_conflicts:
-            admission = parsed['_memory_admission_accounting']
             admission['conflicts'] = list(proposal_conflicts)
+        if proposal_errors:
+            existing = {(str(item.get('reason') or ''),
+                         str(item.get('response_scope') or ''),
+                         str(item.get('response_ref') or ''),
+                         tuple(item.get('fields') or []))
+                        for item in admission.get('rejected') or []
+                        if isinstance(item, dict)}
+            for error in proposal_errors:
+                if not isinstance(error, dict):
+                    continue
+                key = (str(error.get('reason') or ''),
+                       str(error.get('response_scope') or ''),
+                       str(error.get('response_ref') or ''),
+                       tuple(error.get('fields') or []))
+                if key not in existing:
+                    admission.setdefault('rejected', []).append(dict(error))
+                    existing.add(key)
+        if proposal_conflicts or proposal_errors:
             admission['incomplete'] = True
     return parsed
 

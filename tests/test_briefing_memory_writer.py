@@ -1490,6 +1490,282 @@ def test_union_keeps_same_local_ref_across_scopes_and_marks_same_scope_conflict(
     assert nested['_memory_admission_accounting']['conflicts']
 
 
+def test_normalization_keeps_compact_malformed_proposal_markers():
+    import oneshot_digest
+
+    source = _source()
+    raw = {
+        'summary': 'Readable.', 'events': [], 'action_items': [],
+        'new_context_proposals': [{
+            'response_ref': 'good', 'reason': 'remember pickup',
+            'fields': {'instructions': 'Call Maya'},
+            'source_email_id': source['gmail_id'],
+            'source_mailbox_user_id': source['source_mailbox_user_id'],
+            'source_timestamp': source['source_timestamp'],
+            'evidence_quote': source['body'],
+            'field_quotes': {'instructions': source['body']},
+        }, 'not-an-object', {
+            'response_ref': 'known-bad', 'reason': 'remember pickup',
+            'fields': {'instructions': 42},
+            'source_email_id': source['gmail_id'],
+            'source_mailbox_user_id': source['source_mailbox_user_id'],
+            'source_timestamp': source['source_timestamp'],
+        }],
+    }
+
+    parsed = oneshot_digest._normalize_parsed(
+        raw, [{'name': 'Jack'}], one_brain=True)
+
+    assert len(parsed['_memory_new_context_proposals']) == 2
+    assert [item['reason'] for item in parsed['_memory_proposal_errors']] == [
+        'malformed_proposal', 'invalid_field_type']
+    assert parsed['_memory_proposal_errors'][0]['source_status'] == 'unknown'
+    assert parsed['_memory_proposal_errors'][1]['source_status'] == 'unknown'
+    assert parsed['_memory_proposal_errors'][1]['fields'] == ['instructions']
+    assert 'body' not in str(parsed['_memory_proposal_errors'])
+
+
+def test_malformed_proposal_container_is_explicit_and_not_raw_payload():
+    import oneshot_digest
+
+    parsed = oneshot_digest._normalize_parsed(
+        {'new_context_proposals': 'not-a-list'}, [], one_brain=True)
+
+    assert parsed['_memory_new_context_proposals'] == []
+    assert parsed['_memory_proposal_errors'] == [{
+        'reason': 'malformed_proposal_container',
+        'source_status': 'unknown', 'proposal_index': None,
+        'response_ref': '', 'response_scope': 'unscoped',
+    }]
+    assert 'not-a-list' not in str(parsed['_memory_proposal_errors'])
+
+
+def test_union_preserves_malformed_proposal_errors_once_per_response():
+    import oneshot_digest
+
+    error = {
+        'reason': 'malformed_proposal', 'source_status': 'unknown',
+        'proposal_index': 1, 'response_ref': '',
+        'response_scope': 'scope-a',
+    }
+    merged = oneshot_digest._union_parsed([
+        {'summary': '', 'events': [], 'action_items': [],
+         '_memory_proposal_errors': [dict(error)]},
+        {'summary': '', 'events': [], 'action_items': [],
+         '_memory_proposal_errors': [dict(error)]},
+    ], one_brain=True, children=[], today_iso='2026-09-14')
+
+    assert merged['_memory_proposal_errors'] == [error]
+
+
+def test_actual_daily_writer_keeps_malformed_proposal_through_source_retry(
+        monkeypatch):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: True)
+    source = _source(gmail_id='retry-mail', body='Pickup policy: call Maya')
+    snapshot = _snapshot(owner='u1')
+    proposals = [{
+        'response_ref': 'good', 'reason': 'remember pickup',
+        'fields': {'instructions': 'Call Maya'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'instructions': source['body']},
+    }, 'bad-scalar']
+
+    class Response:
+        def __init__(self, text):
+            self.content = [type('Block', (), {'text': text})()]
+
+    first = Response(json.dumps({
+        'summary': 'Readable.', 'events': [{
+            'title': 'Pickup', 'date': '2026-09-15', 'child': 'Jack',
+        }], 'action_items': [], 'new_context_proposals': proposals,
+    }))
+    retry = Response(json.dumps({
+        'summary': 'Readable.', 'events': [], 'action_items': [],
+        'new_context_proposals': proposals,
+    }))
+    client = MagicMock()
+    client.messages.create.side_effect = [first, retry]
+
+    parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+        json.loads(first.content[0].text), [{'name': 'Jack'}], [source],
+        {'email': 'p@example.com'}, 'u1', client, 'model', 'prompt', first,
+        'writer.retry', True, memory_snapshot=snapshot)
+
+    assert len(client.messages.create.call_args_list) == 1
+    assert len(parsed['_memory_proposal_errors']) == 1
+    assert parsed['_memory_proposal_errors'][0]['reason'] == (
+        'malformed_proposal')
+    assert parsed['_memory_proposal_errors'][0]['response_scope'].startswith(
+        'scope_')
+
+
+def test_actual_daily_writer_accounts_unknown_and_known_proposal_errors(
+        monkeypatch):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    source = _source(gmail_id='accounting-mail',
+                     body='Pickup policy: Call Maya')
+    snapshot = _snapshot(owner='u1')
+    valid = {
+        'response_ref': 'good', 'reason': 'remember pickup',
+        'fields': {'instructions': 'Call Maya'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': source['body'],
+        'field_quotes': {'instructions': source['body']},
+    }
+    invalid_fields = dict(valid, response_ref='known-bad',
+                          fields={'instructions': 42})
+    response = MagicMock()
+    response.content = [MagicMock(text=json.dumps({
+        'summary': 'Readable.', 'events': [], 'action_items': [],
+        'new_context_proposals': [valid, 'unknown-scalar', invalid_fields],
+    }))]
+    client = MagicMock()
+    client.messages.create.return_value = response
+
+    parsed, _resp, _data, _used_lean = oneshot_digest._brief_daily(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-14', client, 'model', 'u1', '', 'writer.accounting',
+        one_brain=True, memory_snapshot=snapshot)
+    oneshot_digest._validate_memory_accounting(parsed, snapshot, [source])
+
+    errors = parsed['_memory_proposal_errors']
+    assert [item['reason'] for item in errors] == [
+        'malformed_proposal', 'invalid_field_type']
+    assert errors[0]['source_status'] == 'unknown'
+    assert errors[1]['source_status'] == 'known'
+    admission = parsed['_memory_admission_accounting']
+    assert admission['incomplete'] is True
+    rejected = admission['rejected']
+    assert sum(item.get('reason') == 'malformed_proposal'
+               for item in rejected) == 1
+    assert sum(item.get('reason') == 'invalid_field_type'
+               for item in rejected) == 1
+    assert len(admission.get('pending') or []) == 1
+
+
+def test_actual_daily_writer_accounts_malformed_proposal_container(monkeypatch):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    source = _source(gmail_id='container-mail')
+    snapshot = _snapshot(owner='u1')
+    response = MagicMock()
+    response.content = [MagicMock(text=json.dumps({
+        'summary': 'Readable.', 'events': [], 'action_items': [],
+        'new_context_proposals': 'malformed-container',
+    }))]
+    client = MagicMock()
+    client.messages.create.return_value = response
+
+    parsed, _resp, _data, _used_lean = oneshot_digest._brief_daily(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-14', client, 'model', 'u1', '', 'writer.container',
+        one_brain=True, memory_snapshot=snapshot)
+    oneshot_digest._validate_memory_accounting(parsed, snapshot, [source])
+
+    assert parsed['_memory_proposal_errors'][0]['reason'] == (
+        'malformed_proposal_container')
+    assert parsed['_memory_admission_accounting']['incomplete'] is True
+    assert parsed['_memory_admission_accounting']['rejected'][0]['reason'] == (
+        'malformed_proposal_container')
+
+
+def test_actual_oversized_daily_writer_receives_typed_memory_snapshot(
+        temp_db, monkeypatch):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    uid = temp_db.create_user('memory-chunks@example.com',
+                              'google-memory-chunks', 'Pat')
+    temp_db.add_child(uid, 'Jack')
+    monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
+                        lambda *args, **kwargs: True)
+    snapshot = _snapshot(_fact(owner=uid), owner=uid)
+    emails = [{
+        'gmail_id': f'chunk-mail-{index}',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-14 09:00:00',
+        'subject': f'Pickup update {index}',
+        'body': f'Pickup update {index}.',
+    } for index in range(41)]
+    response = MagicMock()
+    response.content = [MagicMock(text=json.dumps({
+        'summary': 'Pickup update', 'events': [{
+            'title': 'Pickup update', 'date': '2026-09-15', 'child': 'Jack',
+        }], 'action_items': [],
+    }))]
+    client = MagicMock()
+    client.messages.create.return_value = response
+    prompts = []
+    def capture_create(**kwargs):
+        prompts.append(kwargs['messages'][0]['content'])
+        return response
+
+    client.messages.create.side_effect = capture_create
+    result = oneshot_digest.run_oneshot_digest(
+        temp_db, uid, emails=emails, persist=False, client=client,
+        model='model', as_of='2026-09-14', check=False,
+        memory_snapshot=snapshot)
+
+    assert not result.get('error'), result
+    assert len(prompts) == 2
+    assert all('TYPED MEMORY' in prompt for prompt in prompts)
+
+
+def test_oversized_daily_writer_without_memory_keeps_default_prompt_shape(
+        temp_db, monkeypatch):
+    import digest_controls_config
+    import oneshot_digest
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    uid = temp_db.create_user('no-memory-chunks@example.com',
+                              'google-no-memory-chunks', 'Pat')
+    temp_db.add_child(uid, 'Jack')
+    monkeypatch.setattr(oneshot_digest, '_one_brain_enabled_for_run',
+                        lambda *args, **kwargs: True)
+    emails = [{
+        'gmail_id': f'plain-chunk-mail-{index}',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-14 09:00:00',
+        'subject': f'Pickup update {index}',
+        'body': f'Pickup update {index}.',
+    } for index in range(41)]
+    response = MagicMock()
+    response.content = [MagicMock(text=json.dumps({
+        'summary': 'Pickup update', 'events': [{
+            'title': 'Pickup update', 'date': '2026-09-15', 'child': 'Jack',
+        }], 'action_items': [],
+    }))]
+    client = MagicMock()
+    prompts = []
+
+    def capture_create(**kwargs):
+        prompts.append(kwargs['messages'][0]['content'])
+        return response
+
+    client.messages.create.side_effect = capture_create
+    result = oneshot_digest.run_oneshot_digest(
+        temp_db, uid, emails=emails, persist=False, client=client,
+        model='model', as_of='2026-09-14', check=False)
+
+    assert not result.get('error'), result
+    assert len(prompts) == 2
+    assert all('TYPED MEMORY' not in prompt for prompt in prompts)
+
+
 def test_frozen_new_context_normalization_is_byte_stable():
     from briefing_memory import normalize_new_context_proposals
 
