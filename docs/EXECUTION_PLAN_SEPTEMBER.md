@@ -1,5 +1,8 @@
 # EXECUTION PLAN — September readiness (panel-reviewed, red-team-verified)
 
+> **Historical plan.** Its Postgres tasks were retired on September 15, 2026.
+> Use the Notion Codebase Cleanup project for current work.
+
 Written 2026-07-25 at the founder's direction: a Gmail-caliber three-lens
 review (extraction engineering, consumer product, SRE) of the Convergence
 Plan + September Readiness Plan, adversarially verified claim-by-claim, then

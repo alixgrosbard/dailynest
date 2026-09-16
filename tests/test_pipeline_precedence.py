@@ -32,8 +32,6 @@ WRITERS = [
     ('stamp_attribution_evidence', 'attribution_rules.py'),
     ('add_pending_event', 'database.py'),
     ('add_action_item', 'database.py'),
-    ('add_pending_event', 'database_pg.py'),
-    ('add_action_item', 'database_pg.py'),
     ('_dedup_scope_asymmetry_blocks', 'database.py'),
     ('apply_grade_mismatch_guard', 'grade_utils.py'),
     ('matches_hidden_topic_strict', 'canonical_assembly.py'),

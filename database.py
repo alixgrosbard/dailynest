@@ -599,8 +599,7 @@ def _marketing_events_in_hidden_footer_enabled() -> bool:
 
 def _hidden_footer_marketing_sql(kind: str) -> str:
     """The marketing_sender exclusion fragment for get_hidden_items_for_user_since,
-    shared by the SQLite and Postgres backends so they cannot drift on which
-    hides are recoverable. Returns '' only for kind='event' with the flag ON.
+    Returns '' only for kind='event' with the flag ON.
 
     Fail-open to today's behavior (keep the exclusion) if the flag read raises."""
     try:
@@ -674,10 +673,8 @@ def _dedup_scope_asymmetry_guard_enabled() -> bool:
 def _dedup_scope_asymmetry_blocks(new_set, row_set, row_dismissed_at) -> bool:
     """True when the fold must be SKIPPED under DEDUP_SCOPE_ASYMMETRY_GUARD.
 
-    One predicate, shared by all three add_action_item dedup stages in BOTH
-    backends (database.py + database_pg.py), so the two can never drift on an
-    invariant whose entire failure mode is invisibility. Fully fail-open: any
-    error returns False (today's behavior, the fold proceeds)."""
+    One predicate is shared by all three add_action_item dedup stages. Fully
+    fail-open: any error returns False (today's behavior, the fold proceeds)."""
     try:
         if not _dedup_scope_asymmetry_guard_enabled():
             return False
@@ -736,9 +733,7 @@ def _dedup_revive_blank_unconfirms(incoming_scope, incoming_door,
     """True when the fold's SURVIVOR must lose its guessed kid name under
     DEDUP_REVIVE_BLANK_VISIBLE.
 
-    One predicate, shared by every fold in BOTH backends (database.py +
-    database_pg.py imports it by name), so the two can never drift. All six
-    conditions must hold:
+    One predicate is shared by every fold. All six conditions must hold:
 
       1. flag ON
       2. incoming door says blank (door_kid_source='blank') AND the incoming
@@ -794,7 +789,6 @@ def _maybe_unconfirm_blank_survivor(cursor, table: str, id_col: str,
     can't break anything — the row dict just won't have the key, which the
     predicate reads as "not a user write" per the spec.
 
-    Shared verbatim by database_pg (imported by name; pass placeholder='%s').
     Fully fail-open: any error keeps today's behavior (fold proceeds, name
     stays). Returns True iff an unconfirm happened."""
     if not _dedup_revive_blank_visible_enabled():
@@ -1035,11 +1029,6 @@ STALE_DIGEST_JOB_MINUTES = 40
 
 # Job kinds that legitimately run long (a signup backfill, a first-letter
 # build) and get the slower orphan threshold in expire_stale_digest_jobs.
-# ONE tuple for BOTH backends: database_pg imports this by name rather than
-# keeping its own copy (measurement-parity rule). On 2026-09-01 the Postgres
-# copy was three triggers short ('connect_attach', 'onboarding_no_card',
-# 'freeze_build'), so a parked first letter would have been declared an
-# orphan at 40 minutes there and retried into a second letter.
 SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
                             'connect_attach', 'onboarding_no_card',
                             'freeze_build')
@@ -1051,8 +1040,7 @@ SLOW_DIGEST_JOB_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
 # 44 minutes and a pre-build and a catch-up were already running the same
 # letter, so one family had three builds and two parked copies. Founder:
 # "first 2 letters must be perfect all around." Measured first-letter
-# builds that night: 84 and 115 minutes. One constant, imported by name
-# into database_pg (measurement-parity rule).
+# builds that night: 84 and 115 minutes.
 FIRST_LETTERS_COUNT = 2
 
 
@@ -1074,9 +1062,7 @@ FIRST_LETTERS_JOB_MINUTES = _first_letters_job_minutes()
 
 def _inside_first_letters(cursor, user_id, placeholder='?') -> bool:
     """True when this family has fewer than FIRST_LETTERS_COUNT delivered
-    letters. Shared by both backends; `placeholder` is '?' for SQLite and
-    '%s' for Postgres. Unknown (any error) = False, so the ordinary
-    patience applies."""
+    letters. Unknown (any error) = False, so ordinary patience applies."""
     try:
         cursor.execute(
             f"SELECT COUNT(*) FROM digest_history WHERE user_id = {placeholder}",
@@ -1215,8 +1201,7 @@ class Database:
     # second ALTER dies with "duplicate column name" (first household_id,
     # then org — one lock ends the class instead of patching per column).
     # Process-wide: gunicorn runs one worker, and cross-process init is a
-    # deploy-time one-off. Retires when the Alembic versioned migrations
-    # (Postgres project, in flight) replace this whole block.
+    # deploy-time one-off.
     _INIT_DB_LOCK = __import__('threading').Lock()
 
     def _init_db(self):
@@ -3438,7 +3423,7 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.attribution_evidence warning: {e}")
 
-            # Door provenance (2026-08-13, Alembic 0031). How the clue door
+            # Door provenance: how the clue door
             # decided this row's kid. NOT kid_resolution_source (that name
             # is taken by kid_profiles). NOT attribution_evidence.
             # NULL = written before the column existed.
@@ -3458,7 +3443,7 @@ class Database:
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
 
-            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # Kid-pill write provenance: WHO last
             # wrote child_name: 'user' = a parent set it herself (Coming Up
             # edit, tap-to-correct, SMS kid reply, admin hand-fix);
             # 'machine' = an automated sweep. NULL = written before the
@@ -5175,7 +5160,6 @@ class Database:
 
             # School calendar spine (2026-08-15). School-scoped, shared
             # across every family at that school. SQLite source of truth;
-            # Alembic 0032 mirrors this into Postgres.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendars (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5207,7 +5191,7 @@ class Database:
             )
             # Gap D (2026-08-15 addendum): once-per-user-per-school
             # announcement stamp + change history so refresh can diff
-            # instead of blind-upserting. Alembic 0033 mirrors Postgres.
+            # instead of blind-upserting.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_announcements (
                     user_id TEXT NOT NULL,
@@ -5754,9 +5738,8 @@ class Database:
         primary leaves a paired household (via delete_user) or is found
         missing entirely (via repair_orphaned_household). One code path for
         "a household's primary changes hands" so delete_user and the
-        orphan-repair tool can't drift — see CLAUDE.md's household model and
-        docs/handoffs/POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER
-        household writeup for the product decision behind this shape.
+        orphan-repair tool can't drift. See CLAUDE.md's household model for
+        the product decision behind this shape.
         """
         cursor.execute(
             "UPDATE households SET primary_user_id = ? WHERE id = ?",
@@ -5862,9 +5845,7 @@ class Database:
         Returns True if the user row was deleted. Skips tables that don't exist
         (logs a warning) so this is safe across schema drift.
 
-        Household handling (2026-07-26 fix — see docs/handoffs/
-        POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER writeup for the
-        incident this closes): households.primary_user_id is NOT NULL
+        Household handling (2026-07-26 fix): households.primary_user_id is NOT NULL
         REFERENCES users(id) with no ON DELETE clause, and every signed-up
         user has a household.
 
@@ -6905,8 +6886,7 @@ class Database:
         import hashlib
         return hashlib.sha256((raw_token or '').encode('utf-8')).hexdigest()
 
-    def mint_connect_token(self, user_id: str, ttl_days: int = None,
-                            raw_token: str = None) -> str:
+    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
         """Create a connect link for `user_id` and return the RAW token, once.
 
         A new mint does NOT revoke prior live tokens. It used to (2026-07-31
@@ -6926,32 +6906,11 @@ class Database:
         There is no way to read this value back later; a caller that loses it
         must mint a new one.
 
-        `raw_token` (2026-09-09, Postgres migration): this method is an
-        id-generator in dual_write.py's sense -- the raw token IS the id,
-        minted inside the method with no way for a caller to supply one.
-        `dual_write.py`'s own audit only greps `database.py`'s SOURCE TEXT
-        for `uuid.uuid4()` / `RETURNING id`; `secrets.token_urlsafe(...)` is
-        a different shape the regex never sees, so the audit wrongly reports
-        this method "safe to add" to WRITE_METHODS today. It is NOT: a naive
-        dual-write shim calling this twice (once per backend, each with its
-        own CSPRNG draw) would leave SQLite and Postgres holding two
-        different tokens for what should be one link, and only one would
-        ever verify. This optional override is the actual fix, same shape
-        already asked for on the documented 28 id-generators
-        (`dual_write.py`'s module docstring): default is unchanged
-        (`raw_token=None` still calls `secrets.token_urlsafe(32)` here), so
-        every existing caller and the SQLite-only behavior stay
-        byte-identical; a future dual-write shim can capture the primary's
-        generated raw token and pass it as `raw_token=` into the secondary
-        call so both stores end up with the SAME token. Still not added to
-        WRITE_METHODS by this change -- that remains a Checkpoint 3 review
-        decision, and dual_write.py's audit script does not live on this
-        branch to update.
         """
         if not user_id:
             raise ValueError("mint_connect_token requires a user_id")
         ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
-        raw = raw_token if raw_token is not None else secrets.token_urlsafe(32)
+        raw = secrets.token_urlsafe(32)
         token_hash = self._hash_connect_token(raw)
         expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
             '%Y-%m-%d %H:%M:%S')
@@ -8944,7 +8903,7 @@ class Database:
         get_week_ahead_events can resurface it without dragging demoted rows
         back in. Default False = today's behavior exactly.
 
-        door_kid_source / date_resolved / date_span_ok (Alembic 0031):
+        door_kid_source / date_resolved / date_span_ok:
         persist-time clue-door decision. NULL = door did not run or the
         row predates the column. Dedup hits do not overwrite these.
         """
@@ -9937,9 +9896,7 @@ class Database:
         -- the raw read behind `digest_sender.py`'s per-kid sender cohort
         (event_clustering's same-kid-same-sender signal). Built 2026-09-09,
         replacing that method's own inline SQL against `self.db._connection()`
-        (SQLite's `date('now', ?)`, which has no Postgres equivalent by that
-        name -- the Postgres twin uses `(NOW() AT TIME ZONE 'UTC')::date +
-        INTERVAL`, the house idiom). Raises on error; the one caller already
+        (SQLite's `date('now', ?)`). Raises on error; the one caller already
         wraps this in a broad except that fails open (empty cohort)."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -12130,7 +12087,7 @@ class Database:
                          GROUP BY user_id
                        ) d ON d.user_id = u.id
                        WHERE u.is_active = 1
-                         AND {_entitled_sql('u', 'sqlite')}""",
+                         AND {_entitled_sql('u')}""",
                 )
                 rows = [dict(r) for r in cur.fetchall()]
         except Exception as e:
@@ -14465,9 +14422,6 @@ class Database:
         non-NULL, so the same row can never match twice.
 
         This can only make a row RENDER, never remove one, so it needs no flag.
-        Deliberately NOT added to dual_write.WRITE_METHODS: it is a one-time
-        repair driven by an admin endpoint, not a pipeline write path.
-
         Returns True when this row was actually repaired. Never raises."""
         try:
             with self._connection() as conn:
@@ -16845,8 +16799,7 @@ class Database:
         `trigger_source` were created at/after `since_utc_iso`
         ('YYYY-MM-DD HH:MM:SS', UTC). Built 2026-09-09 for
         `digest_recovery.attempts_today`, replacing that function's own raw
-        SQL (SQLite-only placeholders) so the Postgres twin has a real
-        answer instead of a bare exception. Fail-soft like
+        SQL. Fail-soft like
         `has_digest_job_since`: returns None (not 0) on any error so a
         caller that needs to fail CLOSED toward "assume attempts are spent"
         can tell an error apart from a genuine zero.
@@ -16888,7 +16841,7 @@ class Database:
         try:
             with self._connection() as conn:
                 row = conn.execute(
-                    f"SELECT CASE WHEN {_entitled_sql('users', 'sqlite')} "
+                    f"SELECT CASE WHEN {_entitled_sql('users')} "
                     f"THEN 1 ELSE 0 END FROM users WHERE id = ?",
                     (user_id,)).fetchone()
             if row is None:
@@ -16928,7 +16881,7 @@ class Database:
                               OR EXISTS (SELECT 1 FROM users u
                                           WHERE u.household_id = h.id
                                             AND (u.is_active IS NULL OR u.is_active = 1)
-                                            AND {_entitled_sql('u', 'sqlite')})
+                                            AND {_entitled_sql('u')})
                         ) THEN 1 ELSE 0 END
                         FROM households h WHERE h.id = ?""",
                     (household_id,)).fetchone()
@@ -19300,9 +19253,8 @@ class Database:
         `scheduler.py`'s account-age catch-up guard, which previously ran
         this SELECT inline against `self.db._connection()` (SQLite-only
         placeholders). Returns whatever the column comes back as -- text on
-        SQLite, a datetime on the Postgres twin -- same as every other
-        timestamp read in this file; the caller already normalizes either
-        shape. Fail-soft: None on any error or no matching row, same as
+        SQLite text. The caller already normalizes the value. Fail-soft:
+        None on any error or no matching row, same as
         "nothing to compare against."
         """
         if not household_id:
@@ -19324,10 +19276,7 @@ class Database:
         sent fewer than `max_letters` digest_history rows -- the "could be
         in their first-letters window" pool. Built 2026-09-09 for
         `first_letter_freeze._candidates`, which previously ran this
-        SELECT inline (SQLite's `datetime('now', '-N days')`, which has no
-        Postgres equivalent by that name -- the Postgres twin uses
-        `(NOW() AT TIME ZONE 'UTC') + INTERVAL`, the house idiom for every
-        other relative-date read in database_pg.py). Raises on error; the
+        SELECT inline. Raises on error; the
         one caller already fails open (empty list) around its whole block.
         """
         with self._connection() as conn:
@@ -19344,9 +19293,7 @@ class Database:
         """Every active, onboarded user id. Built 2026-09-09 for
         `first_letter_freeze._candidates`'s FREEZE_COHORT_HOURS branch,
         which previously ran this SELECT inline against
-        `db._connection()` (a SQLite-only `conn.execute(...)` shortcut --
-        no dialect-specific SQL here, but the raw call itself does not
-        exist on a Postgres connection). Raises on error; the one caller
+        `db._connection()`. Raises on error; the one caller
         already fails open around its whole block."""
         with self._connection() as conn:
             rows = conn.execute(
@@ -19889,27 +19836,11 @@ class Database:
         'basis', 'extra_items_downgraded', 'detail_json',
     )
 
-    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
+    def save_weekly_number_snapshot(self, **fields) -> int:
         """INSERT a weekly-number snapshot row and return its rowid. Called at
         run START with run_status='running' so an aborted run (mid-run deploy
         restart) still leaves a visible record.
 
-        `id` (2026-09-09, Postgres migration): this is an id-generator in
-        dual_write.py's sense -- it returns a database-generated id
-        (`cursor.lastrowid` here, `RETURNING id` on the Postgres twin) that
-        the caller then feeds into `finish_weekly_number_snapshot`. Mirrored
-        naively, the two backends would hand back two different ids for the
-        same run and a mirrored finish would update the wrong (or no) row on
-        one side. `dual_write.py`'s audit only regex-matches `uuid.uuid4()` /
-        `RETURNING id` against THIS file's source text, so a `lastrowid`
-        return is invisible to it and it wrongly calls this "safe to add" to
-        WRITE_METHODS -- it is not. This optional override, same shape as
-        the fix on `mint_connect_token`, is the actual fix: default is
-        unchanged (`id=None` still auto-generates via `lastrowid`), so every
-        existing caller stays byte-identical; a future dual-write shim can
-        capture the primary's generated id and pass it as `id=` into the
-        secondary INSERT so both stores agree. Still not added to
-        WRITE_METHODS here -- that is a Checkpoint 3 decision.
         """
         cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
         unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
@@ -19923,14 +19854,6 @@ class Database:
             fields = {'run_status': 'running'}
         with self._connection() as conn:
             cursor = conn.cursor()
-            if id is not None:
-                insert_cols = ['id'] + cols
-                cursor.execute(
-                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
-                    f"VALUES ({', '.join('?' for _ in insert_cols)})",
-                    (id,) + tuple(fields[c] for c in cols),
-                )
-                return id
             cursor.execute(
                 f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' for _ in cols)})",
@@ -23339,7 +23262,7 @@ class Database:
                 for table in ('pending_events', 'action_items'):
                     # kid_write_source='user': she texted the kid's name
                     # herself, so the door-kid restamp sweep must never
-                    # undo it (0027 lesson, Alembic 0034).
+                    # undo it.
                     cur = conn.execute(
                         f"UPDATE {table} SET child_name = ?, "
                         f"kid_write_source = 'user' "

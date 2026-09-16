@@ -112,8 +112,7 @@ def max_orphan_retries() -> int:
 def should_retry_orphan(retry_count) -> bool:
     """May the stale-job watchdog respawn this orphan?
 
-    The ONE predicate both database backends ask, so SQLite and Postgres
-    cannot drift on how many second chances a killed letter gets.
+    The one predicate that decides how many second chances a killed letter gets.
 
     With the ladder OFF this is byte-identical to the behaviour that
     shipped before today: the first orphan retries, anything already
@@ -439,7 +438,7 @@ def attempts_today(db, user, now):
     """How many recovery jobs we already spent on this family today.
 
     2026-09-09: was raw SQL inline here (SQLite-only placeholders, which
-    raised on the dark Postgres twin and fell through to the except below).
+    failed and fell through to the exception below).
     Now calls `db.count_digest_jobs_since`, a real method on both backends,
     so a real count comes back on either one; the except below still fails
     CLOSED (the cap, so no recovery) on a genuine read failure, and also

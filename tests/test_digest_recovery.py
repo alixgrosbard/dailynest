@@ -167,15 +167,6 @@ class TestBackendsShareThePredicate:
         assert 'should_retry_orphan' in src
         assert 'newer letter is already being written' in src
 
-    def test_postgres_backend_asks_the_same_function(self):
-        # Read the source rather than import it: psycopg2 is not installed
-        # in the test image, and the point of the assertion is that the two
-        # backends cannot drift on the predicate, not that pg imports.
-        import pathlib
-        src = pathlib.Path('database_pg.py').read_text(encoding='utf-8')
-        assert 'should_retry_orphan' in src
-        assert 'newer letter is already being written' in src
-        assert 'def has_running_digest_job' in src
 
 
 # --------------------------------------------------------------------- #

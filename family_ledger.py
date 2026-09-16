@@ -107,12 +107,9 @@ def parse_evidence_date(raw):
     """Normalize a Gmail message's raw Date header (RFC 2822, e.g.
     'Sun, 02 Aug 2026 18:37:48 +0000 (UTC)') into an ISO 8601 string for
     evidence_date. Both call sites (smart_scanner.py, family_ledger_lookback.py)
-    used to pass the header straight through unparsed -- SQLite's dynamic
-    typing stored it silently, but a real TIMESTAMP column rejects it outright
-    (found 2026-08-11 as 140 skipped family_ledger rows in a Postgres
-    rehearsal backfill, all failing on the trailing '(UTC)'/'(EDT)'/etc.
-    zone-name suffix that parsedate_to_datetime handles but Postgres's
-    parser doesn't). Never raises -- an evidence row with no date is fine
+    used to pass the header straight through unparsed. Normalize the trailing
+    '(UTC)'/'(EDT)' zone-name suffix that RFC 2822 permits. Never raises -- an
+    evidence row with no date is fine
     (the column is nullable and nothing sorts on it), a row silently dropped
     at insert time is not."""
     if not raw:

@@ -326,11 +326,10 @@ def test_recording_last_slots_letter_does_not_serve_todays_slot(db):
     assert digest_recovery.has_letter_today(db, user, now) is False
 
 
-def test_both_backends_can_backdate_a_job_row():
-    for name in ('database.py', 'database_pg.py'):
-        src = open(os.path.join(ROOT, name), encoding='utf-8').read()
-        assert 'def backdate_digest_job(self, job_id, stamp: str)' in src, name
-        assert 'UPDATE digest_jobs SET created_at' in src, name
+def test_database_can_backdate_a_job_row():
+    src = open(os.path.join(ROOT, 'database.py'), encoding='utf-8').read()
+    assert 'def backdate_digest_job(self, job_id, stamp: str)' in src
+    assert 'UPDATE digest_jobs SET created_at' in src
 
 
 def test_delivered_but_unrecorded_is_never_a_success(db, monkeypatch):
@@ -383,12 +382,10 @@ def test_parse_sent_at_reads_the_shapes_people_type():
     assert hand_send.parse_sent_at('nope') is None
 
 
-def test_both_backends_can_redate_a_history_row():
-    """Measurement-parity: the dark Postgres twin carries the same door."""
-    for name in ('database.py', 'database_pg.py'):
-        src = open(os.path.join(ROOT, name), encoding='utf-8').read()
-        assert 'def set_digest_history_sent_at(self, history_id, sent_at: str)' in src, name
-        assert 'UPDATE digest_history SET sent_at' in src, name
+def test_database_can_redate_a_history_row():
+    src = open(os.path.join(ROOT, 'database.py'), encoding='utf-8').read()
+    assert 'def set_digest_history_sent_at(self, history_id, sent_at: str)' in src
+    assert 'UPDATE digest_history SET sent_at' in src
 
 
 def test_the_rule_is_written_down_for_every_agent():

@@ -36,7 +36,7 @@ module reads and reports.
 
 Consent is the hard boundary: `weekly_number.CONSENTED_ACCOUNTS` is the
 entire world this may touch, imported BY NAME (measurement-parity rule,
-same idiom as database_pg importing _dedup_scope_asymmetry_blocks), so
+same idiom as the shared dedup predicates), so
 the audit and the weekly number can never drift on who consented.
 `WRONG_HIDE_AUDIT_ACCOUNTS` may only NARROW it; an address outside it is
 refused and named in the report, never silently included.

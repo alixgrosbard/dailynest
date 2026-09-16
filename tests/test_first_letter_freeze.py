@@ -482,9 +482,7 @@ class TestFreezeCount:
         window is the fleet expand Alix said no to.
 
         2026-09-09: the recency SQL moved into
-        database.py/database_pg.py's first_letters_candidate_user_ids (a
-        Postgres migration fix -- SQLite's datetime('now', '-30 days') has
-        no Postgres equivalent by that name), so the 30-day window now
+        database.py's first_letters_candidate_user_ids, so the 30-day window now
         shows up as _candidates' own call argument instead of a literal in
         its SQL text."""
         import inspect

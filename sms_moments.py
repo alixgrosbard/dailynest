@@ -655,9 +655,8 @@ def _founder_et(now: datetime = None):
 
 
 def _daily_recap_lock_id(db) -> str:
-    """A real user id when the founder row exists (Postgres FK-safe).
-    Tests without that row fall back to a sentinel; live SQLite does
-    not enforce the users(id) reference."""
+    """Use the founder user id when it exists. Tests without that row fall back
+    to a sentinel."""
     try:
         getter = getattr(db, 'get_user_by_email', None)
         if getter:

@@ -28,7 +28,7 @@ condition, dedup behavior.
 | timeout_unreviewed_subject(n) | `send_hold_review.notify_timeout_unreviewed` | A review hold times out and sends unreviewed | Fires once per releaser pass for that batch |
 | `[DailyNest Alert] send-hold N is empty` | `web_server._alert_founder_empty_hold` | A held digest has no recipients/HTML at release time | None (rare edge; status flips to `release_failed_empty` so a retry sweep won't re-trigger the same row) |
 
-## Missed/failed digest watchdog (missed_digest_watchdog.py, web_server.py, database.py/database_pg.py)
+## Missed/failed digest watchdog (missed_digest_watchdog.py, web_server.py, database.py)
 
 | Subject | Module.function | Fires when | Dedup |
 |---|---|---|---|
@@ -37,7 +37,7 @@ condition, dedup behavior.
 | `Week Ahead failed for {email}` | `main.py` (~line 5982) | Week-ahead job raises | None |
 | `Digest paused for re-auth: {email}` | `main.py` / `drip_scheduler.py` | A user's Gmail token is confirmed dead and the account is auto-paused | Implicitly once — only fires the moment `mark_reauth_required` transitions the account |
 | `DailyNest: a paying member did not get today's digest` | `main.py` (~line 5062) | Paired-household "member dark" check | Per invocation, no persisted marker found |
-| `Digest timed out for {email} (retry also stuck)` | `database.py` / `database_pg.py` stale-job expiry | A watchdog RETRY job also gets stuck past the stale threshold | Muted by default (`ONESHOT_FAILCLOSED_ALERTS`, default OFF) |
+| `Digest timed out for {email} (retry also stuck)` | `database.py` stale-job expiry | A watchdog RETRY job also gets stuck past the stale threshold | Muted by default (`ONESHOT_FAILCLOSED_ALERTS`, default OFF) |
 | `May 1 backfill failed for {email}` / `First digest failed for {email}` | `web_server.py` (~3878, ~3908) | Signup backfill or first-digest send raises | None |
 | `Scheduler failed to start` | `web_server._launch_scheduler_background` | APScheduler init raises | None |
 
