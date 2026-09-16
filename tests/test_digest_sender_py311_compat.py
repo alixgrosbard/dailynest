@@ -53,7 +53,8 @@ def test_digest_sender_compiles_with_pre_312_python_parser():
                 "item_id": "pickup-policy",
                 "fields": {"title": "Pickup policy"},
             },
-            '<table class="dn-row" data-dn-context-id="pickup-policy">'
+            '<table class="dn-row" data-dn-context-row="context-0" '
+            'data-dn-context-id="pickup-policy">'
             '<tr><td class="dn-row-cell">'
             '<div class="dn-row-title">Pickup policy</div>'
             '<div class="dn-row-links">'
@@ -70,7 +71,8 @@ def test_digest_sender_compiles_with_pre_312_python_parser():
                     "description": "Aunt Maya <may> pick up Jack",
                 },
             },
-            '<table class="dn-row" data-dn-context-id="pickup-policy">'
+            '<table class="dn-row" data-dn-context-row="context-0" '
+            'data-dn-context-id="pickup-policy">'
             '<tr><td class="dn-row-cell">'
             '<div class="dn-row-title">Pickup &amp; policy</div>'
             '<div class="dn-row-detail">Aunt Maya &lt;may&gt; pick up Jack</div>'
@@ -89,4 +91,6 @@ def test_context_row_renders_exact_html_with_optional_detail(item, expected):
     sender.db = None
     sender.user_id = None
     sender.base_url = ""
-    assert sender._v2_render_context_row(item) == expected
+    rendered = sender._v2_render_context_row(item)
+    assert rendered == expected
+    assert 'data-dn-context-row="context-0"' in rendered
