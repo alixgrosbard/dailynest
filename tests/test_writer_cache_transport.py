@@ -103,6 +103,12 @@ def test_writer_prompt_forbids_top_level_mirrors_of_grouped_current_rows():
     assert 'top-level events and action_items are []' in source
 
 
+def test_writer_prompt_preserves_operational_detail_over_description_brevity():
+    source = ' '.join(inspect.getsource(od.build_oneshot_prompt).split())
+    assert 'preserve every source-backed operational time, location, requirement' in source
+    assert 'Never collapse a timed instruction into a vague relative phrase' in source
+
+
 def test_incomplete_native_writer_response_raises_instead_of_parsing_text(
         monkeypatch):
     raw = _Raw()

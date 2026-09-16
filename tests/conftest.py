@@ -240,11 +240,12 @@ def app(temp_dir, monkeypatch):
     monkeypatch.setattr(Database, "__init__", _patched_init)
 
     from web_server import app as flask_app
-    flask_app.config.update({
-        "TESTING": True,
-        "SECRET_KEY": "test-secret-key",
-        "SERVER_NAME": "localhost",
-    })
+    # This app object is process-global. Set through monkeypatch so route
+    # tests that need their real Host headers do not inherit localhost from
+    # an earlier test running on the same xdist worker.
+    monkeypatch.setitem(flask_app.config, "TESTING", True)
+    monkeypatch.setitem(flask_app.config, "SECRET_KEY", "test-secret-key")
+    monkeypatch.setitem(flask_app.config, "SERVER_NAME", "localhost")
     yield flask_app
 
 

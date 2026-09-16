@@ -87,12 +87,12 @@ _BENCH_EMAILS = [
     {
         'gmail_id': 'bench-003',
         'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
-        'subject': 'Avery — practice moved to Wednesday this week',
+        'subject': 'Avery — practice moved to Wednesday, September 10',
         'date': 'Wed, 03 Sep 2025 08:45:00 -0400',
         'body': (
             'Hi Rivera family, a quick note that Avery\'s U8 soccer practice '
-            'on Wednesday, September 10 at 5:00pm because '
-            'the field is closed for mowing on Tuesday. Same location, same '
+            'is now Wednesday, September 10 at 5:00pm because '
+            'the field is closed for mowing on Tuesday, September 9. Same location, same '
             'gear — cleats, shin guards, and a water bottle. Please have '
             'Avery there by 4:50pm so we can start warmups on time. Game '
             'schedule for the following week is unchanged.'
@@ -101,14 +101,14 @@ _BENCH_EMAILS = [
     {
         'gmail_id': 'bench-004',
         'sender': 'Maple Street Pre-K <prek@maplestreet.example.org>',
-        'subject': 'Rowan — Pre-K photo day is next Monday',
+        'subject': 'Rowan — Pre-K photo day Monday, September 15',
         'date': 'Wed, 03 Sep 2025 16:20:00 -0400',
         'body': (
             'Pre-K photo day is Monday, September 15. Please dress Rowan in '
             'a solid color that is not white, and send the order form back '
-            'in the folder by Friday if you would like to purchase prints. '
+            'in the folder by Friday, September 12 if you would like to purchase prints. '
             'Retakes for anyone absent or unhappy with their photo will be '
-            'held the following Monday. No need to bring anything extra — '
+            'held Monday, September 22. No need to bring anything extra — '
             'photos are taken during the regular morning circle time.'
         ),
     },
@@ -142,14 +142,15 @@ _BENCH_EMAILS = [
     {
         'gmail_id': 'bench-007',
         'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
-        'subject': 'Avery — Saturday game moved to 10am',
+        'subject': 'Avery — Saturday, September 13 game moved to 10am',
         'date': 'Fri, 05 Sep 2025 09:00:00 -0400',
         'body': (
             'Quick update: Saturday, September 13\'s soccer game against the Riverside '
             'Wildcats has moved from 9am to 10am at the same field '
             '(Maple Street Park, Field 2). Please arrive by 9:40am for '
             'warmups. Bring a labeled water bottle since it is expected to '
-            'be warm. No practice Monday since we play Saturday instead.'
+            'be warm. There will be no practice on Monday, September 15 '
+            'because we play Saturday instead.'
         ),
     },
     {
@@ -171,9 +172,10 @@ _BENCH_EMAILS = [
 WINDOW_A = _BENCH_EMAILS[0:6]
 WINDOW_B = _BENCH_EMAILS[2:8]
 
-# Deliberately a Monday, not a Sunday: this bench measures the writer's
+# Deliberately a Tuesday, not a Sunday: this bench measures the writer's
 # ordinary daily-brief prompt, not the Sunday-planning block.
-TODAY_ISO_DEFAULT = '2025-09-08'
+TODAY_ISO_DEFAULT = '2025-09-09'
+FIXTURE_VERSION = '2025-09-09-explicit-dates-v2'
 
 
 # Facts deliberately name source ids, dates, clocks and children.  A title may
@@ -181,14 +183,14 @@ TODAY_ISO_DEFAULT = '2025-09-08'
 # source fact remains separate so two facts from one email cannot collapse.
 _EXPECTED_FACTS = {
     'A': [
-        {'kind': 'event', 'source_email_id': 'bench-001', 'date': '2025-09-11', 'time': '18:30', 'child': 'Avery', 'terms': ['curriculum', 'night', 'room 214', 'reading', 'math', 'homework']},
+        {'kind': 'event', 'source_email_id': 'bench-001', 'date': '2025-09-11', 'time': '18:30', 'child': 'Avery', 'terms': ['curriculum', 'night', 'room 214', 'reading', 'math', 'homework', 'field trip', 'refreshments', 'north lot'], 'term_groups': [['6:00', '6pm'], ['5:30', '5:30pm']]},
         {'kind': 'event', 'source_email_id': 'bench-002', 'date': '2025-09-22', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['book', 'fair', 'library']},
-        {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up']},
+        {'kind': 'action', 'source_email_id': 'bench-002', 'date': '', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'terms': ['volunteer', 'tuesday', 'wednesday', '2:30', 'sign up'], 'term_groups': [['4:00', '4pm']]},
         {'kind': 'event', 'source_email_id': 'bench-003', 'date': '2025-09-10', 'time': '17:00', 'child': 'Avery', 'terms': ['soccer', 'practice', 'cleats', 'shin guards', 'water', '4:50']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
-        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare', 'buses', 'early schedule']},
         {'kind': 'action', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['arrange', 'pickup'], 'alternatives': [{'kind': 'event', 'time': '12:15', 'terms': ['pickup']}]},
         {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
     ],
@@ -197,12 +199,13 @@ _EXPECTED_FACTS = {
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'day', 'solid color', 'not white']},
         {'kind': 'action', 'source_email_id': 'bench-004', 'date': '2025-09-12', 'time': '', 'child': 'Rowan', 'terms': ['order', 'form', 'folder']},
         {'kind': 'event', 'source_email_id': 'bench-004', 'date': '2025-09-22', 'time': '', 'child': 'Rowan', 'terms': ['photo', 'retakes']},
-        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare']},
+        {'kind': 'event', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '12:15', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['early', 'dismissal', 'aftercare', 'buses', 'early schedule']},
         {'kind': 'action', 'source_email_id': 'bench-005', 'date': '2025-09-12', 'time': '', 'child': 'Family', 'child_any_of': ['Family', 'Unknown'], 'row_group': 'early_pickup', 'terms': ['arrange', 'pickup'], 'alternatives': [{'kind': 'event', 'time': '12:15', 'terms': ['pickup']}]},
         {'kind': 'action', 'source_email_id': 'bench-006', 'date': '', 'time': '', 'child': 'Family', 'terms': ['add', 'funds', '4.50', 'lunch']},
-        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-13', 'time': '10:00', 'child': 'Avery', 'terms': ['soccer', 'riverside', '9:40', 'water']},
+        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-13', 'time': '10:00', 'child': 'Avery', 'terms': ['soccer', 'riverside', 'field 2', '9:40', 'water']},
+        {'kind': 'event', 'source_email_id': 'bench-007', 'date': '2025-09-15', 'time': '', 'child': 'Avery', 'terms': [], 'term_groups': [['no practice', 'practice canceled', 'practice cancelled']]},
         {'kind': 'event', 'source_email_id': 'bench-008', 'date': '2025-09-17', 'time': '', 'child': 'Rowan', 'terms': ['nature', 'walk', 'pond', 'closed-toe shoes']},
-        {'kind': 'action', 'source_email_id': 'bench-008', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['permission', 'slip', 'sign', 'return']},
+        {'kind': 'action', 'source_email_id': 'bench-008', 'date': '2025-09-15', 'time': '', 'child': 'Rowan', 'terms': ['permission', 'slip', 'sign', 'return', 'other class']},
     ],
 }
 
@@ -303,6 +306,8 @@ def run(execute=False, runs=1, model=None):
     if not execute:
         return {
             'bench': 'prompt_cache_bench',
+            'fixture_version': FIXTURE_VERSION,
+            'as_of': TODAY_ISO_DEFAULT,
             'executed': False,
             'provider': provider,
             'model': resolved_model,
@@ -447,6 +452,8 @@ def run(execute=False, runs=1, model=None):
 
     return {
         'bench': 'prompt_cache_bench',
+        'fixture_version': FIXTURE_VERSION,
+        'as_of': TODAY_ISO_DEFAULT,
         'executed': True,
         'provider': provider,
         'model': resolved_model,

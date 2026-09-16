@@ -1972,13 +1972,13 @@ Return STRICT JSON, nothing else, exactly this shape:
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
-      "description": "one short bullet or empty",
+      "description": "concise operational detail or empty",
       "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
+      "source_quote": str, "description": "concise operational detail or empty"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
@@ -2044,10 +2044,11 @@ Rules:{classroom_rule}
    bat mitzvah the child must RSVP to). When a row is adult programming
    and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
-   ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description that never restates the date or time (the header
-   already shows them). Dated actions get the same header + bullet. Action
-   titles are one short line, one action ("Reply to Shana about a
+   ("Camp Birchwood: last day", not "Last day"). Use a short context bullet when complete; otherwise preserve
+   every source-backed operational time, location, requirement,
+   condition, and consequence relevant to that event or task. Never collapse
+   a timed instruction into a vague relative phrase. Dated actions get the
+   same header + detail. Action titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several

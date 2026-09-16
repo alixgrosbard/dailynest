@@ -224,7 +224,12 @@ def compare_expected_facts(expected_facts, actual_rows):
                 if row.get('child', '') not in allowed_children:
                     continue
                 content = '%s %s' % (row.get('title', ''), row.get('detail', ''))
-                if all(term in content for term in wanted_terms):
+                term_groups = [
+                    {_normalized_text(term) for term in group if _normalized_text(term)}
+                    for group in (candidate.get('term_groups') or [])]
+                if (all(term in content for term in wanted_terms)
+                        and all(any(term in content for term in group)
+                                for group in term_groups)):
                     found = index
                     break
             if found is not None:

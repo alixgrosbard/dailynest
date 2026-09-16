@@ -11,6 +11,8 @@ only narrows.
 import re
 import sys
 import types
+from datetime import date
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import pytest
@@ -438,6 +440,19 @@ import benchmark_quality as bq
 
 class TestPromptCacheBench:
 
+    def test_fixture_dates_are_explicit_and_coherent_with_its_as_of_day(self):
+        as_of = date.fromisoformat(pcb.TODAY_ISO_DEFAULT)
+        assert pcb.FIXTURE_VERSION == '2025-09-09-explicit-dates-v2'
+        assert all(parsedate_to_datetime(email['date']).date() < as_of
+                   for email in pcb._BENCH_EMAILS)
+        for facts in pcb._EXPECTED_FACTS.values():
+            for fact in facts:
+                if fact['date']:
+                    assert date.fromisoformat(fact['date']) >= as_of
+        assert 'Friday, September 12' in pcb._BENCH_EMAILS[3]['body']
+        assert 'Monday, September 22' in pcb._BENCH_EMAILS[3]['body']
+        assert 'Monday, September 15' in pcb._BENCH_EMAILS[6]['body']
+
     def test_build_layouts_split_stable_matches_and_has_no_kid_names(self):
         layouts = pcb.build_layouts()
         assert layouts['split_stable_matches'] is True
@@ -703,6 +718,21 @@ class TestBenchmarkQuality:
         assert bq.compare_expected_facts(facts, combined)['matches'] is True
         missing_pickup = [dict(rows[0], detail='aftercare unavailable')]
         assert len(bq.compare_expected_facts(facts, missing_pickup)['missing']) == 1
+
+    def test_term_groups_accept_equivalent_clock_and_cancellation_words(self):
+        fact = {'kind': 'event', 'source_email_id': 'source-1',
+                'date': '2025-09-18', 'time': '', 'child': 'Avery',
+                'terms': ['practice'],
+                'term_groups': [['6:00', '6pm'],
+                                ['practice canceled', 'practice cancelled']]}
+        equivalent = {'kind': 'event', 'source_email_id': 'source-1',
+                      'title': 'practice cancelled', 'detail': 'meet at 6pm',
+                      'date': '2025-09-18', 'time': '', 'child': 'Avery'}
+        wrong_time = dict(equivalent, detail='meet after school')
+        missing_cancel = dict(equivalent, title='practice update')
+        assert bq.compare_expected_facts([fact], [equivalent])['matches'] is True
+        assert bq.compare_expected_facts([fact], [wrong_time])['missing'] == [fact]
+        assert bq.compare_expected_facts([fact], [missing_cancel])['missing'] == [fact]
 
 
 # --------------------------------------------------------------------------
