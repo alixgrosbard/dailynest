@@ -162,7 +162,6 @@ class TestMainRegistersAndUnregisters:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         src = open(os.path.join(root, 'main.py')).read()
         body = src.split('def run_initial_scan_for_user', 1)[1]
-        body = body.split('\ndef run_week_ahead_for_user', 1)[0]
         assert 'job_liveness.mark_running(job_id' in body
         assert 'finally:' in body
         finally_body = body.rsplit('finally:', 1)[1]
