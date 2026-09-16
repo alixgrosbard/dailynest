@@ -138,6 +138,10 @@ def test_apply_one_canonical_decision_and_complete_only_after_all_siblings(memor
     assert first["applied"][0]["revision"] == 0
     assert first["source_complete"] is False
     assert first["remaining_decision_keys"] == ["decision-lucie"]
+    unknown_pending = memory_db.apply_briefing_context_admission(
+        owner, source, [source], decision_key="not-in-admission")
+    assert unknown_pending["source_complete"] is False
+    assert unknown_pending["remaining_decision_keys"] == ["decision-lucie"]
     second = memory_db.apply_briefing_context_admission(
         owner, source, [source], decision_key="decision-lucie")
     assert second["source_complete"] is True
@@ -394,30 +398,6 @@ def test_get_rejects_pending_admission_with_conflicting_existing_receipt(memory_
         memory_db.get_briefing_context_admission(owner, source)
 
 
-def test_get_rejects_pending_admission_with_unknown_receipt_key(memory_db):
-    import json
-    from briefing_memory import _execute
-    from briefing_memory_admissions import freeze_briefing_context_admission
-
-    owner = memory_db.create_user("admission-unknown-receipt@example.com", "admission-unknown-receipt-google")
-    source = _source()
-    mapping = _mapping()
-    mapping["proposal-a"]["owner_id"] = owner
-    with memory_db._connection() as conn:
-        frozen = freeze_briefing_context_admission(
-            conn, owner, {"owner_id": owner, "facts": [], "manifest": {}},
-            [_proposal()], [source], source_id="mail-a",
-            source_mailbox_user_id="mailbox-a", frozen_mapping=mapping,
-            build_id="build-unknown-receipt", acceptance_time="2026-09-15 03:00:00")
-        _execute(conn, "INSERT INTO briefing_memory_receipts "
-                      "(user_id,build_id,decision_key,input_fingerprint,result_json,created_at) "
-                      "VALUES (?,?,?,?,?,?)", (
-                          owner, frozen["record"]["build_id"], "unknown-decision", "fingerprint",
-                          json.dumps({"context_id": "ctx-unknown"}), "2026-09-15 03:00:00"))
-    with pytest.raises(ValueError, match="unknown decision key"):
-        memory_db.get_briefing_context_admission(owner, source)
-
-
 def test_replaying_admission_after_newer_context_update_keeps_new_revision(memory_db):
     from briefing_memory_admissions import freeze_briefing_context_admission
 
@@ -669,6 +649,56 @@ def test_competing_applies_commit_each_sibling_once(memory_db):
     snapshot = memory_db.get_briefing_memory_snapshot(owner, "2026-09-15")
     assert {fact["item_id"] for fact in snapshot["facts"]} == {
         "ctx-race-one", "ctx-race-two"}
+
+
+def test_same_build_source_groups_and_regular_receipt_stay_isolated(memory_db):
+    from briefing_memory_admissions import freeze_briefing_context_admission
+
+    owner = memory_db.create_user("admission-shared-build@example.com", "admission-shared-build-google")
+    source_a = _source()
+    source_b = _source("mail-b", "mailbox-b", "2026-09-14 10:00:00")
+    mapping_a = _mapping(context_id="ctx-shared-a", decision_key="decision-shared-a")
+    mapping_a["proposal-a"]["owner_id"] = owner
+    mapping_b = _mapping(ref="proposal-b", context_id="ctx-shared-b", decision_key="decision-shared-b")
+    mapping_b["proposal-b"]["owner_id"] = owner
+    with memory_db._connection() as conn:
+        freeze_briefing_context_admission(
+            conn, owner, {"owner_id": owner, "facts": [], "manifest": {}},
+            [_proposal()], [source_a], source_id="mail-a",
+            source_mailbox_user_id="mailbox-a", frozen_mapping=mapping_a,
+            build_id="build-shared", acceptance_time="2026-09-15 03:00:00")
+        freeze_briefing_context_admission(
+            conn, owner, {"owner_id": owner, "facts": [], "manifest": {}},
+            [_proposal("proposal-b", source_id="mail-b", mailbox="mailbox-b",
+                       stamp="2026-09-14 10:00:00")], [source_b], source_id="mail-b",
+            source_mailbox_user_id="mailbox-b", frozen_mapping=mapping_b,
+            build_id="build-shared", acceptance_time="2026-09-15 03:00:00")
+
+    regular_source = _source("mail-regular", "mailbox-regular", "2026-09-14 11:00:00")
+    regular = {
+        "kind": "context", "action": "create", "context_id": "ctx-regular",
+        "decision_key": "decision-regular", "revision": 0,
+        "fields": {"context_type": "pickup_policy",
+                    "description": "Aunt Maya may pick up Jack after school."},
+        "source_email_id": "mail-regular",
+        "source_mailbox_user_id": "mailbox-regular",
+        "source_timestamp": "2026-09-14 11:00:00",
+        "evidence_quote": regular_source["body"],
+    }
+    ordinary = memory_db.apply_memory_decisions(
+        owner, {"owner_id": owner, "facts": [], "manifest": {}},
+        [regular], [regular_source], "build-shared",
+        acceptance_time="2026-09-15 03:00:00")
+    assert ordinary["applied"][0]["context_id"] == "ctx-regular"
+
+    assert memory_db.get_briefing_context_admission(owner, source_a)["build_id"] == "build-shared"
+    assert memory_db.get_briefing_context_admission(owner, source_b)["build_id"] == "build-shared"
+    applied_a = memory_db.apply_briefing_context_admission(
+        owner, source_a, [source_a], decision_key="decision-shared-a")
+    applied_b = memory_db.apply_briefing_context_admission(
+        owner, source_b, [source_b], decision_key="decision-shared-b")
+    assert applied_a["applied"][0]["context_id"] == "ctx-shared-a"
+    assert applied_b["applied"][0]["context_id"] == "ctx-shared-b"
 
 
 def test_checkpoint_cleanup_does_not_delete_original_admission(memory_db):

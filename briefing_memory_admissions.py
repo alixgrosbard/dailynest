@@ -331,22 +331,13 @@ def _validate_complete_receipts(conn, record, source):
 
 def _validate_existing_receipts(conn, record, source):
     """Reject any existing corrupt receipt; pending missing receipts are normal."""
-    canonical_keys = {decision["decision_key"]
-                      for decision in record["normalized_decisions"]}
-    existing_keys = {
-        row[0] for row in _execute(
-            conn, "SELECT decision_key FROM briefing_memory_receipts "
-            "WHERE user_id=? AND build_id=?",
-            (record["user_id"], record["build_id"]))
-    }
-    if not existing_keys <= canonical_keys:
-        raise ValueError("stored admission receipt has an unknown decision key")
     matches = []
     for decision in record["normalized_decisions"]:
         matches.append(_receipt_and_context_match(
             conn, record["user_id"], record, decision, source))
     if record["state"] == "complete" and not all(matches):
         raise ValueError("completed admission is missing a valid receipt")
+    return matches
 
 
 def _validate_candidate(user_id, snapshot, proposals, current_sources,
@@ -652,11 +643,12 @@ def apply_briefing_context_admission(conn, user_id, source, current_sources, *,
                     "source_complete": False, "remaining_decision_keys": []}
         record = _canonical_record(row)
         source = _validate_record_source(record, current_sources)
-        _validate_existing_receipts(conn, record, source)
+        receipt_matches = _validate_existing_receipts(conn, record, source)
         decisions = record["normalized_decisions"]
         selected = next((d for d in decisions if str(d.get("decision_key")) == key), None)
         remaining = ([] if record["state"] == "complete" else
-                     [str(d["decision_key"]) for d in decisions])
+                     [str(d["decision_key"]) for d, matched in
+                      zip(decisions, receipt_matches) if not matched])
         if selected is None:
             _release_or_rollback(conn, savepoint, started)
             return _admission_result("rejected", record, remaining=remaining,
