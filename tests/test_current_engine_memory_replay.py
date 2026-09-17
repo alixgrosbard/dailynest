@@ -9,6 +9,8 @@ import pytest
 
 from current_engine_memory_rehearsal import isolated_rehearsal
 from current_engine_memory_replay import (
+    _arm_initial_parity_view,
+    _semantic_initial_state,
     _source_coverage,
     _trusted_source_receipts,
     _typed_event_updates,
@@ -187,6 +189,42 @@ def test_keep_event_review_is_not_mistaken_for_typed_event_mutation():
     assert _typed_event_updates(update) == [update["memory_decisions"]["mutations"][0]]
 
 
+def test_initial_state_parity_ignores_generated_ids_but_tracks_user_and_roster():
+    first = {
+        "user": {"email": "parent@example.com", "google_id": "generated-a",
+                 "timezone": "America/New_York"},
+        "children": [{"id": "child-a", "name": "Maya", "school": "Example"}],
+    }
+    second = {
+        "user": {"email": "parent@example.com", "google_id": "generated-b",
+                 "timezone": "America/New_York"},
+        "children": [{"id": "child-b", "name": "Maya", "school": "Example"}],
+    }
+
+    assert _semantic_initial_state(first) == _semantic_initial_state(second)
+    changed = copy.deepcopy(second)
+    changed["user"]["timezone"] = "America/Los_Angeles"
+    assert _semantic_initial_state(first) != _semantic_initial_state(changed)
+
+
+def test_initial_parity_view_includes_source_day_and_effective_config():
+    arm = {
+        "initial_state": {"user": {"email": "parent@example.com"},
+                           "children": []},
+        "initial_operational": {"counts": {}, "rows": {}},
+        "days": {"2026-09-15": {"evidence": {
+            "as_of": "2026-09-15", "source_hash": "source-a",
+            "effective_timezone": "America/New_York",
+            "effective_config": {"FLAG": "1"}}}},
+    }
+    view = _arm_initial_parity_view(arm)
+    assert view["days"]["2026-09-15"] == {
+        "as_of": "2026-09-15", "source_hash": "source-a",
+        "effective_timezone": "America/New_York",
+        "effective_config": {"FLAG": "1"},
+    }
+
+
 def test_authoritative_bound_source_proof_counts_without_quote_text():
     import oneshot_digest
 
@@ -294,6 +332,20 @@ def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
             assert boundary.attempt_count >= 1
         import current_engine_memory_rehearsal as safety
         assert safety._ACTIVE_BOUNDARY is None
+    finally:
+        _cleanup_replay(root)
+
+
+def test_rejected_source_loader_records_blocked_attempt():
+    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    db_path = root / "run.db"
+    output = root / "artifacts"
+    try:
+        with isolated_rehearsal(root, db_path, output) as boundary:
+            loader = boundary.reject_source_loader(None)
+            with pytest.raises(RuntimeError, match="source loader rejected"):
+                loader()
+            assert boundary.attempt_count == 1
     finally:
         _cleanup_replay(root)
 

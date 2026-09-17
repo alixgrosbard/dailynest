@@ -486,21 +486,62 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         elif not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})
+        elif source_ids and source_id not in source_ids:
+            unmeasured.append({"kind": kind, "source_id": source_id,
+                               "reason": "stored_source_not_in_current_input"})
         elif not authoritative_proof:
             unmeasured.append({"kind": kind, "source_id": source_id,
                                "reason": "writer_source_validation_not_exposed"})
         elif not proof_kind or not proof_ref:
             unmeasured.append({"kind": kind, "source_id": source_id,
                                "reason": "writer_source_validation_not_exposed"})
-        elif source_ids and source_id not in source_ids:
-            unmeasured.append({"kind": kind, "source_id": source_id,
-                               "reason": "stored_source_not_in_current_input"})
     return {
         "status": ("incomplete" if missing else
                     "unmeasured" if unmeasured else "complete"),
         "missing": missing,
         "unmeasured": unmeasured,
         "row_count": len(rows),
+    }
+
+
+_GENERATED_INITIAL_STATE_FIELDS = frozenset({
+    "id", "user_id", "child_id", "household_id", "google_id",
+    "created_at", "updated_at", "created", "updated",
+})
+
+
+def _semantic_initial_state(state):
+    """Compare fixture state without generated IDs or timestamps."""
+    state = state if isinstance(state, dict) else {}
+    user = state.get("user") if isinstance(state.get("user"), dict) else {}
+    children = state.get("children") if isinstance(state.get("children"), list) else []
+    return {
+        "user": {key: value for key, value in user.items()
+                 if key not in _GENERATED_INITIAL_STATE_FIELDS},
+        "children": [
+            {key: value for key, value in child.items()
+             if key not in _GENERATED_INITIAL_STATE_FIELDS}
+            for child in children if isinstance(child, dict)
+        ],
+    }
+
+
+def _arm_initial_parity_view(arm):
+    return {
+        "initial_state": _semantic_initial_state(arm.get("initial_state")),
+        "initial_operational": _parity_view(
+            arm.get("initial_operational") or {
+                "counts": {}, "rows": {}}),
+        "days": {
+            day: {
+                "as_of": evidence.get("as_of"),
+                "source_hash": evidence.get("source_hash"),
+                "effective_timezone": evidence.get("effective_timezone"),
+                "effective_config": evidence.get("effective_config"),
+            }
+            for day, result in (arm.get("days") or {}).items()
+            for evidence in [result.get("evidence") or {}]
+        },
     }
 
 
@@ -888,9 +929,9 @@ def run_offline_replay(fixture, *, task_root=None,
     }
     parity_reasons = []
     for arm_name in ("baseline", "memory"):
-        if (_parity_view(arms[arm_name]["initial_operational"]) !=
-                _parity_view(arms["baseline"]["initial_operational"])):
-            parity_reasons.append(f"initial_operational:{arm_name}")
+        if (_arm_initial_parity_view(arms[arm_name]) !=
+                _arm_initial_parity_view(arms["baseline"])):
+            parity_reasons.append(f"initial_context:{arm_name}")
     final_differences = []
     for day in (item["as_of"] for item in days):
         baseline = arms["baseline"]["days"][day]["persistence"]["after"]

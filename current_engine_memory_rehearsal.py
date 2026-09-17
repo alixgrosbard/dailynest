@@ -125,6 +125,7 @@ class _Boundary:
     def reject_source_loader(self, _loader):
         """Return a callable that always rejects a live source loader."""
         def rejected(*_args, **_kwargs):
+            self._record_attempt()
             raise RuntimeError('live source loader rejected by rehearsal boundary')
         return rejected
 
