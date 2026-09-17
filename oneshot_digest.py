@@ -3936,6 +3936,7 @@ _DEADLINE_CUE_RE = re.compile(
 def _visible_clock_value(value, inherited_meridiem=''):
     """Return a comparable clock without inventing a source clock."""
     raw = str(value or '').strip().casefold().replace('.', '')
+    raw = re.sub(r'(?<=\d)(am|pm)\b', r' \1', raw)
     if raw == 'noon':
         return '12:00'
     if raw == 'midnight':
@@ -3964,6 +3965,10 @@ def _bound_clock_evidence(row, registry):
         value = evidence.get(field)
         quote = value.get('quote') if isinstance(value, dict) else value
         quote = str(quote or '').strip()
+        # Saved JSON can preserve a literal unicode escape while the source
+        # has the character itself (for example an en dash in a clock range).
+        quote = re.sub(r'\\u([0-9a-fA-F]{4})',
+                       lambda m: chr(int(m.group(1), 16)), quote)
         ref = (str(refs.get(field) or '').strip()
                if isinstance(value, dict) else
                str(row.get('_source_binding_ref') or '').strip())
@@ -3975,7 +3980,10 @@ def _bound_clock_evidence(row, registry):
         # it an incomplete binding object.
         try:
             from oneshot_source_binding import _norm
-            if _norm(quote) not in _norm('\n'.join((entry.subject, entry.body))):
+            source_text = re.sub(r'\\u([0-9a-fA-F]{4})',
+                                 lambda m: chr(int(m.group(1), 16)),
+                                 '\n'.join((entry.subject, entry.body)))
+            if _norm(quote) not in _norm(source_text):
                 continue
         except Exception:
             continue
@@ -4007,7 +4015,7 @@ def _bound_action_cutoff_clause(action, registry):
     if len(action_words) < 2:
         return ''
     candidates = []
-    for clause in re.split(r'(?<=[.!?])\s+|\n+', entry.body or ''):
+    for clause in re.split(r'(?<=[.!?])\s+', entry.body or ''):
         clause = ' '.join(str(clause or '').split())
         clock = _VISIBLE_CLOCK_RE.search(clause)
         if not clock:

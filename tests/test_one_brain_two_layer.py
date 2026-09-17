@@ -987,8 +987,12 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
     assert 'Your Day Ahead' not in html
 
 
+@pytest.mark.parametrize(('range_text', 'expected_end'), [
+    ('3:30–5 PM', '5 PM'),
+    (r'3:30pm\u20135:00pm', '5:00pm'),
+])
 def test_bound_clock_evidence_survives_on_visible_event_and_action_rows(
-        monkeypatch):
+        monkeypatch, range_text, expected_end):
     """A writer may omit a proven range/cutoff; the rendered parent row may not."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
@@ -996,8 +1000,9 @@ def test_bound_clock_evidence_survives_on_visible_event_and_action_rows(
         'gmail_id': 'clock-source', 'sender': 'School <school@example.com>',
         'subject': 'Friday plans',
         'body': (
-            'Friday Play Club is May 15 from 3:30–5 PM. '
-            'Complete the Field Day dismissal form by 4:00 PM today.'),
+            f'Friday Play Club is May 15 from {range_text}. '
+            'If you have not already,\nplease fill out this form:\n'
+            'Field Day Plans\nby 4:00 PM today.'),
     }
     payload = {
         'summary': 'The summary has facts that the rows need.',
@@ -1008,12 +1013,12 @@ def test_bound_clock_evidence_survives_on_visible_event_and_action_rows(
             'layer': 'worth_knowing',
             'source_evidence': {'identity': 'Friday Play Club',
                                 'date': 'May 15',
-                                'time': '3:30–5 PM'},
+                                'time': range_text},
         }], actions=[{
             'task': 'Complete Field Day dismissal form',
             'deadline': '2026-05-20', 'child': 'Jack', 'urgency': 'high',
             'description': '', 'layer': 'must_know',
-            'source_evidence': {'identity': 'Field Day dismissal form',
+            'source_evidence': {'identity': 'Field Day Plans',
                                 'date': 'by 4:00 PM today', 'time': ''},
         }])],
     }
@@ -1029,14 +1034,13 @@ def test_bound_clock_evidence_survives_on_visible_event_and_action_rows(
         persist=False, as_of='2026-05-14', check=False)
 
     assert out['events'][0]['time'] == '3:30 PM'
-    assert '5 PM' in out['events'][0]['description']
+    assert expected_end in out['events'][0]['description']
     assert '4:00 PM' in out['action_items'][0]['description']
-    assert out['action_items'][0]['description'].endswith(
-        'Complete the Field Day dismissal form by 4:00 PM today.')
+    assert 'Field Day Plans by 4:00 PM today.' in out['action_items'][0]['description']
     sender = _one_brain_sender()
     sender._v2_local_now_cache = datetime(2026, 5, 14, 7, 0)
     html = _body_only(sender._generate_html_v2(out, 2))
-    assert '5 PM' in html
+    assert expected_end in html
     assert '4:00 PM' in html
 
 
