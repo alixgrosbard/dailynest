@@ -16071,9 +16071,9 @@ def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
 
 
 def maybe_spawn_cutover_deep_scan(user_id, user_email):
-    """Live-path helper. Background, persist=True. Never raises."""
+    """Background May 1 refresh for any customer account. Never raises."""
     try:
-        if user_on_live_path(user_email):
+        if _norm_email(user_email):
             spawn_cutover_deep_scan(user_id, user_email, persist=True)
             return True
     except Exception as e:
