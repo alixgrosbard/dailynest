@@ -15,9 +15,10 @@ import os
 import subprocess
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from briefing_checkpoints import CheckpointContext, Checkpoints
 from briefing_memory_restart import run_memory_stage
@@ -27,6 +28,20 @@ from database import Database
 
 class OfflineReplayError(ValueError):
     """The frozen replay input is not safe to run locally."""
+
+
+class UnsupportedOwnershipError(OfflineReplayError):
+    """A typed mutation is outside the initial context-only harness scope."""
+
+
+_SUPPORTED_USER_INPUT_FIELDS = frozenset({
+    "email", "google_id", "display_name", "timezone", "digest_time",
+    "digest_frequency", "digest_days", "onboarding_complete", "is_active",
+    "saturday_recap_enabled",
+})
+_SUPPORTED_CHILD_INPUT_FIELDS = frozenset({
+    "name", "school", "class_identifier", "keywords", "nicknames", "grade",
+})
 
 
 def _json_copy(value, label):
@@ -77,14 +92,23 @@ def _fixture_days(fixture):
     if not isinstance(days, list) or not days:
         raise OfflineReplayError("fixture days must be a non-empty list")
     result = []
+    seen = set()
+    previous = None
     for item in days:
         if not isinstance(item, dict):
             raise OfflineReplayError("each fixture day must be a dictionary")
         day = _require_day(item.get("as_of"))
-        sources = item.get("sources") or []
+        if day in seen:
+            raise OfflineReplayError("duplicate fixture day")
+        seen.add(day)
+        day_value = datetime.strptime(day, "%Y-%m-%d").date()
+        if previous is not None and day_value != previous + timedelta(days=1):
+            raise OfflineReplayError("fixture days must be consecutive")
+        previous = day_value
+        sources = item.get("sources")
         if not isinstance(sources, list) or any(not isinstance(x, dict)
                                                 for x in sources):
-            raise OfflineReplayError("day sources must be dictionaries")
+            raise OfflineReplayError("day sources must be an explicit list of dictionaries")
         result.append({"as_of": day, "sources": _json_copy(sources, "sources")})
     return result
 
@@ -126,7 +150,7 @@ class _ProviderDouble:
 
     def create(self, **kwargs):
         self.calls.append(copy.deepcopy(kwargs))
-        payload = self._payload_factory(len(self.calls))
+        payload = self._payload_factory(len(self.calls), kwargs)
         return SimpleNamespace(
             content=[SimpleNamespace(type="text", text=json.dumps(payload))])
 
@@ -162,27 +186,64 @@ def _arm_roots(task_root):
 
 
 def _seed_db(db, user, children):
+    unsupported_user = sorted(set(user) - _SUPPORTED_USER_INPUT_FIELDS)
+    if unsupported_user:
+        raise OfflineReplayError(
+            "unsupported fixture user fields: " + ", ".join(unsupported_user))
+    for child in children:
+        if not isinstance(child, dict):
+            raise OfflineReplayError("each child needs a dictionary")
+        unsupported_child = sorted(set(child) - _SUPPORTED_CHILD_INPUT_FIELDS)
+        if unsupported_child:
+            raise OfflineReplayError(
+                "unsupported fixture child fields: " + ", ".join(unsupported_child))
     email = str(user.get("email") or "").strip()
     google_id = str(user.get("google_id") or f"offline-{uuid.uuid4().hex}")
     if not email:
         raise OfflineReplayError("fixture user email is required")
+    timezone_name = user.get("timezone", "America/New_York")
+    if not isinstance(timezone_name, str) or not timezone_name.strip():
+        raise OfflineReplayError("fixture timezone must be a known IANA zone")
+    try:
+        ZoneInfo(timezone_name.strip())
+    except ZoneInfoNotFoundError as exc:
+        raise OfflineReplayError("fixture timezone must be a known IANA zone") from exc
     user_id = db.create_user(
         email, google_id, display_name=user.get("display_name"))
+    user_updates = {
+        key: user[key] for key in _SUPPORTED_USER_INPUT_FIELDS
+        if key in user and key not in {"email", "google_id", "display_name"}
+    }
+    if user_updates and not db.update_user(user_id, **user_updates):
+        raise OfflineReplayError("fixture user initial state was not applied")
     for child in children:
-        if not isinstance(child, dict) or not str(child.get("name") or "").strip():
+        if not str(child.get("name") or "").strip():
             raise OfflineReplayError("each child needs a name")
         db.add_child(
             user_id, str(child["name"]), school=child.get("school"),
             class_identifier=child.get("class_identifier"),
             keywords=child.get("keywords"), nicknames=child.get("nicknames"),
             grade=child.get("grade"))
-    return user_id
+    effective_user = db.get_user(user_id) or {}
+    effective_children = db.get_user_children(user_id)
+    return user_id, {
+        "user": {key: effective_user.get(key) for key in (
+            "email", "google_id", "display_name", "timezone", "digest_time",
+            "digest_frequency", "digest_days", "onboarding_complete", "is_active",
+            "saturday_recap_enabled")},
+        "children": copy.deepcopy(effective_children),
+    }
 
 
-def _checkpoint_context(db, day, user_id, arm, sources):
+def _checkpoint_context(db, day, user_id, arm, sources, timezone_name):
     user = db.get_user(user_id) or {}
+    try:
+        local_slot = datetime.fromisoformat(f"{day}T07:00:00").replace(
+            tzinfo=ZoneInfo(timezone_name))
+    except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+        raise OfflineReplayError("fixture timezone must be a known IANA zone") from exc
     store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
-    slot = f"{day}T07:00:00-04:00"
+    slot = local_slot.isoformat(timespec="seconds")
     claim = store.claim(
         str(user.get("household_id") or user_id), slot, "daily", 1,
         f"offline-replay-{arm}-{day}",
@@ -205,9 +266,10 @@ def _operational_snapshot(db, user_id):
         queries = {
             "pending_events": (
                 ("event_id", "title", "start_time", "end_time", "confirmed",
-                 "source_email_id"), "pending_events"),
+                 "child_name", "source_email_id"), "pending_events"),
             "action_items": (
-                ("item_id", "task", "deadline", "done", "source_email_id"),
+                ("item_id", "task", "deadline", "done", "child_name",
+                 "source_email_id"),
                 "action_items"),
             "digest_history": (
                 ("id", "email_count", "items_extracted"), "digest_history"),
@@ -235,6 +297,145 @@ def _typed_event_updates(value):
     return found
 
 
+def _requested_operational_rows(parsed):
+    requested = []
+    for kind, key, title_key in (
+            ("event", "events", "title"), ("action", "action_items", "task")):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or not str(row.get(title_key) or "").strip():
+                continue
+            requested.append({
+                "kind": kind,
+                "id": (row.get("event_id") if kind == "event"
+                       else row.get("_action_id")),
+                "title": str(row.get(title_key) or "").strip(),
+                "date": str(row.get("date") or row.get("deadline") or "")[:10],
+                "child": str(row.get("child") or "").strip(),
+                "source_email_id": str(
+                    row.get("source_email_id") or row.get("gmail_id") or "").strip(),
+                "state": (row.get("confirmed") if kind == "event"
+                          else row.get("done")),
+            })
+    return requested
+
+
+def _missing_operational_rows(parsed, after):
+    actual = {
+        "event": after["rows"]["pending_events"],
+        "action": after["rows"]["action_items"],
+    }
+    missing = []
+    for expected in _requested_operational_rows(parsed):
+        id_key = "event_id" if expected["kind"] == "event" else "item_id"
+        title_key = "title" if expected["kind"] == "event" else "task"
+        date_key = "start_time" if expected["kind"] == "event" else "deadline"
+
+        def matches(row):
+            if str(row.get(title_key) or "").strip() != expected["title"]:
+                return False
+            if str(row.get(date_key) or "")[:10] != expected["date"]:
+                return False
+            if expected["child"] and str(row.get("child_name") or "").strip() != expected["child"]:
+                return False
+            if (expected["source_email_id"] and
+                    str(row.get("source_email_id") or "").strip() != expected["source_email_id"]):
+                return False
+            if expected["state"] is not None and row.get(
+                    "confirmed" if expected["kind"] == "event" else "done") != expected["state"]:
+                return False
+            return True
+
+        matching_rows = [row for row in actual[expected["kind"]]
+                         if (not expected["id"] or
+                             str(row.get(id_key)) == str(expected["id"]))]
+        if any(matches(row) for row in matching_rows):
+            continue
+        missing.append(expected)
+    return missing
+
+
+def _source_coverage(parsed, sources):
+    source_ids = {str(row.get("gmail_id") or "").strip()
+                  for row in sources if row.get("gmail_id")}
+    rows = []
+    for key, label in (("events", "event"), ("action_items", "action")):
+        rows.extend((label, row) for row in parsed.get(key) or []
+                    if isinstance(row, dict) and
+                    str(row.get("title") or row.get("task") or "").strip())
+    missing = []
+    unmeasured = []
+    for kind, row in rows:
+        source_id = str(row.get("gmail_id") or row.get("source_email_id") or "").strip()
+        quote = str(row.get("source_quote") or "").strip()
+        proof_kind = str(row.get("source_kind") or "").strip()
+        proof_ref = str(row.get("source_ref") or row.get("_source_binding_ref") or "").strip()
+        if not source_id or not quote:
+            missing.append({"kind": kind, "source_id": source_id,
+                            "reason": "unresolved_source_proof"})
+        elif not proof_kind or not proof_ref:
+            unmeasured.append({"kind": kind, "source_id": source_id,
+                               "reason": "writer_source_validation_not_exposed"})
+        elif source_ids and source_id not in source_ids:
+            missing.append({"kind": kind, "source_id": source_id,
+                            "reason": "source_not_in_current_input"})
+    return {
+        "status": ("incomplete" if missing else
+                    "unmeasured" if unmeasured else "complete"),
+        "missing": missing,
+        "unmeasured": unmeasured,
+        "row_count": len(rows),
+    }
+
+
+def _day_incomplete_reasons(day, evidence, attempts):
+    reasons = []
+    phase = evidence["phase"]
+    if phase["writer"] != "completed":
+        reasons.append("writer")
+    if phase["persistence"] != "completed":
+        reasons.append("persistence")
+    if phase["render"] != "completed":
+        reasons.append("render")
+    if not isinstance(evidence.get("render_accounting"), dict):
+        reasons.append("renderer_accounting")
+    if evidence.get("source_coverage", {}).get("status") != "complete":
+        reasons.append("source_coverage")
+    if day.get("memory", {}).get("incomplete"):
+        reasons.append("memory_accounting")
+    required = {
+        name for name in (f"{day['as_of']}-parsed.json",
+                          f"{day['as_of']}-memory.json",
+                          f"{day['as_of']}-persistence.json",
+                          f"{day['as_of']}-evidence.json",
+                          f"{day['as_of']}-provider-calls.json",
+                          f"{day['as_of']}-letter.html",
+                          f"{day['as_of']}-letter.txt")
+    }
+    missing_artifacts = sorted(required - set(day.get("artifact_files") or []))
+    if missing_artifacts:
+        reasons.append("artifacts")
+        day["missing_artifacts"] = missing_artifacts
+    if day.get("errors"):
+        reasons.append("day_errors")
+    if attempts:
+        reasons.append("blocked_outbound_attempt")
+    return list(dict.fromkeys(reasons))
+
+
+def _parity_view(snapshot):
+    return {
+        "counts": snapshot["counts"],
+        "rows": {
+            table: [
+                {key: value for key, value in row.items()
+                 if key not in {"event_id", "item_id", "id"}}
+                for row in rows
+            ]
+            for table, rows in snapshot["rows"].items()
+        },
+    }
+
+
 def _persist_operational(db, user_id, parsed, sources, base_url):
     before = _operational_snapshot(db, user_id)
     outcome = {"attempted": False, "completed": False,
@@ -256,6 +457,12 @@ def _persist_operational(db, user_id, parsed, sources, base_url):
     except Exception as exc:  # preserve partial local state and artifacts
         outcome["error"] = f"{type(exc).__name__}: {exc}"
     outcome["after"] = _operational_snapshot(db, user_id)
+    missing = _missing_operational_rows(parsed, outcome["after"])
+    if missing:
+        outcome["missing_rows"] = missing
+        outcome["completed"] = False
+        if not outcome["error"]:
+            outcome["error"] = "persisted operational rows missing"
     return parsed, outcome
 
 
@@ -266,7 +473,7 @@ def _write_json(boundary, name, value):
 
 
 def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
-             code_metadata):
+             code_metadata, provider_factory=None):
     user = fixture["user"]
     children = fixture["children"]
     email = str(user["email"]).strip().lower()
@@ -281,14 +488,33 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
     with isolated_rehearsal(arm_root, db_path, output_dir) as boundary:
         with _replay_environment(email):
             db = Database(str(db_path))
-            user_id = _seed_db(db, user, children)
+            user_id, initial_state = _seed_db(db, user, children)
             arm_result["user_id"] = user_id
+            arm_result["initial_state"] = initial_state
+            arm_result["initial_state_hash"] = _json_digest(initial_state)
+            arm_result["roster_hash"] = _json_digest(initial_state["children"])
+            arm_result["initial_operational"] = _operational_snapshot(db, user_id)
+            effective_timezone = initial_state["user"].get("timezone")
+            if not effective_timezone:
+                raise OfflineReplayError("fixture timezone did not persist")
             for day_info in days:
                 day = day_info["as_of"]
                 sources = day_info["sources"]
+                provider_snapshot = {"value": {}}
+
+                def payload_factory(attempt, call):
+                    if provider_factory is not None:
+                        return provider_factory(
+                            arm=arm, day=day, attempt=attempt,
+                            call=copy.deepcopy(call),
+                            prompt=copy.deepcopy(call.get("messages") or []),
+                            snapshot=copy.deepcopy(provider_snapshot["value"]),
+                            sources=copy.deepcopy(sources))
+                    return _payload_for(source_spec, arm, day,
+                                        provider_snapshot["value"], sources)
+
                 client = _ProviderDouble(
-                    lambda _attempt, arm=arm, day=day, sources=sources: _payload_for(
-                        source_spec, arm, day, {}, sources))
+                    payload_factory)
                 parsed = None
                 memory = {"incomplete": False, "rejected": []}
                 errors = []
@@ -304,22 +530,29 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     else:
                         writer_phase = "completed"
                 else:
-                    context = _checkpoint_context(db, day, user_id, arm, sources)
+                    context = _checkpoint_context(
+                        db, day, user_id, arm, sources, effective_timezone)
 
                     def write_fn(snapshot, frozen_sources):
                         import oneshot_digest
                         snapshot = copy.deepcopy(snapshot)
+                        provider_snapshot["value"] = snapshot
                         payload = _payload_for(
                             source_spec, arm, day, snapshot, frozen_sources)
                         # Keep the actual provider response deterministic while
                         # allowing the test fixture to choose its JSON body.
-                        client._payload_factory = lambda _attempt: payload
+                        if provider_factory is None:
+                            client._payload_factory = (
+                                lambda _attempt, _call, payload=payload: payload)
                         result = oneshot_digest._brief_gathered(
                             db.get_user(user_id), db.get_user_children(user_id),
                             frozen_sources, day, client, model, user_id,
                             remember_block="", caller="offline-replay.memory",
                             one_brain=True, require_all=True,
                             memory_snapshot=snapshot)
+                        if _typed_event_updates(result):
+                            raise UnsupportedOwnershipError(
+                                "unsupported_ownership: typed event update")
                         return result or {
                             "summary": "", "events": [], "action_items": [],
                             "schedule_changes": [], "items_to_bring": [],
@@ -340,8 +573,11 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                                   "action_items": [], "schedule_changes": [],
                                   "items_to_bring": [], "coming_up": []}
                         memory["incomplete"] = True
+                        reason = ("unsupported_ownership"
+                                  if isinstance(exc, UnsupportedOwnershipError)
+                                  else "stage_error")
                         memory["rejected"].append({
-                            "reason": "stage_error", "error": str(exc)[:300]})
+                            "reason": reason, "error": str(exc)[:300]})
                         writer_phase = "failed"
                     else:
                         writer_phase = "completed"
@@ -387,6 +623,9 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         "render": "completed" if artifact is not None else "failed",
                     },
                     "source_hash": _json_digest(sources),
+                    "initial_state_hash": arm_result["initial_state_hash"],
+                    "roster_hash": arm_result["roster_hash"],
+                    "effective_timezone": effective_timezone,
                     "input_hash": _json_digest({
                         "as_of": day, "sources": sources, "model": model,
                         "config": {key: os.environ.get(key) for key in (
@@ -394,15 +633,23 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             "ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS",
                             "BRIEFING_CHANGES_ENABLED",
                             "BRIEFING_CHANGES_ALLOWLIST")},
+                        "initial_state": initial_state,
                     }),
                     "code": code_metadata,
                     "model": model,
                     "provider_mode": "offline_provider_double",
                     "quality_grade": "not_measured",
+                    "effective_config": {
+                        key: os.environ.get(key) for key in (
+                            "ONESHOT_ONE_BRAIN_TWO_LAYER",
+                            "ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS",
+                            "BRIEFING_CHANGES_ENABLED",
+                            "BRIEFING_CHANGES_ALLOWLIST")},
                     "render_accounting": ((artifact or {}).get("accounting")
                                            if isinstance(artifact, dict) else None),
                     "render_error": render_error,
                 }
+                evidence["source_coverage"] = _source_coverage(parsed, sources)
                 # Persist each evidence item independently. If a renderer or
                 # persistence phase failed, the diagnostic artifacts still
                 # survive and identify the missing phase.
@@ -424,22 +671,31 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         except Exception as exc:
                             errors.append(f"artifact {name} {type(exc).__name__}: {exc}")
                 files = sorted(path.name for path in output_dir.iterdir())
-                arm_result["days"][day] = {
+                day_result = {
                     "parsed": parsed, "memory": memory,
                     "persistence": persistence, "artifact_files": files,
                     "errors": errors, "evidence": evidence,
                     "attempted_outbound_calls": boundary.attempt_count,
                 }
+                day_result["incomplete_reasons"] = _day_incomplete_reasons(
+                    {"as_of": day, **day_result}, evidence,
+                    boundary.attempt_count)
+                day_result["complete"] = not day_result["incomplete_reasons"]
+                arm_result["days"][day] = day_result
                 arm_result["provider_calls"].extend(client.calls)
                 arm_result["provider_calls"][-1:]  # keep explicit list materialized
             arm_result["provider_calls"] = list(arm_result["provider_calls"])
             arm_result["blocked_attempts"] = boundary.attempt_count
+            arm_result["incomplete_reasons"] = list(dict.fromkeys(
+                reason for day in arm_result["days"].values()
+                for reason in day["incomplete_reasons"]))
+            arm_result["complete"] = not arm_result["incomplete_reasons"]
     return arm_result
 
 
 def run_offline_replay(fixture, *, task_root=None,
                        model="offline-provider-double",
-                       base_url="https://dailynest.io"):
+                       base_url="https://dailynest.io", provider_factory=None):
     """Run a deterministic two-arm current-engine replay.
 
     ``fixture`` contains ``user``, ``children``, ``days`` and optional
@@ -449,6 +705,8 @@ def run_offline_replay(fixture, *, task_root=None,
     if not isinstance(fixture, dict):
         raise OfflineReplayError("fixture must be a dictionary")
     fixture = _json_copy(fixture, "fixture")
+    if provider_factory is not None and not callable(provider_factory):
+        raise OfflineReplayError("provider_factory must be callable")
     user = fixture.get("user")
     children = fixture.get("children")
     if not isinstance(user, dict) or not isinstance(children, list):
@@ -459,18 +717,48 @@ def run_offline_replay(fixture, *, task_root=None,
     baseline_root, memory_root = _arm_roots(task_root)
     source_spec = fixture.get("writer_payloads") or {}
     code_metadata = _code_metadata()
+    arms = {
+        "baseline": _run_arm("baseline", baseline_root, fixture, days,
+                              model, source_spec, base_url, code_metadata,
+                              provider_factory),
+        "memory": _run_arm("memory", memory_root, fixture, days, model,
+                            source_spec, base_url, code_metadata,
+                            provider_factory),
+    }
+    parity_reasons = []
+    for arm_name in ("baseline", "memory"):
+        if _parity_view(arms[arm_name]["initial_operational"]) != +                _parity_view(arms["baseline"]["initial_operational"]):
+            parity_reasons.append(f"initial_operational:{arm_name}")
+    final_differences = []
+    for day in (item["as_of"] for item in days):
+        baseline = arms["baseline"]["days"][day]["persistence"]["after"]
+        memory = arms["memory"]["days"][day]["persistence"]["after"]
+        if _parity_view(baseline) != _parity_view(memory):
+            final_differences.append(f"operational_state:{day}")
+    if parity_reasons:
+        parity = {"complete": False, "reasons": parity_reasons,
+                  "final_differences": final_differences}
+    else:
+        parity = {"complete": True, "reasons": [],
+                  "final_differences": final_differences}
+    incomplete_reasons = list(dict.fromkeys(
+        reason for arm in arms.values()
+        for reason in arm["incomplete_reasons"]))
+    incomplete_reasons.extend(reason for reason in parity_reasons
+                              if reason not in incomplete_reasons)
     return {
         "mode": "offline_provider_double",
         "quality_grade": "not_measured",
-        "integration": {"context_only": "pending_4g3"},
+        "integration": {
+            "context_only": "pending_4g3",
+            "normal_parsed_route": "pending_4g3c",
+        },
         "safety_scope": "inspected in-process synchronous path only",
         "days": {day["as_of"]: True for day in days},
-        "arms": {
-            "baseline": _run_arm("baseline", baseline_root, fixture, days,
-                                  model, source_spec, base_url, code_metadata),
-            "memory": _run_arm("memory", memory_root, fixture, days, model,
-                                source_spec, base_url, code_metadata),
-        },
+        "arms": arms,
+        "parity": parity,
+        "incomplete_reasons": incomplete_reasons,
+        "complete": not incomplete_reasons,
     }
 
 

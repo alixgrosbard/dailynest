@@ -20,6 +20,13 @@ def _semantic_operational(snapshot):
     return {"counts": snapshot["counts"], "rows": details}
 
 
+def _cleanup_replay(root):
+    """Remove only this replay's explicit task-owned roots."""
+    for suffix in ("-baseline", "-memory"):
+        shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def _source(message_id, body, day="2026-09-15"):
     return {
         "gmail_id": message_id,
@@ -97,6 +104,7 @@ def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
         assert result["mode"] == "offline_provider_double"
         assert result["quality_grade"] == "not_measured"
         assert result["integration"]["context_only"] == "pending_4g3"
+        assert result["integration"]["normal_parsed_route"] == "pending_4g3c"
         assert set(result["arms"]) == {"baseline", "memory"}
         assert set(result["days"]) == {"2026-09-15", "2026-09-16"}
         for arm in result["arms"].values():
@@ -132,10 +140,21 @@ def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
                 "customer_db": False, "provider": False, "delivery": False,
             }
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _cleanup_replay(root)
 
 
-def test_typed_event_update_is_rejected_before_operational_persistence():
+def test_typed_event_update_is_rejected_before_operational_persistence(monkeypatch):
+    import briefing_memory_restart
+
+    applied = []
+    original_apply = briefing_memory_restart.apply_memory_decisions
+
+    def observed_apply(*args, **kwargs):
+        applied.append(True)
+        return original_apply(*args, **kwargs)
+
+    monkeypatch.setattr(briefing_memory_restart, "apply_memory_decisions",
+                        observed_apply)
     root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
     fixture = _fixture(writer_payloads={"memory": {"2026-09-15": _payload(typed_event=True)}})
     try:
@@ -145,8 +164,10 @@ def test_typed_event_update_is_rejected_before_operational_persistence():
         assert day["memory"]["incomplete"] is True
         assert any(item["reason"] == "unsupported_ownership"
                    for item in day["memory"]["rejected"])
+        assert applied == []
+        assert day["persistence"]["attempted"] is False
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _cleanup_replay(root)
 
 
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
@@ -164,13 +185,136 @@ def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
                 result = "raised"
             assert result == "raised"
             assert boundary.attempt_count >= 1
+        import current_engine_memory_rehearsal as safety
+        assert safety._ACTIVE_BOUNDARY is None
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _cleanup_replay(root)
 
 
 def test_replay_rejects_non_task_owned_root():
     with pytest.raises(ValueError, match="task-owned"):
         run_offline_replay(_fixture(), task_root=Path("/tmp/not-dailynest"))
+
+
+@pytest.mark.parametrize("mutator, message", [
+    (lambda fixture: fixture["days"][0].update(sources={}), "sources"),
+    (lambda fixture: fixture["days"].append(dict(fixture["days"][0])), "duplicate"),
+    (lambda fixture: fixture["days"][1].update(as_of="2026-09-18"), "consecutive"),
+])
+def test_fixture_days_are_strictly_explicit_and_consecutive(mutator, message):
+    fixture = _fixture()
+    mutator(fixture)
+    with pytest.raises(ValueError, match=message):
+        run_offline_replay(fixture)
+
+
+def test_fixture_rejects_unapplied_initial_state_fields():
+    fixture = _fixture()
+    fixture["user"]["secret_runtime_switch"] = True
+    with pytest.raises(ValueError, match="unsupported fixture user fields"):
+        run_offline_replay(fixture)
+
+
+def test_fixture_timezone_and_effective_initial_state_are_recorded():
+    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    fixture = _fixture()
+    fixture["user"]["timezone"] = "America/Los_Angeles"
+    try:
+        result = run_offline_replay(fixture, task_root=root)
+        for arm in result["arms"].values():
+            assert arm["initial_state"]["user"]["timezone"] == "America/Los_Angeles"
+            assert len(arm["initial_state_hash"]) == 64
+            assert len(arm["roster_hash"]) == 64
+            for day in arm["days"].values():
+                assert day["evidence"]["effective_timezone"] == "America/Los_Angeles"
+                assert day["evidence"]["initial_state_hash"] == arm["initial_state_hash"]
+                assert day["evidence"]["roster_hash"] == arm["roster_hash"]
+                assert day["evidence"]["effective_config"][
+                    "ONESHOT_ONE_BRAIN_TWO_LAYER"] == "1"
+    finally:
+        _cleanup_replay(root)
+
+
+def test_injected_provider_factory_selects_public_json_from_actual_prompt():
+    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    fixture = _fixture()
+    fixture["days"][0]["sources"][0]["body"] = (
+        "Pickup policy: Aunt Maya may pick up Maya at the side door.")
+    first = _payload()
+    first["events"][0]["source_quote"] = fixture["days"][0]["sources"][0]["body"]
+    first["new_context_proposals"] = [{
+        "response_ref": "pickup",
+        "reason": "Remember this pickup policy.",
+        "fields": {"context_type": "pickup",
+                    "instructions": "Aunt Maya may pick up Maya at the side door."},
+        "source_email_id": "mail-1",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-15 08:00:00",
+        "evidence_quote": fixture["days"][0]["sources"][0]["body"],
+        "field_quotes": {"instructions": fixture["days"][0]["sources"][0]["body"]},
+    }]
+    calls = []
+
+    def provider_factory(**request):
+        calls.append(request)
+        prompt = json.dumps(request["prompt"])
+        if request["day"] == "2026-09-16" and "Aunt Maya" in prompt:
+            return _payload("2026-09-16")
+        if request["day"] == "2026-09-15":
+            return first
+        return _payload(request["day"])
+
+    try:
+        result = run_offline_replay(
+            fixture, task_root=root, provider_factory=provider_factory)
+        memory_calls = [item for item in calls if item["arm"] == "memory"]
+        assert memory_calls
+        day2 = [item for item in memory_calls if item["day"] == "2026-09-16"]
+        assert day2 and any("Aunt Maya" in json.dumps(item["prompt"])
+                            for item in day2)
+        assert any(item["snapshot"] for item in day2)
+        assert result["mode"] == "offline_provider_double"
+    finally:
+        _cleanup_replay(root)
+
+
+def test_replay_has_aggregate_incomplete_verdict_for_missing_day_coverage():
+    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    try:
+        result = run_offline_replay(_fixture(), task_root=root)
+        assert result["complete"] is False
+        assert result["arms"]["baseline"]["complete"] is False
+        assert result["incomplete_reasons"]
+    finally:
+        _cleanup_replay(root)
+
+
+def test_fail_soft_missing_operational_row_is_not_reported_complete(monkeypatch):
+    import database
+
+    original = database.Database.add_pending_event
+    original_control = getattr(database.Database, "persist_digest_control_row", None)
+
+    def drop_event(self, *args, **kwargs):
+        raise RuntimeError("injected row failure")
+
+    monkeypatch.setattr(database.Database, "add_pending_event", drop_event)
+    if original_control is not None:
+        monkeypatch.setattr(database.Database, "persist_digest_control_row",
+                             lambda *_args, **_kwargs: None)
+    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    try:
+        result = run_offline_replay(_fixture(), task_root=root)
+        day = result["arms"]["baseline"]["days"]["2026-09-15"]
+        assert day["persistence"]["completed"] is False
+        assert day["persistence"]["missing_rows"]
+        assert day["memory"]["incomplete"] is True
+    finally:
+        monkeypatch.setattr(database.Database, "add_pending_event", original)
+        if original_control is not None:
+            monkeypatch.setattr(database.Database, "persist_digest_control_row",
+                                 original_control)
+        _cleanup_replay(root)
 
 
 def test_day_two_memory_prompt_carries_a_valid_remembered_context():
@@ -201,7 +345,7 @@ def test_day_two_memory_prompt_carries_a_valid_remembered_context():
         assert day2_calls
         assert "Aunt Maya may pick up Maya" in day2_calls[0]["messages"][0]["content"]
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _cleanup_replay(root)
 
 
 def test_persistence_failure_keeps_evidence_artifacts_and_marks_incomplete(monkeypatch):
@@ -224,7 +368,7 @@ def test_persistence_failure_keeps_evidence_artifacts_and_marks_incomplete(monke
         assert "2026-09-15-evidence.json" in day["artifact_files"]
         assert day["evidence"]["phase"]["persistence"] == "failed"
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _cleanup_replay(root)
 
 
 def test_replaying_same_frozen_fixture_in_fresh_arms_is_deterministic():
@@ -246,5 +390,5 @@ def test_replaying_same_frozen_fixture_in_fresh_arms_is_deterministic():
                     _semantic_operational(second_day["persistence"]["after"])
                 assert first_day["memory"]["incomplete"] == second_day["memory"]["incomplete"]
     finally:
-        shutil.rmtree(first_root, ignore_errors=True)
-        shutil.rmtree(second_root, ignore_errors=True)
+        _cleanup_replay(first_root)
+        _cleanup_replay(second_root)
