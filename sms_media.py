@@ -194,13 +194,16 @@ def _shrink_for_ocr(image_bytes: bytes, content_type: str):
     try:
         im = Image.open(io.BytesIO(image_bytes))
         im.load()
+        w, h = im.size
+        # The provider can read this image at its source fidelity. Re-encoding
+        # an already in-bounds JPEG adds loss without reducing its dimensions.
+        if max(w, h) <= _OCR_MAX_EDGE:
+            return image_bytes, content_type
         if im.mode not in ('RGB', 'L'):
             im = im.convert('RGB')
         elif im.mode == 'L':
             im = im.convert('RGB')
-        w, h = im.size
-        if max(w, h) > _OCR_MAX_EDGE:
-            im.thumbnail((_OCR_MAX_EDGE, _OCR_MAX_EDGE))
+        im.thumbnail((_OCR_MAX_EDGE, _OCR_MAX_EDGE))
         out = io.BytesIO()
         im.save(out, format='JPEG', quality=_OCR_JPEG_QUALITY, optimize=True)
         small = out.getvalue()

@@ -78,7 +78,8 @@ def test_explicit_grok_effort_serializes_native_responses_multimodal_request(mon
         'model': 'grok-4.6', 'max_output_tokens': 123, 'store': False,
         'reasoning': {'effort': 'low'},
         'input': [{'role': 'user', 'content': [
-            {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,abc'},
+            {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,abc',
+             'detail': 'high'},
             {'type': 'input_text', 'text': 'read every word'},
         ]}],
     }]

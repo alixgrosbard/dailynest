@@ -377,6 +377,7 @@ class _ImageResponsesMessages:
                         'image_url': 'data:{media};base64,{data}'.format(
                             media=source.get('media_type', ''),
                             data=source.get('data', '')),
+                        'detail': 'high',
                     })
             translated.append({'role': message.get('role', 'user'),
                                'content': content})

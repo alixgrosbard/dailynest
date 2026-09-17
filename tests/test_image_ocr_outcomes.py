@@ -116,6 +116,22 @@ def _no_sleep(monkeypatch):
 JPEG = b'\xff\xd8jpeg-bytes'
 
 
+def test_ocr_keeps_a_decoded_jpeg_at_or_below_the_size_boundary():
+    """A valid in-bounds photo must not lose detail to a needless re-encode."""
+    from PIL import Image
+
+    image = Image.effect_noise((768, 1024), 100).convert('RGB')
+    original = __import__('io').BytesIO()
+    image.save(original, format='JPEG', quality=100)
+    original = original.getvalue()
+    assert len(original) > 32_000
+
+    prepared, content_type = sms_media._shrink_for_ocr(original, 'image/jpeg')
+
+    assert prepared == original
+    assert content_type == 'image/jpeg'
+
+
 # ---------------------------------------------------------------------------
 # 1. Typed outcomes
 # ---------------------------------------------------------------------------
