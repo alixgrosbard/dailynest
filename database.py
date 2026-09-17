@@ -1840,72 +1840,6 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
-            # Digest 2.0 fleet cutover (2026-08-19). Per-person promote /
-            # park so we can move families onto 2.0 without editing the
-            # Python allowlist. Park beats allowlist AND the fleet flag.
-            # See oneshot_cutover.py.
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_live_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_blocked_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_blocked_reason TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_graded_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_grade TEXT")
-            except sqlite3.OperationalError:
-                pass
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS oneshot_cutover_grades (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT NOT NULL,
-                    email TEXT,
-                    graded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    verdict TEXT NOT NULL,
-                    pipeline_events INTEGER DEFAULT 0,
-                    oneshot_events INTEGER DEFAULT 0,
-                    missed_kid_titles TEXT,
-                    check_classes TEXT,
-                    error TEXT,
-                    detail TEXT,
-                    promoted INTEGER DEFAULT 0
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_oneshot_cutover_user "
-                "ON oneshot_cutover_grades(user_id, graded_at DESC)"
-            )
-            try:
-                cursor.execute(
-                    "ALTER TABLE oneshot_cutover_grades "
-                    "ADD COLUMN grader_version INTEGER")
-            except sqlite3.OperationalError:
-                pass
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS oneshot_cutover_state (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    halted_at TEXT,
-                    halt_reason TEXT,
-                    last_wave_at TEXT,
-                    last_report_at TEXT,
-                    updated_at TEXT
-                )
-            """)
-
             # trial_card_required experiment (2026-08-21). The arm rides the
             # user row (spec: "persist the arm on the user record"); the
             # funnel timestamps ride their own one-row-per-subject log so
@@ -5374,180 +5308,18 @@ class Database:
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
             return cursor.rowcount > 0
 
-    def set_oneshot_live(self, user_id: str) -> bool:
-        """Promote this account onto Digest 2.0. Next send uses the new engine."""
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
-                "WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def clear_oneshot_live(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = NULL WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
-        """Park this account on the old briefing. Beats allowlist and fleet."""
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
-                "oneshot_blocked_reason = ?, oneshot_live_at = NULL "
-                "WHERE id = ?",
-                ((reason or '')[:500], user_id),
-            )
-            return cursor.rowcount > 0
 
-    def clear_oneshot_blocked(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = NULL, "
-                "oneshot_blocked_reason = NULL WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
-                             grade: dict = None) -> int:
-        """Append a cutover grade and stamp the latest verdict on users."""
-        grade = grade or {}
-        missed = grade.get('missed') or []
-        titles = [m.get('title') for m in missed if isinstance(m, dict)]
-        classes = grade.get('check_classes') or {}
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO oneshot_cutover_grades "
-                "(user_id, email, verdict, pipeline_events, oneshot_events, "
-                " missed_kid_titles, check_classes, error, detail, promoted, "
-                " grader_version) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-                (
-                    user_id, email, verdict,
-                    int(grade.get('pipeline_events') or 0),
-                    int(grade.get('oneshot_events') or 0),
-                    json.dumps(titles)[:4000],
-                    json.dumps(classes)[:1000],
-                    (grade.get('error') or '')[:500] or None,
-                    json.dumps(grade, default=str)[:8000],
-                    int(grade.get('grader_version') or 0),
-                ),
-            )
-            row_id = cursor.lastrowid
-            cursor.execute(
-                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
-                "oneshot_grade = ? WHERE id = ?",
-                (verdict, user_id),
-            )
-            return row_id
 
-    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE oneshot_cutover_grades SET promoted = 1 "
-                "WHERE id = ("
-                "  SELECT id FROM oneshot_cutover_grades "
-                "   WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
-                "   LIMIT 1)",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
-        if not user_id:
-            return None
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC LIMIT 1",
-                (user_id,),
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
 
-    def get_oneshot_grades(self, user_id: str, limit: int = 2) -> list:
-        """Newest-first grade rows. Used by the sticky-miss guard so we
-        never re-roll the same fail twice under this grader."""
-        if not user_id:
-            return []
-        try:
-            limit = max(1, min(int(limit or 2), 20))
-        except (TypeError, ValueError):
-            limit = 2
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
-                "LIMIT ?",
-                (user_id, limit),
-            )
-            return [dict(r) for r in cursor.fetchall()]
 
-    def get_oneshot_cutover_state(self) -> Optional[Dict]:
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
-            row = cursor.fetchone()
-            return dict(row) if row else {}
 
-    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
-        from datetime import timezone
-        cols = {k: v for k, v in fields.items() if k in (
-            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
-        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT OR IGNORE INTO oneshot_cutover_state (id) VALUES (1)")
-            sets = ', '.join(f'{k} = ?' for k in cols)
-            cursor.execute(
-                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
-                list(cols.values()),
-            )
-            return cursor.rowcount > 0
 
-    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
-        from datetime import timezone
-        return self._upsert_oneshot_cutover_state(
-            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
-            halt_reason=(reason or '')[:500],
-        )
 
-    def clear_oneshot_cutover_halt(self) -> bool:
-        return self._upsert_oneshot_cutover_state(
-            halted_at=None, halt_reason=None)
 
-    def stamp_oneshot_cutover_wave(self) -> bool:
-        from datetime import timezone
-        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        return self._upsert_oneshot_cutover_state(
-            last_wave_at=now, last_report_at=now)
 
     def attach_google_identity(self, user_id: str, google_id: str) -> bool:
         """Bind a Google account to a DailyNest account that doesn't have one.
@@ -5754,6 +5526,12 @@ class Database:
     # backfill scan for rows left behind by the incomplete pre-2026-08-03
     # version of delete_user). A table with a user_id column belongs in
     # this ONE list — don't add it separately to either method.
+    # Upgraded databases can still contain these retired tables. They remain
+    # in the privacy sweep until a production migration drops them.
+    HISTORICAL_USER_ID_CLEANUP_TABLES = frozenset({
+        'oneshot_cutover_grades',
+    })
+
     USER_ID_CLEANUP_TABLES = [
         'watched_senders',
         'digest_recipients',
@@ -5825,7 +5603,6 @@ class Database:
         'census_bodies',
         # --- added 2026-08-13 CRM money-protection send log ---
         'lifecycle_sends',
-        # Digest 2.0 cutover grades (0036). Grade rows name the family.
         'oneshot_cutover_grades',
         # Card-before-trial experiment funnel (0037).
         'trial_experiment_log',

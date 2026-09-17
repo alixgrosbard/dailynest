@@ -1,23 +1,9 @@
-"""First-digest camp/school coverage gate (founder directive 2026-08-03).
+"""First-digest camp and school coverage checks for Digest 2.0.
 
-Graduates digest_qa_checks.check_camp_coverage into digest_safety_gate.py's
-pre-send gate, scoped ONLY to a user's actual FIRST digest (identified since
-2026-08-04 by the TRUE predicate — no prior digest_history row, threaded as
-gate.FIRST_DIGEST_SENTINEL by main._first_send_gate_sentinel; the old
-digest_jobs trigger-source proxy is retired — it would silently never fire
-once the first real send arrives as scheduled/catch_up under
-FIRST_DIGEST_ON_SCHEDULE_ENABLED). Everything else in the gate — every other
-check, the catastrophic/major/alert tiers, strict mode, holds, releases,
-the ALERT-never-holds rule — is untouched; this file proves the NEW wiring
-is additive and narrowly scoped, and that the flag OFF is byte-identical.
-
-House rules under test (same as test_digest_safety_gate.py):
-  - fail-open everywhere: an error in the new check path must never block
-    a send.
-  - default OFF: FIRST_DIGEST_COVERAGE_GATE_ENABLED unset must be a no-op.
-  - maps to the EXISTING major tier: no new hold mechanism was invented, so
-    (per this codebase's win-back-window default) it only actually HOLDS
-    when DIGEST_GATE_STRICT is also on — same as any other major finding.
+The check runs only on a user's actual first digest, identified by the absence
+of digest history and threaded through ``FIRST_DIGEST_SENTINEL``. Findings are
+recorded for the daily quality report and never park a customer's letter.
+The feature remains fail-open and off by default.
 """
 
 import json
@@ -100,43 +86,42 @@ def sent_emails(monkeypatch):
     return sends, alerts
 
 
-def _strict_first_digest_env(monkeypatch):
-    """The two envs this feature needs to actually HOLD: the new gate flag,
-    plus strict mode (majors only hold under strict — this feature invents
-    no new hold mechanism, see module docstring)."""
+def _first_digest_env(monkeypatch):
     monkeypatch.setenv('FIRST_DIGEST_COVERAGE_GATE_ENABLED', '1')
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
 
 
-# ===================================================== (a) zero coverage holds
+# ============================================= (a) zero coverage is recorded
 
-def test_first_digest_zero_coverage_holds_and_names_kid_and_camp(
+def test_first_digest_zero_coverage_records_and_sends(
         tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
-    parsed = _healthy_parsed(s)          # no mention of Ramapo anywhere
     s._first_digest_gate_trigger_source = gate.FIRST_DIGEST_SENTINEL
 
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=1)
+    result = s.generate_and_send(
+        ['parent@example.com'], _healthy_parsed(s), email_count=1)
 
-    assert result is True, 'a held digest must not look like a pipeline failure'
-    assert sends == [], 'zero-coverage first digest must be held, not sent'
-    holds = db.list_held_digests(status='held')
-    assert len(holds) == 1
-    assert 'Emma' in (holds[0]['reasons'] or '')
-    assert 'Camp Ramapo' in (holds[0]['reasons'] or '')
-    assert len(alerts) == 1
-    assert 'Emma' in alerts[0]['body']
-    assert 'Camp Ramapo' in alerts[0]['body']
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held') == []
+    assert alerts == []
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT detail, severity FROM digest_quality_events "
+            "WHERE user_id=? AND kind='flagged' ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+    assert row == ('first_digest_camp_coverage_missing', 'major')
+
 
 
 # ============================================== (b) some coverage -> sends
 
 def test_first_digest_with_coverage_sends_normally(tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _covered_parsed(s)          # event names the camp
@@ -153,7 +138,7 @@ def test_first_digest_with_coverage_sends_normally(tmp, monkeypatch, sent_emails
 
 def test_kid_with_no_camp_on_file_never_gates(tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Jack')             # no camp/school on file at all
     parsed = _healthy_parsed(s)
@@ -171,7 +156,7 @@ def test_kid_with_no_camp_on_file_never_gates(tmp, monkeypatch, sent_emails):
 def test_regular_scheduled_digest_with_identical_gap_does_not_hold(
         tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _healthy_parsed(s)           # identical zero-coverage shape as (a)
@@ -190,7 +175,7 @@ def test_no_trigger_source_set_behaves_like_a_regular_send(
     """The default (no attribute set at all) — exactly what every existing
     caller of generate_and_send does today — must never trip this check."""
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _healthy_parsed(s)
@@ -208,12 +193,11 @@ def test_no_trigger_source_set_behaves_like_a_regular_send(
 def test_flag_off_is_byte_identical_even_with_first_digest_zero_coverage(
         tmp, monkeypatch, sent_emails):
     """The most important regression test: with the SAME zero-coverage,
-    first-digest, strict-mode shape as test (a), leaving
+    first-digest shape as test (a), leaving
     FIRST_DIGEST_COVERAGE_GATE_ENABLED unset must send normally — this new
     feature must not move a single byte of existing behavior while dark."""
     sends, alerts = sent_emails
     monkeypatch.delenv('FIRST_DIGEST_COVERAGE_GATE_ENABLED', raising=False)
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _healthy_parsed(s)
@@ -248,7 +232,7 @@ def test_flag_reader_truthy_values(monkeypatch, v):
 
 def test_children_lookup_error_fails_open(tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _healthy_parsed(s)
@@ -314,65 +298,10 @@ def _catastrophic_finding():
                    can_pre_send=True)
 
 
-def test_first_digest_hold_alert_wording_differs_from_generic_hold(
-        tmp, monkeypatch, sent_emails):
-    """The generic catastrophic-hold alert reads 'instead of sending it' —
-    a system-failure framing. The first-digest hold must NOT use that
-    framing; it must read as a new-signup review, per founder directive."""
-    sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
-    s, db, uid = _sender_with_db(tmp)
-    db.add_child(uid, 'Emma', camp='Camp Ramapo')
-    parsed = _healthy_parsed(s)
-    s._first_digest_gate_trigger_source = gate.FIRST_DIGEST_SENTINEL
-
-    s.generate_and_send(['parent@example.com'], parsed, email_count=1)
-    first_digest_alert = alerts[0]
-
-    # A second, independent user hits the plain pre-existing catastrophic path.
-    sends.clear()
-    alerts.clear()
-    monkeypatch.setattr(gate, 'run_checks',
-                        lambda html, pd: [_catastrophic_finding()])
-    s2, db2, uid2 = _sender_with_db(tmp, email='other@example.com', google_id='g-2')
-    parsed2 = _healthy_parsed(s2)
-    s2.generate_and_send(['other@example.com'], parsed2, email_count=1)
-    generic_alert = alerts[0]
-
-    assert 'instead of sending it' in generic_alert['body']
-    assert 'instead of sending it' not in first_digest_alert['body']
-    assert "FIRST digest" in first_digest_alert['body']
-    assert "FIRST digest" not in generic_alert['body']
-    assert 'new-signup quality check' in first_digest_alert['body']
-    assert "NEW CUSTOMER'S FIRST digest" in first_digest_alert['subject']
-    assert "NEW CUSTOMER'S FIRST digest" not in generic_alert['subject']
 
 
 # ================================================= win-back default: send+alert
 
-def test_winback_default_first_digest_gap_sends_with_alert_not_hold(
-        tmp, monkeypatch, sent_emails):
-    """Explicit pin of the documented tradeoff: with the flag ON but
-    DIGEST_GATE_STRICT left at its default (OFF, win-back window), this
-    maps to the gate's existing MAJOR tier exactly like any other major
-    finding — it sends with a founder alert instead of holding. Only
-    strict mode (or a future founder decision to escalate this specific
-    check like the unfolded_source wall) makes it actually block."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('FIRST_DIGEST_COVERAGE_GATE_ENABLED', '1')
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    s, db, uid = _sender_with_db(tmp)
-    db.add_child(uid, 'Emma', camp='Camp Ramapo')
-    parsed = _healthy_parsed(s)
-    s._first_digest_gate_trigger_source = gate.FIRST_DIGEST_SENTINEL
-
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=1)
-
-    assert result is True
-    assert len(sends) == 1, 'win-back default: major-tier finding sends, not holds'
-    assert db.list_held_digests(status='held') == []
-    assert len(alerts) == 1
-    assert 'Emma' in alerts[0]['body']
 
 
 # ======================================== FIRST_DIGEST_SENTINEL (2026-08-04)
@@ -404,7 +333,7 @@ def test_raw_onboarding_source_no_longer_trips_the_gate(
     zero-coverage shape as test (a) must now send: only the sentinel —
     i.e. the no-prior-digest_history predicate — scopes the check."""
     sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
+    _first_digest_env(monkeypatch)
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')
     parsed = _healthy_parsed(s)
@@ -453,45 +382,3 @@ def test_predicate_none_while_flag_dark(tmp, monkeypatch):
         raise AssertionError('flag dark: the DB must not be touched')
     monkeypatch.setattr(db, '_connection', boom)
     assert _first_send_gate_sentinel(db, uid) is None
-
-
-def test_predicate_fires_on_first_send_not_on_second_end_to_end(
-        tmp, monkeypatch, sent_emails):
-    """Spec test 5: with the coverage gate on (strict), the FIRST send for a
-    zero-coverage user holds under the new predicate; after that first
-    attempt is recorded in digest_history, the identical second send goes
-    out normally. Wired the way main.run_digest_for_user wires it: the
-    sentinel attribute comes from _first_send_gate_sentinel."""
-    from main import _first_send_gate_sentinel
-    sends, alerts = sent_emails
-    _strict_first_digest_env(monkeypatch)
-    s, db, uid = _sender_with_db(tmp)
-    db.add_child(uid, 'Emma', camp='Camp Ramapo')
-
-    # First send: no digest_history row -> sentinel set -> held.
-    s._first_digest_gate_trigger_source = _first_send_gate_sentinel(db, uid)
-    assert s._first_digest_gate_trigger_source == gate.FIRST_DIGEST_SENTINEL
-    result = s.generate_and_send(['parent@example.com'], _healthy_parsed(s),
-                                 email_count=1)
-    assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held')) == 1
-
-    # A send lands (say the founder released the hold): digest_history row.
-    db.log_digest(email_count=1, items_extracted=1, content='<html>d</html>',
-                  user_id=uid)
-
-    # Second send: predicate now returns None -> regular send, no new hold.
-    s2 = DigestSender(gmail_client=None, base_url='https://dailynest.io',
-                      database=db, user_id=uid)
-    _sent2 = _first_send_gate_sentinel(db, uid)
-    assert _sent2 is None
-    if _sent2:
-        s2._first_digest_gate_trigger_source = _sent2
-    result2 = s2.generate_and_send(['parent@example.com'],
-                                   _healthy_parsed(s2), email_count=1)
-    assert result2 is True
-    assert len(sends) == 1
-    # No NEW hold — the fresh passing render also auto-releases the stale
-    # open hold (released_auto), which is the gate's documented behavior.
-    assert db.list_held_digests(status='held') == []

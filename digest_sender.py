@@ -5174,7 +5174,7 @@ class DigestSender:
                 ).strftime('%Y-%m-%d')
             except Exception:
                 _gate_horizon_date = None
-            _gate_verdict = _dsg.evaluate_and_act(
+            _dsg.evaluate_and_act(
                 db=self.db,
                 user_id=self.user_id,
                 html=base_html,
@@ -5220,33 +5220,7 @@ class DigestSender:
                 # None when no pre-render review ran.
                 presend_ai_leftovers=getattr(
                     self, '_presend_ai_leftovers', None),
-                # The one-brain architecture keeps deterministic safety
-                # findings visible but never parks a family letter for a
-                # person to review. This is tied to the letter contract, not
-                # to today's founder-only allowlist, so a future narrow
-                # rollout cannot accidentally reintroduce a waiting room.
-                never_hold=(
-                    bool(getattr(self, '_oneshot_path', False))
-                    or self._one_brain_safety_gate_never_holds(parsed_data)),
             )
-            if (_gate_verdict or {}).get('action') == 'hold':
-                print(f"[safety-gate] digest HELD for user {self.user_id} "
-                      f"(hold_id={(_gate_verdict or {}).get('hold_id')}) — "
-                      "send skipped, founder alerted")
-                # B1: a held digest still persists its manifest, marked
-                # status='held' (no digest_history row exists to link).
-                # Fail-open — a manifest error can never affect the hold.
-                try:
-                    if _manifest_result is not None:
-                        self._persist_render_manifest(
-                            _manifest_result, status='held')
-                except Exception as _mf_err:
-                    print(f"[manifest] held persist skipped "
-                          f"(non-fatal): {_mf_err}")
-                # True (not an error): the pipeline treats this run as
-                # complete so catch-up logic doesn't re-fire; the hold record
-                # + founder alert + 2h auto-rerun are the recovery surface.
-                return True
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
@@ -5257,10 +5231,8 @@ class DigestSender:
         # and main stamped self._freeze_park after verifying the trigger
         # and the first-letters window. Park the FINAL rendered bytes in
         # held_digests; the 1-minute releaser sends this exact snapshot at
-        # release_at. Deliberately independent of SEND_HOLD_FOR_REVIEW
-        # (off in prod) and NOT subject to the 2.0 skip below — a freeze
-        # run's whole point is to park. Meta carries the same keys the
-        # manual hold carries so _write_history_for_released_hold writes
+        # release_at. A freeze run's whole point is to park. Meta carries
+        # the keys _write_history_for_released_hold needs to write
         # the same history row a normal send writes. A prior open freeze
         # row for this user is superseded (a watchdog-retried build must
         # not leave two rows that both release at the slot). Once a sender is
@@ -5380,103 +5352,6 @@ class DigestSender:
                 self._freeze_park_failed = True
                 return False
             print(f"[freeze] park skipped: {_fz_err}")
-
-        # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
-        # founder directive 2026-08-14, interim manual-review week): instead
-        # of racing the scheduler, every rendered digest parks in
-        # held_digests (reasons='manual_review_hold') and sends on APPROVAL
-        # (the existing one-click release) or on TIMEOUT
-        # (SEND_HOLD_TIMEOUT_MINUTES, default 45; first digests use
-        # SEND_HOLD_FIRST_TIMEOUT_MINUTES, default 10, because a new
-        # customer is actively waiting). A founder doorbell fires on the
-        # first park of a wave plus a roster email within a minute
-        # (send_hold_review.py) — the 2026-08-15 7am wave parked silently,
-        # which is the defect. dry_run is exempt. Fail-open: any error
-        # here falls through to the normal send. Sunset: delete with the
-        # manual-review runbook when the new architecture ships.
-        try:
-            _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
-                      or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            # Skip the waiting room when AI is the reviewer
-            # (AI_REVIEW_REPLACES_HOLD) OR this send is Digest 2.0
-            # (founder 2026-08-19: she does not review; Betty was held
-            # on a fat letter). Look-and-fix still runs. A hold waits
-            # 45 minutes and ships the same letter, so 2.0 never parks.
-            # 1.0 + both flags off = the old waiting room.
-            _sh_skip_park = False
-            if _sh_on and not dry_run:
-                try:
-                    import digest_safety_gate as _sh_dsg
-                    _sh_em = ''
-                    try:
-                        _sh_em = ((self.db.get_user(self.user_id) or {})
-                                  .get('email') or '') if self.db else ''
-                    except Exception:
-                        _sh_em = ''
-                    _sh_skip_park = (
-                        _sh_dsg.skip_manual_review_park(_sh_em)
-                        or self._oneshot_live_skips_manual_park(parsed_data)
-                    )
-                except Exception as _sh_ai_err:  # noqa: BLE001
-                    print(f"[send-hold] AI-reviewer check failed "
-                          f"(non-fatal): {_sh_ai_err}")
-                    _sh_skip_park = False
-                if _sh_skip_park:
-                    print(f"[send-hold] reviewer skip for "
-                          f"user {self.user_id} — manual-review park "
-                          "cut, sending now")
-            if (_sh_on and not _sh_skip_park and not dry_run
-                    and self.db and self.user_id):
-                import json as _sh_json
-                _sh_first = bool(getattr(
-                    self, '_first_digest_gate_trigger_source', None)) or \
-                    self._is_first_ever_digest()
-                # Reason carries a meta payload after '|' so the RELEASE
-                # paths can write the SAME digest_history row a normal send
-                # writes (review fix 2026-08-14: a held-then-released digest
-                # previously never got a history row, which broke Recent
-                # days, open-rate reconciliation, and the is-first-digest
-                # check for anyone whose first digest went through a hold).
-                _sh_items = (
-                    len(parsed_data.get('events', []) or [])
-                    + len(parsed_data.get('action_items', []) or [])
-                    + len(parsed_data.get('schedule_changes', []) or [])
-                    + len(parsed_data.get('items_to_bring', []) or []))
-                _sh_meta = _sh_json.dumps({
-                    'email_count': email_count,
-                    'items_count': _sh_items,
-                    'digest_state': getattr(self, '_v2_digest_state', None),
-                    'base_subject': (base_subject or '').strip() or None,
-                })
-                _sh_reason = (('manual_review_hold:first'
-                               if _sh_first else 'manual_review_hold')
-                              + '|' + _sh_meta)
-                _sh_user = self.db.get_user(self.user_id) or {}
-                _sh_subject = self._thread_unique_subject(
-                    base_subject, force=True)
-                _hold_id = self.db.create_held_digest(
-                    self.user_id,
-                    _sh_user.get('email') or '',
-                    _sh_reason,
-                    base_html,
-                    subject=_sh_subject,
-                    text_body=base_text,
-                    recipients=_sh_json.dumps(list(to_emails)),
-                )
-                print(f"[send-hold] digest parked for review "
-                      f"(hold_id={_hold_id}, user={self.user_id}, "
-                      f"first={_sh_first}) — sends on approval or timeout")
-                try:
-                    import send_hold_review as _shr
-                    _shr.notify_first_park(
-                        self.db, _sh_user.get('email') or '',
-                        _sh_subject or '')
-                except Exception as _sh_ping_err:  # noqa: BLE001
-                    print(f"[send-hold] first-park ping skipped "
-                          f"(non-fatal): {_sh_ping_err}")
-                return True
-        except Exception as _sh_err:
-            print(f"[send-hold] skipped (non-fatal): {_sh_err}")
 
         # PRE-SEND RENDER CONTRACT (digest_lint.py, 2026-07-12). Lints the FINAL
         # assembled base_html for the class of assembled-email defects unit tests
@@ -9389,24 +9264,6 @@ class DigestSender:
         except (TypeError, ValueError):
             days = 0
         return days if days > 0 else DIGEST_RENDER_HORIZON_DAYS
-
-    def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
-        """True for a 2.0 send that should not sit in the 1.0 waiting
-        room. Those accounts already ran oneshot's own check; parking
-        them every day is the defect (founder 2026-08-19: she does not
-        review). Shadows are copies to the founder, not a queue.
-        A truly broken letter (empty / clipped / truncated hero) still
-        holds via the safety gate — that is not this waiting room.
-        Does NOT read `_check_flags` on 1.0 — that empty-looks-clean
-        hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
-        if not getattr(self, '_oneshot_path', False):
-            return False
-        return True
-
-    @staticmethod
-    def _one_brain_safety_gate_never_holds(parsed_data) -> bool:
-        """The one-brain contract can be checked, but it never waits."""
-        return bool((parsed_data or {}).get('_one_brain_two_layer'))
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which

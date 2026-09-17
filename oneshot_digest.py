@@ -464,43 +464,11 @@ SCHOOL_GMAIL_QUERY = (
 )
 
 # --------------------------------------------------------------------------
-# Cutover gates (default OFF; read at call time)
+# Runtime helpers
 # --------------------------------------------------------------------------
 
 def _truthy(val):
     return (str(val or '').strip().lower() in ('1', 'true', 'yes', 'on'))
-
-
-def oneshot_digest_enabled():
-    """Master switch for the LIVE 2.0 engine (replaces the pipeline).
-    Default OFF. Sunset: retire when 2.0 is the only path for the fleet."""
-    return _truthy(os.environ.get('ONESHOT_DIGEST_ENABLED'))
-
-
-def oneshot_fleet_enabled():
-    """Everyone except parked families uses 2.0. Default OFF. Read at
-    call time. Chained to ONESHOT_DIGEST_ENABLED. Sunset: delete when
-    2.0 is the only path."""
-    return _truthy(os.environ.get('ONESHOT_FLEET_ENABLED'))
-
-
-def oneshot_new_signups_enabled():
-    """Never-sent accounts dual-render 1.0 vs 2.0 on first digest.
-    Kill switch (unset = ON). See oneshot_cutover.oneshot_new_signups_enabled."""
-    try:
-        import oneshot_cutover
-        return oneshot_cutover.oneshot_new_signups_enabled()
-    except Exception:
-        raw = (os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED') or '').strip().lower()
-        return raw not in ('0', 'false', 'no', 'off')
-
-
-def oneshot_shadow_enabled():
-    """Master switch for 2.0 shadow copies to the founder. Independent of
-    the live engine so friendlies can stay on the old pipeline. Default OFF.
-    Sunset: delete after friendlies cut over (or keep as a never-shadow kill
-    switch)."""
-    return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
 def adaptive_coming_up_enabled():
@@ -1291,47 +1259,10 @@ def deep_review_model(fallback=None):
     return raw
 
 
-def user_on_live_path(email, user=None, db=None, strict=False):
-    """True when this account's morning send is the 2.0 engine.
-
-    Master off → False. A parked family (`oneshot_blocked_at`) stays on
-    1.0 even if they are on the allowlist or the fleet switch is on.
-    Otherwise: allowlist, then a promote write, then fleet. New signups
-    dual-render on first digest and promote from there — they are not
-    live just because they have never been sent a letter.
-    """
-    if not oneshot_digest_enabled():
-        return False
-    try:
-        import oneshot_cutover
-        return bool(oneshot_cutover.cutover_live_for(
-            email, user=user, db=db))
-    except Exception as e:
-        if strict:
-            raise RuntimeError('2.0 live-path eligibility is unreadable') from e
-        print(f'[oneshot] cutover live-path fell back to allowlist: {e}')
-        addr = _norm_email(email)
-        return addr in _narrow_allowlist(
-            LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
-
-
-
 def in_shadow_allowlist(email):
-    """Hard allowlist (env may only narrow). Flag-independent so an admin
-    run can fire a copy without waiting on ONESHOT_SHADOW_ENABLED."""
+    """Hard allowlist for manual founder-only previews; env may only narrow."""
     addr = _norm_email(email)
     return addr in _narrow_allowlist(SHADOW_ALLOWLIST, 'ONESHOT_SHADOW_ACCOUNTS')
-
-
-def user_on_shadow_path(email):
-    """True when we generate a 2.0 copy of THIS account for the founder.
-    Live-path accounts are excluded (they already ARE 2.0)."""
-    if not oneshot_shadow_enabled():
-        return False
-    addr = _norm_email(email)
-    if user_on_live_path(addr):
-        return False
-    return in_shadow_allowlist(addr)
 
 
 def shadow_recipient():
@@ -5798,9 +5729,8 @@ CHECK_ACTIONS = {
     'uncertain': 'demote',         # CHECK_UNCERTAIN_CLASS: row stays in
                                    # the letter, never leads the subject
 }
-# Severity ladder the send-hold gate reads. 'severe' is the only verdict
-# that must not reach a customer without a human. 'report' is not severe:
-# Quality OS never parks Digest 2.0 for a vibe.
+# Severity labels retained in quality reporting. Digest 2.0 never parks a
+# customer letter for a second-reader finding.
 CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
     'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
@@ -8366,26 +8296,6 @@ def last_check_outage():
     """The most recent second-reader failure, or None. Plain reason text
     so a report can quote it without a stack trace."""
     return dict(_LAST_CHECK_OUTAGE) or None
-
-
-def check_verdict(flags):
-    """'clean' | 'fixable' | 'severe' — what the send-hold gate reads.
-
-    Legacy flags (no severity) count as 'fixable': they are hides, which
-    is a recoverable action, not a reason to keep a customer waiting.
-    """
-    worst = 'clean'
-    for f in (flags or []):
-        sev = (f or {}).get('severity')
-        if sev is None:
-            sev = 'fixable'
-        if sev == 'severe':
-            return 'severe'
-        # 'report' is an unrecognised class: it changes nothing, but a
-        # briefing full of findings we could not classify is NOT clean.
-        if sev in ('fixable', 'report'):
-            worst = 'fixable'
-    return worst
 
 
 # BULK-UNDATE BRAKE (2026-08-28). `date_suspect` -> `undate` exists for the
@@ -12600,7 +12510,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if _acted:
                 print(f'[check-rubric] uid={user_id} applied={_acted}')
             parsed['_check_actions'] = _acted
-            parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
         # Deterministic detectors: weekday-vs-date UNDATE, ghost-name
@@ -12676,10 +12585,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             """If conserve/seed still missed a dated kid line, copy it
             into this letter. Same copy the overnight check uses, so
             we never move a family on a patched preview we then throw
-            away. Lazy import: oneshot_cutover already imports us."""
+            away. The repair helper is isolated from the retired cutover."""
             try:
-                import oneshot_cutover as _co
-                return _co.copy_back_store_misses(
+                from oneshot_store_repair import copy_back_store_misses
+                return copy_back_store_misses(
                     parsed_in, open_events=open_events,
                     open_actions=open_actions, children=children,
                     as_of=today_iso, flags=hide_flags)
@@ -13099,18 +13008,6 @@ def spawn_prompt_bench(user_id, user_email, days=2,
     print(f'[prompt-bench] spawned for {user_email} days={days} '
           f'variants={",".join(variants)}')
     return t
-
-
-def maybe_spawn_shadow(user_id, user_email):
-    """Scheduled-path helper. Honors ONESHOT_SHADOW_ENABLED + allowlist.
-    Never raises. Returns True if a thread was started."""
-    try:
-        if user_on_shadow_path(user_email):
-            spawn_shadow(user_id, user_email)
-            return True
-    except Exception as e:
-        print(f'[oneshot-shadow] spawn skipped (non-fatal): {e}')
-    return False
 
 
 # --------------------------------------------------------------------------

@@ -26,8 +26,6 @@ QUIET = frozenset({
     'blog_publish_reminder',
     'blog_schedule_nudge',
     'waitlist_signup',
-    'oneshot_new_user',
-    'cutover_progress',
     'dress_rehearsal_clean',
     'headline_review',
 })
@@ -498,38 +496,8 @@ def process_account_alert_retries(db, sender=None):
     return counts
 
 
-def cutover_wave_needs_email(summary):
-    """Halt, crash, a halt that did not save, or a family stuck twice."""
-    summary = summary or {}
-    skipped = summary.get('skipped')
-    if skipped in ('halted', 'crashed'):
-        return True
-    if summary.get('halted') and skipped != 'caught_up':
-        return True
-    if summary.get('halt_persist_failed'):
-        return True
-    if summary.get('sticky_misses'):
-        return True
-    return False
 
 
-def cutover_why(summary):
-    summary = summary or {}
-    skipped = summary.get('skipped')
-    if skipped == 'crashed':
-        return ('The overnight move crashed. Families who should have '
-                'switched did not.')
-    if summary.get('halt_persist_failed') and not summary.get('halted'):
-        return ('The overnight move should have stopped, but that did '
-                'not save. It will try again tomorrow unless you look.')
-    sticky = summary.get('sticky_misses') or []
-    if sticky and not summary.get('halted') and skipped != 'halted':
-        n = len(sticky)
-        return ('%d %s stuck on the same miss twice. Re-checking will '
-                'not fix it — they need a call.'
-                % (n, 'family is' if n == 1 else 'families are'))
-    return ('The overnight move stopped. Nobody else switches until '
-            'you say go. Board: https://dailynest.io/admin/oneshot-cutover')
 
 
 def _fixer_crashed(result):
