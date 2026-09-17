@@ -17,12 +17,14 @@ import threading
 import urllib.request
 
 import requests
+import delivery_guard
 
 from delivery_guard import forbid_delivery
 
 
 _PRIVATE_TMP = Path('/private/tmp')
 _BOUNDARY_LOCK = threading.Lock()
+_ACTIVE_BOUNDARY = None
 
 _PATCH_POINTS = (
     (requests.api, 'request'),
@@ -51,6 +53,9 @@ _PATCH_POINTS = (
 
 
 def _blocked(*_args, **_kwargs):
+    boundary = _ACTIVE_BOUNDARY
+    if boundary is not None:
+        boundary._record_attempt()
     raise RuntimeError('outbound network blocked by rehearsal boundary')
 
 
@@ -58,6 +63,17 @@ def _install_patch(stack, owner, name):
     original = getattr(owner, name)
     stack.callback(setattr, owner, name, original)
     setattr(owner, name, _blocked)
+
+
+def _install_delivery_guard_patch(stack, boundary):
+    original = delivery_guard.assert_delivery_allowed
+    stack.callback(setattr, delivery_guard, 'assert_delivery_allowed', original)
+
+    def observed_delivery_guard(*args, **kwargs):
+        boundary._record_attempt()
+        return original(*args, **kwargs)
+
+    delivery_guard.assert_delivery_allowed = observed_delivery_guard
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -92,6 +108,19 @@ class _Boundary:
         self.db_path = db_path
         self.output_dir = output_dir
         self._stack = ExitStack()
+        self._attempts = []
+        self._previous_active = None
+
+    @property
+    def attempt_count(self):
+        return len(self._attempts)
+
+    @property
+    def attempts(self):
+        return tuple(self._attempts)
+
+    def _record_attempt(self):
+        self._attempts.append({'operation': 'blocked_outbound'})
 
     def reject_source_loader(self, _loader):
         """Return a callable that always rejects a live source loader."""
@@ -121,6 +150,7 @@ class _Boundary:
         return target
 
     def __enter__(self):
+        global _ACTIVE_BOUNDARY
         if not _BOUNDARY_LOCK.acquire(blocking=False):
             raise RuntimeError('another rehearsal boundary is active')
         try:
@@ -129,21 +159,27 @@ class _Boundary:
             self.output_dir.mkdir(mode=0o700)
             os.chmod(self.output_dir, 0o700)
             self._stack.enter_context(forbid_delivery())
+            _install_delivery_guard_patch(self._stack, self)
             for owner, name in _PATCH_POINTS:
                 _install_patch(self._stack, owner, name)
+            self._previous_active = _ACTIVE_BOUNDARY
+            _ACTIVE_BOUNDARY = self
             return self
         except BaseException:
+            _ACTIVE_BOUNDARY = self._previous_active
             self._stack.close()
             _BOUNDARY_LOCK.release()
             raise
 
     def __exit__(self, exc_type, exc, tb):
+        global _ACTIVE_BOUNDARY
         try:
             result = self._stack.__exit__(exc_type, exc, tb)
             if self.db_path.exists() and self.db_path.is_file():
                 os.chmod(self.db_path, 0o600)
             return result
         finally:
+            _ACTIVE_BOUNDARY = self._previous_active
             _BOUNDARY_LOCK.release()
 
 
