@@ -625,70 +625,13 @@ def _notify_new_signup(user_id: str):
     users) so the answer to "is the spend working" is in the email itself
     rather than requiring a trip to Ads Manager.
     """
-    db = Database()
-    u = db.get_user(user_id) or {}
-    email = (u.get('email') or user_id or '').strip()
-    name = (u.get('display_name') or u.get('name') or '').strip()
-
     try:
-        kids = db.get_user_children(user_id) or []
-    except Exception:
-        kids = []
-    kid_bits = []
-    for k in kids:
-        knm = (k.get('name') or '').strip()
-        sch = (k.get('school') or '').strip()
-        kid_bits.append(f"{knm} at {sch}" if knm and sch else (knm or sch))
-    kid_line = '; '.join([b for b in kid_bits if b]) or 'none recorded'
-
-    src = (u.get('utm_source') or '').strip()
-    content = (u.get('utm_content') or '').strip()
-    campaign = (u.get('utm_campaign') or '').strip()
-    if src:
-        ad_name = _AD_LABELS.get(content, content or 'unknown ad')
-        origin = f"PAID: {ad_name} ({src}"
-        origin += f", {campaign})" if campaign else ")"
-    else:
-        origin = 'Organic / direct (no paid attribution)'
-
-    when = datetime.now().strftime('%b %d, %-I:%M %p')
-    subject = f"New signup: {name or email}"
-    details = (
-        f"Who:    {name or '(no name)'} <{email}>\n"
-        f"Came from: {origin}\n"
-        f"Kids:   {kid_line}\n"
-        f"Time:   {when} (server time)\n"
-    )
-
-    try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=subject,
-            html_body=(
-                '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
-                'padding:20px;max-width:520px;">'
-                '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">'
-                'New signup</p>'
-                f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
-                f'{name or email}</h2>'
-                '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Email</td>'
-                f'<td>{email}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Came from</td>'
-                f'<td><strong>{origin}</strong></td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Kids</td>'
-                f'<td>{kid_line}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">When</td>'
-                f'<td>{when}</td></tr>'
-                '</table></div>'
-            ),
-            text_body=details,
-        )
-        print(f"[NewSignup] alerted founder for {email} ({origin})")
+        from founder_notify import queue_signup_alert
+        queue_signup_alert(Database(), user_id)
     except Exception as e:
-        print(f"[NewSignup] send failed for {email}: {e}")
+        # Signup itself must remain successful when the founder transport is
+        # unavailable. The durable queue retries on the next hourly tick.
+        print(f"[NewSignup] alert failed for user={user_id}: {e}")
 
 
 def _send_admin_alert(subject: str, details: str):
@@ -1081,6 +1024,7 @@ def _start_scheduler():
             process_trial_ending_emails,
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
+        from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
 
@@ -1215,6 +1159,17 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Onboarding-lifecycle processor started (every 1 hour; dark until enabled)")
+
+        # Founder account alerts retry independently of CRM/customer switches.
+        scheduler.scheduler.add_job(
+            func=_threaded(lambda: process_account_alert_retries(Database()),
+                           'founder_account_alerts'),
+            trigger=IntervalTrigger(hours=1),
+            id='founder_account_alert_processor',
+            name='Founder account-alert retry processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Founder account-alert retry processor started (every 1 hour)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the

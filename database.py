@@ -19380,6 +19380,45 @@ class Database:
             print(f"[DB] insert_lifecycle_send failed: {e}")
             return False
 
+    def insert_lifecycle_send_if_absent(self, *, id: str, user_id: str,
+                                        household_id: str = None,
+                                        campaign: str, step: str,
+                                        trigger: str = None,
+                                        template_version: str = None,
+                                        eligibility: str = None,
+                                        send_status: str = 'queued',
+                                        provider_message_id: str = None,
+                                        episode_id: str = '',
+                                        created_at: str = None) -> bool:
+        """Create a lifecycle queue row without reclaiming an existing row.
+
+        Founder alert payloads are immutable. The normal insert helper is
+        intentionally also a stale-claim reclaimer for customer sends, which
+        would replace an existing queued row while two first writers race.
+        """
+        episode_id = episode_id or ''
+        now = created_at or datetime.utcnow().isoformat()
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    """INSERT OR IGNORE INTO lifecycle_sends (
+                       id, user_id, household_id, campaign, step, trigger,
+                       template_version, eligibility, suppression_reason,
+                       send_status, provider_message_id, episode_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)""",
+                    (id, user_id, household_id, campaign, step, trigger,
+                     template_version, eligibility, send_status,
+                     provider_message_id, episode_id, now))
+                conn.commit()
+                row = conn.execute(
+                    "SELECT id FROM lifecycle_sends WHERE user_id = ? "
+                    "AND campaign = ? AND step = ? AND episode_id = ?",
+                    (user_id, campaign, step, episode_id)).fetchone()
+                return bool(row and row[0] == id)
+        except Exception as e:
+            print(f"[DB] insert_lifecycle_send_if_absent failed: {e}")
+            return False
+
     def update_lifecycle_send_status(self, user_id: str, campaign: str,
                                      step: str, episode_id: str,
                                      send_status: str,
@@ -19496,8 +19535,11 @@ class Database:
     def get_users_with_dead_tokens(self) -> List[Dict]:
         """Active, NOT-yet-paused users in the dead-token state — the backfill
         set for the live incident. Dead = NO user_tokens row, OR their LATEST
-        digest_jobs row failed with the re-auth error class. Read-only; the
-        caller stamps + alerts. Fail-safe -> []."""
+        digest_jobs row failed with the re-auth error class. Email-first
+        accounts whose Google identity is still a ``pending:`` placeholder
+        have never connected a mailbox, so they are unfinished signups rather
+        than re-auth candidates. Read-only; the caller stamps + alerts.
+        Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -19506,6 +19548,9 @@ class Database:
                     SELECT u.id, u.email, u.display_name FROM users u
                     WHERE u.is_active = 1
                       AND u.reauth_required_at IS NULL
+                      AND u.google_id IS NOT NULL
+                      AND u.google_id != ''
+                      AND u.google_id NOT LIKE 'pending:%'
                       AND (
                         NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
                         OR EXISTS (
@@ -19525,6 +19570,32 @@ class Database:
                 return [dict(row) for row in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_users_with_dead_tokens failed: {e}")
+            return []
+
+    def list_lifecycle_sends_for_campaign(self, campaign: str,
+                                           statuses=None) -> List[Dict]:
+        """Return lifecycle rows for a durable queue owned by one campaign.
+
+        Founder account alerts use the existing lifecycle ledger, but are
+        addressed to the owner rather than the customer. Keeping this query
+        on the database object lets the hourly retry run independently of all
+        customer lifecycle flags and avoids replaying unrelated history.
+        """
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                args = [campaign]
+                sql = "SELECT * FROM lifecycle_sends WHERE campaign = ?"
+                if statuses:
+                    marks = ','.join('?' for _ in statuses)
+                    sql += f" AND send_status IN ({marks})"
+                    args.extend(statuses)
+                sql += " ORDER BY created_at ASC"
+                cursor.execute(sql, args)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_lifecycle_sends_for_campaign failed: {e}")
             return []
 
     def mark_user_unsubscribed(self, user_id: str):
