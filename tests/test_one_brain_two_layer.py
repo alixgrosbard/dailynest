@@ -1085,6 +1085,31 @@ def test_bound_range_never_replaces_a_nonempty_unparseable_event_time():
     assert row['description'] == ''
 
 
+def test_bound_range_with_blank_time_is_visible_in_final_html():
+    """A date-only row cannot hide either endpoint of a bound range."""
+    source = {'gmail_id': 'blank-range-source', 'sender': 'School',
+              'subject': 'Club', 'body': 'Play Club runs 3:30–5 PM.'}
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    event = {
+        'title': 'Play Club', 'date': '2026-05-15', 'time': '',
+        'child': 'Jack', 'description': '', 'all_day': False,
+        'source_evidence': {'identity': 'Play Club', 'date': 'May 15',
+                            'time': '3:30–5 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+    parsed = {'events': [event], 'action_items': []}
+
+    oneshot_digest._conserve_bound_visible_clocks(parsed, registry)
+    assert event['time'] == ''
+
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 5, 14, 7, 0)
+    html = _body_only(sender._generate_html_v2(parsed, 1))
+
+    assert '3:30' in html
+    assert '5 pm' in html.lower()
+
+
 def test_bound_action_clock_without_an_action_deadline_clause_stays_hidden():
     """An event start in an action's source is not that action's cutoff."""
     source = {

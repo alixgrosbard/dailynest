@@ -4072,9 +4072,18 @@ def _conserve_bound_visible_clocks(parsed, registry):
             visible_time = str(event.get('time') or '').strip()
             visible_start = _visible_clock_value(visible_time)
             if not visible_time:
-                # The exact source range is a complete event clock. Preserve
-                # its words rather than guessing a normalized representation.
-                event['time'] = match.group(0).strip()
+                # A raw range cannot be normalized into the renderer's one
+                # start-clock field. Put its exact source words in the visible
+                # description instead of making a date-only row hide both ends.
+                description = str(event.get('description') or '').strip()
+                visible_clocks = {
+                    _visible_clock_value(token)
+                    for token in _VISIBLE_CLOCK_RE.findall(description)}
+                if (source_start_clock not in visible_clocks
+                        or source_end_clock not in visible_clocks):
+                    event['description'] = (
+                        description + ' ' if description else '') + (
+                            f'Hours: {match.group(0).strip()}.')
                 break
             if visible_start != source_start_clock:
                 # A secondary noon picnic must never replace a morning event.
