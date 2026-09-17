@@ -1,0 +1,288 @@
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+import pytest
+
+from current_engine_memory_replay import (
+    _day_incomplete_reasons,
+    _persist_operational,
+    _source_coverage,
+    run_offline_replay,
+)
+from database import Database
+from oneshot_digest import _persisted_writer_row_if_exact
+
+
+def _source(message_id="mail-1", body="Maya soccer practice is Tuesday at 4 PM."):
+    return {
+        "gmail_id": message_id,
+        "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-15 08:00:00",
+        "subject": "School update",
+        "body": body,
+    }
+
+
+def _fixture(payload=None):
+    return {
+        "user": {
+            "email": "replay-review@example.com",
+            "google_id": "replay-review-google",
+            "display_name": "Replay Review",
+            "timezone": "America/New_York",
+        },
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [
+            {"as_of": "2026-09-15", "sources": [_source()]},
+            {"as_of": "2026-09-16", "sources": []},
+        ],
+        "writer_payloads": {"2026-09-15": payload} if payload else {},
+    }
+
+
+def _event_payload():
+    return {
+        "summary": "Maya has soccer practice.",
+        "events": [{
+            "title": "Soccer practice",
+            "date": "2026-09-15",
+            "time": "",
+            "child": "Maya",
+            "gmail_id": "mail-1",
+            "source_kind": "email",
+            "source_ref": "mail-1",
+            "source_quote": "Maya soccer practice is Tuesday at 4 PM.",
+        }],
+        "action_items": [],
+        "schedule_changes": [],
+        "items_to_bring": [],
+        "coming_up": [],
+    }
+
+
+def _memory_db(tmp_path):
+    db = Database(str(tmp_path / "replay-review.db"))
+    owner = db.create_user("verifier@example.com", "verifier-google")
+    db.add_child(owner, "Maya")
+    return db, owner
+
+
+def _cleanup_replay(root):
+    for suffix in ("-baseline", "-memory"):
+        shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def test_normalized_memory_event_update_is_rejected_before_coordinator_write(
+        tmp_path, monkeypatch):
+    import oneshot_digest
+
+    db, owner = _memory_db(tmp_path)
+    parsed = {
+        "summary": "",
+        "events": [],
+        "action_items": [],
+        "_memory_decisions": {"mutations": [{
+            "kind": "event",
+            "action": "update",
+            "memory_ref": "memory-event-1",
+            "revision": 2,
+            "source_email_id": "mail-1",
+            "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15 08:00:00",
+            "fields": {"title": "Soccer practice"},
+            "evidence_quote": "Maya soccer practice is Tuesday at 4 PM.",
+        }]},
+    }
+    calls = []
+    monkeypatch.setattr(
+        oneshot_digest, "apply_writer_state_updates",
+        lambda *args, **kwargs: calls.append("writer") or args[2],
+    )
+
+    _parsed, outcome = _persist_operational(
+        db, owner, parsed, [_source()], "https://dailynest.io")
+
+    assert outcome["attempted"] is False
+    assert outcome["completed"] is False
+    assert outcome["rejected"] == [{
+        "reason": "unsupported_ownership",
+        "kind": "event",
+    }]
+    assert calls == []
+
+
+def test_keep_memory_event_is_allowed_through_persistence_seam(
+        tmp_path, monkeypatch):
+    import oneshot_digest
+
+    db, owner = _memory_db(tmp_path)
+    parsed = {
+        "summary": "",
+        "events": [],
+        "action_items": [],
+        "_memory_decisions": {"mutations": [{
+            "kind": "event",
+            "action": "keep",
+            "memory_ref": "memory-event-1",
+        }]},
+    }
+    calls = []
+    monkeypatch.setattr(
+        oneshot_digest, "apply_writer_state_updates",
+        lambda *args, **kwargs: calls.append("before") or args[2],
+    )
+    monkeypatch.setattr(
+        oneshot_digest, "persist_one_brain_letter",
+        lambda *args, **kwargs: calls.append("letter") or args[2],
+    )
+
+    _parsed, outcome = _persist_operational(
+        db, owner, parsed, [], "https://dailynest.io")
+
+    assert outcome["attempted"] is True
+    assert outcome["completed"] is True
+    assert calls == ["before", "letter", "before"]
+
+
+def test_persistence_verifier_rejects_missing_returned_id_even_with_same_title(
+        tmp_path):
+    db, owner = _memory_db(tmp_path)
+    db.add_pending_event(
+        event_id="stored-event",
+        title="Same title",
+        start_time="2026-09-15 16:00:00",
+        child_name="Maya",
+        source_email_id="mail-1",
+        user_id=owner,
+    )
+    writer_row = {
+        "title": "Same title",
+        "date": "2026-09-15",
+        "time": "4:00 PM",
+        "child": "Maya",
+        "gmail_id": "mail-1",
+    }
+
+    assert _persisted_writer_row_if_exact(
+        db, None, "stored-event", writer_row, "event") is None
+    assert _persisted_writer_row_if_exact(
+        db, "", "other-proposal", writer_row, "event") is None
+
+
+@pytest.mark.parametrize("field, value", [
+    ("time", "5:00 PM"),
+    ("child", "Other child"),
+    ("gmail_id", "mail-other"),
+    ("source_email_id", "mail-other"),
+    ("confirmed", 1),
+])
+def test_persistence_verifier_rejects_correct_id_with_wrong_identity_metadata(
+        tmp_path, field, value):
+    db, owner = _memory_db(tmp_path)
+    db.add_pending_event(
+        event_id="stored-event",
+        title="Same title",
+        start_time="2026-09-15 16:00:00",
+        child_name="Maya",
+        source_email_id="mail-1",
+        user_id=owner,
+    )
+    writer_row = {
+        "title": "Same title",
+        "date": "2026-09-15",
+        "time": "4:00 PM",
+        "child": "Maya",
+        "gmail_id": "mail-1",
+        "source_email_id": "mail-1",
+        "confirmed": 0,
+    }
+    writer_row[field] = value
+
+    assert _persisted_writer_row_if_exact(
+        db, "stored-event", "new-proposal", writer_row, "event") is None
+
+
+def test_stored_memory_source_is_unmeasured_not_rejected_as_not_current():
+    parsed = {"events": [{
+        "title": "Old stored event",
+        "source_kind": "memory",
+        "source_ref": "stored-source-ref",
+        "source_email_id": "old-mail",
+        "source_quote": "The old source says Tuesday.",
+        "_stored_memory_identity": True,
+    }], "action_items": []}
+    current_sources = [_source("new-mail", "A new unrelated message.")]
+
+    coverage = _source_coverage(parsed, current_sources)
+
+    assert coverage["status"] == "unmeasured"
+    assert coverage["missing"] == []
+    assert coverage["unmeasured"] == [{
+        "kind": "event",
+        "source_id": "old-mail",
+        "reason": "stored_source_not_in_current_input",
+    }]
+
+
+def test_replay_marks_html_text_accounting_mismatch_incomplete(
+        tmp_path, monkeypatch):
+    import oneshot_digest
+
+    original_render = oneshot_digest.render_oneshot_artifact
+
+    def broken_render(*args, **kwargs):
+        artifact = original_render(*args, **kwargs)
+        accounting = dict(artifact["accounting"])
+        accounting["visible_counts_coherent"] = False
+        accounting["text_visible_row_count"] = None
+        accounting.pop("visible_row_count", None)
+        artifact["accounting"] = accounting
+        return artifact
+
+    monkeypatch.setattr(oneshot_digest, "render_oneshot_artifact", broken_render)
+    root = (Path("/private/tmp") /
+            f"dailynest-replay-review-accounting-{uuid.uuid4().hex}")
+    try:
+        result = run_offline_replay(
+            _fixture(_event_payload()), task_root=root, model="test-model")
+
+        day = result["arms"]["baseline"]["days"]["2026-09-15"]
+        assert day["complete"] is False
+        assert "renderer_accounting" in day["incomplete_reasons"]
+    finally:
+        _cleanup_replay(root)
+
+
+def test_failed_normal_route_does_not_persist_operational_rows(
+        tmp_path, monkeypatch):
+    import oneshot_digest
+
+    original_run = oneshot_digest.run_oneshot_digest
+
+    def fail_memory_normal(*args, **kwargs):
+        if kwargs.get("caller_prefix") == "offline-replay.memory.normal":
+            return {"error": "injected normal route failure"}
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr(oneshot_digest, "run_oneshot_digest", fail_memory_normal)
+    root = (Path("/private/tmp") /
+            f"dailynest-replay-review-normal-failure-{uuid.uuid4().hex}")
+    try:
+        result = run_offline_replay(
+            _fixture(_event_payload()), task_root=root, model="test-model")
+
+        day = result["arms"]["memory"]["days"]["2026-09-15"]
+        assert day["evidence"]["normal_route"]["status"] == "failed"
+        assert day["persistence"]["attempted"] is False
+        assert day["persistence"]["after"]["counts"] == {
+            "pending_events": 0,
+            "action_items": 0,
+            "digest_history": 0,
+        }
+        assert day["complete"] is False
+        assert "normal_parsed_route" in day["incomplete_reasons"]
+    finally:
+        _cleanup_replay(root)
