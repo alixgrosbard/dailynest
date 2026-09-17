@@ -76,31 +76,26 @@ def test_user_submitted_still_never_invents_a_date():
 
 # ---- the capture factory opts in ------------------------------------------
 
-def test_forward_in_default_parser_sets_user_submitted(monkeypatch):
-    """Both capture doors (save@ forward and inbound SMS) build their parser
-    through this one factory, so the flag belongs here."""
+def test_forward_in_default_path_uses_digest_2(monkeypatch):
+    """The shared SMS/forward path calls the standalone 2.0 extractor."""
     import forward_in
-    captured = {}
+    import submitted_extract
+    called = {}
 
-    class _FakeParser:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
+    def _parse(db, user, email):
+        called['email'] = email
+        return ({'events': [], 'action_items': [], 'schedule_changes': [],
+                 'items_to_bring': []}, {'past_dropped': 0})
 
-    monkeypatch.setattr('main.load_config', lambda: {'claude': {}},
-                        raising=False)
-    import claude_parser as _cp
-    monkeypatch.setattr(_cp, 'ClaudeParser', _FakeParser)
+    monkeypatch.setattr(submitted_extract, 'parse_submitted_email', _parse)
 
     class _DB:
-        def get_user_priorities(self, uid):
-            return {'priorities': [], 'watch_keywords': [], 'skip_topics': []}
+        pass
 
-        def get_user_children(self, uid):
-            return []
-
-    forward_in._default_parser(_DB(), {'id': 'u1', 'display_name': 'Alix'},
-                               'America/New_York')
-    assert captured.get('user_submitted') is True
+    email = {'body': 'Dinner Tuesday'}
+    forward_in.ingest_synthetic_email(
+        _DB(), {'id': 'u1'}, 'u1', email, 'sms-1')
+    assert called['email'] is email
 
 
 # ---- camp narrowing must not apply to what she sent us --------------------

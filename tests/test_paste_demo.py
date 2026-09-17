@@ -393,7 +393,7 @@ class TestOverflowIsNotEmpty:
         from claude_parser import _BatchOverflow
 
         class _Overflowing:
-            def _parse_user_submitted_batch(self, emails):
+            def parse_email(self, email):
                 raise _BatchOverflow()
 
         parsed = paste_demo.parse_pasted_text(
@@ -421,7 +421,7 @@ class TestOverflowIsNotEmpty:
 
     def test_other_failures_are_still_the_plain_floor(self, monkeypatch):
         class _Broken:
-            def _parse_user_submitted_batch(self, emails):
+            def parse_email(self, email):
                 raise RuntimeError('connection reset')
         parsed = paste_demo.parse_pasted_text(REAL_EMAIL,
                                               parser_factory=_Broken)
@@ -741,8 +741,8 @@ class TestUsageTagging:
             claude_usage, 'log',
             lambda response, caller, **kw: seen.__setitem__('caller', caller))
         parser.client = self._StubClient()
-        parser._parse_user_submitted_batch(
-            [{'id': 'x', 'body': REAL_EMAIL, 'subject': 'Pasted email'}])
+        parser.parse_email(
+            {'id': 'x', 'body': REAL_EMAIL, 'subject': 'Pasted email'})
         return seen.get('caller')
 
     def test_demo_parser_logs_the_demo_tag(self, monkeypatch):
@@ -751,23 +751,3 @@ class TestUsageTagging:
         parser = _REAL_BUILD_PARSER()
         assert parser._usage_caller == paste_demo.USAGE_CALLER
         assert self._logged_caller(monkeypatch, parser) == 'paste_demo'
-
-    def test_sms_path_parser_keeps_its_own_tag(self, monkeypatch):
-        # The same prompt, built WITHOUT the override, must be unchanged.
-        from claude_parser import ClaudeParser
-        parser = ClaudeParser(known_children=[], user_id=None, db=None,
-                              timezone='America/New_York',
-                              user_submitted=True)
-        assert not hasattr(parser, '_usage_caller')
-        assert self._logged_caller(
-            monkeypatch, parser) == 'parser_user_submitted'
-
-    def test_the_two_tags_are_actually_different(self, monkeypatch):
-        # Guards the case where both paths collapse onto one tag and the
-        # spend stops being sliceable at all.
-        from claude_parser import ClaudeParser
-        demo = self._logged_caller(monkeypatch, _REAL_BUILD_PARSER())
-        sms = self._logged_caller(monkeypatch, ClaudeParser(
-            known_children=[], user_id=None, db=None,
-            timezone='America/New_York', user_submitted=True))
-        assert demo != sms

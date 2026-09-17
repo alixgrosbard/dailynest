@@ -642,8 +642,8 @@ def _is_user_submitted(item) -> bool:
     Every row minted from a texted photo/note carries source_email_id
     'sms-<MessageSid>' (sms_inbound.SMS_PREFIX) and every forwarded one
     'fwd-...' (forward_in.FWD_PREFIX). She chose to send it, so RELEVANCE
-    filters must not silently hide it at render — the same principle the
-    parser already applies via ClaudeParser(user_submitted=True). Audit
+    filters must not silently hide it at render. The Digest 2.0 submitted
+    extractor treats the parent's act of sending as the relevance signal. Audit
     2026-07-28 found LUP was the silent half of that leak: no footer, no
     trace. Correctness behavior (dedup, past-date) is unaffected.
     """

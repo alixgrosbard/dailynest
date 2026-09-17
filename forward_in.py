@@ -556,11 +556,12 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
     today_str = today_iso(user_tz)
 
     if parser_factory is None:
-        parser = _default_parser(db, user, user_tz)
+        from submitted_extract import parse_submitted_email
+        parsed, _diagnostics = parse_submitted_email(
+            db, user, email_for_parser)
     else:
         parser = parser_factory(user, db)
-
-    parsed = parser.parse_emails([email_for_parser]) or {}
+        parsed = parser.parse_emails([email_for_parser]) or {}
 
     # Date-grounding gate (forward-in only; caller sets ground_dates). Strip any
     # dated event/schedule_change whose date isn't grounded in the forwarded text
@@ -712,6 +713,7 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
         b2 = dict(br)
         b2['task'] = txt if txt.lower().startswith(('bring', 'send', 'pack')) \
             else f'Bring: {txt}'
+        b2['deadline'] = br.get('date_needed') or br.get('deadline')
         _bring_as_actions.append(b2)
     for item in list(parsed.get('action_items', [])) + _bring_as_actions:
         try:
@@ -737,34 +739,6 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 log(f"persist action failed src={source_id}: {type(pa).__name__}")
 
     return events_persisted, actions_persisted
-
-
-def _default_parser(db, user, user_tz):
-    """Build a ClaudeParser for this user the same way reparse does. Only reached
-    on the real path — tests inject parser_factory.
-
-    user_submitted=True: everything reaching this factory was DELIBERATELY
-    sent in by the parent (forwarded to save@, or texted to the SMS number),
-    never scraped from her inbox. That drops the skip-casual-conversation
-    and school-official vetoes, which are right for inbox scanning and wrong
-    here (founder pilot 2026-07-25: a texted screenshot of friends settling
-    on dinner Tuesday came back "I couldn't find a date or to-do")."""
-    from main import load_config
-    from claude_parser import ClaudeParser
-
-    config = load_config()
-    user_id = user['id']
-    user_name = (user.get('display_name', '').split()[0]
-                 if user.get('display_name') else None)
-    prefs = db.get_user_priorities(user_id)
-    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
-    return ClaudeParser(
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
-        user_name=user_name, priorities=prefs.get('priorities'),
-        watch_keywords=prefs.get('watch_keywords'),
-        skip_topics=prefs.get('skip_topics'),
-        known_children=known_children, user_id=user_id, db=db,
-        timezone=user_tz, user_submitted=True)
 
 
 def _summarize_extracted(events: int, actions: int) -> dict:
