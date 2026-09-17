@@ -3970,6 +3970,30 @@ def _bound_action_cutoff_clause(action, registry):
     return candidates[0] if len(candidates) == 1 else ''
 
 
+def _description_has_bound_action_cutoff(description, source_clause):
+    """Whether a visible description already carries this bound cutoff.
+
+    The source clause was already uniquely matched to the action.  This only
+    recognizes its clock when deadline language precedes that same clock in a
+    visible clause, so an unrelated event time cannot suppress the cutoff.
+    """
+    source_clocks = {
+        _visible_clock_value(token)
+        for token in _VISIBLE_CLOCK_RE.findall(source_clause or '')
+    }
+    source_clocks.discard('')
+    if not source_clocks:
+        return False
+    for visible_clause in re.split(r'(?<=[.!?])\s+|\n+', description or ''):
+        for clock in _VISIBLE_CLOCK_RE.finditer(visible_clause):
+            if _visible_clock_value(clock.group(0)) not in source_clocks:
+                continue
+            cue = _DEADLINE_CUE_RE.search(visible_clause[:clock.start()])
+            if cue:
+                return True
+    return False
+
+
 def _event_rendered_end_clock(event):
     """Clock already carried in a structured end field, if any."""
     value = str(event.get('end_time') or event.get('end_date') or '').strip()
@@ -4044,6 +4068,9 @@ def _conserve_bound_visible_clocks(parsed, registry):
                 already_visible = _norm(clause) in _norm(description)
             except Exception:
                 already_visible = clause in description
+            already_visible = (already_visible or
+                               _description_has_bound_action_cutoff(
+                                   description, clause))
             if not already_visible:
                 action['description'] = (description + ' ' if description else '') + clause
     return parsed

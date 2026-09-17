@@ -1139,6 +1139,51 @@ def test_bound_action_cutoff_uses_its_exact_later_source_clause():
         'Complete the Field Day dismissal form by 4:00 PM Monday.')
 
 
+def test_bound_action_cutoff_does_not_duplicate_a_visible_paraphrase():
+    source = {
+        'gmail_id': 'visible-deadline-source', 'sender': 'School',
+        'subject': 'Field Day forms',
+        'body': 'Complete the Field Day dismissal form by 4:00 PM today.',
+    }
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    action = {
+        'task': 'Complete Field Day dismissal form',
+        'description': 'Please RSVP by 4:00 PM today.',
+        'source_evidence': {'identity': 'Field Day dismissal form',
+                            'date': 'by 4:00 PM today', 'time': '4:00 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [], 'action_items': [action]}, registry)
+
+    assert action['description'] == 'Please RSVP by 4:00 PM today.'
+
+
+def test_bound_action_cutoff_ignores_a_distinct_visible_event_clock():
+    source = {
+        'gmail_id': 'event-and-deadline-source', 'sender': 'School',
+        'subject': 'Field Day forms',
+        'body': ('Field Day begins at 9:00 AM. '
+                 'Complete the Field Day dismissal form by 4:00 PM today.'),
+    }
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    action = {
+        'task': 'Complete Field Day dismissal form',
+        'description': 'Field Day begins at 9:00 AM.',
+        'source_evidence': {'identity': 'Field Day dismissal form',
+                            'date': 'by 4:00 PM today', 'time': '4:00 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [], 'action_items': [action]}, registry)
+
+    assert action['description'] == (
+        'Field Day begins at 9:00 AM. '
+        'Complete the Field Day dismissal form by 4:00 PM today.')
+
+
 def test_ambiguous_bound_action_cutoff_is_not_conserved():
     source = {
         'gmail_id': 'ambiguous-deadlines-source', 'sender': 'School',
