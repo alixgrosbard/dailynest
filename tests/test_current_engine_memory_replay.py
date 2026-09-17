@@ -10,6 +10,7 @@ import pytest
 from current_engine_memory_rehearsal import isolated_rehearsal
 from current_engine_memory_replay import (
     _source_coverage,
+    _trusted_source_receipts,
     _typed_event_updates,
     run_offline_replay,
 )
@@ -210,6 +211,56 @@ def test_authoritative_bound_source_proof_counts_without_quote_text():
         "status": "complete", "missing": [], "unmeasured": [],
         "row_count": 1,
     }
+
+
+def _bound_source_row(proof):
+    import oneshot_digest
+
+    return {
+        "title": "Soccer practice",
+        "source_kind": "email",
+        "source_ref": "bound-ref",
+        "_source_binding_ref": "bound-ref",
+        "source_email_id": "mail-1",
+        "source_subject": "School update",
+        "source_sender": "school@example.com",
+        "source_mailbox_user_id": "mailbox-a",
+        "_source_quote_proof": proof,
+        "_source_quote_proof_source": (
+            "mail-1", "School update", "school@example.com", "mailbox-a"),
+    }
+
+
+def test_serialized_source_proof_requires_trusted_receipt():
+    row = _bound_source_row("verified-source-quote")
+    sources = [_source("mail-1", "Maya soccer practice is Tuesday at 4 PM.")]
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, sources)
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"][0]["reason"] == "unresolved_source_proof"
+
+
+@pytest.mark.parametrize("mutation", ["quote", "body"])
+def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
+    import oneshot_digest
+
+    row = _bound_source_row(oneshot_digest._SOURCE_QUOTE_PROOF)
+    sources = [_source("mail-1", "Maya soccer practice is Tuesday at 4 PM.")]
+    receipts = _trusted_source_receipts(
+        {"events": [row], "action_items": []}, sources)
+    row["_source_quote_proof"] = "verified-source-quote"
+    if mutation == "quote":
+        row["source_quote"] = "A different source quote."
+    else:
+        sources[0]["body"] = "A different source body."
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, sources, receipts)
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"][0]["reason"] == "source_proof_changed"
 
 
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():

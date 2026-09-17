@@ -386,33 +386,77 @@ def _clock_hhmm(value):
     return ""
 
 
-def _source_coverage(parsed, sources):
+_SOURCE_RECEIPT_FIELDS = (
+    "title", "task", "date", "deadline", "time", "child",
+    "source_kind", "source_ref", "source_quote", "source_evidence",
+    "source_email_id", "gmail_id", "source_subject", "source_sender",
+    "source_mailbox_user_id", "_source_binding_ref",
+    "_source_quote_proof_source",
+)
+
+
+def _source_row_fingerprint(kind, row):
+    return _json_digest({
+        "kind": kind,
+        "row": {key: row.get(key) for key in _SOURCE_RECEIPT_FIELDS},
+    })
+
+
+def _trusted_source_receipts(parsed, sources):
+    """Derive immutable source receipts before checkpoint serialization."""
     from oneshot_digest import verified_source_update
 
-    def has_serialized_bound_proof(row, source_id):
-        """Recognize the writer's JSON-safe proof after persistence.
+    source_rows = {}
+    for source in sources:
+        source_id = str(source.get("gmail_id") or "").strip()
+        if source_id:
+            source_rows.setdefault(source_id, []).append(source)
+    receipts = []
+    for kind, key in (("event", "events"), ("action", "action_items")):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or verified_source_update(row) is None:
+                continue
+            source_id = str(
+                row.get("source_email_id") or row.get("gmail_id") or "").strip()
+            candidates = [source for source in source_rows.get(source_id, [])
+                          if (not row.get("source_mailbox_user_id") or
+                              str(source.get("source_mailbox_user_id") or "") ==
+                              str(row.get("source_mailbox_user_id") or ""))]
+            if len(candidates) != 1:
+                continue
+            receipts.append({
+                "kind": kind,
+                "row_fingerprint": _source_row_fingerprint(kind, row),
+                "source_id": source_id,
+                "source_body_digest": _json_digest(
+                    str(candidates[0].get("body") or "")),
+            })
+    return receipts
 
-        ``_SOURCE_QUOTE_PROOF`` is process-local while the writer is running,
-        but the normal persistence seam JSON-round-trips parsed rows. The
-        resulting string remains useful only together with the server-bound
-        source ref and its exact four-part source identity. Metadata alone does
-        not satisfy this check.
-        """
-        if row.get("_source_quote_proof") != "verified-source-quote":
-            return False
-        if not str(row.get("_source_binding_ref") or "").strip():
-            return False
-        bound = row.get("_source_quote_proof_source")
-        if not isinstance(bound, (tuple, list)) or len(bound) != 4:
-            return False
-        expected = (
-            source_id,
-            str(row.get("source_subject") or "").strip(),
-            str(row.get("source_sender") or "").strip(),
-            str(row.get("source_mailbox_user_id") or "").strip(),
-        )
-        return bool(expected[0] and expected[1] and expected[3] and
-                    tuple(str(value or "").strip() for value in bound) == expected)
+
+def _source_receipt_matches(kind, row, sources, receipts):
+    source_id = str(row.get("gmail_id") or row.get("source_email_id") or "").strip()
+    source_matches = [source for source in sources
+                      if str(source.get("gmail_id") or "").strip() == source_id and
+                      (not row.get("source_mailbox_user_id") or
+                       str(source.get("source_mailbox_user_id") or "") ==
+                       str(row.get("source_mailbox_user_id") or ""))]
+    if len(source_matches) != 1:
+        return False
+    source_body_digest = _json_digest(str(source_matches[0].get("body") or ""))
+    fingerprint = _source_row_fingerprint(kind, row)
+    return any(
+        receipt.get("kind") == kind and
+        receipt.get("source_id") == source_id and
+        receipt.get("row_fingerprint") == fingerprint and
+        receipt.get("source_body_digest") == source_body_digest
+        for receipt in receipts
+    )
+
+
+def _source_coverage(parsed, sources, trusted_receipts=None):
+    from oneshot_digest import verified_source_update
+    trusted_receipts = trusted_receipts or []
 
     source_ids = {str(row.get("gmail_id") or "").strip()
                   for row in sources if row.get("gmail_id")}
@@ -428,10 +472,18 @@ def _source_coverage(parsed, sources):
         quote = str(row.get("source_quote") or "").strip()
         proof_kind = str(row.get("source_kind") or "").strip()
         proof_ref = str(row.get("source_ref") or row.get("_source_binding_ref") or "").strip()
+        receipt_candidates = [receipt for receipt in trusted_receipts
+                              if receipt.get("kind") == kind and
+                              receipt.get("source_id") == source_id]
+        receipt_match = _source_receipt_matches(
+            kind, row, sources, trusted_receipts)
         authoritative_proof = (
             verified_source_update(row) is not None or
-            has_serialized_bound_proof(row, source_id))
-        if not source_id or (not quote and not authoritative_proof):
+            receipt_match)
+        if receipt_candidates and not receipt_match:
+            missing.append({"kind": kind, "source_id": source_id,
+                            "reason": "source_proof_changed"})
+        elif not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})
         elif not proof_kind or not proof_ref:
@@ -575,6 +627,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 day = day_info["as_of"]
                 sources = day_info["sources"]
                 provider_snapshot = {"value": {}}
+                trusted_source_receipts = []
 
                 def payload_factory(attempt, call):
                     if provider_factory is not None:
@@ -601,6 +654,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         writer_phase = "failed"
                     else:
                         writer_phase = "completed"
+                        trusted_source_receipts = _trusted_source_receipts(
+                            parsed, sources)
                 else:
                     context = _checkpoint_context(
                         db, day, user_id, arm, sources, effective_timezone)
@@ -625,6 +680,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         if _typed_event_updates(result):
                             raise UnsupportedOwnershipError(
                                 "unsupported_ownership: typed event update")
+                        trusted_source_receipts[:] = _trusted_source_receipts(
+                            result, frozen_sources)
                         return result or {
                             "summary": "", "events": [], "action_items": [],
                             "schedule_changes": [], "items_to_bring": [],
@@ -749,7 +806,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     "render_error": render_error,
                     "normal_route": normal_route,
                 }
-                evidence["source_coverage"] = _source_coverage(parsed, sources)
+                evidence["source_coverage"] = _source_coverage(
+                    parsed, sources, trusted_source_receipts)
                 # Persist each evidence item independently. If a renderer or
                 # persistence phase failed, the diagnostic artifacts still
                 # survive and identify the missing phase.
