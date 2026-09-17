@@ -242,6 +242,20 @@ def test_serialized_source_proof_requires_trusted_receipt():
     assert coverage["missing"][0]["reason"] == "unresolved_source_proof"
 
 
+@pytest.mark.parametrize("proof", [None, "verified-source-quote"])
+def test_source_metadata_and_quote_do_not_replace_trusted_receipt(proof):
+    row = _bound_source_row(proof)
+    row["source_quote"] = "Maya soccer practice is Tuesday at 4 PM."
+    sources = [_source("mail-1", row["source_quote"])]
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, sources)
+
+    assert coverage["status"] == "unmeasured"
+    assert coverage["unmeasured"][0]["reason"] == (
+        "writer_source_validation_not_exposed")
+
+
 @pytest.mark.parametrize("mutation", ["quote", "body"])
 def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
     import oneshot_digest

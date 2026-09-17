@@ -486,6 +486,9 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         elif not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})
+        elif not authoritative_proof:
+            unmeasured.append({"kind": kind, "source_id": source_id,
+                               "reason": "writer_source_validation_not_exposed"})
         elif not proof_kind or not proof_ref:
             unmeasured.append({"kind": kind, "source_id": source_id,
                                "reason": "writer_source_validation_not_exposed"})
