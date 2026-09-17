@@ -387,6 +387,33 @@ def _clock_hhmm(value):
 
 
 def _source_coverage(parsed, sources):
+    from oneshot_digest import verified_source_update
+
+    def has_serialized_bound_proof(row, source_id):
+        """Recognize the writer's JSON-safe proof after persistence.
+
+        ``_SOURCE_QUOTE_PROOF`` is process-local while the writer is running,
+        but the normal persistence seam JSON-round-trips parsed rows. The
+        resulting string remains useful only together with the server-bound
+        source ref and its exact four-part source identity. Metadata alone does
+        not satisfy this check.
+        """
+        if row.get("_source_quote_proof") != "verified-source-quote":
+            return False
+        if not str(row.get("_source_binding_ref") or "").strip():
+            return False
+        bound = row.get("_source_quote_proof_source")
+        if not isinstance(bound, (tuple, list)) or len(bound) != 4:
+            return False
+        expected = (
+            source_id,
+            str(row.get("source_subject") or "").strip(),
+            str(row.get("source_sender") or "").strip(),
+            str(row.get("source_mailbox_user_id") or "").strip(),
+        )
+        return bool(expected[0] and expected[1] and expected[3] and
+                    tuple(str(value or "").strip() for value in bound) == expected)
+
     source_ids = {str(row.get("gmail_id") or "").strip()
                   for row in sources if row.get("gmail_id")}
     rows = []
@@ -401,7 +428,10 @@ def _source_coverage(parsed, sources):
         quote = str(row.get("source_quote") or "").strip()
         proof_kind = str(row.get("source_kind") or "").strip()
         proof_ref = str(row.get("source_ref") or row.get("_source_binding_ref") or "").strip()
-        if not source_id or not quote:
+        authoritative_proof = (
+            verified_source_update(row) is not None or
+            has_serialized_bound_proof(row, source_id))
+        if not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})
         elif not proof_kind or not proof_ref:

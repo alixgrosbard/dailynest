@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from current_engine_memory_rehearsal import isolated_rehearsal
-from current_engine_memory_replay import _typed_event_updates, run_offline_replay
+from current_engine_memory_replay import (
+    _source_coverage,
+    _typed_event_updates,
+    run_offline_replay,
+)
 
 
 def _semantic_operational(snapshot):
@@ -182,6 +186,32 @@ def test_keep_event_review_is_not_mistaken_for_typed_event_mutation():
     assert _typed_event_updates(update) == [update["memory_decisions"]["mutations"][0]]
 
 
+def test_authoritative_bound_source_proof_counts_without_quote_text():
+    import oneshot_digest
+
+    parsed = {"events": [{
+        "title": "Soccer practice",
+        "source_kind": "email",
+        "source_ref": "bound-ref",
+        "_source_binding_ref": "bound-ref",
+        "source_email_id": "mail-1",
+        "source_subject": "School update",
+        "source_sender": "school@example.com",
+        "source_mailbox_user_id": "mailbox-a",
+        "_source_quote_proof": oneshot_digest._SOURCE_QUOTE_PROOF,
+        "_source_quote_proof_source": (
+            "mail-1", "School update", "school@example.com", "mailbox-a"),
+    }], "action_items": []}
+
+    coverage = _source_coverage(parsed, [_source(
+        "mail-1", "Maya soccer practice is Tuesday at 4 PM.")])
+
+    assert coverage == {
+        "status": "complete", "missing": [], "unmeasured": [],
+        "row_count": 1,
+    }
+
+
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
     root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
     db_path = root / "run.db"
@@ -292,6 +322,10 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
                               if isinstance(message, dict))
         source_refs = re.findall(r'Source ref: (osrc_[A-Za-z0-9]+)', prompt)
         if request["day"] == "2026-09-16" and request["arm"] == "memory":
+            page_refs = re.findall(
+                r'"kind"\s*:\s*"(?:context|event)".{0,500}?'
+                r'"memory_ref"\s*:\s*"(mem_[^"]+)"',
+                prompt)
             refs = re.findall(
                 r'"kind"\s*:\s*"context".{0,500}?'
                 r'"memory_ref"\s*:\s*"(mem_[^"]+)"',
@@ -302,7 +336,7 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
                     "events": [], "action_items": [], "schedule_changes": [],
                     "items_to_bring": [], "coming_up": [],
                     "memory_decisions": {
-                        "reviewed_refs": [refs[-1]],
+                        "reviewed_refs": list(dict.fromkeys(page_refs)),
                         "context_display_requests": [{
                             "section": "Today", "memory_ref": refs[-1],
                             "revision": 0, "title": "Pickup policy",
@@ -335,7 +369,10 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
         day1_memory = result["arms"]["memory"]["days"]["2026-09-15"]["memory"]
         assert any(item["action"] == "create" for item in day1_memory["applied"])
         day2_result = result["arms"]["memory"]["days"]["2026-09-16"]
+        day1 = result["arms"]["memory"]["days"]["2026-09-15"]
+        assert day1["evidence"]["source_coverage"]["status"] == "complete"
         assert day2_result["evidence"]["normal_route"]["status"] == "completed"
+        assert day2_result["memory"]["incomplete"] is False
         assert day2_result["parsed"]["_memory_context_rows"]
         assert "Aunt Maya may pick up Maya" in day2_result[
             "parsed"]["_memory_context_rows"][0]["fields"]["instructions"]
