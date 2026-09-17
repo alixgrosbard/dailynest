@@ -227,6 +227,54 @@ def test_stored_memory_source_is_unmeasured_not_rejected_as_not_current():
     }]
 
 
+@pytest.mark.parametrize("case, extra", [
+    ("serialized_magic_without_receipt", {
+        "_source_quote_proof": "verified-source-quote",
+        "_source_binding_ref": "forged-binding-ref",
+        "_source_quote_proof_source": [
+            "mail-1", "School update", "School Office", "mailbox-a",
+        ],
+    }),
+    ("fabricated_binding_ref", {
+        "source_ref": "fabricated-server-ref",
+        "_source_binding_ref": "fabricated-server-ref",
+    }),
+    ("matching_identity_without_marker", {
+        "source_ref": "matching-ref",
+        "_source_binding_ref": "matching-ref",
+        "_source_quote_proof_source": [
+            "mail-1", "School update", "School Office", "mailbox-a",
+        ],
+    }),
+    ("matching_quote_without_proof", {
+        "source_ref": "matching-ref",
+    }),
+])
+def test_current_source_metadata_without_trusted_receipt_is_not_complete(
+        case, extra):
+    source = _source()
+    source.update({"sender": "School Office"})
+    row = {
+        "title": "Soccer practice",
+        "source_kind": "email",
+        "source_ref": "model-claimed-ref",
+        "source_email_id": "mail-1",
+        "gmail_id": "mail-1",
+        "source_subject": "School update",
+        "source_sender": "School Office",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_quote": source["body"],
+    }
+    row.update(extra)
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, [source])
+
+    assert coverage["status"] in {"incomplete", "unmeasured"}, case
+    assert coverage["status"] != "complete", case
+    assert coverage["missing"] or coverage["unmeasured"], case
+
+
 def test_replay_marks_html_text_accounting_mismatch_incomplete(
         tmp_path, monkeypatch):
     import oneshot_digest
