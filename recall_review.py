@@ -82,10 +82,14 @@ def flag_drop(sender: str, subject: str,
     blob = f"{sender} {subject}"
     dom = _domain_of(sender)
 
-    # Camp sender (reuse the scanner's exact identity check; fail-open).
+    # Camp sender identity, kept here so this 2.0 review path does not load
+    # the retired scanner just to inspect one domain.
     try:
-        from smart_scanner import SmartScanner
-        if SmartScanner._is_camp_sender(sender):
+        from attribution_rules import _CAMP_PLATFORM_ROOTS
+        root = '.'.join(dom.split('.')[-2:]) if dom else ''
+        is_camp_sender = (root in _CAMP_PLATFORM_ROOTS
+                          or bool(re.search(r'camp(?!aign|us)', dom)))
+        if is_camp_sender:
             return 'camp sender domain/platform'
     except Exception:
         pass

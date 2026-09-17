@@ -4,8 +4,8 @@ Real-model bench for the ACTIVITY_ROUTING_AGE_BOUND prompt clause.
 The flag's own docstring (claude_parser._activity_routing_age_bound_enabled)
 forbids flipping on test-green alone: every offline test is byte-level, so
 neither the fix nor the over-abstention risk has been observed even once.
-This bench is the required proof, same discipline as
-SMS_DEDICATED_EXTRACTION_PROMPT's /admin/sms/extraction-bench: frozen
+This bench is the required proof, using the same discipline as the
+submitted-content extraction bench: frozen
 specimens from REAL incidents, run through the REAL model, flag forced on
 (or off for an A/B read), judged on hard criteria.
 
@@ -672,8 +672,8 @@ def run_bench(only=None, parser_factory=None, force_flag=True,
                     from claude_parser import ClaudeParser
                     from database import Database
                     config = load_config()
-                    # db + a synthetic user_id, matching real production
-                    # construction (forward_in._default_parser) -- the
+                    # db + a synthetic user_id, matching the historical
+                    # parser construction. The
                     # synthetic user_id has no rows, so historical-entity
                     # and sender-binding lookups return empty (no
                     # contaminating context), but internal `if self.db and

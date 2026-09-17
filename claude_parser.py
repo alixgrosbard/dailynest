@@ -675,9 +675,9 @@ def _activity_routing_age_bound_enabled() -> bool:
     DO NOT FLIP ON TEST GREEN ALONE. Every test for this is byte-level, which
     is correct (the model disagrees with itself at zero code change, so an
     output assertion proves nothing) — but it also means neither the fix nor
-    the over-abstention risk has been observed even once. Precedent is
-    SMS_DEDICATED_EXTRACTION_PROMPT, flipped only after
-    /admin/sms/extraction-bench ran the REAL model over frozen cases. The
+    the over-abstention risk has been observed even once. The submitted-content
+    extractor was proved by running /admin/sms/extraction-bench over frozen
+    cases with the real model. The
     equivalent bench for this clause (frozen adult-programming and genuine-kid
     items from a consenting account, run through the real model with the flag
     both ways) is approved and must be green first.
@@ -1626,33 +1626,6 @@ def _camp_action_required_extraction_enabled() -> bool:
     byte-identical to today."""
     from user_config import env_flag
     return env_flag('CAMP_ACTION_REQUIRED_EXTRACTION', default_on=False)
-
-
-def _dedicated_user_submitted_prompt_enabled() -> bool:
-    """Default-OFF flag (SMS_DEDICATED_EXTRACTION_PROMPT). Fresh-team
-    architecture review, 2026-07-29: user-submitted content (SMS/save@)
-    gets its OWN small extraction prompt instead of sharing the giant
-    inbox-scanning prompt behind scattered exemptions. OFF = the existing
-    shared-prompt-with-exemptions path (today's behavior, byte-identical).
-    ON = the new dedicated prompt in _parse_user_submitted_batch.
-
-    PROVEN AND LIVE 2026-07-30. /admin/sms/extraction-bench ran all four
-    frozen founder screenshots against the real model with this prompt:
-    verdict PASS on every one, including the camp newsletter that had
-    returned 2 of 4 dated items three separate times (raw pre-guard
-    capture confirmed the model itself now returns all four, so nothing
-    downstream was ever eating them — it was the shared inbox-scanning
-    prompt's curation instinct). SMS_DEDICATED_EXTRACTION_PROMPT=1 is set
-    in Render.
-
-    Kept as an env flag rather than hardcoded so it stays a one-flip
-    rollback (house pattern). The DEFAULT is still False so tests and any
-    unconfigured environment keep the old path; production is switched on
-    by the env var. Before changing this prompt, re-run the bench —
-    that is the standing gate, and it is the only thing that catches
-    under-extraction, since every offline test injects the parsed result."""
-    from user_config import env_flag
-    return env_flag('SMS_DEDICATED_EXTRACTION_PROMPT', default_on=False)
 
 
 def _census_body_capture_enabled() -> bool:
@@ -7485,172 +7458,10 @@ Return ONLY the JSON object. No commentary."""
         merged['recap_magazine_headline'] = lh if len(lh) >= len(rh) else rh
         return merged
 
-    def _build_user_submitted_prompt(self, email: Dict) -> str:
-        """The dedicated extraction prompt for content she sent us herself
-        (SMS text/photo, or a forward to save@).
-
-        Fresh-team architecture review, 2026-07-29. The shared ~9,500-line
-        prompt above is built to CURATE an inbox — decide what to skip,
-        require kid-relevance, narrow camp recaps. Every one of those
-        premises is backwards for something a parent deliberately sent:
-        she already curated by sending it. Sharing that prompt meant
-        fighting it with 14 scattered `user_submitted` exemptions, and it
-        cost real trust — a camp newsletter with 4 dated items came back
-        with 2, three separate times, because a curation instinct baked
-        into the big prompt kept winning even after the obvious skip-rules
-        were exempted.
-
-        This prompt has exactly one job: find every event, to-do, and
-        schedule change with a date, and never invent a date that isn't
-        there. Nothing about relevance, nothing about curation.
-        """
-        today_iso = self._prompt_today_iso()
-        today_display = self._prompt_today_display()
-        body = (email.get('body') or email.get('snippet') or '').strip()
-        kids = ', '.join(
-            c.get('name', '') for c in (self.known_children or [])
-            if c.get('name')) or 'unknown — use "Family" when unsure'
-        # Rule 6, two shapes behind DEADLINE_VS_OCCURRENCE_RULE (default OFF):
-        # OFF -> the live 055067d phrase rule verbatim ('"Save the date for X,
-        # [date]" is an EVENT'), byte-identical to main — it covers the
-        # founder's exact specimen today and must not regress while the flag
-        # is dark. ON -> the general deadline-vs-occurrence rule REPLACES it
-        # (the general rule subsumes the phrase rule; keeping both would be
-        # redundant text in a budgeted prompt). The SMS variant is compressed
-        # to hold the fork's 3000-char budget; both variants come from
-        # todo_promotion so they cannot drift from the shared inbox prompt.
-        _evt = event_vs_task_rubric_sms()
-        if _evt:
-            rule_6_block = f'6. {_evt}\n'
-        else:
-            rule_6_block = (
-                '6. "Save the date for X, [date]" is an EVENT on that date, '
-                'never an\n'
-                '   action item — "save the date" is not itself the thing to '
-                'do. Title it\n'
-                '   "X" (strip "save the date" per rule 3).\n')
-        return f"""TODAY'S DATE: {today_display} ({today_iso})
-
-A parent sent you this herself (a text, a photo of a flyer, or a
-screenshot) because she wants something in it remembered. She already
-decided it matters by sending it. Your only job is to find every event,
-to-do, and schedule change that has (or implies) a date, and return them
-as JSON. Do not decide what is worth keeping. Extract everything dated.
-
-IT DOES NOT HAVE TO BE ABOUT HER KIDS. She texts this number for anything
-she needs to remember. "Remind me to pick up my dry cleaning Tuesday" is a
-to-do. So is a dentist appointment, a dinner with a friend, a work
-deadline, a package to mail, a bill to pay. Her kids are listed below ONLY
-so you can attribute an item when it clearly belongs to one of them. An
-item about HER, or about nobody in particular, is still an item: use
-"Family" for the child field and return it. Dropping something she
-explicitly asked to be reminded about is the worst thing you can do here.
-
-Her kids (for attribution only, not a relevance test): {kids}
-
-CONTENT:
-{body}
-
-RULES:
-1. Extract EVERY dated item. If the content lists four dates, return four
-   items. Do not fold, summarize, or drop any of them for being routine,
-   informational, or "just" a milestone (a camp Visiting Day, a Color War,
-   a last day of camp are each their own item).
-2. NEVER invent or guess a date. Resolve a bare weekday word ("Monday",
-   "Thursday") to the NEXT occurrence of that weekday strictly after
-   TODAY'S DATE. Resolve "tomorrow" relative to TODAY'S DATE. If there is
-   truly no date and no weekday anywhere for an item, omit its date field
-   rather than guessing — leave it blank.
-3. Give each item a SHORT, TEXT-READY title — the bare thing itself
-   ("Last Day of Camp", "Return the medication form"), not a restated
-   venue or sender name. A text message will say this phrase out loud;
-   it should read like a sentence fragment, not a database row.
-4. Attribute to a kid ONLY when the content clearly names one. Otherwise
-   use "Family". Never use the parent's own name as a child.
-5. A schedule change (a time or day moving) goes in schedule_changes with
-   the NEW day/time; note what it changed FROM in the "change" text only
-   if the content makes it unambiguous.
-{rule_6_block}
-Return ONLY this JSON shape, no other text:
-{{
-  "events": [{{"title": "...", "date": "YYYY-MM-DD or blank", "child": "...", "all_day": true}}],
-  "action_items": [{{"task": "...", "deadline": "YYYY-MM-DD or blank", "child": "...", "urgency": "high|medium|low"}}],
-  "schedule_changes": [{{"change": "...", "date": "YYYY-MM-DD or blank", "new_time": "HH:MM or blank", "child": "..."}}],
-  "items_to_bring": [{{"item": "...", "date_needed": "YYYY-MM-DD or blank", "child": "..."}}]
-}}"""
-
-    def _parse_user_submitted_batch(self, emails: List[Dict]) -> Dict[str, Any]:
-        """The user-submitted fork point. ALWAYS a single item in practice
-        (SMS and save@ forwards build a one-email batch), so this skips the
-        multi-email batching/dedup machinery entirely — there is nothing to
-        dedupe against within one text."""
-        email = emails[0] if emails else {}
-        prompt = self._build_user_submitted_prompt(email)
-        response = self.client.messages.create(
-            model=self.model, max_tokens=2000,
-            messages=[{"role": "user", "content": prompt}])
-        try:
-            from claude_usage import log as _log_claude
-            # _usage_caller lets a caller that shares this prompt slice its
-            # own spend (paste_demo sets 'paste_demo'). Unset everywhere
-            # else, so the SMS/save@ path keeps its existing tag exactly.
-            _log_claude(response,
-                       caller=(getattr(self, '_usage_caller', None)
-                               or 'parser_user_submitted'),
-                       model=self.model, user_id=getattr(self, 'user_id', None))
-        except Exception:
-            pass
-        response_text = llm_client.response_text(response).strip()
-        # Diagnostic-only side channel (bench 2026-08-03): a zero-item
-        # result is otherwise indistinguishable between "the model said
-        # nothing applies" and "JSON parse failed" -- both silently return
-        # the same empty dict. Cheap, harmless, read by the bench only.
-        self._last_user_submitted_raw = {
-            'stop_reason': getattr(response, 'stop_reason', None),
-            'text': response_text[:1500],
-        }
-        if getattr(response, 'stop_reason', None) == 'max_tokens':
-            raise _BatchOverflow()
-        parsed = _extract_json_from_response(response_text)
-        if not parsed:
-            print(f"    [parser] user_submitted JSON extraction found "
-                  f"nothing in a {len(response_text)}-char response")
-            self._last_user_submitted_raw['parse_error'] = (
-                'no JSON object found in response')
-        return {k: (parsed.get(k) or []) for k in
-                ('events', 'action_items', 'schedule_changes',
-                 'items_to_bring')}
-
     def _parse_batch_single(self, emails: List[Dict]) -> Dict[str, Any]:
         """Parse a single batch of emails in one API call. Raises
         _BatchOverflow when the response hit max_tokens so the orchestrating
         _parse_batch can split-and-retry (finding #8)."""
-        # SUBMITTED_ONESHOT_EXTRACT (default OFF, Phase 2.1 of the codebase-
-        # cleanup plan): this branch swaps ONLY the extraction call for a
-        # user_submitted batch onto the 2.0 writer client
-        # (submitted_extract.extract_submitted_buckets). Every step below
-        # this method's return -- routing, promoters, the audience-fit
-        # veto, dedup, the past-date filter, urgency recompute, the
-        # conversational summary -- still runs unchanged on the buckets it
-        # hands back, because that chain is customer-visible for a texted
-        # flyer or a forwarded school email and is not yet portable to a
-        # shared module. This does NOT by itself unblock deleting
-        # claude_parser.py.
-        if getattr(self, 'user_submitted', False):
-            import submitted_extract
-            if submitted_extract.oneshot_submitted_enabled():
-                email = emails[0] if emails else {}
-                buckets, raw = submitted_extract.extract_submitted_buckets(
-                    email, self.known_children,
-                    self._prompt_today_iso(), self._prompt_today_display(),
-                    user_id=self.user_id,
-                    caller=(getattr(self, '_usage_caller', None)
-                            or 'submitted_extract'))
-                self._last_user_submitted_raw = raw
-                return buckets
-        if (getattr(self, 'user_submitted', False)
-                and _dedicated_user_submitted_prompt_enabled()):
-            return self._parse_user_submitted_batch(emails)
         emails_text = self._format_emails_for_prompt(emails)
 
         # Build user-specific personalization section

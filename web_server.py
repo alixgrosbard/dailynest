@@ -42358,7 +42358,7 @@ _KNOWN_FLAGS = (
     # (FAMILY_NOISE_FILTER, on in prod, recoverable hides) and loses
     # database._kid_scope_set's sibling-dedup disjointness. DO NOT FLIP on test
     # green alone — every test is byte-level; a real-model bench must be green
-    # first (SMS_DEDICATED_EXTRACTION_PROMPT precedent). SUNSET: retire once ON
+    # first (the submitted-content extraction bench precedent). SUNSET: retire once ON
     # two clean weeks measured on family_noise hide volume + the per-kid
     # distribution on /admin/digest-audit, then delete the flag and the old
     # clause together.
@@ -42905,9 +42905,7 @@ _KNOWN_FLAGS = (
     ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
     ('TODO_LIST_ENABLED', 'bool', None),        # OFF drops undated actions
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
-    #   -- inbound/texted content (never suppressed, but the parse path moves)
-    ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
-    ('SUBMITTED_ONESHOT_EXTRACT', 'bool', None),
+    #   -- inbound/texted content
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -46546,7 +46544,7 @@ def admin_first_digest_review_bench():
 
 @app.route('/admin/sms/extraction-bench')
 def admin_sms_extraction_bench():
-    """Run the REAL parser over frozen founder screenshots and report
+    """Run Digest 2.0 over frozen founder screenshots and report
     whether every expected date came back.
 
     Exists because the founder was the only oracle for extraction quality
@@ -46558,27 +46556,6 @@ def admin_sms_extraction_bench():
 
       /admin/sms/extraction-bench?key=...&user=EMAIL
       /admin/sms/extraction-bench?key=...&user=EMAIL&case=camp_newsletter_4_dates
-
-    Add &prompt=dedicated to prove the NEW dedicated user-submitted prompt
-    (SMS_DEDICATED_EXTRACTION_PROMPT, default OFF) BEFORE flipping it on
-    for real traffic — this run forces it on for the bench only, then
-    restores whatever was actually set. &prompt=shared forces the old
-    shared-prompt path for an A/B read; omit for whatever is live now.
-
-    Add &prompt=oneshot to force the 2.0 extraction engine (
-    SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) for this run,
-    BEFORE flipping it on for real traffic. This swaps ONLY the
-    extraction call inside claude_parser._parse_batch_single onto the 2.0
-    writer client (submitted_extract.extract_submitted_buckets) — every
-    post-extraction step (routing, promoters, audience veto, dedup,
-    past-date filter, urgency recompute, summary) runs unchanged, since
-    the real parser this bench builds still owns all of it. &prompt=
-    dedicated / &prompt=shared both force SUBMITTED_ONESHOT_EXTRACT OFF
-    too, so an A/B against the 1.0 dedicated-prompt extraction stays
-    honest even after the new flag is on in prod; omit &prompt for
-    whatever is actually set. Because the rest of the pipeline is held
-    constant either way, this is a clean A/B on the extraction engine
-    alone.
 
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
@@ -46601,16 +46578,11 @@ def admin_sms_extraction_bench():
     user = db.get_user_by_email(email)
     if not user:
         return {'ok': False, 'error': 'no_such_user'}
-    prompt_arg = (request.args.get('prompt') or '').strip().lower()
-    force = {'dedicated': True, 'shared': False}.get(prompt_arg)
-    force_oneshot = {'oneshot': True, 'dedicated': False,
-                     'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule,
-        force_oneshot=force_oneshot)
+        force_event_vs_task=force_rule)
 
 
 @app.route('/admin/activity-routing/bench')
@@ -46620,8 +46592,8 @@ def admin_activity_routing_bench():
     reach EVERY attending kid, named kids are kept.
 
     The go/no-go gate for ACTIVITY_ROUTING_AGE_BOUND (default OFF) --
-    that flag's own docstring forbids flipping on test-green alone, same
-    discipline as SMS_DEDICATED_EXTRACTION_PROMPT before it. Specimens:
+    that flag's own docstring forbids flipping on test-green alone, using the
+    same discipline as the submitted-content extraction bench. Specimens:
     the 2026-08-07 tennis-club incident (adult programs attributed to all
     3 kids, one led the evening SMS), the 2026-08-06 members-club defect
     class (174/39/32 skew), a shared-camp all-campers control (the

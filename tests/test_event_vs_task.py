@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import claude_parser
 import sms_extraction_bench as bench
+import submitted_extract
 import todo_promotion
 from claude_parser import ClaudeParser
 
@@ -54,14 +55,9 @@ def _clean_flag(monkeypatch):
 
 
 def _sms_prompt():
-    p = ClaudeParser(user_name='Alix', known_children=[{'name': 'Jack'}],
-                     user_email='a@b.com', timezone='America/New_York',
-                     user_submitted=True)
-    # Pin the clock. The 3000-char budget is load-bearing; a long weekday
-    # like "Tuesday, September 01, 2026" is 5 chars longer than the July
-    # date the sister test uses and would flake the ON fork on that day.
-    p.as_of_date = '2026-07-28'
-    return p._build_user_submitted_prompt({'body': 'Some texted flyer'})
+    return submitted_extract.build_submitted_prompt(
+        'Some texted flyer', [{'name': 'Jack'}], '2026-07-28',
+        'Tuesday, July 28, 2026')
 
 
 def _shared_prompt():

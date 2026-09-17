@@ -1,49 +1,13 @@
-"""SUBMITTED-EXTRACT — the 2.0 extraction call for content a parent texted
-in or forwarded, swapping ONLY the model call inside 1.0's dedicated
-user-submitted parse.
+"""Digest 2.0 extraction for content a parent texts or forwards.
 
-Phase 2.1 of the codebase-cleanup plan (first half). `claude_parser.py`
-(1.0) is unreachable on the daily digest path — every family's letter
-comes from the "2.0" one-brain engine (`oneshot_digest.py` +
-`llm_client.py`) — but one live customer-facing channel still calls it:
-content a parent texts in (SMS photo/note via Twilio) or forwards to
-save@dailynest.io, via `claude_parser.ClaudeParser._parse_user_submitted_
-batch` / `_build_user_submitted_prompt`.
-
-A full audit of that path found it does far more than a model call: with
-`SMS_DEDICATED_EXTRACTION_PROMPT` on, a one-email `user_submitted` batch
-still runs the entire post-extraction contract unconditionally — school/
-title/sender-history/activity routing, the user-name and promo-backstop
-guards, FAMILY_CATCH_ALL_DEMOTION and TEXT_DATE_AUTHORITY (both default
-ON), weekday-sanity repair, child-name normalization, the legal-
-boilerplate and out-of-season guards, the always-on attribution/camp/
-school-routing/audience-veto/dedup-bring-twins/todo-surface/attribution-
-provenance/marketing-sidecar block, camp recovery, theme-day date snap,
-cross-email dedup, and the conversational summary. Several of those are
-customer-visible for a texted flyer or a forwarded school email.
-Reimplementing them here would mean porting most of `claude_parser.py`,
-which defeats the point of a small extractor.
-
-So this module does exactly one thing: it is the model call, and nothing
-else. `claude_parser._parse_batch_single` is the one seam that decides
-whether a `user_submitted` batch's extraction happens here (this module,
-the 2.0 writer client) or in `_parse_user_submitted_batch` (1.0, the
-dedicated prompt) — either way, every post-extraction step in
-`claude_parser.py` (routing, promoters, audience veto, dedup, the past-
-date filter, urgency recompute, the summary) still runs on the result,
-unchanged, because that chain is customer-visible and not yet portable.
-Moving it to a shared module — so `claude_parser.py` can actually be
-deleted — is Phase 2.1's second half, tracked separately.
-
-Ships behind `SUBMITTED_ONESHOT_EXTRACT`, default OFF. OFF leaves
-`claude_parser._parse_batch_single` taking its existing dedicated-prompt
-branch, byte-identical to today. Prove this ON with
-`/admin/sms/extraction-bench?key=...&user=EMAIL&prompt=oneshot` (a true
-A/B against `&prompt=dedicated`, since the rest of the pipeline is held
-constant either way) before flipping it for real traffic — see
-CLAUDE.md for the flag's full writeup and sunset condition. Rollback is
-unset.
+The parent already chose the content, so this path extracts every dated
+fact without running inbox-relevance filters. It owns its small amount of
+shape validation, roster validation, past-date filtering, and urgency
+normalization. No customer-submitted content passes through the 1.0
+``ClaudeParser`` pipeline.
 """
+
+from datetime import datetime
 
 import oneshot_digest
 import llm_client
@@ -61,21 +25,10 @@ def _empty_buckets():
     return {k: [] for k in _BUCKET_KEYS}
 
 
-def oneshot_submitted_enabled() -> bool:
-    """Default-OFF flag (SUBMITTED_ONESHOT_EXTRACT). Read at call time so a
-    Render flip takes effect on the next text/forward with no redeploy —
-    same idiom as claude_parser._dedicated_user_submitted_prompt_enabled.
-    OFF = claude_parser._parse_batch_single keeps taking its existing
-    dedicated-prompt branch, today's behavior, byte-identical."""
-    from user_config import env_flag
-    return env_flag('SUBMITTED_ONESHOT_EXTRACT', default_on=False)
-
-
 def build_submitted_prompt(body, children, today_iso, today_display) -> str:
     """The dedicated extraction prompt for content she sent us herself (SMS
-    text/photo, or a forward to save@). A standalone copy of
-    claude_parser._build_user_submitted_prompt's rules, owned here so
-    deleting claude_parser.py cannot break this channel.
+    text/photo, or a forward to save@). It is owned here so retiring the
+    1.0 parser cannot break this channel.
 
     This prompt has exactly one job: find every event, to-do, and schedule
     change with a date, and never invent a date that isn't there. Nothing
@@ -228,3 +181,141 @@ def extract_submitted_buckets(email, children, today_iso, today_display,
                        if isinstance(val, list) else [])
 
     return coerced, raw
+
+
+def _clean_text(value):
+    return str(value or '').strip()
+
+
+def normalize_submitted_buckets(buckets, children, today):
+    """Validate the four persisted bucket shapes and apply date rules.
+
+    This intentionally stays small. A deliberate submission is already
+    relevant, and ``forward_in.ingest_synthetic_email`` owns provenance,
+    date grounding, deduplication, and persistence.
+    """
+    normalize_child = oneshot_digest._normalize_child_one_brain
+    parsed = _empty_buckets()
+
+    for raw in buckets.get('events') or []:
+        title = _clean_text(raw.get('title'))
+        if not title:
+            continue
+        row = dict(raw)
+        row['title'] = title
+        row['date'] = _clean_text(raw.get('date'))
+        row['child'] = normalize_child(raw.get('child'), children)
+        row['all_day'] = bool(raw.get('all_day', True))
+        parsed['events'].append(row)
+
+    for raw in buckets.get('action_items') or []:
+        task = _clean_text(raw.get('task') or raw.get('title'))
+        if not task:
+            continue
+        row = dict(raw)
+        row['task'] = task
+        row['deadline'] = _clean_text(raw.get('deadline'))
+        row['child'] = normalize_child(raw.get('child'), children)
+        urgency = _clean_text(raw.get('urgency')).lower()
+        row['urgency'] = urgency if urgency in ('high', 'medium', 'low') else 'medium'
+        row['parent_actionable'] = 1
+        parsed['action_items'].append(row)
+
+    for raw in buckets.get('schedule_changes') or []:
+        change = _clean_text(raw.get('change') or raw.get('title'))
+        if not change:
+            continue
+        row = dict(raw)
+        row['change'] = change
+        row['date'] = _clean_text(raw.get('date'))
+        row['new_time'] = _clean_text(raw.get('new_time'))
+        row['child'] = normalize_child(raw.get('child'), children)
+        parsed['schedule_changes'].append(row)
+
+    for raw in buckets.get('items_to_bring') or []:
+        item = _clean_text(raw.get('item') or raw.get('task'))
+        if not item:
+            continue
+        row = dict(raw)
+        row['item'] = item
+        row['date_needed'] = _clean_text(
+            raw.get('date_needed') or raw.get('deadline'))
+        row['child'] = normalize_child(raw.get('child'), children)
+        urgency = _clean_text(raw.get('urgency')).lower()
+        row['urgency'] = urgency if urgency in ('high', 'medium', 'low') else 'medium'
+        row['parent_actionable'] = 1
+        parsed['items_to_bring'].append(row)
+
+    before = sum(len(parsed[key]) for key in _BUCKET_KEYS)
+
+    # Keep an in-progress range even when its start date has passed.
+    parsed['events'] = [
+        row for row in parsed['events']
+        if (not row['date'] or row['date'][:10] >= today
+            or (_clean_text(row.get('end_date'))[:10] >= today))
+    ]
+    parsed['schedule_changes'] = [
+        row for row in parsed['schedule_changes']
+        if not row['date'] or row['date'][:10] >= today
+    ]
+    for key, date_field in (
+            ('action_items', 'deadline'),
+            ('items_to_bring', 'date_needed')):
+        parsed[key] = [
+            row for row in parsed[key]
+            if not row[date_field] or row[date_field][:10] >= today
+        ]
+
+        for row in parsed[key]:
+            deadline = row[date_field]
+            if not deadline:
+                if row['urgency'] == 'high':
+                    row['urgency'] = 'medium'
+                continue
+            try:
+                delta = (datetime.strptime(deadline[:10], '%Y-%m-%d')
+                         - datetime.strptime(today, '%Y-%m-%d')).days
+            except (TypeError, ValueError):
+                continue
+            if delta <= 1:
+                row['urgency'] = 'high'
+            elif delta <= 7:
+                row['urgency'] = 'medium'
+            elif row['urgency'] == 'high':
+                row['urgency'] = 'low'
+
+    parsed['summary'] = ''
+    past_dropped = before - sum(len(parsed[key]) for key in _BUCKET_KEYS)
+    return parsed, past_dropped
+
+
+def parse_submitted_email(db, user, email, *, model=None, client=None,
+                          today=None, caller='submitted_extract'):
+    """Extract and normalize one submitted email entirely on Digest 2.0.
+
+    Returns ``(parsed, diagnostics)``. The diagnostics keep the SMS reply's
+    distinction between "nothing found" and "the date already passed."
+    """
+    from time_utils import local_now, today_iso
+
+    user_id = user['id']
+    timezone = user.get('timezone') or 'America/New_York'
+    today = str(today or today_iso(timezone))[:10]
+    try:
+        today_display = datetime.strptime(today, '%Y-%m-%d').strftime(
+            '%A, %B %d, %Y')
+    except (TypeError, ValueError):
+        today = today_iso(timezone)
+        today_display = local_now(timezone).strftime('%A, %B %d, %Y')
+    children = [
+        child for child in (db.get_user_children(user_id) or [])
+        if isinstance(child, dict) and child.get('name')
+    ]
+    buckets, raw = extract_submitted_buckets(
+        email, children, today, today_display, user_id=user_id,
+        model=model, client=client, caller=caller)
+    parsed, past_dropped = normalize_submitted_buckets(
+        buckets, children, today)
+    diagnostics = dict(raw or {})
+    diagnostics['past_dropped'] = past_dropped
+    return parsed, diagnostics
