@@ -15599,18 +15599,23 @@ def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
             len(marker['rows']) != len(rows)):
         return False
     try:
+        from briefing_memory_display import memory_context_binding_digest
+        expected_binding_digest = memory_context_binding_digest(marker, rows)
+    except Exception:
+        return False
+    if (not isinstance(marker.get('binding_digest'), str) or
+            marker.get('binding_digest') != expected_binding_digest):
+        return False
+    try:
         snapshot = db.get_briefing_memory_snapshot(user_id, today_iso)
     except Exception:
         return False
     if not isinstance(snapshot, dict) or snapshot.get('owner_id') != user_id:
         return False
-    manifest = snapshot.get('manifest')
-    if (not isinstance(manifest, dict) or
-            marker.get('snapshot_digest') != manifest.get('input_digest')):
-        return False
     facts = [fact for fact in snapshot.get('facts') or []
              if isinstance(fact, dict) and fact.get('kind') == 'context'
              and fact.get('owner_id', user_id) == user_id]
+    eligible_rows = 0
     for index, (row, bound) in enumerate(zip(rows, marker['rows'])):
         if (not isinstance(row, dict) or not isinstance(bound, dict) or
                 isinstance(bound.get('row_index'), bool) or
@@ -15631,19 +15636,20 @@ def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
                         if fact.get('item_id') == bound.get('item_id')
                         and fact.get('memory_ref') == bound.get('memory_ref')]
         if len(fact_matches) != 1:
-            return False
+            continue
         fact = fact_matches[0]
         status = str(fact.get('status', fact.get('lifecycle_status', ''))).strip().casefold()
         if status != 'active' or any(
                 isinstance(decision, dict) and not decision.get('undone_at')
                 and str(decision.get('decision_action') or '').casefold() == 'hide'
                 for decision in fact.get('parent_decision') or []):
-            return False
+            continue
         if fact.get('revision') != row.get('revision'):
-            return False
+            continue
         if not _bound_context_row_has_content(row):
-            return False
-    return True
+            continue
+        eligible_rows += 1
+    return eligible_rows > 0
 
 
 def _bound_context_row_has_content(row):
