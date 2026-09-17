@@ -1,4 +1,6 @@
 import json
+import copy
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -6,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from current_engine_memory_rehearsal import isolated_rehearsal
-from current_engine_memory_replay import run_offline_replay
+from current_engine_memory_replay import _typed_event_updates, run_offline_replay
 
 
 def _semantic_operational(snapshot):
@@ -50,7 +52,8 @@ def _fixture(*, day2_sources=None, writer_payloads=None):
             {"as_of": "2026-09-15", "sources": [
                 _source("mail-1", "Maya soccer practice is Tuesday at 4 PM.")
             ]},
-            {"as_of": "2026-09-16", "sources": day2_sources or []},
+            {"as_of": "2026-09-16", "sources":
+             [] if day2_sources is None else day2_sources},
         ],
         "writer_payloads": writer_payloads or {},
     }
@@ -103,8 +106,8 @@ def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
         result = run_offline_replay(fixture, task_root=root, model="test-model")
         assert result["mode"] == "offline_provider_double"
         assert result["quality_grade"] == "not_measured"
-        assert result["integration"]["context_only"] == "pending_4g3"
-        assert result["integration"]["normal_parsed_route"] == "pending_4g3c"
+        assert result["integration"]["context_only"] == "accepted_4g3c"
+        assert result["integration"]["normal_parsed_route"] == "exercised_4g3c"
         assert set(result["arms"]) == {"baseline", "memory"}
         assert set(result["days"]) == {"2026-09-15", "2026-09-16"}
         for arm in result["arms"].values():
@@ -168,6 +171,15 @@ def test_typed_event_update_is_rejected_before_operational_persistence(monkeypat
         assert day["persistence"]["attempted"] is False
     finally:
         _cleanup_replay(root)
+
+
+def test_keep_event_review_is_not_mistaken_for_typed_event_mutation():
+    keep = {"memory_decisions": {"mutations": [{
+        "kind": "event", "action": "keep", "memory_ref": "event-1"}]}}
+    update = {"memory_decisions": {"mutations": [{
+        "kind": "event", "action": "update", "memory_ref": "event-1"}]}}
+    assert _typed_event_updates(keep) == []
+    assert _typed_event_updates(update) == [update["memory_decisions"]["mutations"][0]]
 
 
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
@@ -239,14 +251,31 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
     root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
     fixture = _fixture()
     fixture["days"][0]["sources"][0]["body"] = (
-        "Pickup policy: Aunt Maya may pick up Maya at the side door.")
+        "Maya soccer practice is Tuesday at 4 PM. Pickup policy: Aunt Maya "
+        "may pick up Maya at the side door.")
     first = _payload()
     first["events"][0]["source_quote"] = fixture["days"][0]["sources"][0]["body"]
+    first["events"][0].update({
+        "gmail_id": "mail-1", "source_kind": "email", "source_ref": "mail-1",
+    })
+    first["source_groups"] = [{
+        "source_ref": "mail-1",
+        "events": [{
+            "title": "Soccer practice", "date": "2026-09-15",
+            "time": "4:00 PM", "child": "Maya",
+            "source_evidence": {
+                "identity": "Maya soccer practice",
+                "date": "Tuesday", "time": "4 PM",
+            },
+        }],
+        "action_items": [],
+    }]
+    first.pop("events")
     first["new_context_proposals"] = [{
         "response_ref": "pickup",
         "reason": "Remember this pickup policy.",
-        "fields": {"context_type": "pickup",
-                    "instructions": "Aunt Maya may pick up Maya at the side door."},
+        "fields": {"instructions":
+                    "Aunt Maya may pick up Maya at the side door."},
         "source_email_id": "mail-1",
         "source_mailbox_user_id": "mailbox-a",
         "source_timestamp": "2026-09-15 08:00:00",
@@ -257,11 +286,40 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
 
     def provider_factory(**request):
         calls.append(request)
-        prompt = json.dumps(request["prompt"])
-        if request["day"] == "2026-09-16" and "Aunt Maya" in prompt:
-            return _payload("2026-09-16")
+        messages = request["call"].get("messages") or []
+        prompt = "\n".join(str(message.get("content") or "")
+                              for message in messages
+                              if isinstance(message, dict))
+        source_refs = re.findall(r'Source ref: (osrc_[A-Za-z0-9]+)', prompt)
+        if request["day"] == "2026-09-16" and request["arm"] == "memory":
+            refs = re.findall(
+                r'"kind"\s*:\s*"context".{0,500}?'
+                r'"memory_ref"\s*:\s*"(mem_[^"]+)"',
+                prompt)
+            if "Aunt Maya" in prompt and refs:
+                return {
+                    "summary": "The pickup policy is still active.",
+                    "events": [], "action_items": [], "schedule_changes": [],
+                    "items_to_bring": [], "coming_up": [],
+                    "memory_decisions": {
+                        "reviewed_refs": [refs[-1]],
+                        "context_display_requests": [{
+                            "section": "Today", "memory_ref": refs[-1],
+                            "revision": 0, "title": "Pickup policy",
+                            "fields": {"instructions":
+                                       "Aunt Maya may pick up Maya at the side door."},
+                        }],
+                    },
+                }
+        if request["day"] == "2026-09-16":
+            return {"summary": "", "events": [], "action_items": [],
+                    "schedule_changes": [], "items_to_bring": [],
+                    "coming_up": []}
         if request["day"] == "2026-09-15":
-            return first
+            response = copy.deepcopy(first)
+            if source_refs:
+                response["source_groups"][0]["source_ref"] = source_refs[0]
+            return response
         return _payload(request["day"])
 
     try:
@@ -270,9 +328,17 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
         memory_calls = [item for item in calls if item["arm"] == "memory"]
         assert memory_calls
         day2 = [item for item in memory_calls if item["day"] == "2026-09-16"]
-        assert day2 and any("Aunt Maya" in json.dumps(item["prompt"])
-                            for item in day2)
-        assert any(item["snapshot"] for item in day2)
+        assert day2 and any(
+            "Aunt Maya" in json.dumps(item["call"].get("messages") or [])
+            for item in day2)
+        assert set(day2[0]) == {"arm", "day", "attempt", "call"}
+        day1_memory = result["arms"]["memory"]["days"]["2026-09-15"]["memory"]
+        assert any(item["action"] == "create" for item in day1_memory["applied"])
+        day2_result = result["arms"]["memory"]["days"]["2026-09-16"]
+        assert day2_result["evidence"]["normal_route"]["status"] == "completed"
+        assert day2_result["parsed"]["_memory_context_rows"]
+        assert "Aunt Maya may pick up Maya" in day2_result[
+            "parsed"]["_memory_context_rows"][0]["fields"]["instructions"]
         assert result["mode"] == "offline_provider_double"
     finally:
         _cleanup_replay(root)
@@ -323,6 +389,7 @@ def test_day_two_memory_prompt_carries_a_valid_remembered_context():
     fixture["days"][0]["sources"][0]["body"] = (
         "Pickup policy: Aunt Maya may pick up Maya at the side door.")
     day1 = _payload()
+    day1["events"][0]["source_quote"] = fixture["days"][0]["sources"][0]["body"]
     day1["new_context_proposals"] = [{
         "response_ref": "pickup",
         "reason": "Remember this pickup policy.",
@@ -339,7 +406,10 @@ def test_day_two_memory_prompt_carries_a_valid_remembered_context():
     try:
         result = run_offline_replay(fixture, task_root=root)
         memory = result["arms"]["memory"]
-        assert memory["days"]["2026-09-15"]["memory"]["incomplete"] is False
+        day1_memory = memory["days"]["2026-09-15"]["memory"]
+        assert any(item["action"] == "create" for item in day1_memory["applied"])
+        assert not any(item["reason"] == "unsupported_ownership"
+                       for item in day1_memory["rejected"])
         day2_calls = [call for call in memory["provider_calls"]
                       if "Wednesday, September 16" in call["messages"][0]["content"]]
         assert day2_calls

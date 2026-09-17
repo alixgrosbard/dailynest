@@ -12180,16 +12180,6 @@ def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
         if not isinstance(stored, dict) or any(
                 stored.get(key) != value for key, value in calendar_scope.items()):
             return None
-    if returned_id == proposed_id:
-        try:
-            stored = (db.get_action_item(returned_id) if kind == 'action'
-                      else db.get_pending_event(returned_id))
-            # Lightweight test/adapter doubles may not expose a read-after-write
-            # row. The real stores do; retain the historical new-ID contract for
-            # adapters while copying authoritative metadata whenever available.
-            return stored if isinstance(stored, dict) else {}
-        except Exception:
-            return {}
     try:
         if kind == 'action':
             stored = db.get_action_item(returned_id)
@@ -12200,9 +12190,11 @@ def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
             title_key, stored_title_key = 'title', 'title'
             date_key, stored_date_key = 'date', 'start_time'
     except Exception:
-        return None
+        # Lightweight test/adapter doubles may not expose a read-after-write
+        # row. The real store is required for an exact identity check.
+        return {} if returned_id == proposed_id else None
     if not isinstance(stored, dict):
-        return None
+        return {} if returned_id == proposed_id else None
 
     def _words(value):
         return ' '.join(str(value or '').split()).casefold()
@@ -12214,6 +12206,18 @@ def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
         and _words(writer_row.get('child'))
         == _words(stored.get('child_name') or stored.get('child'))
     )
+    if matches and kind == 'event':
+        requested_clock = _parse_clock_to_hhmm(writer_row.get('time'))
+        stored_clock = _parse_clock_to_hhmm(
+            str(stored.get(stored_date_key) or '')[11:16])
+        if requested_clock and requested_clock != stored_clock:
+            matches = False
+        for field in ('gmail_id', 'source_email_id'):
+            claimed = str(writer_row.get(field) or '').strip()
+            if claimed and claimed != str(stored.get('source_email_id') or '').strip():
+                matches = False
+        if 'confirmed' in writer_row and writer_row.get('confirmed') != stored.get('confirmed'):
+            matches = False
     return stored if matches else None
 
 

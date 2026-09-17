@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -284,17 +285,23 @@ def _operational_snapshot(db, user_id):
 
 
 def _typed_event_updates(value):
-    found = []
-    if isinstance(value, dict):
-        kind = str(value.get("kind") or value.get("type") or "").lower()
-        if kind == "event":
-            found.append(value)
-        for child in value.values():
-            found.extend(_typed_event_updates(child))
-    elif isinstance(value, list):
-        for child in value:
-            found.extend(_typed_event_updates(child))
-    return found
+    if not isinstance(value, dict):
+        return []
+    decisions = value.get("_memory_decisions")
+    if not isinstance(decisions, dict):
+        decisions = value.get("memory_decisions")
+    if not isinstance(decisions, dict):
+        return []
+    mutations = decisions.get("mutations") or decisions.get("decisions")
+    if not isinstance(mutations, list):
+        return []
+    return [
+        item for item in mutations
+        if isinstance(item, dict)
+        and str(item.get("kind") or item.get("type") or "").casefold() == "event"
+        and str(item.get("action") or "").casefold()
+        not in {"keep", "review", "reference", "identity"}
+    ]
 
 
 def _requested_operational_rows(parsed):
@@ -309,7 +316,8 @@ def _requested_operational_rows(parsed):
                 "id": (row.get("event_id") if kind == "event"
                        else row.get("_action_id")),
                 "title": str(row.get(title_key) or "").strip(),
-                "date": str(row.get("date") or row.get("deadline") or "")[:10],
+                "date": str(row.get("date") or row.get("deadline") or "").strip(),
+                "time": str(row.get("time") or "").strip(),
                 "child": str(row.get("child") or "").strip(),
                 "source_email_id": str(
                     row.get("source_email_id") or row.get("gmail_id") or "").strip(),
@@ -330,10 +338,22 @@ def _missing_operational_rows(parsed, after):
         title_key = "title" if expected["kind"] == "event" else "task"
         date_key = "start_time" if expected["kind"] == "event" else "deadline"
 
+        if not expected["id"]:
+            missing.append(expected)
+            continue
+
         def matches(row):
             if str(row.get(title_key) or "").strip() != expected["title"]:
                 return False
-            if str(row.get(date_key) or "")[:10] != expected["date"]:
+            actual_date = str(row.get(date_key) or "").strip()
+            if expected["time"]:
+                expected_clock = _clock_hhmm(expected["time"])
+                actual_clock = _clock_hhmm(actual_date[11:16])
+                if (actual_date[:10] != expected["date"][:10] or
+                        not expected_clock or actual_clock != expected_clock):
+                    return False
+            elif (actual_date != expected["date"] and
+                  actual_date[:10] != expected["date"]):
                 return False
             if expected["child"] and str(row.get("child_name") or "").strip() != expected["child"]:
                 return False
@@ -352,6 +372,18 @@ def _missing_operational_rows(parsed, after):
             continue
         missing.append(expected)
     return missing
+
+
+def _clock_hhmm(value):
+    normalized = re.sub(r"\s+", " ", str(value or "").strip()).replace(".", "")
+    for fmt in ("%I:%M %p", "%I %p", "%H:%M:%S", "%H:%M"):
+        try:
+            return datetime.strptime(
+                normalized.upper() if "%p" in fmt else normalized, fmt
+            ).strftime("%H:%M")
+        except ValueError:
+            continue
+    return ""
 
 
 def _source_coverage(parsed, sources):
@@ -376,8 +408,8 @@ def _source_coverage(parsed, sources):
             unmeasured.append({"kind": kind, "source_id": source_id,
                                "reason": "writer_source_validation_not_exposed"})
         elif source_ids and source_id not in source_ids:
-            missing.append({"kind": kind, "source_id": source_id,
-                            "reason": "source_not_in_current_input"})
+            unmeasured.append({"kind": kind, "source_id": source_id,
+                               "reason": "stored_source_not_in_current_input"})
     return {
         "status": ("incomplete" if missing else
                     "unmeasured" if unmeasured else "complete"),
@@ -396,8 +428,20 @@ def _day_incomplete_reasons(day, evidence, attempts):
         reasons.append("persistence")
     if phase["render"] != "completed":
         reasons.append("render")
+    if evidence.get("normal_route", {}).get("status") == "failed":
+        reasons.append("normal_parsed_route")
     if not isinstance(evidence.get("render_accounting"), dict):
         reasons.append("renderer_accounting")
+    else:
+        accounting = evidence["render_accounting"]
+        required_accounting = (
+            "operational_count_available", "context_count_available",
+            "visible_count_available", "text_visible_row_count",
+            "context_text_parity", "visible_counts_coherent")
+        if (any(key not in accounting for key in required_accounting) or
+                accounting.get("context_text_parity") != "match" or
+                accounting.get("visible_counts_coherent") is not True):
+            reasons.append("renderer_accounting")
     if evidence.get("source_coverage", {}).get("status") != "complete":
         reasons.append("source_coverage")
     if day.get("memory", {}).get("incomplete"):
@@ -506,10 +550,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     if provider_factory is not None:
                         return provider_factory(
                             arm=arm, day=day, attempt=attempt,
-                            call=copy.deepcopy(call),
-                            prompt=copy.deepcopy(call.get("messages") or []),
-                            snapshot=copy.deepcopy(provider_snapshot["value"]),
-                            sources=copy.deepcopy(sources))
+                            call=copy.deepcopy(call))
                     return _payload_for(source_spec, arm, day,
                                         provider_snapshot["value"], sources)
 
@@ -518,6 +559,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 parsed = None
                 memory = {"incomplete": False, "rejected": []}
                 errors = []
+                normal_route = {"status": "not_applicable"}
                 writer_phase = "pending"
                 if arm == "baseline":
                     parsed = __import__("oneshot_digest").run_oneshot_digest(
@@ -584,6 +626,33 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     if memory.get("rejected"):
                         memory["incomplete"] = True
 
+                    if writer_phase == "completed":
+                        try:
+                            import oneshot_digest
+                            parsed = oneshot_digest.run_oneshot_digest(
+                                db, user_id, model=model, client=client,
+                                emails=sources, persist=False,
+                                strict_shadow=True, check=False,
+                                as_of=day,
+                                caller_prefix="offline-replay.memory.normal",
+                                parsed=parsed, school_retry_may1_emails=[])
+                            normal_route = {
+                                "status": "failed" if parsed.get("error")
+                                else "completed",
+                                "error": parsed.get("error"),
+                            }
+                            if parsed.get("error"):
+                                memory["incomplete"] = True
+                                writer_phase = "failed"
+                        except Exception as exc:
+                            normal_route = {
+                                "status": "failed",
+                                "error": f"{type(exc).__name__}: {exc}",
+                            }
+                            memory["incomplete"] = True
+                            errors.append(f"normal_route {normal_route['error']}")
+                            writer_phase = "failed"
+
                 parsed = parsed if isinstance(parsed, dict) else {}
                 if writer_phase == "failed":
                     persistence = {
@@ -648,6 +717,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     "render_accounting": ((artifact or {}).get("accounting")
                                            if isinstance(artifact, dict) else None),
                     "render_error": render_error,
+                    "normal_route": normal_route,
                 }
                 evidence["source_coverage"] = _source_coverage(parsed, sources)
                 # Persist each evidence item independently. If a renderer or
@@ -727,7 +797,8 @@ def run_offline_replay(fixture, *, task_root=None,
     }
     parity_reasons = []
     for arm_name in ("baseline", "memory"):
-        if _parity_view(arms[arm_name]["initial_operational"]) != +                _parity_view(arms["baseline"]["initial_operational"]):
+        if (_parity_view(arms[arm_name]["initial_operational"]) !=
+                _parity_view(arms["baseline"]["initial_operational"])):
             parity_reasons.append(f"initial_operational:{arm_name}")
     final_differences = []
     for day in (item["as_of"] for item in days):
@@ -750,8 +821,8 @@ def run_offline_replay(fixture, *, task_root=None,
         "mode": "offline_provider_double",
         "quality_grade": "not_measured",
         "integration": {
-            "context_only": "pending_4g3",
-            "normal_parsed_route": "pending_4g3c",
+            "context_only": "accepted_4g3c",
+            "normal_parsed_route": "exercised_4g3c",
         },
         "safety_scope": "inspected in-process synchronous path only",
         "days": {day["as_of"]: True for day in days},
