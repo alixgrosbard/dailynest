@@ -10,8 +10,7 @@ def test_named_noise_is_quiet():
     for kind in (
         'blog_ideas', 'blog_published', 'blog_live',
         'blog_weekly_pick', 'waitlist_signup',
-        'oneshot_new_user', 'cutover_progress', 'dress_rehearsal_clean',
-        'headline_review',
+        'dress_rehearsal_clean', 'headline_review',
     ):
         assert founder_notify.should_email(kind) is False, kind
 
@@ -36,44 +35,10 @@ def test_with_why_once():
     assert again.count('Why this emailed you:') == 1
 
 
-def test_cutover_only_emails_halt_or_crash():
-    assert founder_notify.cutover_wave_needs_email(
-        {'skipped': 'crashed'}) is True
-    assert founder_notify.cutover_wave_needs_email(
-        {'skipped': 'halted', 'halted': True}) is True
-    assert founder_notify.cutover_wave_needs_email(
-        {'halted': True, 'promoted': 2}) is True
-    assert founder_notify.cutover_wave_needs_email(
-        {'skipped': 'caught_up', 'remaining': 0}) is False
-    assert founder_notify.cutover_wave_needs_email(
-        {'promoted': 3, 'remaining': 20, 'halted': False}) is False
-    assert founder_notify.cutover_wave_needs_email(
-        {'promoted': 0, 'remaining': 29, 'halted': False}) is False
 
 
-def test_cutover_emails_when_halt_did_not_save():
-    assert founder_notify.cutover_wave_needs_email({
-        'halted': False, 'halt_persist_failed': True, 'promoted': 0,
-    }) is True
-    why = founder_notify.cutover_why({
-        'halted': False, 'halt_persist_failed': True,
-    })
-    assert 'did not save' in why
 
 
-def test_cutover_emails_sticky_misses_that_need_a_call():
-    sticky = [{'email': 'julie@x.com', 'name': 'Julie',
-               'missed': ['Camp form']}]
-    assert founder_notify.cutover_wave_needs_email({
-        'halted': False, 'promoted': 2, 'sticky_misses': sticky,
-    }) is True
-    assert founder_notify.cutover_wave_needs_email({
-        'halted': False, 'promoted': 2, 'sticky_misses': [],
-    }) is False
-    why = founder_notify.cutover_why({
-        'halted': False, 'sticky_misses': sticky,
-    })
-    assert 'need a call' in why
 
 
 def test_dress_rehearsal_only_emails_when_dirty():
@@ -101,72 +66,12 @@ def test_dress_rehearsal_emails_when_fixer_crashed_on_a_clean_letter():
     assert 'crashed' in founder_notify.dress_rehearsal_why(result)
 
 
-def test_notify_wave_does_not_email_a_quiet_day(monkeypatch):
-    sent = []
-    monkeypatch.setattr(
-        'notifications.send_alert_email',
-        lambda s, b: sent.append((s, b)),
-        raising=False,
-    )
-    import oneshot_cutover
-    oneshot_cutover._notify_wave({
-        'n': 3, 'promoted': 0, 'passed': 0, 'held': 3, 'failed': 0,
-        'remaining': 29, 'days_left': 5, 'halted': False, 'results': [],
-    }, today=oneshot_cutover.date(2026, 8, 19))
-    assert sent == []
 
 
-def test_notify_wave_emails_sticky_misses(monkeypatch):
-    import notifications
-    sent = []
-    monkeypatch.setattr(
-        notifications, 'send_alert_email',
-        lambda s, b, recipient=None: sent.append((s, b)))
-    import oneshot_cutover
-    oneshot_cutover._notify_wave({
-        'n': 1, 'promoted': 0, 'halted': False, 'remaining': 4,
-        'days_left': 5, 'results': [],
-        'sticky_misses': [{'email': 'julie@x.com', 'name': 'Julie',
-                           'missed': ['Camp form']}],
-    }, today=oneshot_cutover.date(2026, 8, 19))
-    assert len(sent) == 1
-    assert sent[0][1].startswith('Why this emailed you:')
-    assert 'need a call' in sent[0][1]
 
 
-def test_notify_wave_emails_when_halt_did_not_save(monkeypatch):
-    import notifications
-    sent = []
-    monkeypatch.setattr(
-        notifications, 'send_alert_email',
-        lambda s, b, recipient=None: sent.append((s, b)))
-    import oneshot_cutover
-    oneshot_cutover._notify_wave({
-        'n': 4, 'promoted': 0, 'halted': False,
-        'halt_persist_failed': True, 'remaining': 20,
-        'days_left': 5, 'results': [],
-    }, today=oneshot_cutover.date(2026, 8, 19))
-    assert len(sent) == 1
-    assert 'did not save' in sent[0][1]
 
 
-def test_notify_wave_emails_a_crash(monkeypatch):
-    import notifications
-    sent = []
-
-    def fake_send(subject, body, recipient=None):
-        sent.append((subject, body))
-
-    monkeypatch.setattr(notifications, 'send_alert_email', fake_send)
-    import oneshot_cutover
-    oneshot_cutover._notify_wave({
-        'skipped': 'crashed',
-        'error': 'RuntimeError: grader exploded',
-        'remaining': 29, 'halted': False, 'results': [],
-    }, today=oneshot_cutover.date(2026, 8, 19))
-    assert len(sent) == 1
-    assert 'crashed' in sent[0][0].lower()
-    assert sent[0][1].startswith('Why this emailed you:')
 
 
 def test_new_families_fold_into_morning_qa():

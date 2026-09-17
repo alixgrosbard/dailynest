@@ -23707,7 +23707,6 @@ def admin_oneshot_shadows():
             f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}'
             f'&amp;model=claude-sonnet-5&amp;execute=1">sonnet 5</a></li>'
         )
-    flag = 'on' if oneshot_digest.oneshot_shadow_enabled() else 'off'
     html_page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Digest 2.0 shadows</title>
@@ -23726,10 +23725,8 @@ th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 .note {{ color: #5C5854; font-size: 14px; max-width: 640px; }}
 </style></head><body>
 <h1>Digest 2.0 <em>shadows</em></h1>
-<p class="note">Flag <code>ONESHOT_SHADOW_ENABLED</code> is <b>{flag}</b>.
-Scheduled copies still wait for a friendly's real send (or a pause-skip).
-An admin run below emails <b>you only</b> and writes nothing to their
-account. Live engine stays off until you say go. <code>run now</code>
+<p class="note">These are manual, founder-only previews. An admin run below
+emails <b>you only</b> and writes nothing to the customer account. <code>run now</code>
 uses Sonnet 4.6 (same as 7am). <code>sonnet 5</code> is a labeled
 trial of that one copy — it does not change the live digest.</p>
 <h2>Run a copy now</h2>
@@ -23807,7 +23804,6 @@ def admin_oneshot_shadows_run():
         'persist': False,
         'model': model or 'config.yaml',
         'planned': planned,
-        'flag_on': oneshot_digest.oneshot_shadow_enabled(),
     }
     if not execute:
         payload['note'] = 'dry run — add &execute=1 to spawn'
@@ -23851,11 +23847,11 @@ def admin_oneshot_deep_scan():
     if not raw:
         return {'error': "missing 'user' (email or all)"}, 400
     if raw == 'all':
-        try:
-            import oneshot_cutover
-            wanted = oneshot_cutover.live_emails(db=db)
-        except Exception:
-            wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
+        wanted = sorted({
+            (user.get('email') or '').strip().lower()
+            for user in (db.get_active_users() or [])
+            if (user.get('email') or '').strip()
+        })
     else:
         wanted = [raw]
 
@@ -23864,21 +23860,17 @@ def admin_oneshot_deep_scan():
     planned = []
     for em in wanted:
         user = db.get_user_by_email(em)
-        live = bool(user) and oneshot_digest.user_on_live_path(
-            em, user=user, db=db)
         planned.append({
             'email': em,
             'user_id': user['id'] if user else None,
             'ok': bool(user),
-            'live': live,
-            'persist': live,
+            'persist': bool(user),
             'lookback_days': oneshot_digest.lookback_days_to_may1(),
         })
     payload = {
         'execute': execute,
         'force': force,
         'planned': planned,
-        'flag_on': oneshot_digest.oneshot_digest_enabled(),
     }
     if not execute:
         payload['note'] = (
@@ -23902,315 +23894,6 @@ def admin_oneshot_deep_scan():
     return jsonify(payload)
 
 
-@app.route('/admin/oneshot-cutover')
-def admin_oneshot_cutover():
-    """Move families onto Digest 2.0: board, grade, promote, park.
-
-    Usage:
-      /admin/oneshot-cutover?key=...
-      /admin/oneshot-cutover?key=...&json=1
-      /admin/oneshot-cutover?key=...&wave=1              dry next cohort
-      /admin/oneshot-cutover?key=...&wave=1&hour=7       dry 7am local-time families
-      /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
-      /admin/oneshot-cutover?key=...&wave=1&hour=7&execute=1
-      /admin/oneshot-cutover?key=...&retry_fails=1       dry families who failed on a missed kid item
-      /admin/oneshot-cutover?key=...&retry_fails=1&execute=1
-      /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
-      /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
-      /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
-      /admin/oneshot-cutover?key=...&unpark=EMAIL&execute=1
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import oneshot_cutover
-    import oneshot_digest
-    db = Database()
-    execute = request.args.get('execute', '') == '1'
-    want_json = request.args.get('json', '') == '1'
-    key_q = html.escape(admin_key)
-    action = None
-
-    def _user_or_400(raw):
-        em = (raw or '').strip().lower()
-        if not em:
-            return None, ({'error': 'missing email'}, 400)
-        user = db.get_user_by_email(em)
-        if not user:
-            return None, ({'error': 'no account for %s' % em}, 404)
-        return user, None
-
-    hour = oneshot_cutover.parse_digest_hour(request.args.get('hour'))
-
-    if request.args.get('wave') == '1':
-        limit = oneshot_cutover.clamp_admin_wave_limit(
-            request.args.get('limit'))
-        planned = oneshot_cutover.plan_wave(db, limit=limit, hour=hour)
-        hour_note = (
-            ' 7am local-time families only.' if hour == 7
-            else (' hour=%d families only.' % hour if hour is not None else ''))
-        if not execute:
-            action = {
-                'action': 'wave',
-                'execute': False,
-                'hour': hour,
-                'planned': planned,
-                'note': (
-                    'dry — add &execute=1 to grade this group and move '
-                    'the ones that pass.' + hour_note
-                    + ' A pass still has to keep every still-true kid item.'
-                ),
-            }
-        else:
-            action = {
-                'action': 'wave',
-                'execute': True,
-                'hour': hour,
-                **oneshot_cutover.spawn_wave(
-                    db, limit=limit, promote_passes=True,
-                    planned=planned, hour=hour),
-                'planned': planned,
-                'note': (
-                    'grading in the background. Refresh in a few minutes.'
-                    + hour_note
-                ),
-            }
-    elif request.args.get('retry_fails') == '1':
-        planned = oneshot_cutover.plan_recovery_wave(db)
-        if not execute:
-            action = {
-                'action': 'retry_fails',
-                'execute': False,
-                'planned': planned,
-                'note': 'dry — add &execute=1 to re-check families who failed because 2.0 missed a kid item, and move the ones that pass',
-            }
-        else:
-            action = {
-                'action': 'retry_fails',
-                'execute': True,
-                **oneshot_cutover.spawn_wave(
-                    db, planned=planned, promote_passes=True,
-                    promote_reason='recovery'),
-                'planned': planned,
-                'note': 're-checking in the background. Refresh in a few minutes.',
-            }
-    elif request.args.get('grade'):
-        user, err = _user_or_400(request.args.get('grade'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'grade',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to run a 2.0 copy and score it',
-            }
-        else:
-            grade = oneshot_cutover.grade_user(db, user)
-            action = {'action': 'grade', 'execute': True, 'grade': grade}
-    elif request.args.get('promote'):
-        user, err = _user_or_400(request.args.get('promote'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'promote',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to put them on 2.0 tomorrow, even if they have not passed',
-            }
-        else:
-            action = {
-                'action': 'promote',
-                'execute': True,
-                **oneshot_cutover.promote_user(db, user, reason='admin'),
-            }
-    elif request.args.get('rollback'):
-        user, err = _user_or_400(request.args.get('rollback'))
-        if err:
-            return err[0], err[1]
-        reason = (request.args.get('reason') or '').strip()
-        if not execute:
-            action = {
-                'action': 'rollback',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to put them back on the old briefing',
-            }
-        else:
-            action = {
-                'action': 'rollback',
-                'execute': True,
-                **oneshot_cutover.park_user(db, user, reason=reason),
-            }
-    elif request.args.get('unpark'):
-        user, err = _user_or_400(request.args.get('unpark'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'unpark',
-                'execute': False,
-                'email': user['email'],
-            }
-        else:
-            action = {
-                'action': 'unpark',
-                'execute': True,
-                **oneshot_cutover.unpark_user(db, user),
-            }
-    elif request.args.get('unhalt') == '1':
-        if not execute:
-            action = {
-                'action': 'unhalt',
-                'execute': False,
-                'note': 'dry — add &execute=1 to start the daily move again',
-            }
-        else:
-            db.clear_oneshot_cutover_halt()
-            action = {
-                'action': 'unhalt',
-                'execute': True,
-                'note': 'Daily move is on again. Next 05:00 UTC wave will run.',
-            }
-
-    rows = oneshot_cutover.board_rows(db)
-    counts = oneshot_cutover.board_counts(rows)
-    payload = {
-        'engine_on': oneshot_digest.oneshot_digest_enabled(),
-        'fleet_on': oneshot_cutover.oneshot_fleet_enabled(),
-        'new_signups_on': oneshot_cutover.oneshot_new_signups_enabled(),
-        'waves_on': oneshot_cutover.oneshot_cutover_waves_enabled(),
-        'wave_status': oneshot_cutover.wave_status(),
-        'halted': oneshot_cutover.cutover_halted(db),
-        'halt_reason': oneshot_cutover.halt_reason(db),
-        'remaining': oneshot_cutover.pending_count(db),
-        'remaining_7am': oneshot_cutover.pending_count(db, hour=7),
-        'days_left': oneshot_cutover.days_until_deadline(),
-        'quota': oneshot_cutover.daily_quota(db),
-        'deadline': oneshot_cutover.FLEET_DEADLINE.isoformat(),
-        'counts': counts,
-        'rows': rows,
-        'action': action,
-    }
-    if want_json:
-        return jsonify(payload)
-
-    def _esc(val):
-        return html.escape('' if val is None else str(val))
-
-    status_label = {
-        'live_allowlist': 'On 2.0 (friendly)',
-        'live_promoted': 'On 2.0 (moved)',
-        'live_fleet': 'On 2.0 (fleet)',
-        'ready': 'Passed — can move',
-        'hold': 'Hold — you look',
-        'fail': 'Failed — a kid item was missing',
-        'pending': 'Not checked yet',
-        'parked': 'Parked on the old briefing',
-    }
-    table_rows = []
-    for row in rows:
-        em = _esc(row['email'])
-        st = _esc(status_label.get(row['status'], row['status']))
-        links = (
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;grade={em}'
-            f'&amp;execute=1">check</a> · '
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;promote={em}'
-            f'&amp;execute=1">move</a> · '
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;rollback={em}'
-            f'&amp;execute=1">park</a>'
-        )
-        if row['parked']:
-            links = (
-                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unpark={em}'
-                f'&amp;execute=1">unpark</a>'
-            )
-        table_rows.append(
-            f'<tr><td>{_esc(row["name"])}</td><td>{em}</td>'
-            f'<td>{st}</td><td>{_esc(row.get("grade") or "")}</td>'
-            f'<td>{_esc(row.get("blocked_reason") or "")}</td>'
-            f'<td>{links}</td></tr>'
-        )
-    table = ('<p class="note">No active families.</p>' if not table_rows else
-             '<table><thead><tr><th>name</th><th>email</th><th>where they are</th>'
-             '<th>last check</th><th>park reason</th><th></th></tr></thead><tbody>'
-             + ''.join(table_rows) + '</tbody></table>')
-    engine = 'on' if payload['engine_on'] else 'off'
-    fleet = 'on' if payload['fleet_on'] else 'off'
-    waves = 'on' if payload['waves_on'] else 'off'
-    halt_note = ''
-    if payload.get('halted'):
-        halt_note = (
-            '<p class="note"><b>I stopped the daily move.</b> '
-            + _esc(payload.get('halt_reason') or 'A quality check failed.')
-            + f' <a href="/admin/oneshot-cutover?key={key_q}&amp;unhalt=1'
-            '&amp;execute=1">start again</a>.</p>'
-        )
-    page = f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Digest 2.0 cutover</title>
-<style>
-body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
-       color: #1A1A1F; margin: 0; padding: 24px; }}
-h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
-h1 em {{ font-style: italic; color: #4A7AE5; }}
-a {{ color: #4A7AE5; }}
-table {{ border-collapse: collapse; width: 100%; background: #fff;
-         border: 1px solid #E4DCD0; border-radius: 12px; }}
-th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
-          font-size: 13px; vertical-align: top; }}
-th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
-      color: #E8726A; }}
-.note {{ color: #5C5854; font-size: 14px; max-width: 720px; }}
-.counts {{ display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }}
-.counts div {{ background: #fff; border: 1px solid #E4DCD0; border-radius: 12px;
-               padding: 12px 16px; min-width: 88px; }}
-.counts b {{ display: block; font-size: 22px; font-family: Fraunces, Georgia, serif; }}
-</style></head><body>
-<h1>Digest 2.0 <em>cutover</em></h1>
-<p class="note">The big switch is <b>{engine}</b>. Daily move is <b>{waves}</b>.
-Fleet (everyone except parked, no check) is <b>{fleet}</b>. Every day I check
-a group against the old briefing. If 2.0 dropped a real kid item, they stay
-put. A pass moves them. New families get both letters on signup and start
-on 2.0 unless the old one is clearly better. Target: everyone by September 2
-({payload['days_left']} days left, {payload['remaining']} waiting, today&rsquo;s
-group is {payload['quota']}). You get a plain email each day.</p>
-{halt_note}
-{(''.join(['<p class="note"><b>Just now:</b> ', _esc((action or {}).get('note') or (action or {}).get('action')), '</p>']) if action else '')}
-<div class="counts">
-<div><b>{counts['live']}</b> on 2.0</div>
-<div><b>{counts['ready']}</b> ready</div>
-<div><b>{counts['hold']}</b> hold</div>
-<div><b>{counts['fail']}</b> failed</div>
-<div><b>{counts['pending']}</b> not checked</div>
-<div><b>{counts['parked']}</b> parked</div>
-</div>
-<p class="note">{payload['remaining_7am']} families still on the old 7am letter.
-A family only moves if the new letter keeps every still-true kid item.</p>
-<p class="note">
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7">preview 7am families</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7&amp;execute=1">
-check 7am families and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1">preview next group</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
-check the next group and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1">preview failed families</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1&amp;execute=1">
-re-check failed families and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
-</p>
-{table}
-</body></html>"""
-    return page
 
 
 def _admin_key_or_404():
@@ -42800,7 +42483,6 @@ _KNOWN_FLAGS = (
     # each call site one at a time, not assumed from the name.
     #   -- delivery / entitlement
     ('DIGESTS_PAUSED', 'bool', None),          # safety gate: global stop
-    ('DIGEST_GATE_STRICT', 'bool', None),
     ('ENTITLEMENT_ENFORCEMENT_ENABLED', 'bool', None),
     ('CARD_FREE_TRIAL_ENABLED', 'bool', None),
     # trial_card_required 50/50 (2026-08-21): half of new signups skip the
@@ -42915,7 +42597,6 @@ _KNOWN_FLAGS = (
     # the letter ledger's own calendar admission (W4) replaces the stamp.
     ('CALENDAR_ALERTS_AS_SOURCE', 'killsw', None),
     ('QUIET_COPY_DEDUPE', 'killsw', None),
-    ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
     # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.
     # Same selection rule as that batch: each one hides, drops or demotes
     # customer content, and each was live and unreadable here. Every kind was
@@ -43056,10 +42737,8 @@ _KNOWN_FLAGS = (
     # into the pre-send gate, ONLY for a user's first digest (no prior
     # digest_history row — see digest_safety_gate.FIRST_DIGEST_SENTINEL;
     # the old trigger-source proxy was retired 2026-08-04 with the
-    # first-touch redesign). Maps to the gate's existing MAJOR tier -- no
-    # new hold mechanism, so it only actually HOLDS when DIGEST_GATE_STRICT
-    # is also on; otherwise it sends + alerts the founder like any other
-    # major finding. See digest_safety_gate.py.
+    # first-touch redesign). Findings are recorded in the daily quality
+    # report and never park the customer's letter.
     ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
     # First-digest AI quality review (founder directive 2026-08-04: "an
     # extra layer of AI quality check before the first Digest goes out -
@@ -43070,9 +42749,8 @@ _KNOWN_FLAGS = (
     # pre-send gate, ONLY on a user's actual first digest (same
     # FIRST_DIGEST_SENTINEL scope as the coverage gate above; the two
     # flags are fully independent, so deliberately NOT chained). Findings
-    # map to the gate's existing MAJOR tier — holds only when
-    # DIGEST_GATE_STRICT is also on, otherwise sends + alerts the founder
-    # with the first-digest review wording. Totally fail-open (no key,
+    # map to the gate's existing MAJOR tier and are recorded in the daily
+    # quality report. Totally fail-open (no key,
     # timeout, bad JSON all resolve to zero findings and a normal send);
     # exactly one bounded model call per first digest (max_retries=0).
     # See digest_safety_gate.check_first_digest_ai_review.
@@ -43126,28 +42804,16 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
-    #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
-    #     Cut holds from the process."). LOOK AND FIX: numbered
-    #     inventory so hide #7 takes out a twin or a fake to-do
-    #     (last-copy guard keeps one). A calm opening over due-today
-    #     money is STRIPPED and sent. The SEND_HOLD_FOR_REVIEW waiting
-    #     room is skipped — a hold waits 45 minutes and ships the same
-    #     letter. Leftover findings (including a leftover HOLD or a
-    #     failed lede strip) are consumed quietly; no founder ding, no
-    #     park. The doorbell is silent. Duplicate-row and slightly-fat
-    #     safety-gate findings (title_explosion / title_repeat /
-    #     size_warn) SEND instead of holding (Betty 2026-08-17). A
-    #     truly broken letter (clipped, truncated hero, empty) still
-    #     holds. Flag OFF = the old waiting room (byte-identical).
+    #   AI_REVIEW_REPLACES_HOLD — look and fix before Digest 2.0 sends:
+    #     hide a verified bad duplicate, relabel a wrong child, or strip
+    #     a calm opening over an urgent row. Leftovers are recorded for
+    #     the daily quality report. Digest 2.0 has no review queue.
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of look-and-fix (no autofix pass, no review).
     #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
     #     a FIRST digest gets the pre-render review on the sentinel
     #     alone (the INAPP_SMS_HANDOFF lesson). Companion env
-    #     PRESEND_REVIEW_MODEL picks the reviewer model (default
-    #     claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-grade
-    #     review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
-    #     manual-review runbook at the 2.0 cutover.
+    #     PRESEND_REVIEW_MODEL picks the reviewer model.
     ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     #   SENSITIVE_ID_REDACTION_ENABLED — founder privacy call 2026-08-14:
     #     contextual member/policy/account numbers (6+ digits) are masked to
@@ -43156,17 +42822,6 @@ _KNOWN_FLAGS = (
     #     byte-identical. SUNSET: retire (make unconditional) once ON two
     #     clean weeks.
     ('SENSITIVE_ID_REDACTION_ENABLED', 'bool', None),
-    #   SEND_HOLD_FOR_REVIEW_ENABLED — interim manual-review week
-    #     (founder, 2026-08-14): every rendered digest parks in held_digests
-    #     and sends on one-click approval or on timeout
-    #     (SEND_HOLD_TIMEOUT_MINUTES default 45; first digests
-    #     SEND_HOLD_FIRST_TIMEOUT_MINUTES default 10). Doorbell: first park
-    #     of a wave emails the founder immediately; a roster with RELEASE
-    #     links follows within a minute. Timeout send also emails
-    #     "sent without a human look." Review queue: /admin/send-hold.
-    #     SUNSET: delete with the manual-review runbook when the new
-    #     architecture is live for all users.
-    ('SEND_HOLD_FOR_REVIEW_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as
@@ -43175,16 +42830,7 @@ _KNOWN_FLAGS = (
     #     legacy fail-open. SUNSET: permanent kill-switch shape — the guard
     #     only acts while the AI is provably down.
     ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
-    # DIGEST 2.0 (2026-08-14). One Claude briefing replaces the parser tower
-    # for allowlisted accounts. Both default OFF; read at call time.
-    #   ONESHOT_DIGEST_ENABLED — LIVE engine for LIVE_ALLOWLIST (founder).
-    #     Instant rollback = unset. SUNSET: retire when 2.0 is the only path.
-    #     First live morning also: (a) one-time May 1 / 120-day-floor sweep
-    #     in a background thread (claim oneshot-may1:<user>:v1) so fall
-    #     registrations persist without holding the 7am send; (b) one-time
-    #     first-digest reviewer on that briefing (claim
-    #     oneshot-first-check:<user>:v1). Admin:
-    #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
+    # Digest 2.0 is the only customer letter engine.
     #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter
     #     uses the May 1 / 120-day gather as its inbox (chunked brief),
     #     not a 2-day slice plus a background job for tomorrow
@@ -43196,14 +42842,6 @@ _KNOWN_FLAGS = (
     #     turn daily auto-move back on. Default OFF. SUNSET: retire
     #     once ON two clean weeks — May-1-first-letter becomes the
     #     only first-send path.
-    #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
-    #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
-    #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
-    #     untouched; persist=False. Disk backup + admin viewer:
-    #     /admin/oneshot-shadows. Independent of live (not chained) so
-    #     shadows can run while the founder is still on the old engine.
-    #     SUNSET: delete after friendlies cut over, or keep as a never-shadow
-    #     kill switch.
     #   ONESHOT_XAI_ENABLED — Digest 2.0 talks to Grok (xAI) instead of
     #     Anthropic. Default OFF = byte-identical Claude path. 2.0 only;
     #     parser/scanner/judge stay on Anthropic. Needs XAI_API_KEY.
@@ -43782,20 +43420,6 @@ _KNOWN_FLAGS = (
     #     — a kid's name wrongly replaced by Family would mean the
     #     abstains are too loose, not that the floor is wrong.
     ('SHARED_SCHOOL_FAMILY_FLOOR', 'bool', None),
-    #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
-    #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
-    #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
-    #     not flip fleet to skip the grade. Per-person park still wins.
-    #     SUNSET: delete when 2.0 is the only path.
-    #   ONESHOT_NEW_SIGNUPS_ENABLED — kill switch (unset = ON). First
-    #     digest dual-renders 1.0 and 2.0; they start on 2.0 unless 1.0
-    #     is clearly better. Set to 0 to leave new families on 1.0 until
-    #     a wave picks them up. SUNSET: redundant once fleet is on.
-    #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
-    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
-    #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
-    #     move. SUNSET: delete after fleet, or keep as a never-auto
-    #     kill switch.
     #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
     #     "the letter already has this item" from VISIBLE rows only,
     #     matching the grader's own coverage (score_cutover). Without it,

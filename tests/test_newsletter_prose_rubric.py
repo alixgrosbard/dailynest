@@ -284,4 +284,4 @@ def test_verdict_stays_fixable_for_newsletter_prose(monkeypatch):
         {'kind': 'action', 'idx': 0, 'title': 'Enjoy the recap',
          'cls': 'newsletter_prose', 'reason': 'prose'},
     ])
-    assert oneshot_digest.check_verdict(flags) == 'fixable'
+    assert flags[0]['severity'] == 'fixable'

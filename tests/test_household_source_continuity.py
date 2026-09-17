@@ -6,7 +6,7 @@ import pytest
 import main
 import oneshot_digest
 from tests.test_first_letter_may1 import live_path, _brief_kwargs
-from tests.test_oneshot_cutover import _cutover_db
+from tests.test_oneshot_engine import _oneshot_db
 
 
 def email(body, gid='shared-id'):
@@ -73,7 +73,7 @@ def test_live_loader_preserves_claim_order_and_failed_deep_retry(monkeypatch, al
         calls.append(mode)
         raise RuntimeError('Required mailbox unavailable')
     out = oneshot_digest.run_oneshot_digest(
-        _cutover_db(), 'u1', persist=True, may1_first=True,
+        _oneshot_db(), 'u1', persist=True, may1_first=True,
         as_of='2026-09-10', live_source_loader=load)
     assert 'Required mailbox unavailable' in out['error']
     assert calls == (['current'] if already_claimed else ['claim', 'may1', 'release'])

@@ -19,7 +19,7 @@ from tests.test_oneshot_digest import (
 )
 
 
-def _cutover_db(email='alixgrosbard@gmail.com'):
+def _oneshot_db(email='alixgrosbard@gmail.com'):
     db = _mock_db(user={'id': 'u1', 'email': email, 'display_name': 'Alix'})
     db.get_dismissed_titles.return_value = ['Nanny interview']
     db.get_open_action_items.return_value = [
@@ -69,76 +69,18 @@ def _clear_oneshot_flags(monkeypatch):
 
 # ---------------------------------------------------------------- flags
 
-def test_live_and_shadow_default_off():
-    assert oneshot_digest.oneshot_digest_enabled() is False
-    assert oneshot_digest.oneshot_shadow_enabled() is False
-    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is False
-    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is False
 
 
-def test_live_allowlist_friendlies(monkeypatch):
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    for em in oneshot_digest.LIVE_ALLOWLIST:
-        assert oneshot_digest.user_on_live_path(em) is True
-    assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    # Shadow stays a superset so a live-off rollback still shadows them.
-    assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
 
 
-def test_live_allowlist_includes_andrea_betty_meg(monkeypatch):
-    """Andrea, Betty, Meg joined live 2.0 with Frances on 2026-08-16."""
-    live = (
-        'andrea.mana2@gmail.com',
-        'bettyojones@gmail.com',
-        'meg.murphy07@gmail.com',
-    )
-    for em in live:
-        assert em in oneshot_digest.LIVE_ALLOWLIST
-        assert em in oneshot_digest.SHADOW_ALLOWLIST
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    for em in live:
-        assert oneshot_digest.user_on_live_path(em) is True
-        assert oneshot_digest.user_on_shadow_path(em) is False
 
 
-def test_live_allowlist_includes_frances(monkeypatch):
-    """Frances joined live 2.0 2026-08-16 after a founder-only shadow pass."""
-    em = 'francesmfontaine@gmail.com'
-    assert em in oneshot_digest.LIVE_ALLOWLIST
-    assert em in oneshot_digest.SHADOW_ALLOWLIST
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    assert oneshot_digest.user_on_live_path(em) is True
-    assert oneshot_digest.user_on_shadow_path(em) is False
 
 
-def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    for em in oneshot_digest.SHADOW_ALLOWLIST:
-        assert oneshot_digest.user_on_shadow_path(em) is True
-    assert oneshot_digest.user_on_shadow_path('stranger@example.com') is False
-    # Live off → founder is a shadow test, not a live 2.0 send.
-    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is False
 
 
-def test_live_path_excludes_shadow(monkeypatch):
-    """A live 2.0 account does not also generate a shadow of itself."""
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
-    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
-    assert oneshot_digest.user_on_live_path('beckykatzdavis@gmail.com') is True
-    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is False
 
 
-def test_shadow_accounts_can_only_narrow(monkeypatch):
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_SHADOW_ACCOUNTS',
-                       'beckykatzdavis@gmail.com,eve@evil.com')
-    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is True
-    assert oneshot_digest.user_on_shadow_path('jpkafenbaum@gmail.com') is False
-    assert oneshot_digest.user_on_shadow_path('eve@evil.com') is False
 
 
 def test_retired_engine_selection_flags_are_not_advertised():
@@ -162,7 +104,7 @@ def test_retired_engine_selection_flags_are_not_advertised():
 # ---------------------------------------------------------------- remember
 
 def test_remember_block_has_preferences_future_items_dismissed():
-    db = _cutover_db()
+    db = _oneshot_db()
     block = oneshot_digest.build_remember_block(
         db, 'u1', 'alixgrosbard@gmail.com', '2026-08-14')
     assert 'PREFERENCES' in block
@@ -187,14 +129,14 @@ def test_remember_block_has_preferences_future_items_dismissed():
 
 def test_remember_skips_todays_sent_digest():
     html = oneshot_digest._yesterday_sent_html(
-        _cutover_db(), 'u1', '2026-08-14')
+        _oneshot_db(), 'u1', '2026-08-14')
     assert 'Picture day Friday' in html
     assert html.count('Today') == 0 or 'Picture' in html
 
 
 def test_prompt_includes_remember_as_data_not_rule_swamp():
     remember = oneshot_digest.build_remember_block(
-        _cutover_db(), 'u1', 'alixgrosbard@gmail.com', '2026-08-14')
+        _oneshot_db(), 'u1', 'alixgrosbard@gmail.com', '2026-08-14')
     prompt = oneshot_digest.build_oneshot_prompt(
         {'display_name': 'Alix'}, CHILDREN, EMAILS, '2026-08-14',
         remember_block=remember)
@@ -724,7 +666,7 @@ def test_conservation_does_not_duplicate_matching_title():
 
 
 def test_jordan_synagogue_preferences_in_remember():
-    db = _cutover_db(email='jpkafenbaum@gmail.com')
+    db = _oneshot_db(email='jpkafenbaum@gmail.com')
     block = oneshot_digest.build_remember_block(
         db, 'u1', 'jpkafenbaum@gmail.com', '2026-08-14')
     assert "Julian's nursery school is at the family synagogue" in block
@@ -733,7 +675,7 @@ def test_jordan_synagogue_preferences_in_remember():
 
 
 def test_frances_staffing_preference_in_remember():
-    db = _cutover_db(email='francesmfontaine@gmail.com')
+    db = _oneshot_db(email='francesmfontaine@gmail.com')
     block = oneshot_digest.build_remember_block(
         db, 'u1', 'francesmfontaine@gmail.com', '2026-08-14')
     assert 'PREFERENCES' in block
@@ -1225,7 +1167,7 @@ def test_conservation_drops_dated_signup_confirmation_keeps_form_and_rsvp():
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():
-    db = _cutover_db()
+    db = _oneshot_db()
     parsed = {
         'events': [
             {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
@@ -1250,7 +1192,7 @@ def test_persist_writes_events_and_actions_and_hides_flags():
 
 
 def test_run_oneshot_digest_shadow_does_not_persist():
-    db = _cutover_db(email='beckykatzdavis@gmail.com')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
     client = _mock_client(CANNED_JSON)
     result = oneshot_digest.run_oneshot_digest(
         db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
@@ -1270,7 +1212,7 @@ def test_run_oneshot_digest_shadow_does_not_persist():
 def test_run_oneshot_digest_copies_saved_line_when_conserve_skips(monkeypatch):
     """Bugbot: a patched overnight preview is not the letter. The send
     path has to copy the saved line in too, even when conserve no-ops."""
-    db = _cutover_db(email='joshgold@gmail.com')
+    db = _oneshot_db(email='joshgold@gmail.com')
     db.get_user_children.return_value = [{'name': 'Benji'}]
     db.get_open_action_items.return_value = [{
         'task': "Reply to Erica with preferred start time for Friday "
@@ -1301,7 +1243,7 @@ def test_run_oneshot_digest_copies_saved_line_when_conserve_skips(monkeypatch):
 
 
 def test_run_oneshot_digest_copies_saved_event_when_seed_skips(monkeypatch):
-    db = _cutover_db(email='heather@example.com')
+    db = _oneshot_db(email='heather@example.com')
     db.get_user_children.return_value = [{'name': 'Sam'}]
     db.get_open_action_items.return_value = []
     db.get_week_ahead_events.return_value = [{
@@ -1334,7 +1276,7 @@ def test_run_oneshot_digest_copies_saved_event_when_seed_skips(monkeypatch):
 
 def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
-    db = _cutover_db(email='beckykatzdavis@gmail.com')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
     client = _mock_client(CANNED_JSON)
     captured = {}
 
@@ -1482,7 +1424,7 @@ def test_response_text_skips_thinking_block():
 
 def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
-    db = _cutover_db(email='jpkafenbaum@gmail.com')
+    db = _oneshot_db(email='jpkafenbaum@gmail.com')
     client = _mock_client(CANNED_JSON)
     captured = {}
 
@@ -1530,20 +1472,6 @@ def test_shadow_artifact_rejects_path_traversal(tmp_path, monkeypatch):
     assert oneshot_digest.resolve_shadow_artifact('evil.html') is None
 
 
-def test_maybe_spawn_shadow_requires_flag(monkeypatch):
-    monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
-    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
-        assert oneshot_digest.maybe_spawn_shadow(
-            'u1', 'beckykatzdavis@gmail.com') is False
-        spawn.assert_not_called()
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
-        assert oneshot_digest.maybe_spawn_shadow(
-            'u1', 'beckykatzdavis@gmail.com') is True
-        spawn.assert_called_once_with('u1', 'beckykatzdavis@gmail.com')
-        assert oneshot_digest.maybe_spawn_shadow(
-            'u1', 'stranger@example.com') is False
-        assert spawn.call_count == 1
 
 
 def test_in_shadow_allowlist_ignores_flag(monkeypatch):
@@ -1577,7 +1505,7 @@ def test_admin_shadow_routes_exist():
     assert 'sender._oneshot_path = True' in main_src
     assert 'stamp_live_format(sender)' in main_src
     assert 'user_on_live_path' not in live
-    assert "@app.route('/admin/oneshot-cutover')" in src
+    assert "@app.route('/admin/oneshot-cutover')" not in src
     oneshot_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
     assert 'stamp_live_format(sender)' in oneshot_src
@@ -1616,7 +1544,7 @@ def test_attach_source_from_store_stamps_gmail_id():
 
 
 def test_engine_fail_closed_on_brief_error():
-    db = _cutover_db()
+    db = _oneshot_db()
     client = MagicMock()
     client.messages.create.side_effect = RuntimeError('spend cap')
     result = oneshot_digest.run_oneshot_digest(
@@ -1627,7 +1555,7 @@ def test_engine_fail_closed_on_brief_error():
 
 
 def test_run_oneshot_digest_reuses_graded_parsed_without_a_second_model_call():
-    db = _cutover_db()
+    db = _oneshot_db()
     client = MagicMock()
     graded = {
         'events': [

@@ -44,7 +44,7 @@ KNOWN_INERT = {
 # Files whose reads can change what a parent sees (the letter, a CRM email,
 # an SMS). Used to split "a parent could notice" from "admin/ops only".
 _LETTER = {
-    'digest_sender.py', 'oneshot_digest.py', 'oneshot_cutover.py',
+    'digest_sender.py', 'oneshot_digest.py',
     'oneshot_prompt_variants.py', 'claude_parser.py', 'smart_scanner.py',
     'main.py', 'digest_worth.py', 'digest_safety_gate.py',
     'clue_attribution.py', 'context_bullets.py', 'missing_dates.py',
