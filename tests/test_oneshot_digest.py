@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import attachment_text
 import oneshot_digest
 
 
@@ -198,6 +199,41 @@ def test_reply_marker_does_not_cut_the_attachment():
     trimmed = oneshot_digest.trim_body(body)
     assert 'First day of school Tuesday September 8 2026' in trimmed
     assert 'see attached' not in trimmed
+
+
+def test_default_writer_view_keeps_complete_cleaned_prose():
+    prose = 'School news and classroom highlights. ' * 400
+    out = oneshot_digest.trim_body(prose)
+    assert out == prose.strip()
+    assert '[truncated]' not in out
+
+
+def test_default_writer_view_keeps_complete_cleaned_attachment():
+    attachment = 'March 3 event. ' * 8000
+    body = ('Short note.\n\n' + oneshot_digest._PDF_MARKER + '\n' + attachment)
+    out = oneshot_digest.trim_body(body)
+    _prose, preserved_attachment = attachment_text.split_attachment(out)
+    assert attachment.strip() in preserved_attachment
+    assert '[truncated]' not in preserved_attachment
+
+
+def test_default_writer_view_keeps_a_complete_plain_body():
+    plain = 'Hello families. ' * 400
+    assert oneshot_digest.trim_body(plain) == plain.strip()
+    assert oneshot_digest.trim_body('one line') == 'one line'
+
+
+def test_explicit_recovery_cap_still_bounds_prose_and_attachment():
+    prose = 'Portal boilerplate. ' * 400
+    attachment = 'March 3 event. ' * 8000
+    body = prose + '\n\n' + oneshot_digest._PDF_MARKER + '\n' + attachment
+    out = oneshot_digest.trim_body(
+        body, max_chars=oneshot_digest.MAX_BODY_CHARS,
+        attach_chars=oneshot_digest.ATTACHMENT_BODY_CHARS)
+    capped_prose, capped_attachment = attachment_text.split_attachment(out)
+    assert len(capped_prose) <= oneshot_digest.MAX_BODY_CHARS + 32
+    assert len(capped_attachment) <= oneshot_digest.ATTACHMENT_BODY_CHARS + 64
+    assert '[truncated]' in capped_prose and '[truncated]' in capped_attachment
 
 
 def test_prompt_strips_quoted_reply_tail():

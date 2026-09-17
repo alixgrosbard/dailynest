@@ -268,7 +268,7 @@ class TestEligibility:
         assert ok, why
         assert uid in flf._candidates(db)
 
-    def test_live_ledger_cannot_dispatch_when_20_master_is_off(
+    def test_live_ledger_uses_20_without_retired_master_switch(
             self, db, monkeypatch):
         monkeypatch.delenv(FLAG, raising=False)
         monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
@@ -280,8 +280,7 @@ class TestEligibility:
 
         ok, _why = flf.eligible(db, db.get_user(uid), now)
 
-        assert ok is False
-        assert uid not in flf._candidates(db)
+        assert ok is True
 
     def test_live_ledger_cannot_dispatch_a_multi_slot_account(
             self, db, monkeypatch):

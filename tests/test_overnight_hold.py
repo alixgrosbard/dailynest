@@ -107,9 +107,9 @@ def test_maybe_park_never_overrides_a_freeze_park(flag_on):
     assert sender._freeze_park == {'release_at': 'x'}
 
 
-def test_main_calls_the_hold_at_both_sender_sites():
+def test_main_calls_the_hold_at_the_20_sender_site():
     src = open(os.path.join(os.path.dirname(__file__), '..', 'main.py')).read()
-    assert src.count('_onh.maybe_park(sender, db, user, job_id') == 2
+    assert src.count('_onh.maybe_park(sender, db, user, job_id') == 1
 
 
 def test_morning_slot_family_is_skipped_not_held(flag_on):

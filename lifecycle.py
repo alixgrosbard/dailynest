@@ -663,6 +663,30 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         episode_id=episode, trigger='gmail_disconnected',
         subject=built['subject'], html_body=built['html_body'],
         text_body=built['text_body'], sender=sender, now=now)
+    if outcome in ('sent', 'send_failed'):
+        try:
+            from founder_notify import queue_recovery_alert
+            next_step = ({1: ('Nothing now. DailyNest will send the next reminder if Gmail is still '
+                              + ('not connected.' if _never_connected else 'disconnected.')),
+                          2: ('Nothing now. DailyNest will send the final reminder if Gmail is still '
+                              + ('not connected.' if _never_connected else 'disconnected.')),
+                          3: 'Automatic reminders have stopped. Follow up personally if needed.'}.get(step))
+            recovery_step = ({1: 'First Gmail setup reminder',
+                              2: 'Second Gmail setup reminder',
+                              3: 'Final Gmail setup reminder'} if _never_connected else
+                             {1: 'First Gmail reconnect reminder',
+                              2: 'Second Gmail reconnect reminder',
+                              3: 'Final Gmail reconnect reminder'}).get(
+                                  step, 'Gmail reconnect reminder')
+            if outcome == 'send_failed':
+                next_step = 'DailyNest will retry this reminder; check Admin if it keeps failing.'
+            queue_recovery_alert(
+                db, user, recovery_step=recovery_step,
+                subject=built['subject'],
+                result='sent' if outcome == 'sent' else 'failed',
+                next_step=next_step, now=now, event_step=f'reconnect_{step}')
+        except Exception as exc:
+            print(f"[Lifecycle] founder recovery receipt failed for {user.get('email')}: {exc}")
     if outcome == 'sent' and step == 1:
         try:
             db.mark_reauth_email_sent(user['id'])
@@ -1562,6 +1586,19 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                     episode_id=SIGNUP_EPISODE, trigger='no_gmail_plus_2h',
                     subject=built['subject'], html_body=built['html_body'],
                     text_body=built['text_body'], sender=sender, now=now)
+                if out in ('sent', 'send_failed'):
+                    try:
+                        from founder_notify import queue_recovery_alert
+                        queue_recovery_alert(
+                            db, user, recovery_step='Gmail setup reminder 1',
+                            subject=built['subject'],
+                            result='sent' if out == 'sent' else 'failed',
+                            next_step=('Nothing now. DailyNest will send the second setup reminder if Gmail is still not connected.'
+                                       if out == 'sent' else
+                                       'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                            now=now, event_step='signup_10')
+                    except Exception as exc:
+                        print(f"[Lifecycle] founder setup receipt failed for {user.get('email')}: {exc}")
                 counts[out] = counts.get(out, 0) + 1
                 continue
             sent10 = last_sent_at(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE)
@@ -1573,6 +1610,19 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                         episode_id=SIGNUP_EPISODE, trigger='no_gmail_next_morning',
                         subject=built['subject'], html_body=built['html_body'],
                         text_body=built['text_body'], sender=sender, now=now)
+                    if out in ('sent', 'send_failed'):
+                        try:
+                            from founder_notify import queue_recovery_alert
+                            queue_recovery_alert(
+                                db, user, recovery_step='Gmail setup reminder 2',
+                                subject=built['subject'],
+                                result='sent' if out == 'sent' else 'failed',
+                                next_step=('Automatic setup reminders have stopped. Follow up personally if needed.'
+                                           if out == 'sent' else
+                                           'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                                now=now, event_step='signup_11')
+                        except Exception as exc:
+                            print(f"[Lifecycle] founder setup receipt failed for {user.get('email')}: {exc}")
                     counts[out] = counts.get(out, 0) + 1
             continue
         if onboarded:
@@ -1587,6 +1637,19 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
             episode_id=SIGNUP_EPISODE, trigger='gmail_onboarding_unfinished',
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now)
+        if out in ('sent', 'send_failed'):
+            try:
+                from founder_notify import queue_recovery_alert
+                queue_recovery_alert(
+                    db, user, recovery_step='onboarding reminder',
+                    subject=built['subject'],
+                    result='sent' if out == 'sent' else 'failed',
+                    next_step=('This setup reminder was sent. Follow up personally if needed.'
+                               if out == 'sent' else
+                               'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                    now=now, event_step='signup_12')
+            except Exception as exc:
+                print(f"[Lifecycle] founder onboarding receipt failed for {user.get('email')}: {exc}")
         counts[out] = counts.get(out, 0) + 1
     return counts
 

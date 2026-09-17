@@ -1754,7 +1754,7 @@ def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
     first_name = (user_name or '').split()[0] if user_name else ''
     from lifecycle import build_reconnect_email
     built = build_reconnect_email(1, first_name, to_email)
-    send_email(
+    result = send_email(
         to=to_email,
         subject=built['subject'],
         html_body=_build_reauth_rescue_html(first_name, to_email),
@@ -1765,6 +1765,7 @@ def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
         }
     )
     print(f"[ReauthRescue] Reconnect email sent to {to_email}")
+    return result
 
 
 # ===========================================================================

@@ -169,7 +169,7 @@ def test_paused_paired_household_skips_before_member_scans(env, monkeypatch):
 
     def boom(*a, **kw):
         raise AssertionError('paused household must not scan member inboxes')
-    monkeypatch.setattr(main, '_collect_household_raw_emails', boom)
+    monkeypatch.setattr(main, '_household_oneshot_source_loader', boom)
 
     result = main.run_digest_for_household('hh-1')
 
@@ -194,7 +194,7 @@ def test_paused_household_with_testbed_member_still_runs(env, monkeypatch):
 
     def scan_sentinel(*a, **kw):
         raise _ScanReached()
-    monkeypatch.setattr(main, '_collect_household_raw_emails', scan_sentinel)
+    monkeypatch.setattr(main, '_household_oneshot_source_loader', scan_sentinel)
 
     with pytest.raises(_ScanReached):
         main.run_digest_for_household('hh-2')

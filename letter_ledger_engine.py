@@ -3252,15 +3252,15 @@ def shipped_letter_html(db, user_id, day, lookback_days=3):
     comes back with the HTML so the report can say which morning it read.
     """
     try:
-        import resend_grader as rg
+        import delivered_letter_history as history
         for back in range(int(lookback_days) + 1):
-            probe = rg._shift_days(_day(day), -back)
-            rows = rg._digest_rows_in_window(
-                db, user_id, probe, rg._shift_days(probe, 1))
+            probe = history.shift_days(_day(day), -back)
+            rows = history.digest_rows_in_window(
+                db, user_id, probe, history.shift_days(probe, 1))
             if not rows:
                 continue
             row = rows[-1]
-            html, source = rg._fetch_delivered_html(
+            html, source = history.fetch_delivered_html(
                 row.get('resend_message_id'), row.get('digest_content'))
             if html:
                 return html, f'{source} ({probe})'

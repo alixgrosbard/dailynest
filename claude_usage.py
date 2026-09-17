@@ -25,14 +25,13 @@ store prompt text, response text, email subjects, or exception messages
 (only the exception's CLASS NAME) — a Claude Code review here should be
 enough to prove `claude_calls` cannot leak a family's mail.
 
-Used by every LLM caller in the codebase (claude_parser, smart_scanner,
-briefing_generator, blog_drafter, kid_discovery, calendar_pdf_parser,
-digest_sender, oneshot_digest, judgment_layer, resend_grader, sim_september,
-sms_inbound, sms_media, september_class_audit). Pulls token usage off
+Used by LLM callers across the codebase, including briefing_generator,
+blog_drafter, kid_discovery, calendar_pdf_parser, digest_sender,
+oneshot_digest, judgment_layer, sms_inbound, and sms_media. Pulls token usage off
 response.usage, persists to the DB. Never raises — telemetry must not
 break a real model call.
 
-Usage (unchanged, ~30 call sites already do exactly this):
+Usage:
     from claude_usage import log as log_claude_call
     response = client.messages.create(model=..., messages=...)
     log_claude_call(response, caller='parser_batch', model=model, user_id=user_id)

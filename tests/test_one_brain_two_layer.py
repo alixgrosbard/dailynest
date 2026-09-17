@@ -114,26 +114,8 @@ def test_one_brain_flag_is_default_off_and_fleet_wide_when_on(monkeypatch):
     assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
 
 
-def test_one_brain_fail_closed_boundary_stays_founder_only(monkeypatch):
-    """A widened engine must not turn a new family's failed trial into
-    no letter at all. The strict boundary is the hardcoded founder set."""
-    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
-    assert oneshot_digest.one_brain_strict_for(FOUNDER) is True
-    assert oneshot_digest.one_brain_strict_for(OUTSIDER) is False
-
-    import main as main_mod
-    assert main_mod._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
-    assert main_mod._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
-
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
-    assert oneshot_digest.one_brain_strict_for(FOUNDER) is False
 
 
-def test_source_binding_failure_is_fail_closed_for_a_new_family():
-    error = oneshot_source_binding.SourceBindingError('missing source_ref')
-    assert main._source_binding_trial_must_fail_closed(error) is True
-    assert main._source_binding_trial_must_fail_closed(RuntimeError('down')) is False
 
 
 def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
@@ -2303,15 +2285,12 @@ def test_one_brain_render_error_never_falls_back_to_legacy(monkeypatch):
         sender._generate_html({'_one_brain_two_layer': True}, 1)
 
 
-def test_one_brain_dual_trial_error_never_falls_into_legacy(monkeypatch):
-    """Catches the new-user send wrapper swallowing a render failure."""
-    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
-    assert main._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
-    assert main._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
+def test_customer_send_has_no_legacy_fallback(monkeypatch):
     source = inspect.getsource(main.run_digest_for_user)
-    assert '_one_brain_dual_trial_must_fail_closed(user_email)' in source
-    assert 'raise\n            print(f"[Digest] dual trial skipped' in source
+    assert 'return _run_oneshot_live_digest(' in source
+    assert 'ClaudeParser(' not in source
+    assert 'SmartScanner(' not in source
+    assert 'dual trial' not in source
 
 
 def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):
@@ -2346,22 +2325,11 @@ def test_one_brain_flag_is_visible_in_admin_registry():
     assert 'ONESHOT_ONE_BRAIN_TWO_LAYER' in names
 
 
-def test_one_brain_adds_no_manual_review_hold():
-    """Catches the architecture accidentally re-entering a waiting room."""
-    sender = _one_brain_sender()
-    sender._oneshot_path = True
-    parsed = {
-        '_one_brain_two_layer': True,
-        'events': [{'title': 'A real kid row'}],
-        'action_items': [],
-    }
-    assert sender._oneshot_live_skips_manual_park(parsed) is True
 
 
 def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     """Catches the deterministic safety gate becoming a waiting room."""
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     finding = Finding(
         check_id='test_catastrophic', layer='render',
         severity='catastrophic', message='Test-only broken render.')
@@ -2377,18 +2345,12 @@ def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     result = digest_safety_gate.evaluate_and_act(
         db=db, user_id='u1', html='<div>letter</div>', text_body='letter',
         subject='DailyNest', parsed_data={'_one_brain_two_layer': True},
-        recipients=[OUTSIDER], never_hold=True)
+        recipients=[OUTSIDER])
 
     assert result['action'] == 'send'
     db.create_held_digest.assert_not_called()
 
 
-def test_one_brain_sender_marks_safety_gate_send_only():
-    """Catches the live sender forgetting the no-hold architecture marker."""
-    sender = _one_brain_sender()
-    assert sender._one_brain_safety_gate_never_holds({
-        '_one_brain_two_layer': True}) is True
-    assert sender._one_brain_safety_gate_never_holds({}) is False
 
 
 def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():

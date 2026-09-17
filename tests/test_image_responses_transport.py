@@ -96,6 +96,44 @@ def test_explicit_grok_effort_serializes_native_responses_multimodal_request(mon
     assert summary['billed_usd'] == 0.004464
 
 
+def test_all_ocr_transports_receive_the_same_section_aware_prompt(monkeypatch):
+    """Legacy, GIF fallback, and native OCR must share one generic contract."""
+    legacy_requests = []
+
+    class Legacy:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                legacy_requests.append(kwargs)
+                return types.SimpleNamespace(
+                    content=[types.SimpleNamespace(type='text', text='read')],
+                    stop_reason='end_turn', usage=None)
+
+    real_make_client = sms_media._make_ocr_client
+    monkeypatch.setattr(sms_media, '_make_ocr_client', lambda *_args: Legacy())
+    sms_media.ocr_image_outcome(b'tiny', 'image/jpeg',
+                                reasoning_effort='default')
+    sms_media.ocr_image_outcome(b'tiny', 'image/gif', reasoning_effort='low')
+
+    made = _install_openai(monkeypatch, _Response())
+    monkeypatch.setattr(sms_media, '_make_ocr_client', real_make_client)
+    monkeypatch.setenv('XAI_API_KEY', 'test-key')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(sms_media, '_model', lambda: 'grok-4.6')
+    sms_media.ocr_image_outcome(b'tiny', 'image/jpeg', reasoning_effort='low')
+
+    legacy_prompts = [call['messages'][0]['content'][1]['text']
+                      for call in legacy_requests]
+    native_prompt = made[0].responses.calls[0]['input'][0]['content'][1]['text']
+    assert legacy_prompts == [sms_media._OCR_PROMPT, sms_media._OCR_PROMPT]
+    assert native_prompt == sms_media._OCR_PROMPT
+    assert 'logical section' in sms_media._OCR_PROMPT.lower()
+    assert 'heading' in sms_media._OCR_PROMPT.lower()
+    assert 'column' in sms_media._OCR_PROMPT.lower()
+    assert not any(word in sms_media._OCR_PROMPT.lower()
+                   for word in ('food', 'hygiene', 'scrubzz', 'baby wipes'))
+
+
 def test_default_and_budget_efforts_keep_existing_image_client(monkeypatch):
     sentinel = object()
     monkeypatch.setattr(llm_client, 'make_client', lambda **kwargs: sentinel)

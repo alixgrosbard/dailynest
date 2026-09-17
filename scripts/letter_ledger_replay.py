@@ -27,16 +27,17 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import letter_ledger_engine as lle          # noqa: E402
+import delivered_letter_history as history  # noqa: E402
 
 
 def _delivered(db, user_id, day):
-    import resend_grader as rg
-    rows = rg._digest_rows_in_window(db, user_id, day, rg._shift_days(day, 1))
+    rows = history.digest_rows_in_window(
+        db, user_id, day, history.shift_days(day, 1))
     if not rows:
         return '', 'no send that day'
     row = rows[-1]
-    return rg._fetch_delivered_html(row.get('resend_message_id'),
-                                    row.get('digest_content'))
+    return history.fetch_delivered_html(row.get('resend_message_id'),
+                                        row.get('digest_content'))
 
 
 def _seed(rows, day, email):

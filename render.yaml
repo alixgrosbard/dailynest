@@ -202,7 +202,7 @@ services:
         value: 3.11.6
 
   # Phase 1 sender-binding aggregator. Reads sender_kid_signals
-  # (populated by smart_scanner during normal scans), proposes
+  # (populated by the active ingestion path), proposes
   # sender_kid_bindings entries when a sender's emails consistently
   # point at one kid, persists those bindings (skipping any that
   # would overwrite a user-correction). Daily at 04:00 UTC so it
@@ -299,12 +299,7 @@ services:
     # 06:15 (this file's first draft of the fix, 2026-08-07) loses on all
     # three:
     #   1. It is clear of every other cron. LUP 03:00, sender-bindings and
-    #      marketing-learn 04:00, weekly-number Monday 05:30, in-process DB
-    #      backup 07:30. 06:15 sits INSIDE the weekly-number run (05:30 start,
-    #      07:00 hard stop) — one gunicorn worker, and the grader makes ~8
-    #      sequential model calls. The hazard is already documented in this
-    #      file's weekly-number block below; 06:15 would have walked straight
-    #      into it.
+    #      marketing-learn 04:00 and in-process DB backup 07:30.
     #   2. Overnight-fixer runway. morning_report.py is built around evening
     #      sweep -> overnight fixer repairs findings -> 10:45 UTC report.
     #      02:15 leaves ~8.5h. 06:15 left ~4.5h; 07:30 leaves ~3.25h.
@@ -336,53 +331,6 @@ services:
     envVars:
       - key: DIGEST_QA_TRIGGER_URL
         value: https://dailynest.io/admin/qa/spot-check
-      - key: ADMIN_KEY
-        sync: false
-      - key: PYTHON_VERSION
-        value: 3.11.6
-
-  # THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1 — MEASURE).
-  # Pools the consenting accounts (weekly_number.CONSENTED_ACCOUNTS) through
-  # the September simulator and emails the founder one Monday report: recall
-  # and precision WITH their raw item counts, the failure-class breakdown, the
-  # tray rate, the capture audit, and the per-account table. Read-only against
-  # customer state; sends nothing to customers.
-  #
-  # Monday 05:30 UTC = 01:30 ET. CORRECTED 2026-08-07 — this comment used to
-  # say "latest digest send is 01:00 UTC, earliest morning send 10:00 UTC ...
-  # digest-QA grades at 07:30 UTC" and all three were false. Re-measured off
-  # the live users table by converting every active user's digest_time through
-  # their own timezone: 01:00 UTC and 09:00 UTC EACH CARRY A SEND, so the
-  # empty band is 02:00-08:00 UTC, and the earliest morning send is 09:00 UTC,
-  # not 10:00. And digest-QA has never run at 07:30: that value only ever
-  # existed in this yaml, which ships nothing, while the live cron ran at
-  # 23:45 UTC. Its intended target is now 02:15 UTC (see its block above).
-  # Other crons: LUP 03:00, sender-bindings + marketing-learn 04:00, DB backup
-  # 07:30, briefing hourly at :05.
-  #
-  # NOT A GUARANTEE: the 90-minute WEEKLY_NUMBER_BUDGET_MIN and the 07:00 UTC
-  # hard stop (weekly_number.py:_default_hard_stop_utc) are both checked ONLY
-  # BETWEEN accounts, not within one — nothing bounds a single account's
-  # wall-clock. A slow third account can still be running well past 07:00 UTC.
-  # What it would then collide with is the 07:30 in-process DB backup and,
-  # past 09:00, the first morning digest sends — NOT the grader, which is
-  # moving to 02:15 and finishing hours before this cron starts. Treat this as
-  # "budgeted, not bounded" until a genuine per-account wall-clock cutoff is
-  # added.
-  #
-  # Gated by WEEKLY_NUMBER_ENABLED (default OFF) on the WEB service — until
-  # that is set, this cron fires and the endpoint returns a 200 skip.
-  # NEW service — create manually via "+ New service". This yaml block alone
-  # ships NOTHING; Render only auto-updates services that already exist.
-  - type: cron
-    name: dailynest-weekly-number
-    runtime: python
-    schedule: "30 5 * * 1"
-    buildCommand: pip install requests
-    startCommand: python cron_weekly_number.py
-    envVars:
-      - key: WEEKLY_NUMBER_TRIGGER_URL
-        value: https://dailynest.io/admin/weekly-number/run
       - key: ADMIN_KEY
         sync: false
       - key: PYTHON_VERSION

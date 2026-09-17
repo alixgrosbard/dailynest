@@ -59,7 +59,6 @@ condition, dedup behavior.
 | `[DailyNest] N regression check(s) failing` | `web_server.py` regression-checks route | Daily cron | No dedup — chronic failures alert once/day by design |
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
-| Weekly number report | `weekly_number.build_report_email` | Monday, cron-triggered | Gated on `WEEKLY_NUMBER_SEND_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 

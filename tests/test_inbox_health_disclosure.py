@@ -89,77 +89,43 @@ class TestCollectionRecordsFailures:
         temp_db.update_user(u2, household_id=hh_id, role='partner', is_active=1)
         return hh_id, u1, u2
 
-    def _stub_scans(self, monkeypatch, temp_db, dead_uids):
-        """One member (in dead_uids) has no creds; the rest scan fine."""
+    def _load(self, monkeypatch, temp_db, primary_uid, dead_uids):
         import main
-        import auth
-        monkeypatch.setattr(main, 'Database', lambda: temp_db)
-        monkeypatch.setattr(
-            auth, 'get_user_credentials',
-            lambda uid: None if uid in dead_uids else object())
-        monkeypatch.setattr(main, '_build_gmail_client_from_creds',
-                            lambda creds: object())
+        import oneshot_digest
 
-        class _FakeScanner:
-            def __init__(self, *a, **kw):
-                self.user_id = kw.get('user_id')
+        def fetch(uid, days, **kwargs):
+            if uid in dead_uids:
+                raise RuntimeError('inbox unavailable')
+            return [{
+                'id': f'm-{uid}', 'message_id': f'm-{uid}',
+                'subject': f'Picture Day {uid}', 'sender': 's@x',
+                'sent_date': '2026-09-15', 'body': f'body {uid}',
+            }]
 
-            def scan(self, hours_back=24):
-                # Distinct subject per member so dedup_raw_emails does NOT
-                # collapse them — lets "all healthy" assert both were scanned.
-                return [{
-                    'subject': f'Picture Day {self.user_id}', 'sender': 's@x',
-                    'sent_date': '2026-05-24',
-                    'message_id': f'm-{self.user_id}', 'body': 'b',
-                }]
-        monkeypatch.setattr(main, 'SmartScanner', _FakeScanner)
-        return main
+        monkeypatch.setattr(oneshot_digest, '_fetch_window_emails', fetch)
+        health = []
+        loader = main._household_oneshot_source_loader(
+            temp_db, temp_db.get_user(primary_uid), health_failures=health)
+        return loader('current', '2026-09-16'), health
 
     def test_flag_off_records_no_failures(self, temp_db, monkeypatch):
         monkeypatch.delenv('INBOX_HEALTH_DISCLOSURE_ENABLED', raising=False)
-        hh_id, u1, u2 = self._paired_household(temp_db)
-        main = self._stub_scans(monkeypatch, temp_db, dead_uids={u2})
-
-        merged, members, primary_uid, health = \
-            main._collect_household_raw_emails(hh_id, temp_db)
-
-        # Only u1 scanned (u2 skipped for dead creds), but flag OFF means the
-        # skip is undisclosed — byte-identical to prior behavior.
-        assert len(merged) == 1
+        _hh, u1, u2 = self._paired_household(temp_db)
+        loaded, health = self._load(monkeypatch, temp_db, u1, {u2})
+        assert len(loaded) == 1
         assert health == []
 
     def test_flag_on_records_failed_member(self, temp_db, monkeypatch):
         monkeypatch.setenv('INBOX_HEALTH_DISCLOSURE_ENABLED', '1')
-        hh_id, u1, u2 = self._paired_household(temp_db)
-        main = self._stub_scans(monkeypatch, temp_db, dead_uids={u2})
-
-        merged, members, primary_uid, health = \
-            main._collect_household_raw_emails(hh_id, temp_db)
-
-        assert len(merged) == 1  # u1 still scanned
-        assert len(health) == 1
+        _hh, u1, u2 = self._paired_household(temp_db)
+        loaded, health = self._load(monkeypatch, temp_db, u1, {u2})
+        assert len(loaded) == 1
         assert health[0]['first_name'] == 'Jordan'
         assert health[0]['email'] == 'partner@example.com'
 
     def test_flag_on_all_healthy_records_nothing(self, temp_db, monkeypatch):
         monkeypatch.setenv('INBOX_HEALTH_DISCLOSURE_ENABLED', '1')
-        hh_id, u1, u2 = self._paired_household(temp_db)
-        main = self._stub_scans(monkeypatch, temp_db, dead_uids=set())
-
-        merged, members, primary_uid, health = \
-            main._collect_household_raw_emails(hh_id, temp_db)
-
-        assert len(merged) == 2  # both scanned
-        assert health == []
-
-    def test_solo_household_records_nothing_even_flag_on(self, temp_db, monkeypatch):
-        monkeypatch.setenv('INBOX_HEALTH_DISCLOSURE_ENABLED', '1')
-        uid = temp_db.create_user('solo@example.com', 'g-s', 'Solo Parent')
-        temp_db.backfill_households()
-        hh_id = temp_db.get_user(uid)['household_id']
-        main = self._stub_scans(monkeypatch, temp_db, dead_uids=set())
-
-        merged, members, primary_uid, health = \
-            main._collect_household_raw_emails(hh_id, temp_db)
-
+        _hh, u1, _u2 = self._paired_household(temp_db)
+        loaded, health = self._load(monkeypatch, temp_db, u1, set())
+        assert len(loaded) == 2
         assert health == []
