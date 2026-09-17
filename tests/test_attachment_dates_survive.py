@@ -177,29 +177,39 @@ def test_2500_cut_no_longer_eats_the_calendar():
     assert PDF_MARKER in out
 
 
-def test_prose_is_still_capped_so_the_prompt_does_not_blow_up():
+def test_default_writer_view_keeps_the_complete_cleaned_prose():
     out = od.trim_body(_packer_body(BOILERPLATE))
     prose, _attachment = attachment_text.split_attachment(out)
-    assert len(prose) <= od.MAX_BODY_CHARS + 32
-    assert '[truncated]' in prose
+    assert prose.strip() == BOILERPLATE.strip()
+    assert '[truncated]' not in prose
 
 
-def test_a_giant_attachment_is_capped_at_its_own_budget():
+def test_default_writer_view_keeps_the_complete_cleaned_attachment():
     huge = 'March 3 event. ' * 8000
     out = od.trim_body(_packer_body('short prose') .replace(
         YEAR_AT_A_GLANCE, huge))
     _prose, attachment = attachment_text.split_attachment(out)
-    assert len(attachment) <= od.ATTACHMENT_BODY_CHARS + 64
-    assert '[truncated]' in attachment
+    assert huge.strip() in attachment
+    assert '[truncated]' not in attachment
 
 
-def test_a_body_with_no_attachment_trims_exactly_as_before():
-    """No marker means no behaviour change at all."""
+def test_default_writer_view_keeps_a_complete_plain_body():
     plain = 'Hello families. ' * 400
     out = od.trim_body(plain)
-    assert out == plain.strip()[:od.MAX_BODY_CHARS] + ' [truncated]'
+    assert out == plain.strip()
     short = 'one line'
     assert od.trim_body(short) == short
+
+
+def test_explicit_recovery_cap_still_bounds_prose_and_attachment():
+    huge = 'March 3 event. ' * 8000
+    out = od.trim_body(
+        _packer_body(BOILERPLATE).replace(YEAR_AT_A_GLANCE, huge),
+        max_chars=od.MAX_BODY_CHARS, attach_chars=od.ATTACHMENT_BODY_CHARS)
+    prose, attachment = attachment_text.split_attachment(out)
+    assert len(prose) <= od.MAX_BODY_CHARS + 32
+    assert len(attachment) <= od.ATTACHMENT_BODY_CHARS + 64
+    assert '[truncated]' in prose and '[truncated]' in attachment
 
 
 # ---------------------------------------------------------------------------

@@ -987,6 +987,165 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
     assert 'Your Day Ahead' not in html
 
 
+def test_bound_clock_evidence_survives_on_visible_event_and_action_rows(
+        monkeypatch):
+    """A writer may omit a proven range/cutoff; the rendered parent row may not."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    source = {
+        'gmail_id': 'clock-source', 'sender': 'School <school@example.com>',
+        'subject': 'Friday plans',
+        'body': (
+            'Friday Play Club is May 15 from 3:30–5 PM. '
+            'Complete the Field Day dismissal form by 4:00 PM today.'),
+    }
+    payload = {
+        'summary': 'The summary has facts that the rows need.',
+        'events': [], 'action_items': [],
+        'source_groups': [_source_group(source, events=[{
+            'title': 'Friday Play Club', 'date': '2026-05-15',
+            'time': '3:30 PM', 'child': 'Jack', 'description': '',
+            'layer': 'worth_knowing',
+            'source_evidence': {'identity': 'Friday Play Club',
+                                'date': 'May 15',
+                                'time': '3:30–5 PM'},
+        }], actions=[{
+            'task': 'Complete Field Day dismissal form',
+            'deadline': '2026-05-20', 'child': 'Jack', 'urgency': 'high',
+            'description': '', 'layer': 'must_know',
+            'source_evidence': {'identity': 'Field Day dismissal form',
+                                'date': 'by 4:00 PM today', 'time': ''},
+        }])],
+    }
+    db = MagicMock()
+    db.get_user.return_value = {'id': 'u1', 'email': FOUNDER,
+                                'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_writer_client(payload), emails=[source],
+        persist=False, as_of='2026-05-14', check=False)
+
+    assert out['events'][0]['time'] == '3:30 PM'
+    assert '5 PM' in out['events'][0]['description']
+    assert '4:00 PM' in out['action_items'][0]['description']
+    assert out['action_items'][0]['description'].endswith(
+        'Complete the Field Day dismissal form by 4:00 PM today.')
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 5, 14, 7, 0)
+    html = _body_only(sender._generate_html_v2(out, 2))
+    assert '5 PM' in html
+    assert '4:00 PM' in html
+
+
+def test_bound_secondary_clock_never_becomes_an_event_start():
+    """A source-bound noon detail is not a license to invent a Field Day start."""
+    source = {'gmail_id': 'field-day-source', 'sender': 'School',
+              'subject': 'Field Day',
+              'body': 'Field Day is Friday May 22. Picnic is around noon.'}
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    row = {
+        'title': 'Field Day', 'date': '2026-05-22', 'time': '',
+        'source_evidence': {'identity': 'Field Day', 'date': 'Friday May 22',
+                            'time': 'around noon'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+    parsed = {'events': [row], 'action_items': []}
+
+    oneshot_digest._conserve_bound_visible_clocks(parsed, registry)
+
+    assert row['time'] == ''
+    assert row.get('description', '') == ''
+
+
+def test_bound_action_clock_without_an_action_deadline_clause_stays_hidden():
+    """An event start in an action's source is not that action's cutoff."""
+    source = {
+        'gmail_id': 'mixed-clock-source', 'sender': 'School',
+        'subject': 'Field Day',
+        'body': ('The dismissal form is due May 20. '
+                 'Field Day begins at 9:00 AM.'),
+    }
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    action = {
+        'task': 'Complete Field Day dismissal form', 'deadline': '2026-05-20',
+        'description': '',
+        'source_evidence': {'identity': 'dismissal form',
+                            'date': 'dismissal form is due May 20',
+                            'time': '9:00 AM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [], 'action_items': [action]}, registry)
+
+    assert action['description'] == ''
+
+
+def test_bound_action_cutoff_uses_its_exact_later_source_clause():
+    source = {
+        'gmail_id': 'two-deadlines-source', 'sender': 'School',
+        'subject': 'Field Day forms',
+        'body': ('Complete the Field Day dismissal form by 3:00 PM Friday. '
+                 'Complete the Field Day dismissal form by 4:00 PM Monday.'),
+    }
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    action = {
+        'task': 'Complete Field Day dismissal form', 'description': '',
+        'source_evidence': {'identity': 'Field Day dismissal form',
+                            'date': 'by 4:00 PM Monday',
+                            'time': '4:00 PM Monday'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [], 'action_items': [action]}, registry)
+
+    assert action['description'] == (
+        'Complete the Field Day dismissal form by 4:00 PM Monday.')
+
+
+def test_ambiguous_bound_action_cutoff_is_not_conserved():
+    source = {
+        'gmail_id': 'ambiguous-deadlines-source', 'sender': 'School',
+        'subject': 'Field Day forms',
+        'body': ('Complete the Field Day dismissal form by 4:00 PM today. '
+                 'Submit the Field Day dismissal form by 4:00 PM tomorrow.'),
+    }
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    action = {
+        'task': 'Complete Field Day dismissal form', 'description': '',
+        'source_evidence': {'identity': 'Field Day dismissal form',
+                            'date': 'by 4:00 PM', 'time': '4:00 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [], 'action_items': [action]}, registry)
+
+    assert action['description'] == ''
+
+
+def test_bound_range_does_not_duplicate_an_existing_rendered_end_time():
+    source = {'gmail_id': 'range-source', 'sender': 'School',
+              'subject': 'Club', 'body': 'Play Club runs 3:30–5 PM.'}
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    event = {
+        'title': 'Play Club', 'date': '2026-05-15', 'time': '3:30 PM',
+        'end_time': '2026-05-15 17:00:00', 'description': '',
+        'source_evidence': {'identity': 'Play Club', 'date': 'May 15',
+                            'time': '3:30–5 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [event], 'action_items': []}, registry)
+
+    assert event['description'] == ''
+
+
 def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
         monkeypatch):
     """A complete letter must not ask one overloaded call to cover 78 emails."""
