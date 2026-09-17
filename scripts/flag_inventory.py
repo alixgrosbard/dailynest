@@ -34,18 +34,13 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 # Deliberately inert, and the CODE says so. Same list as PR 214's honesty
 # test. A name may only sit here when the owning module explains why it is
 # not wired — never to silence a switch someone forgot to wire.
-KNOWN_INERT = {
-    'WEEKLY_NUMBER_RUNS': (
-        'weekly_number.configured_runs() returns 1 unconditionally; '
-        'the median-of-N path is not wired.'
-    ),
-}
+KNOWN_INERT = {}
 
 # Files whose reads can change what a parent sees (the letter, a CRM email,
 # an SMS). Used to split "a parent could notice" from "admin/ops only".
 _LETTER = {
     'digest_sender.py', 'oneshot_digest.py',
-    'oneshot_prompt_variants.py', 'claude_parser.py', 'smart_scanner.py',
+    'oneshot_prompt_variants.py',
     'main.py', 'digest_worth.py', 'digest_safety_gate.py',
     'clue_attribution.py', 'context_bullets.py', 'missing_dates.py',
     'roundup_source.py', 'judge_sweep.py', 'judgment_layer.py',

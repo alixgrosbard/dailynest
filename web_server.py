@@ -10049,495 +10049,6 @@ def admin_stripe_subscription_lookup():
     return {'results': results}, 200
 
 
-# ---------------------------------------------------------------------------
-# September simulation harness (Track 3, docs/SEPTEMBER_READINESS_PLAN.md).
-# Replays a user's REAL historical school emails through today's pipeline in
-# strictly READ-ONLY shadow mode and grades the output. See sim_september.py
-# for the full safety contract. This endpoint adds the key gate, the cap, and
-# the 202 + daemon-thread + result-file + poll plumbing (single-worker rule).
-# ---------------------------------------------------------------------------
-
-# Results land on the persistent disk (new files, not state mutations). Under
-# DATABASE_PATH's dir so it rides the same Render disk in prod; falls back to
-# a repo-local dir in dev/test.
-def _sim_results_dir():
-    dbp = os.environ.get('DATABASE_PATH', '')
-    base = os.path.dirname(dbp) if dbp else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), 'data')
-    d = os.path.join(base, 'sim_results')
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _run_september_sim_job(user_id, start_date, end_date, max_emails,
-                           result_path, runs=1):
-    """Daemon-thread body: run the sim and write the result JSON to
-    result_path. Never raises out of the thread — a failure writes an error
-    result so the poller sees it.
-
-    runs > 1 uses the median+band governance path (aggregate_multi_run): the
-    parser and scanner run at production temperature, so a SINGLE run is a
-    coin flip (the same account measured 19%, 77% and 22% on 2026-07-27 with
-    no product change). The published weekly number is a median of N with the
-    spread visible, never a bare point estimate."""
-    import json as _json
-    import sim_september
-    payload = {'status': 'running', 'user_id': user_id,
-               'start': start_date, 'end': end_date}
-    try:
-        if runs and int(runs) > 1:
-            result = sim_september.run_september_sim_multi(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                runs=int(runs), max_emails=max_emails)
-        else:
-            result = sim_september.run_september_sim(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                max_emails=max_emails)
-        payload = {'status': 'done', 'result': result}
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        payload = {'status': 'error', 'user_id': user_id,
-                   'error': f'{type(e).__name__}: {e}'}
-    try:
-        tmp = result_path + '.tmp'
-        with open(tmp, 'w') as f:
-            _json.dump(payload, f)
-        os.replace(tmp, result_path)  # atomic publish
-    except Exception as e:
-        print(f"[september-sim] failed to write result {result_path}: {e}")
-
-
-@app.route('/admin/september-sim')
-def admin_september_sim():
-    """Replay a user's real historical school emails through today's pipeline
-    in READ-ONLY shadow mode and grade the output (Track 3).
-
-    Key-gated, fail-closed. Requires an explicit &user=<email> (no all-users
-    mode in v1). No writes to real state; sends nothing (see sim_september.py).
-
-      Trigger a run (202 + daemon thread, result written to disk):
-        /admin/september-sim?key=...&user=EMAIL&start=2025-08-15&end=2025-10-01
-
-      Poll for the newest result (dry by default = counts + summary only):
-        /admin/september-sim?key=...&status=1
-      Full graded detail JSON:
-        /admin/september-sim?key=...&status=1&full=1
-
-    Dates are 'YYYY-MM-DD'. The window is inclusive of start and EXCLUSIVE of
-    end (to cover Aug 15 – Sep 30 inclusive, pass end=2025-10-01). Cap: at
-    most 200 emails per run.
-    """
-    import json as _json
-    import glob
-    from datetime import timezone
-    import sim_september
-
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    results_dir = _sim_results_dir()
-
-    # --- poll mode --------------------------------------------------------
-    if request.args.get('status'):
-        files = sorted(glob.glob(os.path.join(results_dir, 'sim_*.json')),
-                       key=os.path.getmtime, reverse=True)
-        if not files:
-            return {'status': 'none', 'message': 'no sim runs found'}, 200
-        try:
-            with open(files[0]) as f:
-                payload = _json.load(f)
-        except Exception as e:
-            return {'error': f'could not read newest result: {e}'}, 500
-        full = request.args.get('full') in ('1', 'true', 'yes', 'on')
-        if payload.get('status') == 'done' and not full:
-            # Dry (default): counts + summary only, no per-email detail.
-            r = payload.get('result') or {}
-            return {
-                'status': 'done',
-                'user_id': r.get('user_id'),
-                'window': r.get('window'),
-                'counts': r.get('counts'),
-                'summary': r.get('summary'),
-                'safety': r.get('safety'),
-                'result_file': os.path.basename(files[0]),
-            }, 200
-        return payload, 200
-
-    # --- trigger mode -----------------------------------------------------
-    user_email = (request.args.get('user') or '').strip().lower()
-    start_date = (request.args.get('start') or '').strip()
-    end_date = (request.args.get('end') or '').strip()
-    if not user_email:
-        return {'error': 'missing &user=<email> (required, no all-users mode)'}, 400
-    if not start_date or not end_date:
-        return {'error': 'missing &start=YYYY-MM-DD and &end=YYYY-MM-DD'}, 400
-    # Validate dates + window early so a bad request fails fast (400), not in
-    # the thread.
-    try:
-        sim_september.build_window_query(
-            start_date, end_date, lambda ts: f'after:{ts}')
-    except Exception as e:
-        return {'error': f'bad date window: {e}'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(user_email)
-    if not user:
-        return {'error': f'no user with email {user_email}'}, 404
-
-    try:
-        max_emails = int(request.args.get('max', sim_september.MAX_EMAILS_PER_RUN))
-    except (TypeError, ValueError):
-        max_emails = sim_september.MAX_EMAILS_PER_RUN
-    # Clamp to the HARD ceiling, not the default: a deliberate diagnostic run
-    # on a high-volume inbox must be able to ask for more than the 200 default
-    # (a silent clamp to the default is what hid a truncated window and made an
-    # under-examined inbox read as "no school mail"). sim_september applies the
-    # same ceiling internally.
-    max_emails = max(1, min(max_emails, sim_september.MAX_EMAILS_HARD_CEILING))
-
-    # &runs=N -> median+band governance number instead of a single coin flip.
-    # Clamped by sim_september to [1, MULTI_RUN_MAX].
-    try:
-        sim_runs = int(request.args.get('runs', '1'))
-    except (TypeError, ValueError):
-        sim_runs = 1
-    sim_runs = max(1, min(sim_runs, sim_september.MULTI_RUN_MAX))
-
-    ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
-    result_path = os.path.join(
-        results_dir, f"sim_{ts}_{user['id'][:8]}.json")
-    # Seed a 'running' marker so a fast poll doesn't 'none'.
-    try:
-        with open(result_path, 'w') as f:
-            _json.dump({'status': 'running', 'user_id': user['id'],
-                        'start': start_date, 'end': end_date}, f)
-    except Exception as e:
-        return {'error': f'could not seed result file: {e}'}, 500
-
-    threading.Thread(
-        target=_run_september_sim_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path,
-              sim_runs),
-        daemon=True, name='september-sim',
-    ).start()
-
-    return {
-        'status': 'accepted',
-        'user': user_email,
-        'window': {'start': start_date, 'end_exclusive': end_date},
-        'max_emails': max_emails,
-        'runs': sim_runs,
-        'result_file': os.path.basename(result_path),
-        'poll': '/admin/september-sim?key=...&status=1  (add &full=1 for detail)',
-    }, 202
-
-
-# ---------------------------------------------------------------------------
-# THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1 — MEASURE).
-# One driver module (weekly_number.py) pools several CONSENTING accounts into
-# a single Monday number and emails it to the founder. This endpoint is the
-# key gate + the 202/daemon-thread plumbing; all the behaviour lives in the
-# module. Master flag WEEKLY_NUMBER_ENABLED is default OFF, so nothing here
-# runs until it is flipped.
-# ---------------------------------------------------------------------------
-_WEEKLY_NUMBER_LOCK = threading.Lock()
-
-
-def _run_weekly_number_job():
-    """Daemon-thread body. Never raises out of the thread; always releases the
-    lock so a crashed run does not wedge every future Monday."""
-    try:
-        import weekly_number
-        report = weekly_number.run_weekly_number()
-        print(f"[weekly-number] done: {report.get('subject')} "
-              f"(sent={report.get('sent')})")
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[weekly-number] FAILED: {type(e).__name__}: {e}")
-    finally:
-        try:
-            _WEEKLY_NUMBER_LOCK.release()
-        except RuntimeError:
-            pass
-
-
-@app.route('/admin/weekly-number/run')
-def admin_weekly_number_run():
-    """Run the weekly number instrument (convergence plan Phase 1).
-
-    Key-gated, fail-closed. Triggered by the dailynest-weekly-number Render
-    cron on Monday at 05:30 UTC (01:30 ET), inside the measured quiet window.
-
-      Trigger:  /admin/weekly-number/run?key=...
-      Status:   /admin/weekly-number/run?key=...&status=1
-      Preview:  /admin/weekly-number/run?key=...&preview=1
-                (renders the email from the LAST COMPLETE snapshot — copy
-                 review must never cost a real run)
-
-    Reads only. The underlying sim is read-only against customer state and
-    sends nothing (see sim_september.py's SAFETY CONTRACT).
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import weekly_number
-
-    db = Database()
-
-    # status/preview are READ-ONLY against already-computed, already-paid-for
-    # snapshots, so they bypass the master flag on purpose: flipping
-    # WEEKLY_NUMBER_ENABLED off must not also block reading data that already
-    # exists. Only the actual run-triggering path below is gated by it.
-    if request.args.get('status'):
-        snap = db.get_latest_weekly_number_snapshot()
-        if not snap:
-            return {'status': 'none',
-                    'message': 'no weekly-number runs recorded'}, 200
-        snap.pop('detail_json', None)
-        return {'status': 'ok', 'snapshot': snap}, 200
-
-    if request.args.get('preview'):
-        snap = db.get_latest_weekly_number_snapshot(complete_only=True)
-        if not snap:
-            return {'status': 'none',
-                    'message': 'no complete snapshot to preview'}, 200
-        import json as _json
-        try:
-            report = _json.loads(snap.get('detail_json') or '{}')
-        except Exception as e:
-            return {'error': f'could not parse snapshot detail: {e}'}, 500
-        prev = db.get_previous_weekly_number_snapshot(
-            snap.get('window_label') or weekly_number.DEFAULT_WINDOW,
-            snap.get('created_at') or '')
-        subject, html, _text = weekly_number.build_report_email(report, prev)
-        if request.args.get('json'):
-            return {'status': 'preview', 'subject': subject,
-                    'snapshot_id': snap.get('id')}, 200
-        return Response(f'<!-- subject: {subject} -->\n{html}',
-                        mimetype='text/html')
-
-    if not weekly_number.weekly_number_enabled():
-        return {'status': 'skipped', 'reason': 'WEEKLY_NUMBER_ENABLED off'}, 200
-
-    if not _WEEKLY_NUMBER_LOCK.acquire(blocking=False):
-        return {'status': 'busy',
-                'reason': 'a weekly-number run is already in flight'}, 409
-
-    # Everything from here through Thread.start() must release the lock on
-    # ANY exception — otherwise a failure in this narrow window (e.g. thread
-    # exhaustion, a resolve_* bug) leaves the lock held for the process
-    # lifetime and every future Monday run silently 409s forever. Once the
-    # thread actually starts, ITS finally block owns the release.
-    try:
-        accounts, refused, skipped = weekly_number.resolve_accounts(db=db)
-        window_label = weekly_number.DEFAULT_WINDOW
-        start, end = weekly_number.resolve_window(window_label)
-
-        threading.Thread(target=_run_weekly_number_job, daemon=True,
-                         name='weekly-number').start()
-    except Exception as e:
-        _WEEKLY_NUMBER_LOCK.release()
-        return {'status': 'error',
-                'reason': f'{type(e).__name__}: {e}'}, 500
-
-    return {
-        'status': 'accepted',
-        'accounts': accounts,
-        'refused': refused,
-        'skipped': skipped,
-        'window': {'label': window_label, 'start': start,
-                   'end_exclusive': end},
-        'max_emails': weekly_number.configured_max_emails(),
-        'runs_per_account': weekly_number.configured_runs(),
-        'budget_min': weekly_number.configured_budget_min(),
-        'send_enabled': weekly_number.weekly_number_send_enabled(),
-        'shadow': not weekly_number.weekly_number_send_enabled(),
-        'poll': '/admin/weekly-number/run?key=...&status=1',
-    }, 202
-
-
-def _run_class_audit_job(user_id, start_date, end_date, max_emails,
-                         result_path, runs=1):
-    """Daemon-thread body for the September class audit (brief B8). Never
-    raises out of the thread — a failure writes an error result so the
-    poller sees it.
-
-    runs > 1 uses the per-class median+band path (aggregate_class_audit_multi,
-    same pattern as the sim's &runs=N): the replayed parser and scanner run at
-    production temperature, so a SINGLE run carries unmeasured variance — the
-    quotable number is a median of N with the per-run counts visible."""
-    import json as _json
-    import september_class_audit as sca
-    payload = {'status': 'running', 'user_id': user_id,
-               'start': start_date, 'end': end_date}
-    try:
-        if runs and int(runs) > 1:
-            result = sca.run_class_audit_multi(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                runs=int(runs), max_emails=max_emails)
-        else:
-            result = sca.run_class_audit(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                max_emails=max_emails)
-        payload = {'status': 'done', 'result': result}
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        payload = {'status': 'error', 'user_id': user_id,
-                   'error': f'{type(e).__name__}: {e}'}
-    try:
-        tmp = result_path + '.tmp'
-        with open(tmp, 'w') as f:
-            _json.dump(payload, f)
-        os.replace(tmp, result_path)  # atomic publish
-    except Exception as e:
-        print(f"[class-audit] failed to write result {result_path}: {e}")
-
-
-@app.route('/admin/september-class-audit')
-def admin_september_class_audit():
-    """September content-class audit (brief B8): tag a user's real Sept
-    corpus with the founder's five classes (welcome-back/teacher, phase-in,
-    closures, activity signups, first sessions), replay it through today's
-    pipeline in READ-ONLY shadow mode, and score what each class demands vs
-    what was extracted. Measurement only — no writes, no sends.
-
-      Trigger (202 + daemon thread, result written to disk):
-        /admin/september-class-audit?key=...&user=EMAIL
-            &start=2025-08-15&end=2025-10-01[&max=500][&runs=3]
-
-      &runs=N (clamped to [1,5]) runs the audit N times and reports the
-      per-class MEDIAN full_rate with its min-max band and per-run counts —
-      the quotable form, since the replayed parser runs at production
-      temperature and a single run carries unmeasured variance.
-
-      Poll newest result (scorecard + counts by default):
-        /admin/september-class-audit?key=...&status=1
-      Full per-email detail:
-        /admin/september-class-audit?key=...&status=1&full=1
-
-    Window is inclusive of start, EXCLUSIVE of end. Runs happen under the
-    off-hours protocol (quiet window, never deploy during a run — R5).
-    """
-    import json as _json
-    import glob
-    from datetime import timezone
-    import sim_september
-    import september_class_audit as sca
-
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    results_dir = _sim_results_dir()
-
-    # --- poll mode --------------------------------------------------------
-    if request.args.get('status'):
-        files = sorted(
-            glob.glob(os.path.join(results_dir, 'classaudit_*.json')),
-            key=os.path.getmtime, reverse=True)
-        if not files:
-            return {'status': 'none',
-                    'message': 'no class-audit runs found'}, 200
-        try:
-            with open(files[0]) as f:
-                payload = _json.load(f)
-        except Exception as e:
-            return {'error': f'could not read newest result: {e}'}, 500
-        full = request.args.get('full') in ('1', 'true', 'yes', 'on')
-        if payload.get('status') == 'done' and not full:
-            r = payload.get('result') or {}
-            resp = {
-                'status': 'done',
-                'user_id': r.get('user_id'),
-                'window': r.get('window'),
-                'audit_status': r.get('audit_status'),
-                'counts': r.get('counts'),
-                'scorecard': r.get('scorecard'),
-                'safety': r.get('safety'),
-                'result_file': os.path.basename(files[0]),
-            }
-            if r.get('runs'):
-                # Median-of-N aggregate: the per-class median+band+per-run
-                # counts ARE the summary. Single-run payloads have no 'runs'
-                # key, so their dry-poll shape is unchanged.
-                resp['runs'] = r.get('runs')
-                resp['degraded_runs'] = r.get('degraded_runs')
-                resp['classes'] = r.get('classes')
-                resp['per_run'] = r.get('per_run')
-            return resp, 200
-        return payload, 200
-
-    # --- trigger mode -----------------------------------------------------
-    user_email = (request.args.get('user') or '').strip().lower()
-    start_date = (request.args.get('start') or '').strip()
-    end_date = (request.args.get('end') or '').strip()
-    if not user_email:
-        return {'error': 'missing &user=<email> (required)'}, 400
-    if not start_date or not end_date:
-        return {'error': 'missing &start=YYYY-MM-DD and &end=YYYY-MM-DD'}, 400
-    try:
-        sim_september.build_window_query(
-            start_date, end_date, lambda ts: f'after:{ts}')
-    except Exception as e:
-        return {'error': f'bad date window: {e}'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(user_email)
-    if not user:
-        return {'error': f'no user with email {user_email}'}, 404
-
-    try:
-        max_emails = int(request.args.get('max', sca.MAX_EMAILS_PER_RUN))
-    except (TypeError, ValueError):
-        max_emails = sca.MAX_EMAILS_PER_RUN
-    max_emails = max(1, min(max_emails, sca.MAX_EMAILS_HARD_CEILING))
-
-    # &runs=N -> per-class median+band instead of a single point estimate.
-    # Clamped by september_class_audit to [1, MULTI_RUN_MAX] (same bound as
-    # the sim's &runs).
-    try:
-        audit_runs = int(request.args.get('runs', '1'))
-    except (TypeError, ValueError):
-        audit_runs = 1
-    audit_runs = max(1, min(audit_runs, sca.MULTI_RUN_MAX))
-
-    ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
-    result_path = os.path.join(
-        results_dir, f"classaudit_{ts}_{user['id'][:8]}.json")
-    try:
-        with open(result_path, 'w') as f:
-            _json.dump({'status': 'running', 'user_id': user['id'],
-                        'start': start_date, 'end': end_date}, f)
-    except Exception as e:
-        return {'error': f'could not seed result file: {e}'}, 500
-
-    threading.Thread(
-        target=_run_class_audit_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path,
-              audit_runs),
-        daemon=True, name='september-class-audit',
-    ).start()
-
-    return {
-        'status': 'accepted',
-        'user': user_email,
-        'window': {'start': start_date, 'end_exclusive': end_date},
-        'max_emails': max_emails,
-        'runs': audit_runs,
-        'result_file': os.path.basename(result_path),
-        'poll': ('/admin/september-class-audit?key=...&status=1'
-                 '  (add &full=1 for per-email detail)'),
-    }, 202
-
-
 @app.route('/admin/winback/segment')
 def admin_winback_segment():
     """READ-ONLY. The disengaged win-back segment so the founder can see who
@@ -28028,205 +27539,6 @@ def admin_left_out():
     return quality_os.left_out_report(hidden, days=days, email=email), 200
 
 
-@app.route('/admin/outage-replay')
-def admin_outage_replay():
-    """Re-open the mail the parser dropped during the 2026-08-26 AI outage.
-
-    THE SILENT-LOSS SHAPE. From 2026-08-26 23:00 UTC the Anthropic org was
-    disabled and `claude_parser` failed CLOSED: every batch raised, and the
-    scanner had already written those gmail ids to `processed_emails`. The
-    dedup row is what a scan checks, so those emails are marked "read" while
-    having produced no event and no action item -- a normal rescan skips them
-    FOREVER. Nothing is in a Hidden footer, because nothing was ever
-    extracted. That is the cardinal-sin class, and it is invisible from the
-    delivered letter: the letters kept their row counts because they re-render
-    STORED rows, so a household can look healthy and be three days stale.
-
-    `/admin/forget-emails` cannot do this job -- it requires a `sender=`
-    substring, and what we have is 4,151 exact message ids across 30
-    households, reconstructed from the DROPPED_BATCH log lines. This endpoint
-    is now a read-only report. Fetch-and-parse lives at
-    /admin/outage-replay/exact.
-
-    Usage:
-      ?key=...&dry=1                       -> read-only report (no writes)
-      Recovery is /admin/outage-replay/exact — execute=1 here is refused.
-
-    SAFETY:
-    - Dry report only. Does not forget, fetch, parse, or send mail.
-    - Ids come from a committed manifest, not from a caller-supplied list.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import json as _json
-    manifest_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        'incident_data', 'outage_replay_2026_08_26.json')
-    try:
-        with open(manifest_path, encoding='utf-8') as fh:
-            manifest = _json.load(fh)
-    except Exception as exc:
-        return {'error': f'manifest unreadable: {exc}'}, 500
-
-    households = manifest.get('households') or {}
-    user_arg = (request.args.get('user') or '').strip().lower()
-    do_all = (request.args.get('all') or '').strip() in ('1', 'true', 'yes')
-    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
-    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
-    if not dry and not execute:
-        return {'error': 'must pass ?dry=1 (report only). Exact fetch is '
-                '/admin/outage-replay/exact — do not use execute=1 here.'}, 400
-    if execute:
-        return {
-            'error': ('forget-only execute is retired. Use '
-                      '/admin/outage-replay/exact?user=EMAIL&chunk=1'
-                      '&execute=exact-replay&force=1 inside the quiet window.'),
-            'exact_replay': '/admin/outage-replay/exact',
-        }, 400
-
-    if user_arg:
-        if user_arg not in households:
-            return {'error': f'{user_arg} is not in the manifest',
-                    'households': sorted(households)}, 404
-        wanted = {user_arg: households[user_arg]}
-    else:
-        wanted = households
-
-    db = Database()
-    import sqlite3 as _sqlite3
-    results = []
-    total_forgotten = 0
-    for email, entry in sorted(wanted.items(),
-                               key=lambda kv: -kv[1].get('count', 0)):
-        gmail_ids = entry.get('gmail_ids') or []
-        with db._connection() as conn:
-            conn.row_factory = _sqlite3.Row
-            cur = conn.cursor()
-            cur.execute('SELECT id FROM users WHERE lower(email) = ?', (email,))
-            row = cur.fetchone()
-        if not row:
-            results.append({'email': email, 'status': 'no_user_row',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        results.append({'email': email, 'status': 'would_forget',
-                        'messages': len(gmail_ids), 'forgotten': 0})
-
-    return {
-        'incident': manifest.get('incident'),
-        'window_utc': manifest.get('window_utc'),
-        'mode': 'execute' if execute else 'dry',
-        'households': len(results),
-        'messages_in_scope': sum(r['messages'] for r in results),
-        'rows_forgotten': total_forgotten,
-        'results': results,
-        'note': ('Report only. Fetch-and-parse is '
-                 '/admin/outage-replay/exact. Forgetting the read-mark '
-                 'without fetching those IDs does not recover this mail.'),
-    }
-
-
-@app.route('/admin/outage-replay/exact')
-def admin_outage_replay_exact():
-    """Fetch committed outage-manifest Gmail IDs and parse them.
-
-    Does not search Gmail by date. Does not send a customer letter.
-    One family, one 25-ID chunk, background job.
-
-    Usage:
-      ?key=...&user=EMAIL&chunk=1&dry=1
-      ?key=...&user=EMAIL&chunk=1&execute=exact-replay&force=1
-      ?key=...&job=JOB_ID
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import outage_exact_replay as exact
-
-    job_arg = (request.args.get('job') or '').strip()
-    if job_arg:
-        status = exact.job_status(job_arg)
-        if not status:
-            return {'error': 'unknown job'}, 404
-        return status
-
-    if (request.args.get('all') or '').strip() in ('1', 'true', 'yes'):
-        return {'error': 'all=1 is refused. One family at a time.'}, 400
-    if request.args.get('gmail_ids') or request.args.get('ids'):
-        return {'error': 'caller-supplied Gmail IDs are refused'}, 400
-
-    user_arg = (request.args.get('user') or '').strip().lower()
-    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
-    execute_word = (request.args.get('execute') or '').strip()
-    execute = execute_word == exact.EXECUTE_WORD
-    force = (request.args.get('force') or '').strip() in ('1', 'true', 'yes')
-    try:
-        chunk = int(request.args.get('chunk') or '1')
-    except (TypeError, ValueError):
-        chunk = 0
-
-    if not dry and not execute and not job_arg:
-        return {'error': 'must pass ?dry=1 or ?execute=exact-replay'}, 400
-    if not user_arg:
-        return {'error': 'needs ?user=EMAIL from the manifest'}, 400
-
-    blocked = exact.refuse_address(user_arg)
-    if blocked:
-        return {'error': blocked, 'email': user_arg}, 403
-
-    ids = exact.ids_for_email(user_arg)
-    if ids is None:
-        return {'error': f'{user_arg} is not in the manifest'}, 404
-    requested = exact.chunk_ids(ids, chunk)
-    if chunk < 1:
-        return {'error': 'chunk must be >= 1'}, 400
-
-    preview = {
-        'email': user_arg,
-        'chunk': chunk,
-        'chunks_total': exact.chunk_count(ids),
-        'ids_requested': len(requested),
-        'requested_ids': requested,
-        'manifest_total': len(ids),
-        'mode': 'dry' if dry else 'execute',
-        'sent_customer_email': False,
-    }
-    if dry:
-        return preview
-
-    from digest_qa import quiet_window_state
-    allowed, reason = quiet_window_state()
-    if not allowed and not force:
-        return {'error': 'outside quiet window', 'reason': reason}, 409
-
-    job_id, err = exact.start_job(user_arg, chunk=chunk)
-    if err == 'blocked':
-        return {'error': exact.refuse_address(user_arg), 'email': user_arg}, 403
-    if err == 'busy':
-        return {'error': 'another exact replay is already running'}, 409
-    if err == 'not_in_manifest':
-        return {'error': f'{user_arg} is not in the manifest'}, 404
-    if err == 'no_user':
-        return {'error': f'no user row for {user_arg}'}, 404
-    if err == 'empty_chunk':
-        return {'error': 'that chunk is empty'}, 400
-    if err or not job_id:
-        return {'error': err or 'could not start job'}, 500
-    return {
-        'job_id': job_id,
-        'status': 'running',
-        'status_url': f'/admin/outage-replay/exact?job={job_id}',
-        'email': user_arg,
-        'chunk': chunk,
-        'ids_requested': len(requested),
-        'sent_customer_email': False,
-    }
-
-
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan
@@ -41763,11 +41075,9 @@ def admin_ledger_revoke():
 _KNOWN_FLAGS = (
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
-    ('RELATIVE_DAY_NORMALIZATION', 'bool', None),
     # KILL SWITCH (claude_parser: `return v not in ('0','false','no','off')`).
     # Was registered 'bool' since it was added, so /admin/flags reported it OFF
     # while the code ran it ON. Found 2026-07-30 by the inverted-flag guard test.
-    ('CAMP_MILESTONE_PROMPT', 'killsw', None),
     # KILL SWITCH, default ON (drip_scheduler._is_good_rescue_email_send_time,
     # 2026-08-02). Gates the two rescue emails (incomplete-onboarding,
     # abandoned-billing) to Mon-Fri 10-11am in the recipient's own timezone,
@@ -41779,7 +41089,6 @@ _KNOWN_FLAGS = (
     # merge in dedup Strategy 1 (the phase-in day-grid 13->6 silent delete).
     # Parse-layer sibling of DISTINCT_DAY_MERGE_ABSTAIN. Measure on the
     # September class audit before flipping.
-    ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09, default OFF,
     # database._dedup_scope_asymmetry_guard_enabled). _kid_scope_set returns
     # the EMPTY set for a generic label, so add_action_item's cross-kid
@@ -41827,8 +41136,6 @@ _KNOWN_FLAGS = (
     # unconditional and delete the flag after two clean fleet weeks.
     ('WRITER_PROMPT_CACHE_PREFIX', 'bool', None),
     ('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS', 'csv', 'WRITER_PROMPT_CACHE_PREFIX'),
-    ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
-    ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
     # Was 'bool' until 2026-08-02, which reported "off" for the unset default
     # while the strip was live for DATE_PROVENANCE_ALLOWLIST.
@@ -41846,7 +41153,6 @@ _KNOWN_FLAGS = (
     # whole email -- closes the false-CONFLICT noise a whole-body check
     # produces on multi-item emails (a camp newsletter naming several
     # different weekly dates). Same allowlist. See date_span_admission.py.
-    ('DATE_SPAN_EXTRACTION_ENABLED', 'bool', None),
     # Companion to DATE_SPAN_EXTRACTION_ENABLED: logs whether narrowing to
     # the captured span changes the resolver's verdict vs the whole-body
     # DATE_RESOLVER_SHADOW check. SHADOW ONLY, same allowlist. This is the
@@ -41895,7 +41201,6 @@ _KNOWN_FLAGS = (
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
-    ('AVAILABILITY_DATE_SEMANTICS', 'bool', None),
     # Community/town news bulletins mint personal deadlined action items
     # (Piedmont Exedra incident, lcfreeman, 2026-08-08): a pure FYI item gets
     # promoted to a task, and a soft-invitation item ("if interested") gets
@@ -41904,18 +41209,14 @@ _KNOWN_FLAGS = (
     # (apply_community_news_deadline_guard) ride this one flag, same shape as
     # AVAILABILITY_DATE_SEMANTICS above. Real-model bench-proven 2026-08-10
     # against real-model fixtures before this flag was flipped ON in Render.
-    ('COMMUNITY_NEWS_DEADLINE_GUARD', 'bool', None),
     ('CONTENT_QUALITY_FIXES', 'bool', None),
-    ('SC_MARKETING_HIDE', 'bool', None),
     # attribution
-    ('EXPLICIT_NAME_ATTRIBUTION', 'bool', None),
     # NAMED_KID_ATTR_OVERRIDE retired 2026-07-30 (consolidation ruling):
     # branch + flag deleted together. The one override path is below.
     # Title-explicit kid consistency (Magnus Health wrong-kid anchor,
     # 2026-07-30): the item's own title possessive/"for X"-names one
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
-    ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
     # Second branch of the override pass (2026-08-03): the item's own headline
     # bare-names registered kid(s) that EXCLUDE the labelled kid -> the item's
     # own text outranks email-level inference (anchor: "Register Charlie
@@ -41946,7 +41247,6 @@ _KNOWN_FLAGS = (
     # NOT chained to NICKNAME_RESOLVER: without it, roster names still
     # resolve and unresolvable names still abstain (unlabeled beats wrong).
     ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
-    ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     # Widens the always-on audience-fit veto's vocabulary (2026-08-23): months
     # bands ("ages 3-12 months" no longer misreads as years 3-12), single ages
@@ -41980,27 +41280,7 @@ _KNOWN_FLAGS = (
     ('GRADE_AGE_VETO_ENABLED', 'bool', None),
     ('GRADE_AGE_QUALIFIER_VETO', 'bool', None),
     ('GRADE_STALENESS_ABSTAIN', 'bool', None),
-    ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
-    ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),
-    # Default OFF (claude_parser._activity_routing_age_bound_enabled). NARROWS
-    # the ACTIVITY ROUTING prompt clause: the match unit becomes the ITEM
-    # instead of the PROVIDER (an org a kid attends also runs teacher
-    # certification, 18+ divisions, member cocktail evenings, late screenings,
-    # galas and adult lectures), the clause's explicit anti-abstention command
-    # is dropped so the model may return "Family", and the ON branch also emits
-    # the per-kid grade roster the clause needs to judge "a child of that
-    # child's age" (the profiles block never emitted an age). Prompt-only, one
-    # line, OFF = byte-identical. NOT free: a row moved from a kid name to
-    # Family becomes eligible for family_filters.apply_family_noise_guard
-    # (FAMILY_NOISE_FILTER, on in prod, recoverable hides) and loses
-    # database._kid_scope_set's sibling-dedup disjointness. DO NOT FLIP on test
-    # green alone — every test is byte-level; a real-model bench must be green
-    # first (the submitted-content extraction bench precedent). SUNSET: retire once ON
-    # two clean weeks measured on family_noise hide volume + the per-kid
-    # distribution on /admin/digest-audit, then delete the flag and the old
-    # clause together.
-    ('ACTIVITY_ROUTING_AGE_BOUND', 'bool', None),
     # THE PROMOTION GATE (2026-08-09, Item 1). Three promotion enforcers in
     # claude_parser promote a generic-attribution item to a specific kid on a
     # SINGLE keyword match with no age or audience check, unconditionally for
@@ -42029,7 +41309,7 @@ _KNOWN_FLAGS = (
     # a household-level detected_camps roster explicitly marked as NOT knowing
     # which child attends (per-USER data must never become a hard per-kid
     # claim), and one shared-programme fan-out sentence appended inside the
-    # ACTIVITY_ROUTING_AGE_BOUND ON branch. Prompt-only; OFF = byte-identical.
+    # the active attribution path. Prompt-only; OFF = byte-identical.
     # Ships WITH PROMOTION_RESPECTS_ABSTENTION: Item 1 stops the pipeline
     # rescuing a model abstention, and this failure class IS a model abstention
     # on genuine kid content, so Item 1 alone makes shared-program families
@@ -42037,7 +41317,6 @@ _KNOWN_FLAGS = (
     # shared_camp_all_campers_control green and no rise in multi-kid
     # over-attribution on /admin/digest-audit, then fold into the
     # unconditional prompt.
-    ('SHARED_PROGRAM_CONTEXT', 'bool', None),
     # COMPLETENESS_PASS_ATTRIBUTION_ENABLED (2026-08-10). The lcfreeman
     # duplicate-provenance gap: _extract_completeness_from_chunk's JSON
     # schema never asked the model for a `child` field, so PROMOTION_
@@ -42052,7 +41331,6 @@ _KNOWN_FLAGS = (
     # green and no rise in completeness-pass items wrongly attributed to a
     # specific kid on /admin/digest-audit, then fold into the unconditional
     # prompt.
-    ('COMPLETENESS_PASS_ATTRIBUTION_ENABLED', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
@@ -42095,22 +41373,6 @@ _KNOWN_FLAGS = (
     ('CLOSURE_SCHEDULE_CHANGE_ROUTING', 'bool', None),
     ('CLOSURE_DAY_MERGE_ABSTAIN', 'bool', None),
     ('FIRST_SESSION_MARKING', 'bool', None),
-    ('SEASON_START_EXTRACTION', 'bool', None),
-    ('YOUTH_SPORT_CLASSIFIER_FIX', 'bool', None),
-    # Measurement instrument, not pipeline: the September class audit runs
-    # its full-body demand pass on tagged-but-DROPPED emails too, so a
-    # snippet-tagged marketing blast the scanner correctly rejected scores
-    # DROPPED_NO_DEMANDS instead of a permanent FAILED_CAPTURE
-    # (september_class_audit._exonerate_dropped_enabled, 2026-07-30 Tennis
-    # Innovators trace).
-    ('CLASS_AUDIT_EXONERATE_DROPPED', 'bool', None),
-    # Measurement instrument, not pipeline: the September class audit's
-    # phase_in TAGGER (widened prompt bullet + deterministic keyword floor).
-    # Off, the tagger only knows the words "staggered-start" and "phase-in",
-    # so a real "Kindergarten 2026 Transition Schedule" is never put in the
-    # class and phase_in reads ~0% on a fleet run
-    # (september_class_audit._phase_in_floor_enabled, 2026-08-02).
-    ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     # Description/detail line: short sentences ("Uniform required.", "Cash
     # only.") were silently deleted by a >=25-char length floor, and the same
@@ -42123,7 +41385,6 @@ _KNOWN_FLAGS = (
     # / who / Possibly for). Default OFF. Off = the why line stays a
     # paragraph. See context_bullets.py.
     ('CONTEXT_BULLETS_ENABLED', 'bool', None),
-    ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
     # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS
     # dedicated prompt, plus the one-directional event->action_item
@@ -42134,7 +41395,6 @@ _KNOWN_FLAGS = (
     # is "Default ON; 0/false/no/off kills". Registered as 'bool' first, which
     # made /admin/flags report it OFF when unset — the exact inversion that had
     # me telling the founder her live wrong-date correction was disabled.
-    ('TEXT_DATE_AUTHORITY', 'killsw', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
     # Recovered 2026-08-04 from commit 494a3a3 (2026-07-22), never merged to
     # main; the regression-check SQL meant to catch this referenced a
@@ -42173,7 +41433,6 @@ _KNOWN_FLAGS = (
     # raw-summary branches) once it has run two clean weeks.
     ('BODY_TRUTH_SURFACES', 'killsw', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
-    ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
     # event consolidation (event_consolidation.py; absent from this registry
     # until 2026-07-28, which made their prod state unreadable — red-team)
     ('CAMP_SERIES_FOLD', 'bool', None),
@@ -42194,7 +41453,6 @@ _KNOWN_FLAGS = (
     # cross-day protection belongs to DEDUP_CROSS_DATE_GUARD, built
     # separately). Independent flags — each is its own one-flip rollback.
     ('PHASE_IN_GROUP_SCOPE', 'bool', None),
-    ('PHASE_IN_DAY_COLLAPSE', 'bool', None),
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
@@ -42215,7 +41473,6 @@ _KNOWN_FLAGS = (
     # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
-    ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
     # Parent-local anchor day for the two durable read-filters
     # (database.get_week_ahead_events / get_open_action_items, whose SQL
     # anchors on date('now') = the server's UTC day). Gates the digest call
@@ -42251,7 +41508,6 @@ _KNOWN_FLAGS = (
     ('DIGEST_SAFETY_GATE_ENABLED', 'killsw', None),
     ('MONEY_LEAD_GUARD', 'killsw', None),
     ('MARKETING_CONTENT_GUARD', 'killsw', None),
-    ('CAMP_DETECTION_ENABLED', 'killsw', None),
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
     # Replaces an EMPTY first briefing with the quiet-start email instead of
@@ -42373,7 +41629,6 @@ _KNOWN_FLAGS = (
     # all? Default OFF so the page ships samples-only. Chained, because
     # live paste is unreachable when the demo itself is off.
     ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
-    ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
     # AI-cost plan Step E: how hard Grok thinks when transcribing a texted
     # or attached picture. Default unset = provider default (today's
@@ -42382,7 +41637,6 @@ _KNOWN_FLAGS = (
     # and cheaper and that becomes the only setting, or if the endpoint is
     # shown to ignore the control entirely (keep the current effort forever).
     ('IMAGE_OCR_REASONING_EFFORT', 'enum', None),
-    ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
     # real): unset = ON, =0 turns it off. Keep this in sync with
@@ -42530,7 +41784,6 @@ _KNOWN_FLAGS = (
     ('SEMANTIC_RECONCILE_ENABLED', 'killsw', None),
     ('NAMED_KID_HIDE_FLOOR', 'bool', None),     # database.py hide floor
     #   -- scanner drop / render suppression
-    ('MARKETING_LEAK_FIX_ENABLED', 'bool', None),   # Tier 6.7, fleet-wide drop
     # Chain DECLARED 2026-08-03 (was registered unchained since it shipped).
     # The code chain is real and always was: _v2_resolve_pill early-returns at
     # `if not _blank_attribution_enabled()` well before this flag is read, so
@@ -42588,7 +41841,6 @@ _KNOWN_FLAGS = (
     ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
     ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
-    ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
     # 2026-09-01: kid Google Calendar invites are a writer source
     # (calendar_alert). Unset = ON fleet-wide; only KID-shaped invites
     # (roster name / school / activity / kid vocabulary) are stamped, an
@@ -42603,12 +41855,10 @@ _KNOWN_FLAGS = (
     # read off its call site, and all four are the plain default-OFF truthy
     # idiom (`... .strip().lower() in ('1','true','yes','on')`) = 'bool'.
     ('LEARNED_MARKETING_ENABLED', 'bool', None),   # attribution_rules:333
-    ('CAMP_MARKETING_GUARD', 'bool', None),        # smart_scanner:314
     # A 'Fwd:' subject alone was the whole test for "she handed this to us",
     # so work mail forwarded to a COLLEAGUE (also SENT, also 'Fwd:') was
     # admitted as an explicit hand-off. ON = the forward must be addressed to
     # herself or a DailyNest intake address. smart_scanner:318.
-    ('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', 'bool', None),
     ('COMMUNITY_SCHOOL_DEMOTE', 'bool', None),     # attribution_rules:906
     # INVERTED SENSE, like CRM_EMAILS_PAUSED above: the var is default-OFF, so
     # 'on' here means the logistics fold is DISABLED and those actions render
@@ -42642,8 +41892,6 @@ _KNOWN_FLAGS = (
     ('LEDGER_ENABLED', 'bool', None),
     ('LEDGER_JUDGE_ORGS', 'bool', 'LEDGER_ENABLED'),
     ('LEDGER_KID_ATTRIBUTION', 'bool', 'LEDGER_ENABLED'),
-    ('LEDGER_BEATS_MARKETING', 'bool', 'LEDGER_ENABLED'),
-    ('LEDGER_WRITE_ENABLED', 'bool', 'LEDGER_ENABLED'),
     # Nightly child_history -> pending_events backfill writer (2026-08-03,
     # the 57 no-provenance rows). Both default OFF, both read at call time
     # in scripts/backfill_pending_events_from_child_history.py, both cover
@@ -42702,28 +41950,6 @@ _KNOWN_FLAGS = (
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
-    ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
-    # THE WEEKLY NUMBER (convergence plan Phase 1). Master switch, default OFF:
-    # off, nothing in weekly_number.py runs at all and /admin/weekly-number/run
-    # returns a skip. SEND is CHAINED because sending genuinely requires both —
-    # with SEND off the run still happens and still persists a snapshot (the
-    # proving week), it just emails nobody. WEEKLY_NUMBER_ACCOUNTS is a string
-    # with no matching kind here, so it is deliberately unregistered and is
-    # echoed in the 202 response + the report footer instead.
-    ('WEEKLY_NUMBER_ENABLED', 'bool', None),
-    ('WEEKLY_NUMBER_SEND_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
-    # WHICH BASIS the weekly number is measured on (weekly_number.run_account,
-    # read at call time). OFF = sim_september, old mail replayed through
-    # today's pipeline and graded against that same pipeline's reading of it.
-    # ON = resend_grader, the family's real mail graded against the digest they
-    # really received. CHAINED for the same reason SEND is: run_account is only
-    # reached inside a weekly-number run, so with the master off this governs
-    # nothing and must not report effective. SUNSET: this flag and the
-    # sim_september branch retire together after FOUR consecutive quotable
-    # snapshots on the resend basis plus founder approval.
-    ('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
-    ('WEEKLY_NUMBER_MAX_EMAILS', 'int', None),
-    ('WEEKLY_NUMBER_RUNS', 'int', None),
     # Per-scan email cap (smart_scanner._fetch_email_metadata), raised
     # 400 -> 600 default 2026-08-08 after live logs showed two real accounts
     # losing 60-200 emails/day on every normal scan. Not a feature flag (no
@@ -43855,7 +43081,6 @@ _KNOWN_FLAGS = (
     # original builder's own tool-call history and is covered end to end
     # by tests/test_first_digest_on_schedule.py (19 passing).
     ('FIRST_DIGEST_ON_SCHEDULE_ENABLED', 'bool', None),
-    ('WEEKLY_NUMBER_BUDGET_MIN', 'int', None),
     # Gates /admin/retro-replay, the READ-ONLY retroactivity report (2026-08-04).
     # Default OFF; off = the route 404s like any unknown admin path. It reports
     # which currently-hidden family_noise rows the CURRENT rules would keep.
@@ -43880,7 +43105,6 @@ _KNOWN_FLAGS = (
     #     ALSO allowlisted to weekly_number.CONSENTED_ACCOUNTS at the write
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
-    ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
     # FORGED KEEP-STAMP repair + guard (2026-08-07). Two independent flags,
     # deliberately NOT chained: the repair is a one-shot cleanup of rows that
     # already exist, the guard is a forward-only change to how the born-hide
@@ -46162,71 +45386,6 @@ def admin_sms_extraction_bench():
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
         force_event_vs_task=force_rule)
-
-
-@app.route('/admin/activity-routing/bench')
-def admin_activity_routing_bench():
-    """Run the REAL parser over frozen kid-attribution specimens and judge
-    routing: adult content must never land on a kid, shared-org items must
-    reach EVERY attending kid, named kids are kept.
-
-    The go/no-go gate for ACTIVITY_ROUTING_AGE_BOUND (default OFF) --
-    that flag's own docstring forbids flipping on test-green alone, using the
-    same discipline as the submitted-content extraction bench. Specimens:
-    the 2026-08-07 tennis-club incident (adult programs attributed to all
-    3 kids, one led the evening SMS), the 2026-08-06 members-club defect
-    class (174/39/32 skew), a shared-camp all-campers control (the
-    over-abstention guard), and a named-kid control.
-
-      /admin/activity-routing/bench?key=...              -> flag forced ON
-      /admin/activity-routing/bench?key=...&flag=off     -> A/B baseline
-      /admin/activity-routing/bench?key=...&case=<name>  -> one case
-
-    Uses each case's own frozen family roster -- no real user data.
-    Read-only: parses text and compares. Writes nothing, sends nothing.
-    Costs one Claude call per case.
-
-    ASYNC (2026-08-08): this service runs a single gunicorn worker with no
-    thread pool, so 4 sequential Claude calls held the worker for the whole
-    run -- measured live at >75s, during which the site 502'd. This route
-    now only STARTS the bench (background thread, returns immediately) and
-    hands back a run_id; poll /admin/activity-routing/bench/status to read
-    the result. The worker is free again the instant this call returns.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    import activity_routing_bench
-    flag_arg = (request.args.get('flag') or '').strip().lower()
-    force = {'off': False, '0': False, 'on': True, '1': True}.get(flag_arg, True)
-    run_id = activity_routing_bench.start_bench_async(
-        only=(request.args.get('case') or '').strip() or None,
-        force_flag=force)
-    return {
-        'ok': True,
-        'run_id': run_id,
-        'status': 'started',
-        'poll': f'/admin/activity-routing/bench/status?key=...&run_id={run_id}',
-    }
-
-
-@app.route('/admin/activity-routing/bench/status')
-def admin_activity_routing_bench_status():
-    """Poll a run started by /admin/activity-routing/bench. Returns
-    {'status': 'running'|'done'|'error', 'result': ..., 'elapsed_s': ...},
-    or 404 if run_id is unknown (expired -- only the last 20 runs are kept,
-    or the process restarted since the run started)."""
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    import activity_routing_bench
-    run_id = (request.args.get('run_id') or '').strip()
-    status = activity_routing_bench.get_bench_status(run_id)
-    if status is None:
-        return {'ok': False, 'error': 'unknown_run_id'}, 404
-    return {'ok': True, **status}
 
 
 @app.route('/admin/sms/debug-last')
