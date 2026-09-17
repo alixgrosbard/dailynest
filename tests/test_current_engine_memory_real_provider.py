@@ -1,0 +1,172 @@
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+import pytest
+
+from current_engine_memory_real_provider import (
+    GrokProviderLimits,
+    MalformedProviderResponse,
+    ProviderBudgetError,
+    RelayHTTPError,
+    RelayMessagesClient,
+    validate_xai_endpoint,
+)
+
+
+def _request():
+    return {
+        "model": "grok-4.6",
+        "max_tokens": 128,
+        "messages": [{"role": "user", "content": "Return JSON."}],
+    }
+
+
+def test_provider_shaped_response_reaches_normal_response_interface():
+    seen = []
+
+    def transport(request):
+        seen.append(request)
+        return {
+            "id": "msg_1",
+            "type": "message",
+            "content": [{"type": "text", "text": '{"events": []}'}],
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+        }
+
+    client = RelayMessagesClient(transport=transport)
+    response = client.messages.create(**_request())
+
+    assert response.content[0].text == '{"events": []}'
+    assert response.usage.input_tokens == 7
+    assert client.calls[0]["max_tokens"] == 128
+    assert seen[0]["messages"] == _request()["messages"]
+
+
+def test_endpoint_and_tools_are_rejected_before_transport():
+    calls = []
+    client = RelayMessagesClient(transport=lambda request: calls.append(request))
+
+    with pytest.raises(RelayHTTPError, match="official xAI endpoint"):
+        validate_xai_endpoint("https://example.invalid")
+    with pytest.raises(RelayHTTPError, match="tools"):
+        client.messages.create(**dict(_request(), tools=[]))
+
+    assert calls == []
+
+
+def test_wire_attempts_share_cumulative_budget():
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        raise RuntimeError("temporary")
+
+    limits = GrokProviderLimits(max_wire_attempts=2)
+    client = RelayMessagesClient(transport=transport, limits=limits)
+
+    with pytest.raises(RuntimeError):
+        client.messages.create(**_request())
+    with pytest.raises(RuntimeError):
+        client.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="wire attempt budget"):
+        client.messages.create(**_request())
+
+    assert len(attempts) == 2
+    assert client.budget.wire_attempts == 2
+
+
+def test_requested_token_and_input_limits_are_tightened_before_transport():
+    calls = []
+    client = RelayMessagesClient(
+        transport=lambda request: calls.append(request),
+        limits=GrokProviderLimits(max_output_tokens_per_attempt=4),
+    )
+
+    with pytest.raises(MalformedProviderResponse):
+        client.messages.create(**dict(_request(), max_tokens=5))
+    assert calls[0]["max_tokens"] == 4
+
+
+def test_fake_transport_raw_response_is_json_safe_and_never_contains_key(tmp_path):
+    secret = "xai-secret-test-only"
+
+    def transport(request):
+        return {"content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    client = RelayMessagesClient(transport=transport, api_key=secret)
+    client.messages.create(**_request())
+    encoded = json.dumps(client.raw_responses)
+    assert secret not in encoded
+    assert secret not in json.dumps(client.calls)
+
+
+def test_linux_or_macos_task_root_policy_is_narrow():
+    from current_engine_memory_real_provider import validate_task_root
+
+    assert validate_task_root(Path("/private/tmp/dailynest-example")) == Path(
+        "/private/tmp/dailynest-example")
+    with pytest.raises(ValueError, match="task-owned"):
+        validate_task_root(Path("/tmp/existing"))
+    with pytest.raises(ValueError, match="task-owned"):
+        validate_task_root(Path("/private/tmp/other-example"))
+
+
+def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path):
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path("/private/tmp") / f"dailynest-real-provider-test-{uuid.uuid4().hex}"
+    fixture = {
+        "user": {"email": "offline-replay@example.com",
+                 "google_id": "real-replay-google",
+                 "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [
+            {"as_of": "2026-09-15", "sources": [{
+                "gmail_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+                "source_timestamp": "2026-09-15T08:00:00Z",
+                "subject": "School update", "sender": "school@example.com",
+                "body": "Maya soccer practice is Tuesday at 4 PM.",
+            }]},
+            {"as_of": "2026-09-16", "sources": []},
+        ],
+    }
+    payload = {
+        "summary": "Maya has soccer practice.",
+        "events": [{"title": "Soccer practice", "date": "2026-09-15",
+                    "time": "4:00 PM", "child": "Maya", "source_email_num": 1,
+                    "source_quote": "Maya soccer practice is Tuesday at 4 PM."}],
+        "action_items": [], "schedule_changes": [], "items_to_bring": [],
+        "coming_up": [],
+    }
+
+    def transport(request):
+        return {"content": [{"type": "text", "text": json.dumps(payload)}],
+                "usage": {"input_tokens": 10, "output_tokens": 20}}
+
+    try:
+        result = run_real_grok_comparison(fixture, task_root=root,
+                                          transport=transport)
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    assert result["mode"] == "real_grok_private_rehearsal"
+    assert result["quality_grade"] == "not_measured"
+    assert set(result["arms"]) == {"baseline", "memory"}
+    assert result["provider"]["wire_attempts"] > 0
+    assert result["provider"]["credentials_in_parent_artifacts"] is False
+    for arm in result["arms"].values():
+        for day in arm["days"].values():
+            assert day["evidence"]["provider_mode"] == "real_grok_private_rehearsal"
+            assert "provider-raw" in " ".join(day["artifact_files"])
+
+
+def test_runner_rejects_non_task_owned_database_root_before_application_work():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    with pytest.raises(ValueError, match="task-owned"):
+        run_real_grok_comparison({"user": {}, "children": [], "days": []},
+                                 task_root=Path("/tmp/not-dailynest"),
+                                 transport=lambda request: {})

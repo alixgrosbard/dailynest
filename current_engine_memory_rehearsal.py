@@ -13,6 +13,7 @@ import os
 import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import urllib.request
 
@@ -23,6 +24,10 @@ from delivery_guard import forbid_delivery
 
 
 _PRIVATE_TMP = Path('/private/tmp')
+_SYSTEM_TMP_BASES = frozenset({
+    _PRIVATE_TMP.resolve(), Path('/tmp').resolve(),
+    Path(tempfile.gettempdir()).resolve(),
+})
 _BOUNDARY_LOCK = threading.Lock()
 _ACTIVE_BOUNDARY = None
 
@@ -88,7 +93,8 @@ def _validate_paths(task_root, db_path, output_dir):
     root = Path(task_root).expanduser().resolve(strict=False)
     db = Path(db_path).expanduser().resolve(strict=False)
     output = Path(output_dir).expanduser().resolve(strict=False)
-    if root.parent != _PRIVATE_TMP or not root.name.startswith('dailynest-'):
+    if (root.parent not in _SYSTEM_TMP_BASES or
+            not root.name.startswith('dailynest-')):
         raise ValueError('task-owned local path required')
     if not _inside(db, root) or not _inside(output, root):
         raise ValueError('task-owned local path required')
@@ -187,8 +193,9 @@ class _Boundary:
 def isolated_rehearsal(task_root, db_path, output_dir):
     """Create fresh local instrumentation for a no-send rehearsal.
 
-    ``task_root`` must be a new directory directly under ``/private/tmp``
-    whose name starts with ``dailynest-``. The database file and output
+    ``task_root`` must be a new directory directly under the resolved system
+    temporary base (``/private/tmp`` or ``/tmp``) whose name starts with
+    ``dailynest-``. The database file and output
     directory must be new descendants. Existing paths fail closed. This is
     not a security sandbox for arbitrary native, async, or external work.
     """

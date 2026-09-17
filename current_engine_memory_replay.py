@@ -157,7 +157,7 @@ class _ProviderDouble:
 
 
 @contextmanager
-def _replay_environment(email):
+def _replay_environment(email, database_path=None, overrides=None):
     values = {
         "ONESHOT_ONE_BRAIN_TWO_LAYER": "1",
         "ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS": email,
@@ -165,10 +165,26 @@ def _replay_environment(email):
         "BRIEFING_CHANGES_ENABLED": "1",
         "BRIEFING_CHANGES_ALLOWLIST": email,
     }
+    if database_path is not None:
+        values["DATABASE_PATH"] = str(database_path)
+    if overrides:
+        values.update(overrides)
+    # A replay must not inherit live provider, mailbox, delivery, payment or
+    # admin credentials.  The real runner gives its relay a separately
+    # constructed environment before entering this context.
+    cleared = (
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY",
+        "GOOGLE_CLIENT_SECRET", "RESEND_API_KEY", "STRIPE_SECRET_KEY",
+        "ADMIN_KEY", "DATABASE_URL", "GMAIL_ACCESS_TOKEN",
+        "GMAIL_REFRESH_TOKEN",
+    )
+    previous_cleared = {key: os.environ.get(key) for key in cleared}
     previous = {key: os.environ.get(key) for key in values}
     try:
         for key, value in values.items():
             os.environ[key] = value
+        for key in cleared:
+            os.environ.pop(key, None)
         yield
     finally:
         for key, old in previous.items():
@@ -176,11 +192,20 @@ def _replay_environment(email):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = old
+        for key, old in previous_cleared.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
 
 
-def _arm_roots(task_root):
+def _arm_roots(task_root, *, portable=False):
     stem = Path(task_root).expanduser().resolve(strict=False)
-    if stem.parent != Path("/private/tmp") or not stem.name.startswith("dailynest-"):
+    allowed = {Path("/private/tmp").resolve()}
+    if portable:
+        import tempfile
+        allowed.update({Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()})
+    if stem.parent not in allowed or not stem.name.startswith("dailynest-"):
         raise OfflineReplayError("task-owned replay root required")
     return (stem.with_name(stem.name + "-baseline"),
             stem.with_name(stem.name + "-memory"))
@@ -587,6 +612,9 @@ def _day_incomplete_reasons(day, evidence, attempts):
         day["missing_artifacts"] = missing_artifacts
     if day.get("errors"):
         reasons.append("day_errors")
+    provider_status = evidence.get("provider_status") or {}
+    if provider_status.get("incomplete_reasons"):
+        reasons.append("provider_budget_or_transport")
     if attempts:
         reasons.append("blocked_outbound_attempt")
     return list(dict.fromkeys(reasons))
@@ -643,7 +671,8 @@ def _write_json(boundary, name, value):
 
 
 def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
-             code_metadata, provider_factory=None):
+             code_metadata, provider_factory=None, provider_client_factory=None,
+             provider_mode="offline_provider_double", provider_metadata=None):
     user = fixture["user"]
     children = fixture["children"]
     email = str(user["email"]).strip().lower()
@@ -655,9 +684,20 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
             "customer_db": False, "provider": False, "delivery": False,
         },
     }
+    if db_path.resolve().parent != arm_root.resolve():
+        raise OfflineReplayError("task-owned database path required")
     with isolated_rehearsal(arm_root, db_path, output_dir) as boundary:
-        with _replay_environment(email):
-            db = Database(str(db_path))
+        with _replay_environment(
+                email, db_path,
+                overrides=(provider_metadata or {}).get("environment")):
+            # Construct through the default path and through the explicit path
+            # so usage telemetry and application callers cannot silently drift
+            # back to a production database during a private run.
+            db = Database()
+            explicit_db = Database(str(db_path))
+            if (db.db_path.resolve() != db_path.resolve() or
+                    explicit_db.db_path.resolve() != db_path.resolve()):
+                raise OfflineReplayError("database path escaped task root")
             user_id, initial_state = _seed_db(db, user, children)
             arm_result["user_id"] = user_id
             arm_result["initial_state"] = initial_state
@@ -681,13 +721,21 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     return _payload_for(source_spec, arm, day,
                                         provider_snapshot["value"], sources)
 
-                client = _ProviderDouble(
-                    payload_factory)
+                if provider_client_factory is not None:
+                    client = provider_client_factory(arm=arm, day=day)
+                    if not hasattr(client, "calls"):
+                        raise OfflineReplayError(
+                            "provider client must expose private calls metadata")
+                else:
+                    client = _ProviderDouble(payload_factory)
+                call_offset = len(client.calls)
+                raw_offset = len(getattr(client, "raw_responses", ()))
                 parsed = None
                 memory = {"incomplete": False, "rejected": []}
                 errors = []
                 normal_route = {"status": "not_applicable"}
                 writer_phase = "pending"
+                writer_failure_kind = None
                 if arm == "baseline":
                     parsed = __import__("oneshot_digest").run_oneshot_digest(
                         db, user_id, model=model, client=client, emails=sources,
@@ -696,6 +744,9 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     if isinstance(parsed, dict) and parsed.get("error"):
                         errors.append(str(parsed["error"]))
                         writer_phase = "failed"
+                        writer_failure_kind = (
+                            "empty_letter_hold" if str(parsed["error"]).startswith(
+                                "Empty letter held") else "writer_failure")
                     else:
                         writer_phase = "completed"
                         trusted_source_receipts = _trusted_source_receipts(
@@ -752,6 +803,11 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         memory["rejected"].append({
                             "reason": reason, "error": str(exc)[:300]})
                         writer_phase = "failed"
+                        writer_failure_kind = (
+                            "provider_failure" if type(exc).__name__ in {
+                                "ProviderBudgetError", "TimeoutError",
+                                "RelayHTTPError", "MalformedProviderResponse"}
+                            else "writer_failure")
                     else:
                         writer_phase = "completed"
                     if memory.get("rejected"):
@@ -775,6 +831,9 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             if parsed.get("error"):
                                 memory["incomplete"] = True
                                 writer_phase = "failed"
+                                writer_failure_kind = (
+                                    "empty_letter_hold" if str(parsed["error"]).startswith(
+                                        "Empty letter held") else "writer_failure")
                         except Exception as exc:
                             normal_route = {
                                 "status": "failed",
@@ -783,6 +842,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             memory["incomplete"] = True
                             errors.append(f"normal_route {normal_route['error']}")
                             writer_phase = "failed"
+                            writer_failure_kind = "writer_failure"
 
                 parsed = parsed if isinstance(parsed, dict) else {}
                 if writer_phase == "failed":
@@ -837,7 +897,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     }),
                     "code": code_metadata,
                     "model": model,
-                    "provider_mode": "offline_provider_double",
+                    "provider_mode": provider_mode,
                     "quality_grade": "not_measured",
                     "effective_config": {
                         key: os.environ.get(key) for key in (
@@ -849,7 +909,21 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                                            if isinstance(artifact, dict) else None),
                     "render_error": render_error,
                     "normal_route": normal_route,
+                    "writer_failure_kind": writer_failure_kind,
                 }
+                if provider_metadata:
+                    evidence["provider_metadata"] = {
+                        key: value for key, value in provider_metadata.items()
+                        if key != "environment"
+                    }
+                budget = getattr(client, "budget", None)
+                if budget is not None:
+                    evidence["provider_status"] = {
+                        "wire_attempts": budget.wire_attempts,
+                        "requested_output_tokens": budget.requested_output_tokens,
+                        "input_chars": budget.input_chars,
+                        "incomplete_reasons": list(budget.incomplete_reasons),
+                    }
                 evidence["source_coverage"] = _source_coverage(
                     parsed, sources, trusted_source_receipts)
                 # Persist each evidence item independently. If a renderer or
@@ -860,11 +934,20 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         (f"{day}-memory.json", memory),
                         (f"{day}-persistence.json", persistence),
                         (f"{day}-evidence.json", evidence),
-                        (f"{day}-provider-calls.json", client.calls)):
+                        (f"{day}-provider-calls.json",
+                         client.calls[call_offset:])):
                     try:
                         _write_json(boundary, name, value)
                     except Exception as exc:
                         errors.append(f"artifact {name} {type(exc).__name__}: {exc}")
+                if hasattr(client, "raw_responses"):
+                    try:
+                        _write_json(
+                            boundary, f"{day}-provider-raw.json",
+                            client.raw_responses[raw_offset:])
+                    except Exception as exc:
+                        errors.append(
+                            f"artifact {day}-provider-raw.json {type(exc).__name__}: {exc}")
                 if artifact is not None:
                     for name, value in ((f"{day}-letter.html", artifact.get("html")),
                                         (f"{day}-letter.txt", artifact.get("text"))):
@@ -884,7 +967,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     boundary.attempt_count)
                 day_result["complete"] = not day_result["incomplete_reasons"]
                 arm_result["days"][day] = day_result
-                arm_result["provider_calls"].extend(client.calls)
+                arm_result["provider_calls"].extend(client.calls[call_offset:])
                 arm_result["provider_calls"][-1:]  # keep explicit list materialized
             arm_result["provider_calls"] = list(arm_result["provider_calls"])
             arm_result["blocked_attempts"] = boundary.attempt_count
@@ -897,7 +980,10 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
 
 def run_offline_replay(fixture, *, task_root=None,
                        model="offline-provider-double",
-                       base_url="https://dailynest.io", provider_factory=None):
+                       base_url="https://dailynest.io", provider_factory=None,
+                       _provider_client_factory=None,
+                       _provider_mode="offline_provider_double",
+                       _provider_metadata=None, _portable_root=False):
     """Run a deterministic two-arm current-engine replay.
 
     ``fixture`` contains ``user``, ``children``, ``days`` and optional
@@ -916,16 +1002,18 @@ def run_offline_replay(fixture, *, task_root=None,
     days = _fixture_days(fixture)
     if task_root is None:
         task_root = Path("/private/tmp") / f"dailynest-5a-{uuid.uuid4().hex}"
-    baseline_root, memory_root = _arm_roots(task_root)
+    baseline_root, memory_root = _arm_roots(task_root, portable=_portable_root)
     source_spec = fixture.get("writer_payloads") or {}
     code_metadata = _code_metadata()
     arms = {
         "baseline": _run_arm("baseline", baseline_root, fixture, days,
                               model, source_spec, base_url, code_metadata,
-                              provider_factory),
+                              provider_factory, _provider_client_factory,
+                              _provider_mode, _provider_metadata),
         "memory": _run_arm("memory", memory_root, fixture, days, model,
-                            source_spec, base_url, code_metadata,
-                            provider_factory),
+                            source_spec, base_url, code_metadata, provider_factory,
+                            _provider_client_factory, _provider_mode,
+                            _provider_metadata),
     }
     parity_reasons = []
     for arm_name in ("baseline", "memory"):
@@ -950,7 +1038,7 @@ def run_offline_replay(fixture, *, task_root=None,
     incomplete_reasons.extend(reason for reason in parity_reasons
                               if reason not in incomplete_reasons)
     return {
-        "mode": "offline_provider_double",
+        "mode": _provider_mode,
         "quality_grade": "not_measured",
         "integration": {
             "context_only": "accepted_4g3c",
