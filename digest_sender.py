@@ -4452,19 +4452,15 @@ class DigestSender:
 
     def _manifest_consented(self) -> bool:
         """Pre-flip fix (defect A). RENDER_MANIFEST_ENABLED alone is not a
-        consent boundary — mirrors smart_scanner._write_scan_dispositions'
-        identical gate: the account's email must be in
-        weekly_number.CONSENTED_ACCOUNTS, the same hard consent boundary
-        the weekly number instrument uses. Reuses self._cached_user_email
+        consent boundary: the account's email must be in the shared
+        measurement consent allowlist. Reuses self._cached_user_email
         (populated once in __init__) rather than a second DB round-trip,
         because the emit call sites below run once PER ROW. Lazy import —
-        same reason smart_scanner imports weekly_number inside the
-        function instead of at module top (dodge weekly_number's own
-        import chain at digest_sender load time). Fail-closed: any error
+        function instead of at module top. Fail-closed: any error
         means NOT consented, so a broken lookup can only ever suppress
         markers, never leak them fleet-wide."""
         try:
-            from weekly_number import CONSENTED_ACCOUNTS
+            from measurement_consent import CONSENTED_ACCOUNTS
         except Exception:
             return False
         email = (getattr(self, '_cached_user_email', '') or '').strip().lower()

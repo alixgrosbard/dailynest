@@ -48,7 +48,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import render_manifest as rm
 from digest_sender import DigestSender
-from weekly_number import CONSENTED_ACCOUNTS
+from measurement_consent import CONSENTED_ACCOUNTS
 
 FLAG = 'RENDER_MANIFEST_ENABLED'
 CONSENTED_EMAIL = 'alixgrosbard@gmail.com'

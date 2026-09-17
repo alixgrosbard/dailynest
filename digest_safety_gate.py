@@ -278,7 +278,7 @@ def presend_review_model():
     reviewer without touching the nightly QA reviewer, which keeps using
     REVIEW_MODEL directly. Opus-class models are safe here:
     digest_spotcheck.review_first_digest already routes temperature
-    through _model_accepts_temperature. A typo'd model id fails the call
+    through model_accepts_temperature. A typo'd model id fails the call
     -> call_failed -> no reviewed marker. The waiting room is already
     cut while this flag is on, so the digest still sends. Read at call
     time."""

@@ -34,7 +34,7 @@ NEVER ACTS. It cannot unhide, edit, or send anything to a customer.
 Un-hiding is a customer-visible change and belongs to a human. This
 module reads and reports.
 
-Consent is the hard boundary: `weekly_number.CONSENTED_ACCOUNTS` is the
+Consent is the hard boundary: `measurement_consent.CONSENTED_ACCOUNTS` is the
 entire world this may touch, imported BY NAME (measurement-parity rule,
 same idiom as the shared dedup predicates), so
 the audit and the weekly number can never drift on who consented.
@@ -56,7 +56,7 @@ import re
 # One definition of who consented. Imported by name so this module and
 # the weekly number cannot disagree about the boundary.
 try:
-    from weekly_number import CONSENTED_ACCOUNTS
+    from measurement_consent import CONSENTED_ACCOUNTS
 except Exception:  # pragma: no cover - import guard only
     CONSENTED_ACCOUNTS = frozenset()
 
