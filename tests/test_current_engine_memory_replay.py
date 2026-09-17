@@ -16,6 +16,7 @@ from current_engine_memory_replay import (
     _typed_event_updates,
     run_offline_replay,
 )
+from oneshot_digest import _persisted_writer_row_if_exact
 
 
 def _semantic_operational(snapshot):
@@ -223,6 +224,55 @@ def test_initial_parity_view_includes_source_day_and_effective_config():
         "effective_timezone": "America/New_York",
         "effective_config": {"FLAG": "1"},
     }
+
+
+class _WriterRowStore:
+    def __init__(self, *, event=None, action=None):
+        self.event = event
+        self.action = action
+
+    def get_pending_event(self, _row_id):
+        return self.event
+
+    def get_action_item(self, _row_id):
+        return self.action
+
+
+def test_persisted_writer_verifier_checks_new_and_deduplicated_event_and_action():
+    event = {"title": "Soccer practice", "start_time": "2026-09-15 16:00",
+             "child_name": "Maya", "source_email_id": "mail-1", "confirmed": 0}
+    action = {"task": "Pack cleats", "deadline": "2026-09-15",
+              "child_name": "Maya"}
+    event_writer = {"title": "Soccer practice", "date": "2026-09-15",
+                    "time": "4:00 PM", "child": "Maya", "gmail_id": "mail-1"}
+    action_writer = {"task": "Pack cleats", "deadline": "2026-09-15",
+                     "child": "Maya"}
+    store = _WriterRowStore(event=event, action=action)
+
+    assert _persisted_writer_row_if_exact(
+        store, "event-1", "event-1", event_writer, "event") == event
+    assert _persisted_writer_row_if_exact(
+        store, "existing-event", "new-event", event_writer, "event") == event
+    assert _persisted_writer_row_if_exact(
+        store, "action-1", "action-1", action_writer, "action") == action
+
+
+def test_persisted_writer_verifier_preserves_same_id_adapter_compatibility():
+    class UnavailableStore:
+        def get_pending_event(self, _row_id):
+            raise RuntimeError("adapter has no read-after-write row")
+
+        def get_action_item(self, _row_id):
+            raise RuntimeError("adapter has no read-after-write row")
+
+    writer = {"title": "Soccer practice", "date": "2026-09-15",
+              "time": "4:00 PM", "child": "Maya", "gmail_id": "mail-1"}
+    store = UnavailableStore()
+
+    assert _persisted_writer_row_if_exact(
+        store, "same-id", "same-id", writer, "event") == {}
+    assert _persisted_writer_row_if_exact(
+        store, "stored-id", "new-id", writer, "event") is None
 
 
 def test_authoritative_bound_source_proof_counts_without_quote_text():
