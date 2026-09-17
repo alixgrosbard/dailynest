@@ -4069,8 +4069,9 @@ def _conserve_bound_visible_clocks(parsed, registry):
             source_end_clock = _visible_clock_value(source_end)
             if not source_start_clock or not source_end_clock:
                 continue
-            visible_start = _visible_clock_value(event.get('time'))
-            if not visible_start:
+            visible_time = str(event.get('time') or '').strip()
+            visible_start = _visible_clock_value(visible_time)
+            if not visible_time:
                 # The exact source range is a complete event clock. Preserve
                 # its words rather than guessing a normalized representation.
                 event['time'] = match.group(0).strip()

@@ -1064,6 +1064,27 @@ def test_bound_secondary_clock_never_becomes_an_event_start():
     assert row.get('description', '') == ''
 
 
+def test_bound_range_never_replaces_a_nonempty_unparseable_event_time():
+    """Only a blank time may take the source range verbatim."""
+    source = {'gmail_id': 'club-source', 'sender': 'School',
+              'subject': 'Club',
+              'body': 'Play Club runs 3:30–5 PM after dismissal.'}
+    registry = oneshot_source_binding.build_registry([source], FOUNDER)
+    row = {
+        'title': 'Play Club', 'date': '2026-05-15',
+        'time': 'after dismissal', 'description': '',
+        'source_evidence': {'identity': 'Play Club', 'date': 'May 15',
+                            'time': '3:30–5 PM'},
+        '_source_binding_ref': registry.entries[0].source_ref,
+    }
+
+    oneshot_digest._conserve_bound_visible_clocks(
+        {'events': [row], 'action_items': []}, registry)
+
+    assert row['time'] == 'after dismissal'
+    assert row['description'] == ''
+
+
 def test_bound_action_clock_without_an_action_deadline_clause_stays_hidden():
     """An event start in an action's source is not that action's cutoff."""
     source = {
