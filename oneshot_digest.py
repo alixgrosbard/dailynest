@@ -3782,7 +3782,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         return parsed, resp, data
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
-        expand_source_groups, memory_sources_from_block)
+        bind_parsed_rows_best_effort, expand_source_groups,
+        memory_sources_from_block)
     from copy import deepcopy
     try:
         data = expand_source_groups(data)
@@ -3814,6 +3815,28 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
 
+    def _stamp_bound_source_proof(result):
+        for row in ((result.get('events') or []) +
+                    (result.get('action_items') or [])):
+            if not isinstance(row, dict) or not row.get('_source_binding_ref'):
+                continue
+            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+            row['_source_quote_proof_source'] = (
+                row.get('source_email_id') or '',
+                row.get('source_subject') or '',
+                row.get('source_sender') or '',
+                row.get('source_mailbox_user_id') or '')
+        return result
+
+    def _fallback(parsed_rows, error):
+        # Keep independently proven current-email links when one unrelated
+        # MEMORY citation makes the strict all-row bind fail. MEMORY rows are
+        # deliberately left for exact durable-store restoration below.
+        bind_parsed_rows_best_effort(parsed_rows, registry,
+                                     require_groups=True)
+        _stamp_bound_source_proof(parsed_rows)
+        return _ship_without_proven_links(parsed_rows, error)
+
     def _trusted(result):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
@@ -3834,16 +3857,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             update['source_email_ids'] = [gid for _mailbox, gid in identities]
             update['source_mailbox_user_ids'] = [mailbox
                 for mailbox, _gid in identities]
-        for row in ((result.get('events') or []) +
-                    (result.get('action_items') or [])):
-            if not isinstance(row, dict) or not row.get('_source_binding_ref'):
-                continue
-            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
-            row['_source_quote_proof_source'] = (
-                row.get('source_email_id') or '',
-                row.get('source_subject') or '',
-                row.get('source_sender') or '',
-                row.get('source_mailbox_user_id') or '')
+        _stamp_bound_source_proof(result)
         return result
     try:
         return _trusted(parsed), resp, data
@@ -3875,7 +3889,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             # A citation-only repair is optional once a valid letter exists.
             bind_error = SourceBindingError(
                 'source correction provider failed: ' + type(retry_error).__name__)
-            return (_ship_without_proven_links(original_parsed, bind_error),
+            return (_fallback(original_parsed, bind_error),
                     resp, data)
         _log_oneshot_call(retry, f'{caller}.source_correction', model, user_id)
         try:
@@ -3884,10 +3898,10 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             bind_error = SourceBindingError(
                 'source correction returned no JSON object')
             bind_error.__cause__ = retry_error
-            return (_ship_without_proven_links(original_parsed, bind_error),
+            return (_fallback(original_parsed, bind_error),
                     resp, data)
         if not isinstance(retry_data, dict):
-            return (_ship_without_proven_links(
+            return (_fallback(
                         original_parsed,
                         SourceBindingError(
                             'source correction returned no JSON object')),
@@ -3895,7 +3909,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         try:
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
-            return (_ship_without_proven_links(original_parsed, expand_error),
+            return (_fallback(original_parsed, expand_error),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
         semantic_after = [
@@ -3909,7 +3923,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
         if semantic_after != semantic_before:
-            return (_ship_without_proven_links(
+            return (_fallback(
                         original_parsed,
                         SourceBindingError(
                             'source correction changed or removed editorial rows')),
@@ -3917,7 +3931,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         try:
             return _trusted(retry_parsed), retry, retry_data
         except SourceBindingError as retry_error:
-            return (_ship_without_proven_links(original_parsed, retry_error),
+            return (_fallback(original_parsed, retry_error),
                     resp, data)
 
 
@@ -11420,6 +11434,23 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 _normalize_event_title(row.get('title' if kind == 'event' else 'task') or ''),
                 str(row.get('date' if kind == 'event' else 'deadline') or '')[:10])
 
+    def carry_stored_source(item, stored):
+        """Keep durable source provenance on the row returned to the renderer.
+
+        Exact control persistence returns the authoritative database row, but
+        the renderer uses the writer-shaped copy that is already in ``item``.
+        Copy the stored source fields across that boundary so a MEMORY row
+        cannot lose its See email link when its existing control is reused.
+        """
+        if not isinstance(stored, dict):
+            return
+        source_id = str(stored.get('source_email_id') or '').strip()
+        item['gmail_id'] = source_id
+        item['source_email_id'] = source_id
+        for field in ('source_subject', 'source_sender',
+                      'source_mailbox_user_id'):
+            item[field] = str(stored.get(field) or '').strip()
+
     control_days = Counter(control_day_key(row, kind)
         for kind, key in (('event', 'events'), ('action', 'action_items'))
         for row in parsed.get(key) or [] if isinstance(row, dict))
@@ -11450,6 +11481,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                          if callable(exact_store) else None)
                 if isinstance(exact, dict):
                     action_id = exact['item_id']
+                    carry_stored_source(item, exact)
                     item['_action_id'] = action_id
                     item['_done_url'] = f'{base_url}/done/{action_id}'
                     item['_briefing_new_store_row'] = action_id == proposed_id
@@ -11530,6 +11562,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                          if callable(exact_store) else None)
                 if isinstance(exact, dict):
                     event_id = exact['event_id']
+                    carry_stored_source(item, exact)
                     item['event_id'] = event_id
                     item['_briefing_new_store_row'] = event_id == proposed_id
                     if 'dismissed_at' in exact:

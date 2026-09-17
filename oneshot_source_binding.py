@@ -298,6 +298,29 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
     return parsed
 
 
+def bind_parsed_rows_best_effort(parsed, registry, require_groups=False):
+    """Bind independently valid email rows after a mixed citation failure.
+
+    ``bind_parsed_rows`` is intentionally atomic: one invalid row prevents
+    every stamp. The correction fallback still needs to preserve links for
+    valid current-email rows, so validate each row through that same strict
+    binder and leave only the failing row unbound. This never handles MEMORY
+    rows, whose source identity must come from the durable store.
+    """
+    for key in ('events', 'action_items'):
+        for row in (parsed or {}).get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get('source_kind') or '').strip().casefold() != 'email':
+                continue
+            try:
+                bind_parsed_rows({key: [row]}, registry,
+                                 require_groups=require_groups)
+            except SourceBindingError:
+                continue
+    return parsed
+
+
 def require_restored_memory(parsed):
     for key in ('events', 'action_items'):
         for row in (parsed or {}).get(key) or []:

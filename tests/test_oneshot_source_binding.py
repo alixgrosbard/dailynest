@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import oneshot_source_binding as sb
 import oneshot_digest as od
+from digest_sender import DigestSender
 
 
 def test_window_merge_keeps_same_gmail_id_from_distinct_mailboxes():
@@ -314,6 +315,181 @@ def test_source_correction_that_drops_rows_still_ships_the_original_letter(
         'test', True)
 
     assert parsed['events'][0]['title'] == 'Picture Day'
+
+
+def test_failed_source_correction_salvages_valid_email_rows_in_mixed_letter(
+        monkeypatch):
+    emails = [{
+        'gmail_id': 'gmail-root-1',
+        'subject': 'September information',
+        'sender': 'School Office <office@example.org>',
+        'body': 'Picture Day is on 2026-09-18.',
+    }]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    root = next(entry for entry in registry.entries if not entry.parent_ref)
+    bad = {
+        'events': [{
+            'title': 'Stored event', 'source_kind': 'memory',
+            'item_id': 'missing-memory-id', 'source_email_id': 'missing-source',
+        }],
+        'action_items': [],
+        'source_groups': [{
+            'source_ref': root.source_ref,
+            'events': [{
+                'title': 'School pictures', 'date': '2026-09-18',
+                'source_evidence': {
+                    'identity': 'Picture Day',
+                    'date': '2026-09-18',
+                },
+            }],
+            'action_items': [],
+        }],
+    }
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda _client, **_kwargs: response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+
+    valid = next(row for row in parsed['events']
+                 if row['title'] == 'School pictures')
+    invalid = next(row for row in parsed['events']
+                   if row['title'] == 'Stored event')
+    assert valid['gmail_id'] == 'gmail-root-1'
+    assert valid['source_email_id'] == 'gmail-root-1'
+    assert valid['_source_binding_ref'] == root.source_ref
+    assert valid['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+    assert not invalid.get('gmail_id')
+    assert not invalid.get('_source_binding_ref')
+
+
+@pytest.mark.parametrize('failure', ['provider', 'invalid_json', 'drop_rows',
+                                    'retry_binding'])
+def test_mixed_fallback_salvages_email_source_for_each_correction_failure(
+        monkeypatch, failure):
+    emails = [{'gmail_id': 'gmail-root-1', 'subject': 'September information',
+               'sender': 'School Office <office@example.org>',
+               'body': 'Picture Day is on 2026-09-18.'}]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    root = registry.entries[0]
+    bad = {'events': [
+        {'title': 'Stored event', 'source_kind': 'memory',
+         'item_id': 'missing-memory-id', 'source_email_id': 'missing-source'},
+    ], 'action_items': [], 'source_groups': [{
+        'source_ref': root.source_ref,
+        'events': [{'title': 'School pictures', 'date': '2026-09-18',
+                    'source_evidence': {'identity': 'Picture Day',
+                                        'date': '2026-09-18'}}],
+        'action_items': [],
+    }]}
+    if failure == 'invalid_json':
+        response = SimpleNamespace(content=[SimpleNamespace(text='not JSON')])
+    elif failure == 'drop_rows':
+        response = SimpleNamespace(content=[SimpleNamespace(
+            text=json.dumps({'events': [], 'action_items': []}))])
+    else:
+        response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+
+    def create(_client, **_kwargs):
+        if failure == 'provider':
+            raise RuntimeError('provider unavailable')
+        return response
+
+    monkeypatch.setattr(od, '_messages_create', create)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    valid = next(row for row in parsed['events']
+                 if row['title'] == 'School pictures')
+    assert valid['source_email_id'] == 'gmail-root-1'
+    assert valid['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+    invalid = next(row for row in parsed['events']
+                   if row['title'] == 'Stored event')
+    assert not invalid.get('source_email_id')
+
+
+@pytest.mark.parametrize('invalid_case', ['unknown_ref', 'wrong_quote',
+                                          'ambiguous_quote'])
+def test_mixed_fallback_persists_good_source_and_renders_see_email(
+        monkeypatch, temp_db, invalid_case):
+    monkeypatch.setenv('SECRET_KEY', 'source-fallback-test-secret')
+    emails = [
+        {'gmail_id': '1a23456789abc001', 'subject': 'Good notice',
+         'sender': 'School <school@example.org>',
+         'body': 'Good event is on 2026-09-18.'},
+    ]
+    if invalid_case == 'ambiguous_quote':
+        emails.extend([
+            {'gmail_id': '1a23456789abc002', 'subject': 'Shared notice',
+                 'sender': 'School <school@example.org>',
+                 'body': 'Ambiguous event details for Casey on 2026-09-18.'},
+            {'gmail_id': '1a23456789abc003', 'subject': 'Shared notice',
+                 'sender': 'School <school@example.org>',
+                 'body': 'Ambiguous event details for Riley on 2026-09-18.'},
+        ])
+    registry = sb.build_registry(emails, 'parent@example.com')
+    good = next(entry for entry in registry.entries
+                if entry.root_gmail_id == '1a23456789abc001')
+    bad_ref = ('osrc_missing' if invalid_case == 'unknown_ref' else
+               next(entry for entry in registry.entries
+                    if entry.root_gmail_id != '1a23456789abc001').source_ref
+               if invalid_case == 'ambiguous_quote' else good.source_ref)
+    bad_evidence = ({'identity': 'Ambiguous event details',
+                     'date': '2026-09-18'}
+                    if invalid_case == 'ambiguous_quote' else
+                    {'identity': 'Wrong words absent from source'}
+                    if invalid_case == 'wrong_quote' else
+                    {'identity': 'Bad item'})
+    bad = {'events': [], 'action_items': [], 'source_groups': [
+        {'source_ref': good.source_ref, 'events': [{
+            'title': 'Good event', 'date': '2026-09-18',
+            'child': 'Casey',
+            'source_evidence': {'identity': 'Good event',
+                                'date': '2026-09-18'},
+        }], 'action_items': []},
+        {'source_ref': bad_ref, 'events': [{
+            'title': 'Bad item', 'date': '2026-09-18', 'child': 'Casey',
+            'source_evidence': bad_evidence,
+        }], 'action_items': []},
+    ]}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda _client, **_kwargs: response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+    user_id = temp_db.create_user('parent@example.com', 'google-parent')
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [{'name': 'Casey'}], emails, {'email': 'parent@example.com'}, user_id,
+        object(), 'model', 'prompt', response, 'test', True)
+
+    good_row = next(row for row in parsed['events']
+                    if row['title'] == 'Good event')
+    bad_row = next(row for row in parsed['events']
+                   if row['title'] == 'Bad item')
+    assert good_row['source_email_id'] == '1a23456789abc001'
+    assert good_row['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+    assert not bad_row.get('source_email_id')
+    assert not bad_row.get('_source_quote_proof')
+
+    temp_db.add_pending_event('good-event', 'Good event', '2026-09-18',
+                              user_id=user_id, child_name='Casey')
+    persisted = od.persist_one_brain_letter(
+        temp_db, user_id, parsed, 'https://dailynest.io')['events']
+    saved = next(row for row in persisted if row['title'] == 'Good event')
+    assert saved['event_id'] == 'good-event'
+    assert saved['source_email_id'] == '1a23456789abc001'
+    assert temp_db.get_pending_event('good-event')['source_email_id'] == (
+        '1a23456789abc001')
+    assert not next(row for row in persisted if row['title'] == 'Bad item').get(
+        'source_email_id')
+    url = DigestSender(None, 'https://dailynest.io', temp_db,
+                       user_id=user_id)._v2_source_url(
+                           saved['gmail_id'], item=saved)
+    assert '/email/item/event/' in url
+    assert 's=1a23456789abc001' in url
 
 
 def test_uncorrectable_citation_still_ships_the_letter(monkeypatch):
