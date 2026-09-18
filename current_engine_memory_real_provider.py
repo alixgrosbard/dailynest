@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import selectors
 import subprocess
@@ -36,11 +37,13 @@ DEFAULT_MODEL = "grok-4.6"
 MAX_PIPE_BYTES = 8 * 1024 * 1024
 _ALLOWED_PROVIDER_KEYS = frozenset({
     "model", "max_tokens", "messages", "system", "thinking", "metadata",
+    "reasoning_effort",
 })
 _ALLOWED_EXTRA_HEADERS = frozenset({"x-grok-conv-id"})
 _RESERVED_EXTRA_BODY_KEYS = frozenset({
     "model", "max_tokens", "messages", "tools", "stream",
 })
+_ALLOWED_REASONING_EFFORTS = frozenset({"low", "medium", "high"})
 
 
 class RelayHTTPError(RuntimeError):
@@ -147,6 +150,21 @@ def validate_xai_endpoint(url: str = XAI_ENDPOINT) -> str:
     return url
 
 
+def _relay_timeout(value):
+    """Bound a parent-provided per-request timeout for the child wire call."""
+    if value is None:
+        return 90.0
+    if isinstance(value, bool):
+        raise RelayHTTPError("relay timeout is invalid")
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError) as exc:
+        raise RelayHTTPError("relay timeout is invalid") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise RelayHTTPError("relay timeout is invalid")
+    return min(timeout, 90.0)
+
+
 def _validate_effective_payload(request, approved_model=None,
                                 max_tokens_ceiling=None):
     """Validate the final Anthropic-compatible JSON body before the wire."""
@@ -182,6 +200,9 @@ def _validate_effective_payload(request, approved_model=None,
         raise RelayHTTPError("relay request model was not approved")
     if not isinstance(effective.get("messages"), list):
         raise RelayHTTPError("messages must be a list")
+    if ("reasoning_effort" in effective and
+            effective["reasoning_effort"] not in _ALLOWED_REASONING_EFFORTS):
+        raise RelayHTTPError("reasoning effort is not allowlisted")
     max_tokens = effective.get("max_tokens")
     if (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or
             max_tokens <= 0 or
@@ -331,7 +352,22 @@ class _PipeRelay:
         try:
             result = json.loads(line.decode("utf-8"))
             if not isinstance(result, dict) or result.get("ok") is not True:
-                raise RelayHTTPError("official xAI relay request failed")
+                diagnostic = result.get("diagnostic") if isinstance(result, dict) else None
+                category = (diagnostic.get("error_category")
+                            if isinstance(diagnostic, dict) else None)
+                status = (diagnostic.get("http_status")
+                          if isinstance(diagnostic, dict) else None)
+                allowed_categories = {"http", "network", "timeout",
+                                      "request_rejected", "malformed_response",
+                                      "internal"}
+                if category not in allowed_categories:
+                    raise RelayHTTPError("official xAI relay request failed")
+                if (isinstance(status, int) and not isinstance(status, bool)
+                        and 100 <= status <= 599):
+                    raise RelayHTTPError(
+                        f"official xAI relay request failed: {category} {status}")
+                raise RelayHTTPError(
+                    f"official xAI relay request failed: {category}")
             return result.get("response")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             close_grok_relay(self.process)
@@ -552,6 +588,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "max_output_tokens_per_attempt": limits.max_output_tokens_per_attempt,
         "max_output_tokens_total": limits.max_output_tokens_total,
         "max_input_chars_total": limits.max_input_chars_total,
+        "budget_actor": "parent",
+        "relay_wire_output_ceiling": 8192,
+        "relay_wire_timeout_ceiling_seconds": 90.0,
         "credentials_in_parent_artifacts": False,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
@@ -591,6 +630,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "incomplete_reasons": list(budget.incomplete_reasons),
         "relay_cleanup": cleanup,
         "credentials_in_parent_artifacts": False,
+        "budget_actor": "parent",
+        "relay_wire_output_ceiling": 8192,
+        "relay_wire_timeout_ceiling_seconds": 90.0,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
         "provider_attempted": bool(budget.wire_attempts and not transport_test),
@@ -653,11 +695,13 @@ def _relay_http_main():
     model = os.environ.get("XAI_MODEL", "")
     validate_xai_endpoint(endpoint)
     for line in sys.stdin:
+        diagnostic = {"error_category": "internal"}
         try:
             envelope = json.loads(line)
             request = envelope.get("request") if isinstance(envelope, dict) else None
             if not isinstance(request, dict) or request.get("model") != model:
                 raise RelayHTTPError("relay request model was not approved")
+            request_timeout = request.get("timeout_seconds")
             validate_xai_endpoint(request.get("endpoint"))
             request = {k: v for k, v in request.items()
                        if k not in {"endpoint", "timeout_seconds"}}
@@ -683,16 +727,34 @@ def _relay_http_main():
                     return None
 
             opener = urllib.request.build_opener(_NoRedirect)
-            timeout = float(envelope.get("timeout_seconds") or 90.0)
+            timeout = _relay_timeout(request_timeout)
             with opener.open(req, timeout=timeout) as response:
                 body = response.read(MAX_PIPE_BYTES)
             decoded = json.loads(body.decode("utf-8"))
             sys.stdout.write(json.dumps({"ok": True, "response": decoded},
                                         ensure_ascii=False) + "\n")
+        except urllib.error.HTTPError as exc:
+            status = exc.code if isinstance(exc.code, int) else None
+            diagnostic = {"error_category": "http"}
+            if status is not None and 100 <= status <= 599:
+                diagnostic["http_status"] = status
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
+        except urllib.error.URLError:
+            diagnostic = {"error_category": "network"}
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
+        except TimeoutError:
+            diagnostic = {"error_category": "timeout"}
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
+        except json.JSONDecodeError:
+            diagnostic = {"error_category": "malformed_response"}
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
+        except RelayHTTPError:
+            diagnostic = {"error_category": "request_rejected"}
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
         except Exception:
             # Never print provider errors, keys or response bodies from the
             # child.  The parent only needs an incomplete diagnostic outcome.
-            sys.stdout.write(json.dumps({"ok": False}) + "\n")
+            sys.stdout.write(json.dumps({"ok": False, "diagnostic": diagnostic}) + "\n")
         sys.stdout.flush()
 
 

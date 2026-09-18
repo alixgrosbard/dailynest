@@ -1,3 +1,4 @@
+import io
 import json
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import current_engine_memory_real_provider as real_provider
 from current_engine_memory_real_provider import (
     GrokProviderLimits,
     MalformedProviderResponse,
@@ -163,6 +165,77 @@ def test_relay_effective_payload_rejects_reserved_extra_body_and_headers():
         _validate_effective_payload(
             dict(_request(), extra_headers={"X-Other": "value"}),
             approved_model="grok-4.6")
+    effective = _validate_effective_payload(
+        dict(_request(), extra_body={"reasoning_effort": "low"}),
+        approved_model="grok-4.6")
+    assert effective["reasoning_effort"] == "low"
+    with pytest.raises(RelayHTTPError, match="reasoning effort"):
+        _validate_effective_payload(
+            dict(_request(), extra_body={"reasoning_effort": "extreme"}),
+            approved_model="grok-4.6")
+
+
+def test_actual_relay_loop_uses_nested_request_timeout(monkeypatch):
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps({"content": [{"type": "text", "text": "ok"}]}).encode()
+
+    class Opener:
+        def open(self, _request, timeout):
+            seen["timeout"] = timeout
+            return Response()
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("XAI_ENDPOINT", "https://api.x.ai/v1/messages")
+    monkeypatch.setenv("XAI_MODEL", "grok-4.6")
+    monkeypatch.setattr(real_provider.urllib.request, "build_opener",
+                        lambda _handler: Opener())
+    request = dict(_request(), endpoint=real_provider.XAI_ENDPOINT,
+                   timeout_seconds=0.1)
+    monkeypatch.setattr(real_provider.sys, "stdin",
+                        io.StringIO(json.dumps({"request": request}) + "\n"))
+    output = io.StringIO()
+    monkeypatch.setattr(real_provider.sys, "stdout", output)
+
+    real_provider._relay_http_main()
+
+    assert seen["timeout"] == pytest.approx(0.1)
+    assert json.loads(output.getvalue())["ok"] is True
+
+
+def test_actual_relay_loop_returns_sanitized_http_diagnostic(monkeypatch):
+    class Opener:
+        def open(self, _request, timeout):
+            raise real_provider.urllib.error.HTTPError(
+                real_provider.XAI_ENDPOINT, 429, "secret body", {},
+                io.BytesIO(b"provider secret"))
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("XAI_ENDPOINT", "https://api.x.ai/v1/messages")
+    monkeypatch.setenv("XAI_MODEL", "grok-4.6")
+    monkeypatch.setattr(real_provider.urllib.request, "build_opener",
+                        lambda _handler: Opener())
+    request = dict(_request(), endpoint=real_provider.XAI_ENDPOINT,
+                   timeout_seconds=0.1)
+    monkeypatch.setattr(real_provider.sys, "stdin",
+                        io.StringIO(json.dumps({"request": request}) + "\n"))
+    output = io.StringIO()
+    monkeypatch.setattr(real_provider.sys, "stdout", output)
+
+    real_provider._relay_http_main()
+
+    result = json.loads(output.getvalue())
+    assert result == {"ok": False, "diagnostic": {
+        "error_category": "http", "http_status": 429}}
+    assert "secret" not in output.getvalue()
 
 
 def test_database_guard_rejects_outside_path_before_constructor_access(tmp_path):
@@ -241,6 +314,7 @@ def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path)
     assert result["provider"]["credentials_in_parent_artifacts"] is False
     assert result["provider"]["transport_test"] is True
     assert result["provider"]["provider_attempted"] is False
+    assert result["provider"]["budget_actor"] == "parent"
     for arm in result["arms"].values():
         assert arm["external_effects"]["provider"] is False
         assert arm["external_effects"]["provider_attempted"] is True
