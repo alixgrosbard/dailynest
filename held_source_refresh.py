@@ -37,9 +37,12 @@ def _safe_url(v, base, *, trusted_external=False):
     except ValueError:return False
 
 def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', calendar_builder=None, email_proof_verifier=None):
-    original=str(html_text or ''); by={(k,_id(k,r)):r for k,r in _rows(parsed or {}) if _id(k,r)}; stats={'patched':0,'unchanged':0,'reasons':{}}
+    original=str(html_text or ''); by={(k,_id(k,r)):r for k,r in _rows(parsed or {}) if _id(k,r)}; seen=set(); stats={'patched':0,'unchanged':0,'reasons':{}}
     def one(m):
-        kind,item=m.group('id').split(':',1); body=m.group('body'); inert=_INERT.search(body)
+        kind,item=m.group('id').split(':',1); identity=m.group('id'); body=m.group('body'); inert=_INERT.search(body)
+        if identity in seen:
+            stats['unchanged']+=1; stats['reasons']['duplicate_identity']=stats['reasons'].get('duplicate_identity',0)+1; return m.group(0)
+        seen.add(identity)
         if not inert:return m.group(0)
         saved=by.get((kind,item)); current=owned_source_row(db,owner_id,kind,item); url=''; reason=''
         if not saved or not current or current.get('user_id')!=owner_id: reason='missing_or_foreign_row'
