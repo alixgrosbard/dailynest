@@ -932,9 +932,12 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     # Keep the arm counters at the historical top level for
                     # readers while persisting both scopes explicitly.
                     evidence["provider_status"] = dict(arm_status)
-                    evidence["provider_status"]["arm"] = arm_status
+                    evidence["provider_status"]["arm"] = arm_status.get(
+                        "arm", arm)
+                    evidence["provider_status"]["arm_accounting"] = arm_status
                     if aggregate_status is not None:
-                        evidence["provider_status"]["aggregate"] = aggregate_status
+                        evidence["provider_status"][
+                            "aggregate_accounting"] = aggregate_status
                 evidence["source_coverage"] = _source_coverage(
                     parsed, sources, trusted_source_receipts)
                 # Persist each evidence item independently. If a renderer or

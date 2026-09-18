@@ -169,3 +169,53 @@ passed
 
 The warning remains the existing urllib3 LibreSSL warning. Round 1 used only
 fake transports, fake clocks, fake relay processes, and monkeypatched cleanup.
+
+## Review round 2: RED/GREEN evidence
+
+Round-2 RED was run against `a90adaf1` after adding the new compatibility,
+healthy-first-arm, actual-pipe-cleanup, and result-attribution assertions:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py -k 'persisted_evidence_contains or comparison_deadline_can_stop or terminal_relay_cleanup or run_result_attributes'
+4 failed, 1 passed, 29 deselected, 1 warning
+```
+
+The failures were: legacy `provider_status.arm` was overwritten with an
+object, actual `_PipeRelay` plus runner cleanup called `close_grok_relay`
+twice, and the two result tests had no explicit arm-attribution mapping. The
+healthy-first-arm deadline contract passed as a test-only correction. The
+earlier unit tests for input and attempt exhaustion were coverage-only; this
+round is the first RED evidence for the required result-level attribution.
+
+Round-2 GREEN:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py -k 'persisted_evidence_contains or comparison_deadline_can_stop or terminal_relay_cleanup or run_result_attributes'
+5 passed, 29 deselected, 1 warning
+
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py
+34 passed, 1 warning
+```
+
+The final required verification was:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py tests/test_current_engine_memory_rehearsal.py tests/test_current_engine_memory_replay.py tests/test_current_engine_memory_replay_review.py tests/test_digest_safety_gate.py tests/test_digests_archive.py
+212 passed, 2 xfailed, 1 warning
+
+python3 -m ruff check current_engine_memory_real_provider.py current_engine_memory_replay.py tests/test_current_engine_memory_real_provider.py
+All checks passed!
+
+python3 -m compileall -q current_engine_memory_real_provider.py current_engine_memory_replay.py tests/test_current_engine_memory_real_provider.py
+passed
+
+git diff --check
+passed
+```
+
+Round 2 preserves `provider_status.arm` as the legacy arm-name string and
+uses `arm_accounting` and `aggregate_accounting` for the new nested snapshots.
+`incomplete_reasons_by_arm` is exposed in the provider result and identifies
+input-character and wire-attempt exhaustion without parsing error text. The
+actual `_PipeRelay` failure path and runner `finally` share one cached cleanup
+path, so the underlying close operation occurs once.

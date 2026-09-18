@@ -585,7 +585,7 @@ class _PipeRelay:
                 self._write(envelope, deadline)
                 line = self._readline(deadline)
             except BaseException:
-                close_grok_relay(self.process)
+                _close_grok_relay_once(self.process)
                 raise
         try:
             result = json.loads(line.decode("utf-8"))
@@ -608,10 +608,10 @@ class _PipeRelay:
                     f"official xAI relay request failed: {category}")
             return result.get("response")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            close_grok_relay(self.process)
+            _close_grok_relay_once(self.process)
             raise MalformedProviderResponse("relay response was malformed") from exc
         except BaseException:
-            close_grok_relay(self.process)
+            _close_grok_relay_once(self.process)
             raise
 
     def _write(self, payload, deadline):
@@ -706,6 +706,21 @@ def close_grok_relay(process, *, timeout=2.0):
             pass
     return {"exited": process.poll() is not None,
             "terminated": process.returncode not in (0, None)}
+
+
+def _close_grok_relay_once(process):
+    """Share one cached cleanup result between the pipe and runner owners."""
+    if process is None:
+        return {"exited": True, "terminated": False}
+    cached = getattr(process, "_dailynest_cleanup_result", None)
+    if cached is not None:
+        return cached
+    result = close_grok_relay(process)
+    try:
+        setattr(process, "_dailynest_cleanup_result", result)
+    except (AttributeError, TypeError):
+        pass
+    return result
 
 
 def validate_task_root(path: Path, *, temp_base=None) -> Path:
@@ -877,10 +892,14 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         raise
     finally:
         if process is not None:
-            cleanup = close_grok_relay(process)
+            cleanup = _close_grok_relay_once(process)
     aggregate = comparison.snapshot()
     arm_reports = {
         arm: client.budget.snapshot() for arm, client in clients.items()
+    }
+    incomplete_reasons_by_arm = {
+        arm: list(report["incomplete_reasons"])
+        for arm, report in arm_reports.items()
     }
     incomplete_reasons = list(dict.fromkeys(
         reason for client in clients.values()
@@ -896,6 +915,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "requested_output_tokens": aggregate["requested_output_tokens"],
         "input_chars": aggregate["input_chars"],
         "incomplete_reasons": incomplete_reasons,
+        "incomplete_reasons_by_arm": incomplete_reasons_by_arm,
         "arms": arm_reports,
         "aggregate": aggregate,
         "relay_cleanup": cleanup,

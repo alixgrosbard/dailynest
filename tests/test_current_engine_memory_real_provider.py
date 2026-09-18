@@ -567,7 +567,6 @@ def test_comparison_deadline_can_stop_second_arm_with_local_budget_remaining():
     comparison.start()
 
     def transport(request):
-        clock.advance(3)
         return _ok_response()
 
     baseline = RelayMessagesClient(
@@ -576,9 +575,9 @@ def test_comparison_deadline_can_stop_second_arm_with_local_budget_remaining():
     memory = RelayMessagesClient(
         transport=transport, limits=limits, clock=clock, arm="memory",
         comparison=comparison)
-    with pytest.raises(TimeoutError, match="deadline"):
-        baseline.messages.create(**_request())
-    with pytest.raises(ProviderBudgetError, match="memory.*global transport"):
+    baseline.messages.create(**_request())
+    clock.advance(3)
+    with pytest.raises(ProviderBudgetError, match="memory.*comparison"):
         memory.messages.create(**_request())
     assert baseline.budget.wire_attempts == 1
     assert memory.budget.wire_attempts == 0
@@ -714,10 +713,12 @@ def test_persisted_evidence_contains_arm_and_aggregate_budget_snapshots():
                 "2026-09-15-evidence.json")
             evidence = json.loads(evidence_path.read_text())
             status = evidence["provider_status"]
-            assert status["arm"]["arm"] == arm
-            assert status["aggregate"]["wire_attempts"] >= status[
-                "arm"]["wire_attempts"]
-            for snapshot in (status["arm"], status["aggregate"]):
+            assert status["arm"] == arm
+            assert status["arm_accounting"]["arm"] == arm
+            assert status["aggregate_accounting"]["wire_attempts"] >= status[
+                "arm_accounting"]["wire_attempts"]
+            for snapshot in (status["arm_accounting"],
+                             status["aggregate_accounting"]):
                 assert {"wire_attempts", "requested_output_tokens", "input_chars",
                         "elapsed_budget_state", "incomplete_reasons",
                         "configured_ceilings"} <= set(snapshot)
@@ -815,13 +816,21 @@ def test_terminal_relay_cleanup_is_called_once_with_fake_process(monkeypatch):
             "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
         }]}],
     }
-    process = object()
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    process = FakeProcess()
     cleanup_calls = []
 
     def fake_start(**_kwargs):
-        def transport(request):
-            raise TimeoutError("relay pipe read timed out")
-        return process, transport
+        relay = real_provider._PipeRelay(process, timeout=0.01)
+
+        def fail_write(_payload, _deadline):
+            raise TimeoutError("forced pipe write failure")
+
+        relay._write = fail_write
+        return process, relay
 
     monkeypatch.setattr(real_provider, "start_grok_relay", fake_start)
     monkeypatch.setattr(
@@ -835,3 +844,63 @@ def test_terminal_relay_cleanup_is_called_once_with_fake_process(monkeypatch):
             shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
     assert result["provider"]["incomplete_reasons"]
     assert cleanup_calls == [process]
+
+
+def test_run_result_attributes_input_budget_exhaustion_to_each_arm():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-input-result-{uuid.uuid4().hex}")
+    fixture = {
+        "user": {"email": "offline-input-result@example.com",
+                 "google_id": "input-result-google", "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-input-result", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z", "subject": "School update",
+            "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    try:
+        result = run_real_grok_comparison(
+            fixture, task_root=root, transport=lambda request: _ok_response(),
+            limits=GrokProviderLimits(max_input_chars_total=1))
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    assert result["complete"] is False
+    assert result["provider"]["wire_attempts"] == 0
+    assert result["provider"]["incomplete_reasons_by_arm"] == {
+        "baseline": ["input_character_budget"],
+        "memory": ["input_character_budget"],
+    }
+
+
+def test_run_result_attributes_wire_budget_exhaustion_to_each_arm():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-attempt-result-{uuid.uuid4().hex}")
+    fixture = {
+        "user": {"email": "offline-attempt-result@example.com",
+                 "google_id": "attempt-result-google", "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-attempt-result", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z", "subject": "School update",
+            "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    try:
+        result = run_real_grok_comparison(
+            fixture, task_root=root, transport=lambda request: _ok_response(),
+            limits=GrokProviderLimits(max_wire_attempts=1))
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    assert result["complete"] is False
+    assert result["provider"]["wire_attempts"] == 2
+    assert result["provider"]["incomplete_reasons_by_arm"] == {
+        "baseline": ["wire_attempt_budget"],
+        "memory": ["wire_attempt_budget"],
+    }
