@@ -22,6 +22,9 @@
 # not a hung test, steady progress. Extrapolated full suite ~30 min. 45 leaves
 # headroom so the gate can actually finish. Sunset: drop back toward 20–25
 # once the suite is sharded or the slowest files are split.
+# 2026-09-18: two runs reached approximately 84% and 92% before the
+# 45-minute limit, while still progressing. Allow 60 minutes for the full
+# suite to finish; test selection, assertions, and failure policy are unchanged.
 
 name: tests
 
@@ -40,7 +43,7 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         # Full history on purpose. tests/test_production_log_audit.py asks a
