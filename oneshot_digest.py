@@ -4243,6 +4243,111 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                     resp, data)
 
 
+def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
+    """Revalidate serialized email proofs after a JSON checkpoint restore.
+
+    Checkpoints cannot preserve the process-local proof sentinel. Rebinding is
+    allowed only for grouped email rows whose source reference and evidence
+    still validate against the exact fetched mailbox registry.
+    """
+    if not isinstance(parsed, dict) or not emails:
+        return parsed
+    try:
+        from oneshot_source_binding import bind_parsed_rows, build_registry, _ref
+        registry = build_registry(
+            emails, str(account_scope or user_id or ''),
+            mailbox_user_id=str(user_id or ''))
+    except Exception:
+        return parsed
+    # Compute the finite set of source-reference aliases once. A gathered
+    # chunk may have used a chunk-local index, while the restore registry uses
+    # the full gathered list. Every alias is still an exact account/Gmail/body
+    # hash, never a title or position-only lookup.
+    aliases = {}
+    scope = str(account_scope or user_id or '')
+    for entry in registry.entries:
+        if entry.kind != 'gmail':
+            continue
+        for index in range(len(emails)):
+            aliases[_ref(scope, entry.root_gmail_id, 'gmail', index,
+                         entry.body)] = entry
+
+    def rewrite_refs(value, old_ref, new_ref):
+        if isinstance(value, dict):
+            return {key: rewrite_refs(item, old_ref, new_ref)
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [rewrite_refs(item, old_ref, new_ref) for item in value]
+        return new_ref if value == old_ref else value
+
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            original_row = row
+            # Never let a stale in-memory marker survive a failed restore.
+            row.pop('_source_quote_proof', None)
+            row.pop('_source_quote_proof_source', None)
+            row.pop('_source_mailbox_proof', None)
+            if (str(row.get('source_kind') or '').strip().casefold() != 'email'
+                    or not row.get('_source_binding_ref')
+                    or not row.get('_source_grouped_input')):
+                continue
+            candidates = [row]
+            try:
+                bind_parsed_rows({key: [row]}, registry, require_groups=True)
+            except Exception:
+                # Chunk checkpoints historically hashed source references with
+                # the chunk-local index. Rebase only when the exact native ID
+                # and mailbox yield one, and only one, evidence-valid entry in
+                # the current full registry. This is a proof check, not a
+                # title or position guess.
+                source_id = str(row.get('source_email_id') or
+                                row.get('gmail_id') or '').strip()
+                mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+                if len(str(row.get('source_ref') or '')) != 29:
+                    continue
+                saved_ref = str(row.get('source_ref') or '')
+                entry = aliases.get(saved_ref)
+                matches = ([entry] if entry is not None
+                           and entry.root_gmail_id == source_id
+                           and entry.mailbox_user_id == mailbox else [])
+                valid = []
+                for entry in matches:
+                    trial = rewrite_refs(row, saved_ref, entry.source_ref)
+                    try:
+                        bind_parsed_rows({key: [trial]}, registry,
+                                         require_groups=True)
+                    except Exception:
+                        continue
+                    valid.append(trial)
+                if len(valid) != 1:
+                    continue
+                candidates = valid
+            row = candidates[0]
+            # Copy only the authoritative rebinding fields back to the
+            # checkpoint row; editorial fields and identity remain untouched.
+            if row is not original_row:
+                original_row.update({field: row[field] for field in (
+                    'source_ref', 'source_email_id', 'gmail_id',
+                    'source_subject', 'source_sender',
+                    'source_mailbox_user_id', '_source_binding_ref',
+                    '_source_archive_token', '_source_field_refs')
+                    if field in row})
+                row = original_row
+            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+            proof_tuple = (
+                str(row.get('source_email_id') or row.get('gmail_id') or ''),
+                str(row.get('source_subject') or ''),
+                str(row.get('source_sender') or ''),
+                str(row.get('source_mailbox_user_id') or ''),
+            )
+            row['_source_quote_proof_source'] = proof_tuple
+            row['_source_mailbox_proof'] = (
+                _VERIFIED_SOURCE_MAILBOX, proof_tuple)
+    return parsed
+
+
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                  remember, caller, one_brain=None, checkpoint_context=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
@@ -4264,7 +4369,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return (saved['parsed'], None, saved.get('data') or {},
+            restored = _restore_source_binding_proofs(
+                saved['parsed'], source, user_id,
+                account_scope=(user or {}).get('email') or user_id)
+            return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     writer_source = source
     prompt = build_oneshot_prompt(
@@ -13000,7 +13108,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         if checkpoint_context is not None else None)
                     if isinstance(_sr_saved, dict) and isinstance(
                             _sr_saved.get('parsed'), dict):
-                        parsed = _sr_saved['parsed']
+                        parsed = _restore_source_binding_proofs(
+                            _sr_saved['parsed'], emails, user_id,
+                            account_scope=user_email or user_id)
                     else:
                         from first_letter_read import second_read
                         parsed = second_read(
@@ -14613,7 +14723,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -14750,7 +14862,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
