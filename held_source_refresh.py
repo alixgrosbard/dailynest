@@ -45,8 +45,18 @@ def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', c
         if not saved or not current or current.get('user_id')!=owner_id: reason='missing_or_foreign_row'
         elif not _facts(kind,saved,current): reason='non_source_facts_changed'
         else:
+            # A native ID plus mailbox ownership is only an access capability,
+            # not proof that this message supports this item. Require the
+            # existing reviewed source-proof stamp carried by the saved row or
+            # current row; never upgrade a legacy ID-only binding here.
+            proof = (saved.get('_source_quote_proof')
+                     or saved.get('_source_quote_proof_source')
+                     or current.get('_source_quote_proof')
+                     or current.get('_source_quote_proof_source'))
             source=_s(current.get('source_email_id')); mailbox=_s(current.get('source_mailbox_user_id'))
-            if native_gmail_id(source) and mailbox and authorized_mailbox(db,owner_id,mailbox): url=signed_item_email_url(base_url,owner_id,kind,item,source)
+            if (proof and native_gmail_id(source) and mailbox
+                    and authorized_mailbox(db,owner_id,mailbox)):
+                url=signed_item_email_url(base_url,owner_id,kind,item,source)
             if not url and calendar_builder:
                 try:url=calendar_builder(owner_id,kind,item,current,saved) or ''
                 except Exception:url=''
