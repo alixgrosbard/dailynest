@@ -1454,6 +1454,223 @@ def _one_brain_sender():
     return sender
 
 
+@pytest.mark.parametrize(('prior_dates', 'boundary_date', 'included', 'excluded'), [
+    (['2026-09-19'] * 9,
+     '2026-10-18', 'day 30 boundary', 'day 31 outside'),
+    (['2026-09-19'] * 9,
+     '2026-11-17', 'day 60 boundary', 'day 61 outside'),
+    (['2026-09-19'] * 8 + ['2026-11-17'],
+     '2026-12-17', 'day 90 boundary', 'day 91 outside'),
+])
+@pytest.mark.parametrize('kind', ['event', 'action'])
+def test_one_brain_horizon_expands_only_while_fewer_than_ten_rows_are_visible(
+        prior_dates, boundary_date, included, excluded, kind):
+    """Catches threshold or inclusive-boundary drift in the 30/60/90 rule."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    rows = [
+        {title_key: f'prior {index}', date_key: date}
+        for index, date in enumerate(prior_dates)
+    ]
+    rows.extend([
+        {title_key: included, date_key: boundary_date},
+        {title_key: excluded, date_key: {
+            '2026-10-18': '2026-10-19',
+            '2026-11-17': '2026-11-18',
+            '2026-12-17': '2026-12-18',
+        }[boundary_date]},
+    ])
+
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': rows if kind == 'event' else [],
+        'action_items': rows if kind == 'action' else [],
+    })
+    titles = [
+        item[title_key] for _heading, section_rows in sections
+        for row_kind, item in section_rows if row_kind == kind
+    ]
+
+    assert included in titles
+    assert excluded not in titles
+
+
+def test_one_brain_horizon_hidden_and_done_rows_do_not_prevent_expansion():
+    """Catches non-rendered rows incorrectly satisfying the ten-row threshold."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19'}
+              for index in range(8)],
+            {'title': 'hidden near', 'date': '2026-09-19',
+             'hidden_at': '2026-09-18'},
+            {'title': 'done near', 'date': '2026-09-19', 'done': True},
+            {'title': 'sixty day event', 'date': '2026-11-17'},
+            {'title': 'next summer', 'date': '2027-06-28'},
+        ],
+        'action_items': [],
+    }
+
+    sections = sender._one_brain_chronological_sections(parsed)
+    rendered = [
+        str(item.get('title') or item.get('task'))
+        for _heading, rows in sections for _kind, item in rows
+    ]
+
+    assert 'sixty day event' in rendered
+    assert 'hidden near' not in rendered
+    assert 'done near' not in rendered
+    assert 'next summer' not in rendered
+
+
+def test_one_brain_horizon_keeps_undated_invalid_and_overdue_rows():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'invalid date event', 'date': 'not-a-date'}],
+        'action_items': [
+            {'task': 'overdue task', 'deadline': '2026-09-01'},
+            {'task': 'undated task', 'deadline': None},
+        ],
+    })
+    rendered = [str(item.get('title') or item.get('task'))
+                for _heading, rows in sections for _kind, item in rows]
+
+    assert rendered == ['overdue task', 'invalid date event', 'undated task']
+
+
+def test_one_brain_horizon_is_shared_by_html_text_subject_and_manifest():
+    """Catches a deferred row leaking through a companion surface or count."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19',
+               '_ledger_id': f'n{index}'} for index in range(10)],
+            {'title': 'deferred essential event', 'date': '2027-06-28',
+             '_editorial_layer': 'must_know', '_ledger_id': 'far-event'},
+        ],
+        'action_items': [{
+            'task': 'near deadline for deferred event',
+            'deadline': '2026-09-20', '_ledger_id': 'near-action',
+        }],
+    }
+    original = copy.deepcopy(parsed)
+
+    html = sender._generate_html_v2(parsed, 12)
+    text = sender._generate_text(parsed, 12)
+    subject = sender._generate_subject(parsed)
+
+    assert 'near deadline for deferred event' in html
+    assert 'near deadline for deferred event' in text
+    assert 'deferred essential event' not in html
+    assert 'deferred essential event' not in text
+    assert 'deferred essential event' not in subject
+    assert sender._v2_rendered_op_row_count == 11
+    assert sender._render_horizon_days == 30
+    assert [item.get('_ledger_id') for _kind, item
+            in sender._v2_rendered_op_items][-1] == 'near-action'
+    assert parsed == original
+
+
+def test_one_brain_horizon_recomputes_when_the_same_sender_advances_in_time():
+    """Catches a cached render projection permanently hiding future rows."""
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19'}
+              for index in range(10)],
+            {'title': 'winter concert', 'date': '2026-12-17'},
+        ],
+        'action_items': [],
+    }
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    first = sender._generate_html_v2(parsed, 11)
+    sender._v2_local_now_cache = datetime(2026, 11, 18, 7, 0)
+    later = sender._generate_html_v2(parsed, 11)
+
+    assert 'winter concert' not in first
+    assert 'winter concert' in later
+
+
+def test_one_brain_live_ledger_conserves_only_rows_due_for_this_render():
+    """Catches horizon-deferred IDs becoming false missing-row failures."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    near_ids = [f'n{index}' for index in range(10)]
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': near_ids + ['far'],
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19',
+               '_ledger_id': row_id}
+              for index, row_id in enumerate(near_ids)],
+            {'title': 'next summer', 'date': '2027-06-28',
+             '_ledger_id': 'far'},
+        ],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 11)
+    manifest = sender._enforce_letter_ledger_conservation(parsed)
+
+    assert manifest['conservation_ok'] is True
+    assert manifest['due_ids'] == near_ids
+    assert manifest['render_deferred_ids'] == ['far']
+    assert manifest['rendered_ids'] == near_ids
+    assert parsed['_letter_ledger_due_ids'] == near_ids + ['far']
+
+
+def test_one_brain_live_ledger_accepts_a_letter_with_every_row_deferred():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['far'],
+        'events': [{
+            'title': 'next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    manifest = sender._enforce_letter_ledger_conservation(parsed)
+
+    assert manifest['conservation_ok'] is True
+    assert manifest['due_ids'] == []
+    assert manifest['render_deferred_ids'] == ['far']
+    assert manifest['rendered_ids'] == []
+
+
+def test_one_brain_live_ledger_still_fails_for_a_due_id_missing_from_input():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['missing', 'far'],
+        'events': [{
+            'title': 'next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    with pytest.raises(RuntimeError, match='missing=missing'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
 def test_one_brain_renderer_is_one_complete_chronological_letter():
     """Writer layers cannot override date order or delete the long tail."""
     sender = _one_brain_sender()

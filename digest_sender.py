@@ -4674,8 +4674,18 @@ class DigestSender:
         parsed_data = parsed_data or {}
         if not parsed_data.get('_letter_ledger_live'):
             return None
-        due = [str(value) for value in
-               (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        raw_due = [str(value) for value in
+                   (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        render_deferred = []
+        if parsed_data.get('_one_brain_two_layer'):
+            projection = self._one_brain_render_projection(parsed_data)
+            deferred_set = set(
+                projection.get('_render_deferred_ledger_ids') or [])
+            render_deferred = [row_id for row_id in raw_due
+                               if row_id in deferred_set]
+        else:
+            deferred_set = set()
+        due = [row_id for row_id in raw_due if row_id not in deferred_set]
         emitted = []
         for _kind, item in (getattr(
                 self, '_v2_rendered_op_items', None) or []):
@@ -4692,10 +4702,11 @@ class DigestSender:
                           if count > 1 or due_counts[row_id] > 1)
         unexpected = sorted(row_id for row_id in emitted_counts
                             if row_id not in due_counts)
-        if not due and not parsed_data.get('_empty_proven'):
+        if not raw_due and not parsed_data.get('_empty_proven'):
             missing = ['empty-proof']
         manifest = {
             'due_ids': due,
+            'render_deferred_ids': render_deferred,
             'rendered_ids': emitted,
             'missing_ids': missing,
             'repeated_ids': repeated,
@@ -5798,6 +5809,58 @@ class DigestSender:
             return False
         return True
 
+    def _one_brain_render_projection(self, parsed_data: Dict) -> Dict:
+        """Return the rows eligible for this letter's 30/60/90 day window.
+
+        The source letter is never changed. Undated, invalid-date, and overdue
+        rows remain eligible and count toward the ten-row threshold. Each row
+        stands on its own, so a near action deadline survives even when its
+        related event is beyond the selected horizon.
+        """
+        source = parsed_data or {}
+        today = self._v2_now_local().date()
+        candidates = []
+        for kind, key in (('event', 'events'), ('action', 'action_items')):
+            date_key = 'date' if kind == 'event' else 'deadline'
+            for item in source.get(key) or []:
+                if not self._one_brain_row_is_visible(item):
+                    continue
+                value = str(item.get(date_key) or '').strip()
+                try:
+                    day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+                except (TypeError, ValueError):
+                    day = None
+                candidates.append((kind, item, day))
+
+        horizon_days = 90
+        for candidate_days in (30, 60, 90):
+            cutoff = today + timedelta(days=candidate_days)
+            eligible_count = sum(
+                1 for _kind, _item, day in candidates
+                if day is None or day <= cutoff)
+            horizon_days = candidate_days
+            if eligible_count >= 10:
+                break
+
+        cutoff = today + timedelta(days=horizon_days)
+        projected = dict(source)
+        projected['events'] = []
+        projected['action_items'] = []
+        deferred_ledger_ids = []
+        for kind, item, day in candidates:
+            if day is not None and day > cutoff:
+                ledger_id = str(item.get('_ledger_id') or '').strip()
+                if ledger_id:
+                    deferred_ledger_ids.append(ledger_id)
+                continue
+            key = 'events' if kind == 'event' else 'action_items'
+            projected[key].append(item)
+
+        projected['_render_horizon_days'] = horizon_days
+        projected['_render_deferred_ledger_ids'] = deferred_ledger_ids
+        self._render_horizon_days = horizon_days
+        return projected
+
     def _generate_subject(self, parsed_data: Dict) -> str:
         subject = self._generate_subject_impl(parsed_data)
         # EVENING_LETTER_TOMORROW safety net: whichever lever produced the
@@ -5816,6 +5879,7 @@ class DigestSender:
 
     def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
+            parsed_data = self._one_brain_render_projection(parsed_data)
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
                 return f"The week ahead, {_first}."
@@ -6576,7 +6640,8 @@ class DigestSender:
         return ' & '.join(parts)
 
     def _one_brain_chronological_sections(self, parsed_data: Dict):
-        """Group every visible writer row by time, without interpreting it."""
+        """Group every horizon-eligible writer row by time."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().date()
         tomorrow = today + timedelta(days=1)
         grouped = {
@@ -6653,6 +6718,7 @@ class DigestSender:
         render on this letter (wrong day, wrong account, flag off)."""
         try:
             from week_view import week_view_active, build_week
+            parsed_data = self._one_brain_render_projection(parsed_data)
             force = bool((parsed_data or {}).get('_force_week_view'))
             if not week_view_active(self._one_brain_account_email(),
                                     self._v2_now_local(), force=force):
@@ -6684,6 +6750,7 @@ class DigestSender:
             from day_highlights import collect_highlights, enabled_for
             if not enabled_for(self._one_brain_account_email(), self._v2_now_local()):
                 return []
+            parsed_data = self._one_brain_render_projection(parsed_data)
             return collect_highlights(parsed_data, self._one_brain_row_is_visible,
                                       self._v2_now_local().date().isoformat())
         except Exception as e:
@@ -6759,6 +6826,7 @@ class DigestSender:
             return []
         try:
             from sunday_planning import collect_notes
+            parsed_data = self._one_brain_render_projection(parsed_data)
             return collect_notes(
                 parsed_data, self._one_brain_row_is_visible,
                 self._v2_now_local().date())
@@ -6837,6 +6905,7 @@ class DigestSender:
 
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         heading = ('YOUR WEEK AHEAD.'
                    if self._one_brain_sunday_planning_active()
@@ -25478,7 +25547,8 @@ class DigestSender:
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
-        """Pure chronological letter. No downstream relevance or size policy."""
+        """Chronological letter projected through the adaptive date horizon."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         self._v2_rendered_op_rows = []
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
