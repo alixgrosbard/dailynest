@@ -279,9 +279,9 @@ class TestProcessorTimeGate:
         process_incomplete_onboarding_emails(db=temp_db, now_utc=self.MON_10AM_ET)
         assert sent == ['io_later@x.com']
 
-    def test_gate_can_be_disabled_via_env_for_emergency_rollback(self, temp_db, monkeypatch):
-        """RESCUE_EMAIL_TIME_GATE_ENABLED=0 reverts to send-the-moment-eligible,
-        the pre-fix behavior (still with the corrected 24h cutoff)."""
+    def test_customer_floor_remains_when_legacy_gate_is_disabled(self, temp_db, monkeypatch):
+        """The rollback flag may remove the old weekday restriction, but it
+        cannot permit an overnight customer send."""
         monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
         uid = self._incomplete_onboarding_user(temp_db, 'io_gateoff@x.com')
         sent = []
@@ -290,6 +290,8 @@ class TestProcessorTimeGate:
         monkeypatch.setattr(email_service, 'send_incomplete_onboarding_email',
                              lambda to_email, user_name: sent.append(to_email))
         process_incomplete_onboarding_emails(db=temp_db, now_utc=self.MON_3AM_ET)
+        assert sent == []
+        process_incomplete_onboarding_emails(db=temp_db, now_utc=self.MON_10AM_ET)
         assert sent == ['io_gateoff@x.com']
 
     def test_gate_enabled_helper_defaults_on(self, monkeypatch):

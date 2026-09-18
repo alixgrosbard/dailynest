@@ -163,7 +163,7 @@ def test_recovery_alert_retry_sends_only_founder_notice_after_customer_success(
     monkeypatch.setattr(fn, "_default_sender", founder_sender)
 
     outcome = lifecycle.process_incomplete_signup(
-        temp_db, now=datetime(2026, 9, 16, 12, 0), sender=customer_sender)
+        temp_db, now=datetime(2026, 9, 16, 15, 0), sender=customer_sender)
     assert outcome["sent"] == 1
     assert len(customer_calls) == 1
     customer_row = temp_db.get_lifecycle_send(

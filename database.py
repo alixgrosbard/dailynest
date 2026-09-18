@@ -18638,7 +18638,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name FROM users
+                    SELECT id, email, display_name, timezone FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -18657,7 +18657,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
@@ -19200,7 +19200,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            payment_dunning_episode_id,
                            payment_dunning_started_at,
                            stripe_subscription_id, stripe_customer_id

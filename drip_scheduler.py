@@ -4,7 +4,7 @@ Handles scheduling, querying, and sending drip emails based on user signup dates
 """
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 
 from database import Database
@@ -564,7 +564,7 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
             print(f"[AbandonedBilling] Founder alert failed for {user['email']}: {e}")
 
 
-def process_reauth_rescue(db: Database = None):
+def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
     """Hourly RE-AUTH RESCUE sweep (2026-07-06, jsedlis incident). Two phases,
     both fail-open:
 
@@ -582,6 +582,8 @@ def process_reauth_rescue(db: Database = None):
        path must not send alongside it.
     """
     db = db or Database()
+    if now_utc is None:
+        now_utc = datetime.now(timezone.utc)
 
     # Phase 1 — backfill detection + one-time founder alert.
     try:
@@ -645,6 +647,14 @@ def process_reauth_rescue(db: Database = None):
         if not reauth_rescue_allows(u.get('email')):
             print(f"[ReauthRescue] {u.get('email')} not in "
                   f"REAUTH_RESCUE_ACCOUNTS; skipped")
+            continue
+        try:
+            from lifecycle import _is_morning_send_hour
+            if not _is_morning_send_hour(u.get('timezone'), now_utc):
+                continue
+        except Exception as e:
+            # Fail closed if the customer-local clock cannot be evaluated.
+            print(f"[ReauthRescue] send window check failed for {u.get('email')}: {e}")
             continue
         try:
             send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
@@ -762,8 +772,9 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
     abandoned-billing follow-up doesn't catch them. Called periodically
     by the scheduler alongside drip processing.
 
-    Only actually SENDS during the user's own Mon-Fri 10am-local hour (see
-    RESCUE_EMAIL_TIME_GATE_ENABLED above); a user eligible outside that
+    Only actually sends during the user's own 10am-noon local window. When
+    RESCUE_EMAIL_TIME_GATE_ENABLED is on, the older weekday-10am rule still
+    applies as an additional restriction. A user eligible outside the active
     window is left untouched and picked up on a later hourly tick.
 
     now_utc is injectable for tests; production callers pass None and get
@@ -791,14 +802,25 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
     print(f"[IncompleteOnboarding] Found {len(eligible_users)} eligible user(s)")
 
     from email_service import send_incomplete_onboarding_email
-
-    gate_on = _rescue_email_time_gate_enabled()
+    from lifecycle import _is_morning_send_hour
 
     for user in eligible_users:
-        if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
+        try:
+            in_window = _is_morning_send_hour(user.get('timezone'), now_utc)
+        except Exception as e:
+            print(f"[IncompleteOnboarding] send window check failed for {user.get('email')}: {e}")
+            in_window = False
+        if not in_window:
             # Not a good local hour for this user yet — leave sent_at NULL so
             # they stay eligible and get picked up on a later hourly tick,
-            # once their local clock reaches the next Mon-Fri 10am window.
+            # once their local clock reaches the next eligible 10am-noon
+            # window (and the legacy weekday rule, when enabled).
+            continue
+        # Preserve the legacy weekday-10am gate when enabled, while the
+        # shared 10:00–11:59 local guard remains mandatory.
+        if (_rescue_email_time_gate_enabled()
+                and not _is_good_rescue_email_send_time(
+                    user.get('timezone'), now_utc=now_utc)):
             continue
         try:
             send_incomplete_onboarding_email(

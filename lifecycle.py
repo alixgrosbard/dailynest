@@ -176,18 +176,37 @@ def _parse_dt(value) -> Optional[datetime]:
     if value is None or value == '':
         return None
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None) if value.tzinfo else value
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
     text = str(value).strip()
     if not text:
         return None
     try:
-        return datetime.fromisoformat(text.replace('Z', ''))
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
     except Exception:
         return None
 
 
 def _now() -> datetime:
     return datetime.utcnow()
+
+
+def _utc_naive(value: datetime = None) -> datetime:
+    """Normalize injected clocks for lifecycle delay arithmetic.
+
+    Database lifecycle timestamps are stored as UTC-naive strings. A caller
+    may provide either an aware UTC/local datetime or a naive UTC datetime;
+    normalize both before subtracting delays so a timezone marker cannot
+    accidentally bypass or crash a reminder.
+    """
+    current = value if value is not None else _now()
+    if current.tzinfo is not None:
+        return current.astimezone(timezone.utc).replace(tzinfo=None)
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +259,18 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                     now: datetime = None,
                     from_name: str = None) -> str:
     """Claim the unique row, send, stamp provider id. Duplicate claims skip."""
+    routine_window_steps = {
+        'reconnect': {'reconnect_1', 'reconnect_2', 'reconnect_3'},
+        'signup': {'signup_10', 'signup_11', 'signup_12'},
+        'founder_checkin': {'checkin'},
+        'trial': {'trial_14_no_card'},
+        'payment_failure': {'payment_22'},
+    }
+    if step in routine_window_steps.get(campaign, set()):
+        window_now = _utc_naive(now)
+        if not _is_morning_send_hour(user.get('timezone'), window_now):
+            return 'outside_customer_window'
+        now = window_now
     created = (now or _now()).isoformat()
     if not record_send(db, user, campaign, step, episode_id=episode_id,
                        trigger=trigger, send_status='claimed',
@@ -639,6 +670,12 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_inactive'
     if not user.get('reauth_required_at'):
         return 'skip_not_paused'
+    # Routine reconnect reminders belong in the customer's 10:00–11:59
+    # local window. Return before episode creation, lifecycle claim, or
+    # founder receipt so the next hourly tick can try again cleanly.
+    now = _utc_naive(now)
+    if not _is_morning_send_hour(user.get('timezone'), now):
+        return 'outside_customer_window'
     episode = (user.get('reconnect_episode_id') or '').strip()
     if not episode:
         episode = db.ensure_reconnect_episode(user['id'])
@@ -1565,9 +1602,13 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
     the onboarding flag is on. Does not send the old abandoned-billing
     card-ask (that stays its own processor; card-free already no-ops it)."""
     counts = {}
-    now = now or _now()
+    now = _utc_naive(now)
     for user in db.get_active_users():
         if _grandfathered(user) or not user.get('email'):
+            continue
+        # All three incomplete-signup reminders share the same customer-local
+        # window. Deferring here happens before any claim or founder notice.
+        if not _is_morning_send_hour(user.get('timezone'), now):
             continue
         created = _parse_dt(user.get('created_at'))
         if created is None:
@@ -2014,7 +2055,7 @@ def queue_next_7_days(db=None, now: datetime = None,
                 'what': f'new customer: {label}',
                 'subject': build_gmail_not_connected_email(
                     'there', 1 if step == 'signup_10' else 2)['subject'],
-                'sends_in_their_morning': 'hourly when due',
+                'sends_in_their_morning': '10am-noon, their own timezone',
                 'will_actually_send': onboarding_on,
                 'blocked_by': (None if onboarding_on else
                                'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),
