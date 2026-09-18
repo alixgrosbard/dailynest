@@ -3,6 +3,8 @@ import inspect
 import pytest
 import oneshot_digest
 import main
+from tests.test_first_letter_may1 import live_path
+from tests.test_briefing_memory_restart import _create_context, _source, _writer
 from briefing_checkpoints import CheckpointContext, Checkpoints
 from briefing_memory_restart import run_memory_stage
 from database import Database
@@ -41,6 +43,251 @@ def test_enabled_gate_evaluation_failure_fails_closed(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="memory normal path gate failed"):
         main._memory_normal_path_gate(FOUNDER)
+
+
+def test_flag_off_keeps_legacy_live_call_graph(live_path, monkeypatch):
+    monkeypatch.delenv(memory_live.ENABLED_ENV, raising=False)
+    out = main._run_oneshot_live_digest(
+        object(), {'id': 'u1', 'email': 'x@y.com'}, 'u1', 'x@y.com',
+        'job1', ['x@y.com'], {'web_server': {}})
+    assert out is not None
+    brief = next(item[1] for item in live_path
+                 if isinstance(item, tuple) and item[0] == 'brief')
+    assert 'memory_normal_path' not in brief
+    assert 'send' in live_path
+
+
+def test_enabled_nonallowlisted_account_keeps_legacy_live_call_graph(
+        live_path, monkeypatch):
+    monkeypatch.setenv(memory_live.ENABLED_ENV, '1')
+    monkeypatch.delenv(memory_live.ACCOUNTS_ENV, raising=False)
+    out = main._run_oneshot_live_digest(
+        object(), {'id': 'u1', 'email': 'x@y.com'}, 'u1', 'x@y.com',
+        'job1', ['x@y.com'], {'web_server': {}})
+    assert out is not None
+    brief = next(item[1] for item in live_path
+                 if isinstance(item, tuple) and item[0] == 'brief')
+    assert 'memory_normal_path' not in brief
+    assert 'send' in live_path
+
+
+def test_retained_context_only_result_reaches_sender_without_operational_rows(
+        live_path, monkeypatch):
+    parsed = {
+        'summary': 'Remembered pickup instructions.',
+        'events': [], 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [], '_email_count': 0,
+        '_memory_context_rows': [{'section': 'Today', 'item_id': 'ctx-1'}],
+    }
+    calls = []
+    monkeypatch.setattr(main, '_memory_normal_path_gate', lambda _email: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *args, **kwargs: calls.append(kwargs) or parsed,
+    )
+    out = main._run_oneshot_live_digest(
+        object(), {'id': 'u1', 'email': 'alixgrosbard@gmail.com'}, 'u1',
+        'alixgrosbard@gmail.com', 'job1', ['alixgrosbard@gmail.com'],
+        {'web_server': {}})
+    assert out is parsed
+    assert calls and calls[0]['memory_normal_path'] is True
+    assert 'send' in live_path
+    assert parsed['events'] == []
+    assert parsed['action_items'] == []
+
+
+@pytest.mark.parametrize('error', [
+    'memory display binding changed before persistence: parent Hide',
+    'memory display binding changed before persistence: revision changed',
+])
+def test_post_writer_context_race_reaches_main_zero_send(
+        live_path, monkeypatch, error):
+    monkeypatch.setattr(main, '_memory_normal_path_gate', lambda _email: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *args, **kwargs: {'error': error},
+    )
+    out = main._run_oneshot_live_digest(
+        object(), {'id': 'u1', 'email': 'alixgrosbard@gmail.com'}, 'u1',
+        'alixgrosbard@gmail.com', 'job1', ['alixgrosbard@gmail.com'],
+        {'web_server': {}})
+    assert out is None
+    assert 'send' not in live_path
+
+
+def test_daily_chunk_mode_and_explicit_remember_override_are_frozen(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.setattr(oneshot_digest, 'should_run_school_start_lookback',
+                        lambda *args, **kwargs: False)
+    db = Database(str(tmp_path / 'daily-chunk.db'))
+    user_id = db.create_user('parent@example.com', 'google-parent')
+    user = db.get_user(user_id)
+    sources = [{
+        'gmail_id': f'mail-{index}', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-15 09:00:00', 'body': f'Note {index}',
+    } for index in range(41)]
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = store.claim(
+        user['household_id'], '2026-09-15T07:00:00-04:00', 'daily', 1,
+        'daily-chunk-test', input_manifest={'source': 'mail-0'},
+        pipeline_version='briefing-pipeline-v1')
+    context = CheckpointContext(store, claim.build_id, claim.lease_token)
+    writer = []
+
+    def fake_gathered(*args, **kwargs):
+        del args
+        writer.append(kwargs)
+        return {'summary': 'chunked', 'events': [], 'action_items': [],
+                'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+    def fake_stage(_db, _context, owner, day, frozen_sources, _settings,
+                   write_fn, *, acceptance_time, context_only):
+        del acceptance_time, context_only
+        return {'parsed': write_fn({'schema_version': 1, 'owner_id': owner,
+                                    'as_of': day, 'facts': [],
+                                    'manifest': {'input_digest': 'chunk'}},
+                                   frozen_sources),
+                'memory': {'incomplete': False}}
+
+    monkeypatch.setattr(oneshot_digest, '_brief_gathered', fake_gathered)
+    monkeypatch.setattr(oneshot_digest, 'build_remember_block',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            AssertionError('explicit override was rebuilt')))
+    monkeypatch.setattr('briefing_memory_restart.run_memory_stage', fake_stage)
+    monkeypatch.setattr(
+        oneshot_digest, 'ensure_one_brain_letter_has_row',
+        lambda _db, _uid, _email, parsed, emails, *_args, **_kwargs:
+        (parsed, emails))
+    for name in ('recover_published_school_days', 'attach_source_from_store',
+                 'attach_source_from_emails', '_gate_source_links',
+                 'validate_source_series_metadata', 'finalize_one_brain_letter'):
+        monkeypatch.setattr(oneshot_digest, name,
+                            lambda parsed, *args, **kwargs: parsed)
+    monkeypatch.setattr(oneshot_digest, 'apply_writer_state_updates',
+                        lambda *args, **kwargs: args[2])
+    monkeypatch.setattr(oneshot_digest, 'persist_one_brain_letter',
+                        lambda *args, **kwargs: args[2])
+    result = oneshot_digest.run_oneshot_digest(
+        db, user_id, emails=sources, persist=True, as_of='2026-09-15',
+        check=False, checkpoint_context=context, memory_normal_path=True,
+        remember_override='EXPLICIT REMEMBER')
+    assert not result.get('error')
+    assert writer[0]['caller'] == 'oneshot_digest.brief_chunks'
+    assert writer[0]['chunk_size'] == oneshot_digest.ONE_BRAIN_DAILY_CHUNK
+    assert writer[0]['remember_block'] == 'EXPLICIT REMEMBER'
+
+
+def test_typed_memory_facts_are_not_repeated_in_remember_prose(monkeypatch):
+    class DB:
+        def get_dismissed_titles(self, _user_id, limit):
+            return []
+
+        def get_open_action_items(self, _user_id, as_of):
+            return []
+
+        def get_week_ahead_events(self, _user_id, as_of):
+            return []
+
+    block = oneshot_digest.build_remember_block(
+        DB(), 'owner', 'parent@example.com', '2026-09-15',
+        memory_snapshot={'owner_id': 'owner', 'facts': [{
+            'kind': 'context', 'item_id': 'ctx-1', 'memory_ref': 'mem-1',
+            'fields': {'instructions': 'Aunt Maya may pick up Jack'},
+        }]})
+    assert 'Aunt Maya may pick up Jack' not in block
+
+
+def test_saved_writer_response_retries_without_duplicate_rows_or_writer_calls(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.setattr(oneshot_digest, 'should_run_school_start_lookback',
+                        lambda *args, **kwargs: False)
+    db = Database(str(tmp_path / 'resume-normal-path.db'))
+    user_id = db.create_user('parent@example.com', 'google-parent')
+    user = db.get_user(user_id)
+    source = _source()
+    _create_context(db, user_id)
+    store = Checkpoints(str(db.db_path), enabled=True, lease_seconds=3600)
+    claim = store.claim(
+        user['household_id'], '2026-09-15T07:00:00-04:00', 'daily', 1,
+        'resume-normal-path', input_manifest={'source': 'mail-1'},
+        pipeline_version='briefing-pipeline-v1')
+    context = CheckpointContext(store, claim.build_id, claim.lease_token)
+    writer_calls = []
+
+    def writer(*args, **kwargs):
+        frozen_sources = args[2]
+        snapshot = kwargs['memory_snapshot']
+        writer_calls.append(True)
+        result = _writer(frozen_sources)(snapshot, frozen_sources)
+        result['action_items'] = [{
+            'task': 'Pack the folder', 'gmail_id': frozen_sources[0]['gmail_id'],
+            'source_mailbox_user_id': frozen_sources[0]['source_mailbox_user_id'],
+        }]
+        return result
+
+    monkeypatch.setattr(oneshot_digest, '_brief_gathered', writer)
+    monkeypatch.setattr(
+        oneshot_digest, 'ensure_one_brain_letter_has_row',
+        lambda _db, _uid, _email, parsed, emails, *_args, **_kwargs:
+        (parsed, emails))
+    for name in ('recover_published_school_days', 'attach_source_from_store',
+                 'attach_source_from_emails', '_gate_source_links',
+                 'validate_source_series_metadata', 'finalize_one_brain_letter'):
+        monkeypatch.setattr(oneshot_digest, name,
+                            lambda parsed, *args, **kwargs: parsed)
+    first = oneshot_digest.run_oneshot_digest(
+        db, user_id, emails=[source], persist=True, as_of='2026-09-15',
+        check=False, checkpoint_context=context, memory_normal_path=True)
+    second = oneshot_digest.run_oneshot_digest(
+        db, user_id, emails=[source], persist=True, as_of='2026-09-15',
+        check=False, checkpoint_context=context, memory_normal_path=True)
+    assert not first.get('error')
+    assert not second.get('error')
+    assert len(writer_calls) == 1
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM action_items WHERE user_id=?',
+            (user_id,)).fetchone()[0] == 1
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM briefing_memory_receipts WHERE build_id=?',
+            (claim.build_id,)).fetchone()[0] == 1
+        assert conn.execute(
+            'SELECT COUNT(*) FROM briefing_checkpoints '
+            'WHERE build_id=? AND stage_key=?',
+            (claim.build_id, 'memory-stage-response-v1')).fetchone()[0] == 1
+
+
+def test_strict_persistence_failure_is_zero_send_then_retry_sends_once(
+        live_path, monkeypatch):
+    retained = {
+        'summary': 'Retained context.', 'events': [], 'action_items': [],
+        '_memory_stage': {'applied': [], 'reused': []}, '_email_count': 0,
+    }
+    responses = [
+        {'error': 'strict action persistence failed',
+         '_memory_stage': retained['_memory_stage']}, retained,
+    ]
+    calls = []
+    monkeypatch.setattr(main, '_memory_normal_path_gate', lambda _email: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *args, **kwargs: calls.append(kwargs) or responses.pop(0),
+    )
+    kwargs = {
+        'db': object(), 'user': {'id': 'u1',
+                                     'email': 'alixgrosbard@gmail.com'},
+        'user_id': 'u1', 'user_email': 'alixgrosbard@gmail.com',
+        'job_id': 'job1', 'recipient_emails': ['alixgrosbard@gmail.com'],
+        'config': {'web_server': {}},
+    }
+    assert main._run_oneshot_live_digest(**kwargs) is None
+    assert 'send' not in live_path
+    assert main._run_oneshot_live_digest(**kwargs) is retained
+    assert live_path.count('send') == 1
+    assert len(calls) == 2
 
 
 def test_oneshot_runner_exposes_opt_in_memory_stage_seam():

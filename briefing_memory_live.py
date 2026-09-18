@@ -40,4 +40,3 @@ def normal_path_enabled_for(email):
         if _normalized_email(item)
     }
     return address in selected
-
