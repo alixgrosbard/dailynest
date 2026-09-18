@@ -348,6 +348,82 @@ def test_verified_ecfs_preset_resolves_real_prefixed_family_row(tmp_path):
     assert sender._v2_source_url('', row['source_subject'], item=wrong_title) == ''
 
 
+@pytest.mark.parametrize(('preset_key', 'child_school', 'expected_url'), [
+    (
+        'mps-2026-27',
+        'Keewaydin Elementary',
+        'https://resources.finalsite.net/images/v1773169079/mplsk12mnus/'
+        'ge5clwh0shgydwvthwbs/SYCalendar-English-2026-27.pdf',
+    ),
+    (
+        'cobb-harrison-high-2026-27',
+        'Harrison High School',
+        'https://media.cobbk12.org/media/WWWCobb/medialib/'
+        '2026-27-year-at-a-glance.59da33112275.pdf',
+    ),
+    (
+        'cobb-lost-mountain-middle-2026-27',
+        'Lost Mountain Middle School',
+        'https://media.cobbk12.org/media/WWWCobb/medialib/'
+        '2026-27-year-at-a-glance.59da33112275.pdf',
+    ),
+    (
+        'fwisd-waverly-park-2026-27',
+        'Waverly Park',
+        'https://resources.finalsite.net/images/v1789593116/fwisdorg/'
+        'jucfh8l7efkl4n1nio8g/Calendar-2026-2027_Traditional-English.pdf',
+    ),
+    (
+        'hopkins-eisenhower-2026-27',
+        'Eisenhower Elementary Hopkins',
+        'https://www.hopkinsschools.org/fs/resource-manager/view/'
+        'b207b195-c695-41e7-869b-0cd2d6158af3',
+    ),
+])
+def test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href(
+        tmp_path, preset_key, child_school, expected_url):
+    from bs4 import BeautifulSoup
+    from digest_sender import DigestSender
+
+    preset = sc.PRESETS[preset_key]
+    db = Database(db_path=str(tmp_path / f'{preset_key}.db'))
+    uid = db.create_user(f'{preset_key}@example.com', preset_key, 'Parent')
+    db.update_user(uid, timezone=preset['timezone'])
+    db.add_child(uid, 'Casey', school=child_school)
+    sc.apply_dates(
+        db,
+        preset['school_key'],
+        preset['school_name'],
+        list(preset['dates']),
+        source='preset',
+    )
+    stored_calendar = db.get_school_calendar_by_key(preset['school_key'])
+    assert all(
+        sc.published_source_url(stored_calendar, published) == expected_url
+        for published in preset['dates']
+    )
+    published = preset['dates'][0]
+    item = {
+        'title': f"{preset['school_name']}: {published['title']}",
+        'date': published['date'],
+        'end_date': published.get('end_date'),
+        'child': 'Casey',
+        'location': preset['school_name'],
+        'source': 'school_calendar',
+        '_school_calendar': True,
+        '_school_calendar_key': preset['school_key'],
+        '_school_calendar_children': ['Casey'],
+        'source_subject': 'published school calendar',
+    }
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+
+    assert sender._v2_source_url('', item['source_subject'], item=item) == expected_url
+    rendered = sender._v2_one_brain_row(item, 'event')
+    links = BeautifulSoup(rendered, 'html.parser').find_all('a', string='See source')
+    assert len(links) == 1
+    assert links[0]['href'] == expected_url
+
+
 def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_path):
     from digest_sender import DigestSender
     db = Database(db_path=str(tmp_path / 'range-source.db'))

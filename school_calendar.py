@@ -355,6 +355,10 @@ PRESETS = {
         'generic': True,
         'domains': ('mpls.k12.mn.us', 'mpschools.org'),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1773169079/'
+            'mplsk12mnus/ge5clwh0shgydwvthwbs/'
+            'SYCalendar-English-2026-27.pdf'),
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
         'schools': ('keewaydin',),
         'dates': MPS_2026_27,
@@ -370,6 +374,9 @@ PRESETS = {
         'families': ('krissi85de@gmail.com',),
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'place_words': ('cobb', 'cobbk12', 'kennesaw', 'harrison high'),
         'dates': COBB_HARRISON_HIGH_2026_27,
     },
@@ -378,6 +385,9 @@ PRESETS = {
         'school_name': 'Lost Mountain Middle School',
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'dates': COBB_LOST_MOUNTAIN_MIDDLE_2026_27,
     },
 
@@ -405,6 +415,9 @@ PRESETS = {
         'families': ('norafmurphy@gmail.com',),
         'domains': ('hopkinsschools.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://www.hopkinsschools.org/fs/resource-manager/view/'
+            'b207b195-c695-41e7-869b-0cd2d6158af3'),
         'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
         'dates': HOPKINS_EISENHOWER_2026_27,
     },
@@ -413,6 +426,10 @@ PRESETS = {
         'school_name': 'Waverly Park',
         'domains': ('fwisd.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1789593116/fwisdorg/'
+            'jucfh8l7efkl4n1nio8g/'
+            'Calendar-2026-2027_Traditional-English.pdf'),
         'place_words': ('fwisd', 'fort worth', 'fortworth'),
         'dates': FWISD_WAVERLY_PARK_2026_27,
     },
