@@ -260,14 +260,25 @@ def test_active_opening_keeps_normal_rows_and_plain_text_in_sync(monkeypatch):
     html = sender._generate_html_v2(parsed, 1)
     text = sender._generate_text_one_brain(parsed)
 
-    assert 'Today at a glance' in html
-    assert 'TODAY AT A GLANCE.' in text
+    assert 'Before you head out' in html
+    assert 'BEFORE YOU HEAD OUT.' in text
     assert html.count('Friday Play Club') >= 2
     assert text.count('Friday Play Club') == 2
     assert '3:30 PM to 5:00 PM' in html and 'Central Park green space' in text
-    assert html.index('Today at a glance') < html.index('CLASSROOM FRAGMENT')
-    assert text.index('TODAY AT A GLANCE.') < text.index('CLASSROOM FRAGMENT')
+    assert html.index('Before you head out') < html.index('CLASSROOM FRAGMENT')
+    assert text.index('BEFORE YOU HEAD OUT.') < text.index('CLASSROOM FRAGMENT')
     assert sender._v2_rendered_op_row_count == 1
+
+
+def test_opening_heading_uses_the_recipient_slot_not_overnight_render_clock():
+    class _Db:
+        def __init__(self, slot): self.slot = slot
+        def get_user(self, _user_id): return {'digest_time': self.slot}
+    for slot, expected in [('11:59', 'Before you head out'), ('12:00', 'For the rest of your day'),
+                           ('18:00', 'For the rest of your day')]:
+        sender = DigestSender(None, 'https://dailynest.io', _Db(slot), 'u1')
+        sender._v2_local_now_cache = datetime(2026, 9, 17, 22, 0)
+        assert sender._one_brain_day_highlights_heading() == expected
 
 
 def test_opening_does_not_relabel_unknown_child_as_family(monkeypatch):
