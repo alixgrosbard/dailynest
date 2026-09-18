@@ -1366,12 +1366,15 @@ def test_send_shadow_real_renderer_emits_owned_canonical_source(
     """The send boundary validates the URL produced by the live renderer."""
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    from datetime import date, timedelta
     from database import Database
     from html import unescape
     from urllib.parse import parse_qs, urlsplit
 
+    shadow_email = 'shadow-source-fixture@example.com'
+    event_date = (date.today() + timedelta(days=3)).isoformat()
     db = Database(db_path=str(tmp_path / 'dailynest.db'))
-    user_id = db.create_user('beckykatzdavis@gmail.com', 'g-shadow-real',
+    user_id = db.create_user(shadow_email, 'g-shadow-real',
                              'Becky')
     source_id = 'abcdef0123456789abcdef0123456789'
     event_id = 'event-shadow-real'
@@ -1379,7 +1382,7 @@ def test_send_shadow_real_renderer_emits_owned_canonical_source(
         event_id,
         title='School picture day',
         description='Wear uniforms.',
-        start_time='2026-09-20',
+        start_time=event_date,
         user_id=user_id,
         child_name='Family',
         source_email_id=source_id,
@@ -1393,7 +1396,7 @@ def test_send_shadow_real_renderer_emits_owned_canonical_source(
         'events': [{
             'event_id': event_id,
             'title': 'School picture day',
-            'date': '2026-09-20',
+            'date': event_date,
             'time': '',
             'child': 'Family',
             'description': 'Wear uniforms.',
@@ -1419,7 +1422,7 @@ def test_send_shadow_real_renderer_emits_owned_canonical_source(
                         lambda *args, **kwargs: dict(parsed))
     with patch('email_service.send_email', _fake_send):
         result = oneshot_digest.send_shadow_digest(
-            db, user_id, 'beckykatzdavis@gmail.com', emails=[])
+            db, user_id, shadow_email, emails=[])
 
     assert 'error' not in result
     assert captured['to'] == 'alixgrosbard@gmail.com'
