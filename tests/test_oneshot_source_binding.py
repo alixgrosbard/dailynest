@@ -781,7 +781,225 @@ def test_invalid_citation_gets_one_full_writer_correction(monkeypatch):
         'source_mailbox_user_id': 'mailbox-user-1',
     }
     assert used is response
-    assert used_data['events'][0]['source_ref'] == child.source_ref
+    assert used_data == bad
+
+
+def test_source_correction_reorders_only_proven_metadata(monkeypatch):
+    emails = [
+        {'gmail_id': 'gmail-picture', 'subject': 'Picture notice',
+         'sender': 'School', 'body': 'Picture Day is 2026-09-18.'},
+        {'gmail_id': 'gmail-field', 'subject': 'Field notice',
+         'sender': 'School', 'body': 'Field Day is 2026-09-19.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    bad = {'events': [
+        {'title': 'Picture Day', 'date': '2026-09-18', 'source_kind': 'email'},
+        {'title': 'Field Day', 'date': '2026-09-19', 'source_kind': 'email'},
+    ], 'action_items': []}
+    retry = {'source_groups': [
+        {'source_ref': registry.entries[1].source_ref, 'events': [{
+            'title': 'Field Day', 'date': '2026-09-19',
+            'source_evidence': {'identity': 'Field Day', 'date': '2026-09-19'}}]},
+        {'source_ref': registry.entries[0].source_ref, 'events': [{
+            'title': 'Picture Day', 'date': '2026-09-18',
+            'source_evidence': {'identity': 'Picture Day', 'date': '2026-09-18'}}]},
+    ]}
+    first = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))])
+    corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        bad, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', first, 'test', True)
+    assert [row['title'] for row in parsed['events']] == [
+        'Picture Day', 'Field Day']
+    assert [row['source_email_id'] for row in parsed['events']] == [
+        'gmail-picture', 'gmail-field']
+
+
+def test_correction_preserves_originally_valid_sibling(monkeypatch):
+    emails = [
+        {'gmail_id': 'gmail-a', 'subject': 'A notice', 'sender': 'School',
+         'body': 'Picture Day is 2026-09-18.'},
+        {'gmail_id': 'gmail-b', 'subject': 'B notice', 'sender': 'School',
+         'body': 'Field Day is 2026-09-19.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    original = {
+        'events': [{'title': 'Picture Day', 'date': '2026-09-18',
+                    'source_kind': 'email'}],
+        'state_updates': [{'source_refs': [registry.entries[1].source_ref],
+                           'kind': 'event'}],
+        'source_groups': [{'source_ref': registry.entries[1].source_ref,
+                           'events': [{'title': 'Field Day',
+                                       'date': '2026-09-19',
+                                       'source_evidence': {
+                                           'identity': 'Field Day',
+                                           'date': '2026-09-19'}}]}],
+        'action_items': [],
+    }
+    retry = {
+        'events': [{'title': 'Field Day', 'date': '2026-09-19',
+                    'source_kind': 'email'}],
+        'state_updates': [{'source_refs': [registry.entries[0].source_ref],
+                           'kind': 'event'}],
+        'source_groups': [{'source_ref': registry.entries[0].source_ref,
+                           'events': [{'title': 'Picture Day',
+                                       'date': '2026-09-18',
+                                       'source_evidence': {
+                                           'identity': 'Picture Day',
+                                           'date': '2026-09-18'}}]}],
+        'action_items': [],
+    }
+    first = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    parsed, _, used_data = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', first, 'test', True)
+    rows = {row['title']: row for row in parsed['events']}
+    assert rows['Picture Day']['source_email_id'] == 'gmail-a'
+    assert rows['Field Day']['source_email_id'] == 'gmail-b'
+    assert parsed['_state_updates'][0]['source_email_ids'] == ['gmail-b']
+    assert parsed['_state_updates'][0]['source_mailbox_user_ids'] == [
+        'mailbox-1']
+    assert used_data['source_groups'][0]['source_ref'] == registry.entries[1].source_ref
+
+
+def test_correction_duplicate_editorial_rows_rejects_source_transfer(monkeypatch):
+    emails = [{'gmail_id': 'gmail-a', 'subject': 'A notice',
+               'sender': 'School', 'body': 'Picture Day is 2026-09-18.'}]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    original = {'events': [{'title': 'Picture Day', 'date': '2026-09-18',
+                            'source_kind': 'email'}], 'action_items': []}
+    retry = {'source_groups': [{'source_ref': registry.entries[0].source_ref,
+                                'events': [
+                                    {'title': 'Picture Day', 'date': '2026-09-18',
+                                     'source_evidence': {
+                                         'identity': 'Picture Day',
+                                         'date': '2026-09-18'}},
+                                    {'title': 'Picture Day', 'date': '2026-09-18',
+                                     'source_evidence': {
+                                         'identity': 'Picture Day',
+                                         'date': '2026-09-18'}},
+                                ]}], 'action_items': []}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    assert parsed['events'][0].get('source_email_id') == ''
+    assert not parsed['events'][0].get('_source_binding_ref')
+
+
+def test_correction_cannot_promote_memory_to_email(monkeypatch):
+    emails = [{'gmail_id': 'gmail-a', 'subject': 'A notice',
+               'sender': 'School', 'body': 'Picture Day is 2026-09-18.'}]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    original = {'events': [{'title': 'Stored', 'date': '2026-09-18',
+                            'source_kind': 'memory', 'item_id': 'stored-1'},
+                           {'title': 'Picture Day', 'date': '2026-09-18',
+                            'source_kind': 'email'}], 'action_items': []}
+    retry = {'source_groups': [{'source_ref': registry.entries[0].source_ref,
+                                'events': [{'title': 'Stored', 'date': '2026-09-18',
+                                            'source_evidence': {
+                                                'identity': 'Picture Day',
+                                                'date': '2026-09-18'}}]}],
+             'events': [{'title': 'Picture Day', 'date': '2026-09-18',
+                         'source_kind': 'email'}], 'action_items': []}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    stored = next(row for row in parsed['events'] if row['title'] == 'Stored')
+    assert stored['source_kind'] == 'memory'
+    assert not stored.get('source_email_id')
+
+
+@pytest.mark.parametrize('kind', ['text', 'calendar'])
+def test_correction_cannot_promote_non_email_kind(monkeypatch, kind):
+    emails = [{'gmail_id': 'gmail-a', 'subject': 'A notice',
+               'sender': 'School', 'body': 'Picture Day is 2026-09-18.'}]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    original = {'events': [{'title': 'Picture Day', 'date': '2026-09-18',
+                            'source_kind': kind}], 'action_items': []}
+    retry = {'source_groups': [{'source_ref': registry.entries[0].source_ref,
+                                'events': [{'title': 'Picture Day',
+                                            'date': '2026-09-18',
+                                            'source_evidence': {
+                                                'identity': 'Picture Day',
+                                                'date': '2026-09-18'}}]}],
+             'action_items': []}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    parsed, _, _ = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+    row = parsed['events'][0]
+    assert row['source_kind'] == kind
+    assert not row.get('source_email_id')
+
+
+def test_corrected_source_survives_daily_checkpoint_reload(monkeypatch):
+    emails = [{'gmail_id': 'gmail-a', 'subject': 'A notice',
+               'sender': 'School', 'body': 'Picture Day is 2026-09-18.'}]
+    registry = sb.build_registry(emails, 'parent@example.com')
+    original = {'events': [{'title': 'Picture Day', 'date': '2026-09-18',
+                            'source_kind': 'email'}], 'action_items': []}
+    corrected = {'source_groups': [{'source_ref': registry.entries[0].source_ref,
+                                    'events': [{'title': 'Picture Day',
+                                                'date': '2026-09-18',
+                                                'source_evidence': {
+                                                    'identity': 'Picture Day',
+                                                    'date': '2026-09-18'}}]}],
+                 'action_items': []}
+    first = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    retry = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(corrected))])
+    calls = iter([first, retry])
+    call_count = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_a, **_k: call_count.append(1) or next(calls))
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+
+    class Checkpoint:
+        def __init__(self):
+            self.payload = None
+
+        def load(self, stage, _inputs):
+            assert stage == 'writer-daily'
+            return json.loads(json.dumps(self.payload)) if self.payload else None
+
+        def save(self, stage, _inputs, payload):
+            assert stage == 'writer-daily'
+            self.payload = json.loads(json.dumps(payload))
+
+    checkpoint = Checkpoint()
+    first_out, _, first_data, _ = od._brief_daily(
+        {'email': 'parent@example.com'}, [], emails, '2026-09-18', object(),
+        'model', 'mailbox-1', '', 'test', one_brain=True,
+        checkpoint_context=checkpoint)
+    assert first_data == original
+    assert od.verified_source_update(first_out['events'][0])
+    import oneshot_source_binding as binding
+    binding._ARCHIVE_SNAPSHOTS.clear()
+
+    out, response, data, used_lean = od._brief_daily(
+        {'email': 'parent@example.com'}, [], emails, '2026-09-18',
+        object(), 'model', 'mailbox-1', '', 'test', one_brain=True,
+        checkpoint_context=checkpoint)
+    assert response is None and data == first_data and used_lean is False
+    assert od.verified_source_update(out['events'][0])
+    assert out['events'][0].get('_source_archive_token') in \
+        binding._ARCHIVE_SNAPSHOTS
+    assert len(call_count) == 2
 
 
 def test_malformed_source_correction_still_ships_the_letter(monkeypatch):
