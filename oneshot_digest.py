@@ -1711,13 +1711,26 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"source_email_nums": [int]')
     series_fields = ''
     sunday_planning_fields = ''
+    day_highlight_fields = ''
     sunday_planning_on = False
+    day_highlights_on = False
     if one_brain:
         try:
             from sunday_planning import writer_enabled_for
             sunday_planning_on = writer_enabled_for(email, today_iso)
         except Exception:
             sunday_planning_on = False
+        try:
+            from day_highlights import writer_enabled_for
+            day_highlights_on = writer_enabled_for(email, today_iso)
+        except Exception:
+            day_highlights_on = False
+    if day_highlights_on:
+        day_highlight_fields = (
+            ', "day_highlight": {"category": '
+            '"one_time_event|temporary_change|deadline", "as_of": '
+            '"YYYY-MM-DD", "confidence": "high", '
+            '"evidence_quote": "exact source words"} or null')
     if sunday_planning_on:
         sunday_planning_fields = (
             ', "sunday_planning": {"category": '
@@ -1817,11 +1830,11 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
        "child": str, "location": str, "description": str,
        "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}",
-         "time": "exact words or companion {source_ref, quote}"}}],
+         "time": "exact words or companion {source_ref, quote}"}{day_highlight_fields}}],
      "action_items": [{"task": str, "deadline": "YYYY-MM-DD or null",
        "child": str, "urgency": "low|medium|high", "description": str,
        "source_evidence": {"identity": "exact identifying source words",
-         "date": "exact words or companion {source_ref, quote}", "time": ""}}]}
+         "date": "exact words or companion {source_ref, quote}", "time": ""}{day_highlight_fields}}]}
   ]'''
     source_identity_rule = (
         ' For a MEMORY row, copy its SOURCE item_id, source_email_id, '
@@ -1842,6 +1855,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         'remains the row origin. For MEMORY set source_kind=memory and '
         'leave source_ref/source_evidence empty. Never label inbox evidence as '
         'text.' if one_brain and controls_v2 else '')
+    schema_rest = schema_rest.replace('{day_highlight_fields}',
+                                      day_highlight_fields)
 
     try:
         from classroom_opening import enabled as _classroom_opening_enabled
@@ -1902,11 +1917,11 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
       "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
@@ -2103,6 +2118,29 @@ its body -- it proves the link; never paraphrase.
             'timing makes them Must know. A May-enrolled September class '
             'stays.',
             'cross-day continuity')
+
+        if day_highlights_on:
+            out += '''
+
+TODAY AT A GLANCE: Optionally attach day_highlight metadata to an existing
+event or action that is dated exactly today. This is metadata only: never
+write a new title, summary, instruction, or parent advice. Set as_of to
+today's date and confidence=high. evidence_quote must copy exact source words
+that prove the exceptional context and the right fact. Use one_time_event for
+a dated special or one-off event, including an optional gathering when the
+source says so; temporary_change for a source-explicit change to today's normal
+schedule; deadline for something explicitly due today. Never use this for a
+daily routine, ordinary recurring school or enrolled-class baseline, sunscreen,
+folder, water, shoes, ordinary pickup instructions, or any fact supported only
+by the date. Do not infer attendance, childcare, urgency, or a special status.
+one_time_event means a distinct gathering, appointment, or special activity;
+it never means a dated school-session baseline or transition schedule. A
+phase-in timetable, early dismissal, or temporary school hours is always
+temporary_change, even when it occurs only once. Use the source's meaning,
+never title keywords.
+Omit it unless the source itself proves the exceptional context. At most three
+rows total. When several qualify, prefer one_time_event before
+temporary_change before deadline.\n'''
 
         if sunday_planning_on:
             out = _required_one_brain_prompt_replace(
@@ -3531,6 +3569,13 @@ def _normalize_parsed(data, children, one_brain=False):
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
             try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(e.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
+            try:
                 from sunday_planning import normalize_note
                 note = normalize_note(e.get('sunday_planning'))
                 if note:
@@ -3587,6 +3632,13 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(a.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
             try:
                 from sunday_planning import normalize_note
                 note = normalize_note(a.get('sunday_planning'))
@@ -4004,6 +4056,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, writer_source, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -13951,6 +14006,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, emails, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, emails, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,
