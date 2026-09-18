@@ -34,3 +34,18 @@ def test_duplicate_identity_only_first_structural_row_can_patch(monkeypatch):
  src=(html() + html().replace('event:event-1','event:event-1'))
  out,st=h.patch(src,owner_id=O,db=DB(cur('a'*32)),parsed=saved(),email_proof_verifier=lambda *_: True)
  assert st['patched']==0 and st['reasons']['duplicate_identity']==2
+def test_nested_structural_regions_do_not_cross_patch(monkeypatch):
+ monkeypatch.setenv('SECRET_KEY','secret')
+ src=('<table data-dn-briefing-id="event:event-1"><tr><td>'
+      '<div data-dn-briefing-id="event:event-1"><span aria-disabled="true" '
+      'title="Original email unavailable">See email</span></div></td></tr></table>'
+      '<span aria-disabled="true" title="Original email unavailable">See email</span>')
+ out,st=h.patch(src,owner_id=O,db=DB(cur('a'*32)),parsed=saved(),email_proof_verifier=lambda *_:True)
+ assert st['patched']==0
+ assert out==src
+
+def test_actual_parked_shape_uses_visible_facts_only(monkeypatch):
+ monkeypatch.setenv('SECRET_KEY','secret')
+ parked={'events':[{'event_id':E,'title':'Game','description':'Field','child':'Casey','date':'2026-09-18','time':'5:00 PM','source_kind':'email'}]}
+ out,st=h.patch(html(),owner_id=O,db=DB(cur('a'*32)),parsed=parked,email_proof_verifier=lambda *_:True)
+ assert st['patched']==1 and '/email/item/event/event-1?' in out

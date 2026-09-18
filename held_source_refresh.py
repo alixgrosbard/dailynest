@@ -2,6 +2,7 @@
 import hashlib
 import html
 import re
+from datetime import datetime
 from urllib.parse import urlsplit
 from source_email_links import authorized_mailbox, native_gmail_id, owned_source_row, signed_item_email_url
 
@@ -35,14 +36,35 @@ def _regions(text):
     return out
 
 def _facts(kind,saved,current):
-    fields=(('title','title'),('description','description'),('child','child_name'),('date','start_time'),('end_time','end_time'),('all_day','all_day'),('calendar_event_id','calendar_event_id'),('school_calendar_key','school_calendar_key'),('school_calendar_audience','school_calendar_audience'),('user_id','user_id')) if kind=='event' else (('task','task'),('title','title'),('description','description'),('child','child_name'),('deadline','deadline'),('urgency','urgency'),('done','done'),('user_id','user_id'))
-    for a,b in fields:
-        if a not in saved or b not in current:return False
-        x,y=(_d(saved[a]),_d(current[b])) if a=='date' else (saved[a],current[b])
-        if isinstance(x,(dict,list)) or isinstance(y,(dict,list)):x,y=repr(x),repr(y)
-        else:x,y=' '.join(_s(x).split()),' '.join(_s(y).split())
-        if x!=y:return False
-    return True
+    # Compare only the displayed facts that the parked row actually carries.
+    # Missing storage metadata (audience, calendar IDs, user_id, etc.) is not
+    # invented as a requirement. Ownership is checked from the current row.
+    if kind == 'event':
+        pairs=[('title','title'),('child','child_name'),('description','description')]
+        saved_date=_s(saved.get('date'))
+        if saved_date and saved.get('time') and len(saved_date)<=10:
+            clock=_s(saved.get('time'))
+            try: clock=datetime.strptime(clock, '%I:%M %p').strftime('%H:%M')
+            except ValueError: pass
+            saved_date += ' ' + clock
+        pairs.append(('_date', 'start_time'))
+    else:
+        pairs=[('task','task'),('child','child_name'),('description','description'),('deadline','deadline')]
+        saved_date=None
+    for left,right in pairs:
+        if left == '_date':
+            if not saved_date or right not in current or _d(saved_date) != _d(current[right]):
+                return False
+            continue
+        if left not in saved:
+            continue
+        if right not in current:
+            return False
+        x,y=saved[left],current[right]
+        if isinstance(x,(dict,list)) or isinstance(y,(dict,list)): x,y=repr(x),repr(y)
+        else: x,y=' '.join(_s(x).split()),' '.join(_s(y).split())
+        if x != y:return False
+    return bool(saved.get('title') or saved.get('task'))
 
 def _safe_url(v,base,*,trusted_external=False):
     try:
@@ -51,13 +73,23 @@ def _safe_url(v,base,*,trusted_external=False):
     except ValueError:return False
 
 def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', calendar_builder=None, email_proof_verifier=None):
-    original=str(html_text or ''); rows=list(_regions(original)); by={}; duplicate_saved=set(); stats={'patched':0,'unchanged':0,'reasons':{}}
+    original=str(html_text or ''); all_regions=list(_regions(original))
+    nested_ambiguous=set()
+    for outer in all_regions:
+        for inner in all_regions:
+            if outer is inner: continue
+            if outer[0] <= inner[0] and inner[1] <= outer[1]:
+                if outer[4] == inner[4]: nested_ambiguous.add(outer[4])
+    rows=[r for r in all_regions if not any(
+        other is not r and r[0] <= other[0] and other[1] <= r[1]
+        for other in all_regions)]
+    by={}; duplicate_saved=set(); stats={'patched':0,'unchanged':0,'reasons':{}}
     for kind,row in _rows(parsed or {}):
         key=(kind,_id(kind,row))
         if not key[1]: continue
         if key in by: duplicate_saved.add(key)
         by[key]=row
-    identities=[x[4] for x in rows]; duplicate_html={x for x in identities if identities.count(x)>1}
+    identities=[x[4] for x in rows]; duplicate_html={x for x in identities if identities.count(x)>1} | nested_ambiguous
     replacements=[]
     for start,end,body_start,body_end,identity in rows:
         kind,item=identity.split(':',1); key=(kind,item); body=original[body_start:body_end]; inert=_INERT.search(body)
