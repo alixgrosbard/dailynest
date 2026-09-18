@@ -6859,16 +6859,44 @@ class DigestSender:
 
         dated = []
         sequence = 0
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            for item in parsed_data.get(key) or []:
-                if not self._one_brain_row_is_visible(item):
-                    continue
+        try:
+            from event_context import build_context_rows
+            context_events, context_actions = build_context_rows(
+                parsed_data.get('events') or [],
+                parsed_data.get('action_items') or [],
+                self._one_brain_row_is_visible)
+        except Exception as context_error:
+            print(f'[one-brain] event context skipped (non-fatal): {context_error}')
+            context_events = [item for item in (parsed_data.get('events') or [])
+                              if self._one_brain_row_is_visible(item)]
+            context_actions = [item for item in (parsed_data.get('action_items') or [])
+                               if self._one_brain_row_is_visible(item)]
+
+        for kind, items in (('event', context_events), ('action', context_actions)):
+            for item in items:
                 value = str(item.get(
                     'date' if kind == 'event' else 'deadline') or '').strip()
                 try:
                     day = datetime.strptime(value[:10], '%Y-%m-%d').date()
                 except (TypeError, ValueError):
                     day = None
+                if kind == 'event' and item.get('_context_actions'):
+                    action_days = []
+                    for action in item.get('_context_actions') or []:
+                        try:
+                            action_days.append(datetime.strptime(
+                                str(action.get('deadline') or '')[:10],
+                                '%Y-%m-%d').date())
+                        except (TypeError, ValueError):
+                            continue
+                    if action_days:
+                        action_day = min(action_days)
+                        # An earlier task prepares a future event.  A current
+                        # task under a past event is still current parent work.
+                        if (day is None or action_day < day
+                                or (day < today <= action_day)):
+                            day = action_day
+                            item['_context_promoted'] = True
                 if day is None:
                     grouped['To do' if kind == 'action'
                             else 'Date to confirm'].append((kind, item))
@@ -7162,6 +7190,25 @@ class DigestSender:
                 if source_url:
                     lines.append('  ' + self._v2_source_link_label(item)
                                  + ': ' + source_url)
+                if kind == 'event':
+                    for action in item.get('_context_actions') or []:
+                        _item_n += 1
+                        task = str(action.get('task') or '').strip()
+                        lines.append('  To do: ' + task)
+                        deadline = str(action.get('deadline') or '').strip()
+                        if deadline:
+                            lines.append('    Due: ' + deadline)
+                        action_description = str(
+                            action.get('description') or '').strip()
+                        if action_description:
+                            lines.append('    ' + action_description)
+                        action_source_url = self._v2_source_url(
+                            str(action.get('gmail_id') or
+                                action.get('source_email_id') or ''),
+                            str(action.get('source_subject') or ''), item=action)
+                        if action_source_url:
+                            lines.append('    ' + self._v2_source_link_label(action)
+                                         + ': ' + action_source_url)
                 lines.append('')
         feedback_line = (
             'What did you still have to look up after reading today’s briefing?'
@@ -25610,7 +25657,8 @@ class DigestSender:
         return item_id if exact else None
 
     def _v2_one_brain_row(self, item: Dict, kind: str,
-                          todo: bool = False) -> str:
+                          todo: bool = False,
+                          context_nested: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
         upgrades_enabled = self._briefing_upgrades_enabled()
         schedule_changes_enabled = self._briefing_schedule_changes_enabled()
@@ -25640,6 +25688,8 @@ class DigestSender:
                 display_date[:10], '%Y-%m-%d').strftime('%a, %b %-d')
         except (TypeError, ValueError):
             date_label = ''
+        if context_nested and kind == 'action' and date_label:
+            date_label = 'Due ' + date_label
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;
@@ -25796,16 +25846,20 @@ class DigestSender:
                         item.get('id')))
         briefing_attr = (f' data-dn-briefing-id="{_esc(kind + ":" + str(briefing_id))}"'
                          if schedule_display and briefing_id else '')
+        display_title = ('To do: ' + title
+                         if context_nested and kind == 'action' else title)
+        context_attr = (' data-dn-context-action="1"'
+                        if context_nested and kind == 'action' else '')
         row_html = (
             '<table class="dn-row" data-dn-one-brain-row="1"'
-            + ledger_attr + briefing_attr + '>'
+            + context_attr + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
                f'{_esc(date_label)}</div>' if date_label else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
               '<div class="dn-row-title">'
-            + checkbox + _esc(title) + time_html + '</div></td>'
+            + checkbox + _esc(display_title) + time_html + '</div></td>'
             + (f'<td class="dn-kid-cell">{pill}</td>'
                if pill else '')
             + '</tr></table>'
@@ -25867,10 +25921,31 @@ class DigestSender:
                     f'<span style="color:#4A7AE5;font-weight:700;'
                     f'letter-spacing:0;text-transform:none;">'
                     f'{len(rows)} open</span>')
-            rendered = ''.join(
-                self._v2_one_brain_row(
-                    item, kind, todo=(title == 'To do'))
-                for kind, item in rows)
+            rendered_parts = []
+            for kind, item in rows:
+                if kind == 'event' and item.get('_context_promoted'):
+                    try:
+                        event_is_past = datetime.strptime(
+                            str(item.get('date') or '')[:10],
+                            '%Y-%m-%d').date() < self._v2_now_local().date()
+                    except (TypeError, ValueError):
+                        event_is_past = False
+                    context_label = 'Related tasks' if event_is_past else 'Prepare for'
+                    rendered_parts.append(
+                        '<div style="font-family:Nunito,Arial,sans-serif;'
+                        'font-size:11px;font-weight:800;color:#8A8A94;'
+                        'letter-spacing:1px;text-transform:uppercase;'
+                        'margin:8px 0 2px 0;">' + context_label + '</div>')
+                rendered_parts.append(self._v2_one_brain_row(
+                    item, kind, todo=(title == 'To do')))
+                if kind == 'event' and item.get('_context_actions'):
+                    nested = ''.join(self._v2_one_brain_row(
+                        action, 'action', todo=True, context_nested=True)
+                        for action in item.get('_context_actions') or [])
+                    rendered_parts.append(
+                        '<div style="margin:0 0 0 18px;padding-left:10px;'
+                        'border-left:2px solid #E8E1D8;">' + nested + '</div>')
+            rendered = ''.join(rendered_parts)
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
