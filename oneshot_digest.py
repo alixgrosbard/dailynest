@@ -9988,6 +9988,14 @@ class _SourceQuoteProof(str):
 _SOURCE_QUOTE_PROOF = _SourceQuoteProof('verified-source-quote')
 
 
+class _VerifiedSourceMailbox(str):
+    """Process-local proof that source mailbox came from a proven email."""
+
+
+_VERIFIED_SOURCE_MAILBOX = _VerifiedSourceMailbox(
+    'verified-source-mailbox')
+
+
 class _StoredControlProof(str):
     """Process-local identity token for one validated durable row."""
 
@@ -10154,6 +10162,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         mailbox_user_id = str(em.get('source_mailbox_user_id') or '').strip()
         if authoritative:
             item['source_mailbox_user_id'] = mailbox_user_id
+            if mailbox_user_id:
+                item['_source_mailbox_proof'] = _VERIFIED_SOURCE_MAILBOX
         elif mailbox_user_id and not str(
                 item.get('source_mailbox_user_id') or '').strip():
             item['source_mailbox_user_id'] = mailbox_user_id
@@ -11662,6 +11672,23 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
 
+    def verified_mailbox(item):
+        """Accept only the process-local mailbox stamp from proof mode."""
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip()
+        if (item.get('_source_mailbox_proof') is not
+                _VERIFIED_SOURCE_MAILBOX or not mailbox):
+            return None
+        try:
+            from source_email_links import authorized_mailbox
+            from source_email_links import native_gmail_id
+            gid = str(item.get('gmail_id') or '').strip()
+            if (not native_gmail_id(gid)
+                    or not authorized_mailbox(db, user_id, mailbox)):
+                return None
+        except Exception:
+            return None
+        return mailbox
+
     filtered_actions = []
     for item in (parsed.get('action_items') or []):
         task = (item.get('task') or '').strip()
@@ -11678,6 +11705,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 urgency=item.get('urgency') or 'medium',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 item_type='action',
                 parent_actionable=item.get('parent_actionable', 1),
@@ -11724,6 +11752,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 description=item.get('description') or '',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 user_id=user_id,
                 source_series_key=item.get('source_series_key'),

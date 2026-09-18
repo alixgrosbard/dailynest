@@ -1,0 +1,85 @@
+import pytest
+
+from database import Database
+
+
+@pytest.fixture
+def family(tmp_path):
+    db = Database(db_path=str(tmp_path / 'legacy-mailbox.db'))
+    owner = db.create_user('owner@example.com', 'owner-google', 'Owner')
+    partner = db.create_user('partner@example.com', 'partner-google', 'Partner')
+    db.update_user(partner, household_id=db.get_user(owner)['household_id'],
+                   role='partner')
+    return db, owner, partner
+
+
+def _parsed():
+    return {
+        'events': [{
+            'title': 'Field trip', 'date': '2026-09-21', 'child': 'Casey',
+            'source_subject': 'Field trip details',
+        }],
+        'action_items': [{
+            'task': 'Return form', 'deadline': '2026-09-21', 'child': 'Casey',
+            'source_subject': 'Field trip details',
+        }],
+    }
+
+
+def _emails(mailbox):
+    return [{
+        'gmail_id': 'a' * 32,
+        'source_mailbox_user_id': mailbox,
+        'subject': 'Field trip details',
+        'sender': 'school@example.org',
+        'body': 'Field trip details for Casey. Return form.',
+    }]
+
+
+@pytest.mark.parametrize('mailbox_kind', ['owner', 'partner'])
+def test_legacy_persistence_keeps_proven_mailbox_and_rerenders_link(
+        family, monkeypatch, mailbox_kind):
+    import digest_sender
+    import oneshot_digest
+
+    db, owner, partner = family
+    mailbox = owner if mailbox_kind == 'owner' else partner
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    monkeypatch.setenv('SECRET_KEY', 'legacy-source-test-secret')
+    parsed = oneshot_digest.attach_source_from_emails(
+        _parsed(), _emails(mailbox), require_subject_proof=True)
+    saved = oneshot_digest.persist_parsed(
+        db, owner, parsed, 'https://dailynest.io')
+
+    event = db.get_pending_event(saved['events'][0]['event_id'])
+    action = db.get_action_item(saved['action_items'][0]['_action_id'])
+    assert event['source_email_id'] == 'a' * 32
+    assert action['source_email_id'] == 'a' * 32
+    assert event['source_mailbox_user_id'] == mailbox
+    assert action['source_mailbox_user_id'] == mailbox
+
+    sender = digest_sender.DigestSender(None, 'https://dailynest.io', db, owner)
+    event_item = dict(saved['events'][0], **event)
+    action_item = dict(saved['action_items'][0], **action)
+    event_url = sender._v2_source_url(event['source_email_id'], item=event_item)
+    action_url = sender._v2_source_url(action['source_email_id'], item=action_item)
+    assert f'/email/item/event/{event["event_id"]}?' in event_url
+    assert f'/email/item/action/{action["item_id"]}?' in action_url
+
+
+def test_legacy_persistence_rejects_unverified_mailbox_metadata(family):
+    import oneshot_digest
+
+    db, owner, partner = family
+    parsed = _parsed()
+    for row in parsed['events'] + parsed['action_items']:
+        row['gmail_id'] = 'b' * 32
+        row['source_mailbox_user_id'] = partner
+    saved = oneshot_digest.persist_parsed(
+        db, owner, parsed, 'https://dailynest.io')
+    event = db.get_pending_event(saved['events'][0]['event_id'])
+    action = db.get_action_item(saved['action_items'][0]['_action_id'])
+    assert event['source_email_id'] == 'b' * 32
+    assert action['source_email_id'] == 'b' * 32
+    assert event['source_mailbox_user_id'] in (None, '')
+    assert action['source_mailbox_user_id'] in (None, '')
