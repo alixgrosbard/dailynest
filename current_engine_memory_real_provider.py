@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,13 @@ from typing import Any, Callable
 XAI_ENDPOINT = "https://api.x.ai/v1/messages"
 DEFAULT_MODEL = "grok-4.6"
 MAX_PIPE_BYTES = 8 * 1024 * 1024
+_ALLOWED_PROVIDER_KEYS = frozenset({
+    "model", "max_tokens", "messages", "system", "thinking", "metadata",
+})
+_ALLOWED_EXTRA_HEADERS = frozenset({"x-grok-conv-id"})
+_RESERVED_EXTRA_BODY_KEYS = frozenset({
+    "model", "max_tokens", "messages", "tools", "stream",
+})
 
 
 class RelayHTTPError(RuntimeError):
@@ -139,6 +147,50 @@ def validate_xai_endpoint(url: str = XAI_ENDPOINT) -> str:
     return url
 
 
+def _validate_effective_payload(request, approved_model=None,
+                                max_tokens_ceiling=None):
+    """Validate the final Anthropic-compatible JSON body before the wire."""
+    if not isinstance(request, dict):
+        raise RelayHTTPError("provider request must be an object")
+    if "tools" in request:
+        raise RelayHTTPError("tools are not allowed in the Grok relay")
+    extra_headers = request.get("extra_headers", {})
+    if not isinstance(extra_headers, dict):
+        raise RelayHTTPError("provider headers must be an object")
+    if any(str(name).casefold() not in _ALLOWED_EXTRA_HEADERS
+           for name in extra_headers):
+        raise RelayHTTPError("provider header is not allowlisted")
+    extra_body = request.get("extra_body", {})
+    if not isinstance(extra_body, dict):
+        raise RelayHTTPError("extra provider body must be an object")
+    reserved = _RESERVED_EXTRA_BODY_KEYS.intersection(extra_body)
+    if reserved:
+        if "tools" in reserved:
+            raise RelayHTTPError("tools are not allowed in extra provider body")
+        raise RelayHTTPError("extra provider body contains reserved keys")
+    effective = {key: value for key, value in request.items()
+                 if key not in {"extra_headers", "extra_body", "base_url",
+                                "endpoint", "timeout_seconds"}}
+    effective.update(extra_body)
+    unknown = set(effective) - _ALLOWED_PROVIDER_KEYS
+    if unknown:
+        raise RelayHTTPError("provider body field is not allowlisted")
+    model = effective.get("model")
+    if approved_model is not None and model != approved_model:
+        raise RelayHTTPError("relay request model was not approved")
+    if not isinstance(model, str) or not model.startswith("grok-"):
+        raise RelayHTTPError("relay request model was not approved")
+    if not isinstance(effective.get("messages"), list):
+        raise RelayHTTPError("messages must be a list")
+    max_tokens = effective.get("max_tokens")
+    if (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or
+            max_tokens <= 0 or
+            (max_tokens_ceiling is not None and
+             max_tokens > max_tokens_ceiling)):
+        raise RelayHTTPError("provider output token ceiling exceeded")
+    return effective
+
+
 def _redact(value, secrets=()):
     if isinstance(value, str):
         out = value
@@ -176,7 +228,7 @@ class RelayMessagesClient:
     """Small Anthropic-shaped client backed by a callable wire transport."""
 
     def __init__(self, *, transport: Callable[[dict], dict], limits=None,
-                 api_key=None, clock=time.monotonic):
+                 api_key=None, clock=time.monotonic, model=None):
         if not callable(transport):
             raise TypeError("transport must be callable")
         self._transport = transport
@@ -184,6 +236,7 @@ class RelayMessagesClient:
         self.limits = limits or GrokProviderLimits()
         self.budget = _Budget(self.limits, clock=clock)
         self._api_key = api_key or ""
+        self._approved_model = model
         self.calls = []
         self.raw_responses = []
         self._lock = threading.Lock()
@@ -192,13 +245,10 @@ class RelayMessagesClient:
         with self._lock:
             request = dict(kwargs)
             validate_xai_endpoint(request.pop("base_url", XAI_ENDPOINT))
-            if "tools" in request:
-                raise RelayHTTPError("tools are not allowed in the Grok relay")
             if "redirect" in request or "url" in request:
                 raise RelayHTTPError("arbitrary relay destinations are not allowed")
-            if not isinstance(request.get("messages"), list):
-                raise RelayHTTPError("messages must be a list")
             request.pop("temperature", None)
+            _validate_effective_payload(request, self._approved_model)
             outgoing = self.budget.reserve(request)
             timeout = outgoing.pop("_timeout_seconds")
             call_meta = {
@@ -236,6 +286,12 @@ class RelayMessagesClient:
             self.raw_responses.append(safe_raw)
             usage = raw.get("usage") if isinstance(raw, dict) else None
             call_meta["usage"] = _redact(usage, (self._api_key,))
+            stop_reason = raw.get("stop_reason") or raw.get("stopReason")
+            if stop_reason in {"max_tokens", "length"}:
+                self.budget.incomplete_reasons.append("truncated")
+                call_meta["outcome"] = "truncated"
+                raise MalformedProviderResponse(
+                    "provider response truncated at output token limit")
             call_meta["outcome"] = "ok"
             return response
 
@@ -262,9 +318,13 @@ class _PipeRelay:
             try:
                 if self.process.poll() is not None:
                     raise RelayHTTPError("Grok relay exited before response")
-                timeout = float(request.get("timeout_seconds") or self.timeout)
-                self._write(envelope, timeout)
-                line = self._readline(timeout)
+                timeout_value = request.get("timeout_seconds")
+                if timeout_value is None and isinstance(request.get("request"), dict):
+                    timeout_value = request["request"].get("timeout_seconds")
+                timeout = float(timeout_value or self.timeout)
+                deadline = time.monotonic() + timeout
+                self._write(envelope, deadline)
+                line = self._readline(deadline)
             except BaseException:
                 close_grok_relay(self.process)
                 raise
@@ -280,33 +340,43 @@ class _PipeRelay:
             close_grok_relay(self.process)
             raise
 
-    def _write(self, payload, timeout):
+    def _write(self, payload, deadline):
         fd = self.process.stdin.fileno()
         selector = selectors.DefaultSelector()
         try:
+            os.set_blocking(fd, False)
             selector.register(fd, selectors.EVENT_WRITE)
             offset = 0
-            deadline = time.monotonic() + timeout
             while offset < len(payload):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
                     raise TimeoutError("relay pipe write timed out")
-                offset += os.write(fd, payload[offset:offset + 65536])
+                try:
+                    offset += os.write(fd, payload[offset:offset + 65536])
+                except BlockingIOError:
+                    continue
         finally:
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
             selector.close()
 
-    def _readline(self, timeout):
+    def _readline(self, deadline):
         fd = self.process.stdout.fileno()
         selector = selectors.DefaultSelector()
         data = bytearray()
         try:
+            os.set_blocking(fd, False)
             selector.register(fd, selectors.EVENT_READ)
-            deadline = time.monotonic() + timeout
             while not data.endswith(b"\n"):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
                     raise TimeoutError("relay pipe read timed out")
-                chunk = os.read(fd, min(65536, MAX_PIPE_BYTES - len(data)))
+                try:
+                    chunk = os.read(fd, min(65536, MAX_PIPE_BYTES - len(data)))
+                except BlockingIOError:
+                    continue
                 if not chunk:
                     raise RelayHTTPError("Grok relay closed its output")
                 data.extend(chunk)
@@ -314,6 +384,10 @@ class _PipeRelay:
                     raise RelayHTTPError("relay response pipe limit exceeded")
             return bytes(data)
         finally:
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
             selector.close()
 
 
@@ -372,6 +446,54 @@ def validate_task_root(path: Path, *, temp_base=None) -> Path:
     return root
 
 
+def _resolve_task_db(value, allowed_roots):
+    if value is None:
+        value = os.environ.get("DATABASE_PATH", "")
+    if isinstance(value, os.PathLike):
+        candidate = Path(value)
+    elif isinstance(value, str) and value and not value.startswith("file:"):
+        candidate = Path(value)
+    else:
+        raise ValueError("task-owned database path required")
+    resolved = candidate.expanduser().resolve(strict=False)
+    if (resolved.suffix != ".db" or
+            not any(resolved.parent == root for root in allowed_roots)):
+        raise ValueError("task-owned database path required")
+    if candidate.exists() and candidate.resolve() != resolved:
+        raise ValueError("task-owned database path symlink escape")
+    return resolved
+
+
+@contextmanager
+def task_database_guard(allowed_roots):
+    """Reject DB construction and direct SQLite access before touching disk."""
+    roots = tuple(Path(root).expanduser().resolve(strict=False)
+                  for root in allowed_roots)
+    if not roots:
+        raise ValueError("task-owned database root required")
+    import database
+    import sqlite3
+
+    original_init = database.Database.__init__
+    original_connect = sqlite3.connect
+
+    def guarded_init(self, db_path=None):
+        _resolve_task_db(db_path, roots)
+        return original_init(self, db_path)
+
+    def guarded_connect(database_path, *args, **kwargs):
+        _resolve_task_db(database_path, roots)
+        return original_connect(database_path, *args, **kwargs)
+
+    database.Database.__init__ = guarded_init
+    sqlite3.connect = guarded_connect
+    try:
+        yield
+    finally:
+        database.Database.__init__ = original_init
+        sqlite3.connect = original_connect
+
+
 def _validate_selected_sources(fixture):
     if not isinstance(fixture, dict):
         raise ValueError("fixture must be a dictionary")
@@ -414,11 +536,12 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     if not isinstance(model, str) or not model.startswith("grok-"):
         raise ValueError("private comparison requires an approved Grok model")
     limits = limits or GrokProviderLimits()
+    transport_test = transport is not None
     process = None
     cleanup = {"exited": True, "terminated": False}
     if transport is None:
         process, transport = start_grok_relay(model=model, limits=limits)
-    client = RelayMessagesClient(transport=transport, limits=limits)
+    client = RelayMessagesClient(transport=transport, limits=limits, model=model)
     metadata = {
         "provider": "xai",
         "model": model,
@@ -430,6 +553,8 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "max_output_tokens_total": limits.max_output_tokens_total,
         "max_input_chars_total": limits.max_input_chars_total,
         "credentials_in_parent_artifacts": False,
+        "transport_test": transport_test,
+        "transport_mode": "fake_transport" if transport_test else "relay_process",
         "selected_source_count": sum(
             len(day.get("sources") or []) for day in fixture["days"]),
         "source_capture_accounting": fixture.get("captured_source_report"),
@@ -440,12 +565,15 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     }
     factory = lambda **_kwargs: client
     try:
-        from current_engine_memory_replay import run_offline_replay
-        result = run_offline_replay(
-            fixture, task_root=root, model=model, base_url=base_url,
-            _provider_client_factory=factory,
-            _provider_mode="real_grok_private_rehearsal",
-            _provider_metadata=metadata, _portable_root=True)
+        arm_roots = [root.with_name(root.name + suffix)
+                     for suffix in ("-baseline", "-memory")]
+        with task_database_guard(arm_roots):
+            from current_engine_memory_replay import run_offline_replay
+            result = run_offline_replay(
+                fixture, task_root=root, model=model, base_url=base_url,
+                _provider_client_factory=factory,
+                _provider_mode="real_grok_private_rehearsal",
+                _provider_metadata=metadata, _portable_root=True)
     except (TimeoutError, ProviderBudgetError, RelayHTTPError,
             MalformedProviderResponse):
         raise
@@ -463,6 +591,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "incomplete_reasons": list(budget.incomplete_reasons),
         "relay_cleanup": cleanup,
         "credentials_in_parent_artifacts": False,
+        "transport_test": transport_test,
+        "transport_mode": "fake_transport" if transport_test else "relay_process",
+        "provider_attempted": bool(budget.wire_attempts and not transport_test),
     }
     if budget.incomplete_reasons:
         result["incomplete_reasons"] = list(dict.fromkeys(
@@ -530,15 +661,10 @@ def _relay_http_main():
             validate_xai_endpoint(request.get("endpoint"))
             request = {k: v for k, v in request.items()
                        if k not in {"endpoint", "timeout_seconds"}}
-            if "tools" in request:
-                raise RelayHTTPError("tools are not allowed")
-            extra_headers = request.pop("extra_headers", {})
-            extra_body = request.pop("extra_body", {})
-            if extra_body:
-                if not isinstance(extra_body, dict):
-                    raise RelayHTTPError("extra provider body must be an object")
-                request.update(extra_body)
-            payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
+            effective = _validate_effective_payload(
+                request, approved_model=model, max_tokens_ceiling=8192)
+            extra_headers = request.get("extra_headers", {})
+            payload = json.dumps(effective, ensure_ascii=False).encode("utf-8")
             headers = {"Authorization": f"Bearer {key}",
                        "Content-Type": "application/json"}
             if isinstance(extra_headers, dict):

@@ -1,5 +1,8 @@
 import json
 import shutil
+import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -11,6 +14,8 @@ from current_engine_memory_real_provider import (
     ProviderBudgetError,
     RelayHTTPError,
     RelayMessagesClient,
+    _PipeRelay,
+    _validate_effective_payload,
     validate_xai_endpoint,
 )
 
@@ -103,6 +108,83 @@ def test_fake_transport_raw_response_is_json_safe_and_never_contains_key(tmp_pat
     assert secret not in json.dumps(client.calls)
 
 
+def test_stop_reason_max_tokens_is_truncation_and_cannot_be_success():
+    client = RelayMessagesClient(transport=lambda request: {
+        "content": [{"type": "text", "text": '{"events": []}'}],
+        "stop_reason": "max_tokens",
+        "usage": {"input_tokens": 1, "output_tokens": 4},
+    })
+
+    with pytest.raises(MalformedProviderResponse, match="truncated"):
+        client.messages.create(**_request())
+    assert "truncated" in client.budget.incomplete_reasons
+    assert client.calls[0]["outcome"] == "truncated"
+
+
+def test_pipe_write_is_nonblocking_and_uses_one_deadline_when_child_does_not_read():
+    child = subprocess.Popen(
+        ["/usr/bin/python3", "-c", "import time; time.sleep(2)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    relay = _PipeRelay(child, timeout=0.05)
+    payload = {"messages": [{"role": "user", "content": "x" * 200000}],
+               "timeout_seconds": 0.05}
+    outcome = []
+
+    def invoke():
+        try:
+            relay(payload)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    thread = threading.Thread(target=invoke)
+    started = time.monotonic()
+    thread.start()
+    thread.join(0.5)
+    elapsed = time.monotonic() - started
+    if thread.is_alive():
+        child.terminate()
+        thread.join(1)
+    assert not thread.is_alive()
+    assert elapsed < 0.5
+    assert outcome and isinstance(outcome[0], TimeoutError)
+    assert child.poll() is not None
+
+
+def test_relay_effective_payload_rejects_reserved_extra_body_and_headers():
+    with pytest.raises(RelayHTTPError, match="reserved"):
+        _validate_effective_payload(
+            dict(_request(), extra_body={"model": "other-model"}),
+            approved_model="grok-4.6")
+    with pytest.raises(RelayHTTPError, match="tools"):
+        _validate_effective_payload(
+            dict(_request(), extra_body={"tools": []}),
+            approved_model="grok-4.6")
+    with pytest.raises(RelayHTTPError, match="header"):
+        _validate_effective_payload(
+            dict(_request(), extra_headers={"X-Other": "value"}),
+            approved_model="grok-4.6")
+
+
+def test_database_guard_rejects_outside_path_before_constructor_access(tmp_path):
+    from current_engine_memory_real_provider import task_database_guard
+    import database
+
+    outside = tmp_path / "outside.db"
+    with task_database_guard([Path("/private/tmp/dailynest-guard-root")]):
+        with pytest.raises(ValueError, match="task-owned database"):
+            database.Database(str(outside))
+
+    allowed = tmp_path / "allowed"
+    escaped = tmp_path / "escaped"
+    allowed.mkdir()
+    escaped.mkdir()
+    (allowed / "link").symlink_to(escaped, target_is_directory=True)
+    with task_database_guard([allowed]):
+        with pytest.raises(ValueError, match="task-owned database"):
+            database.Database(str(allowed / "link" / "run.db"))
+    assert not (escaped / "run.db").exists()
+
+
 def test_linux_or_macos_task_root_policy_is_narrow():
     from current_engine_memory_real_provider import validate_task_root
 
@@ -157,7 +239,12 @@ def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path)
     assert set(result["arms"]) == {"baseline", "memory"}
     assert result["provider"]["wire_attempts"] > 0
     assert result["provider"]["credentials_in_parent_artifacts"] is False
+    assert result["provider"]["transport_test"] is True
+    assert result["provider"]["provider_attempted"] is False
     for arm in result["arms"].values():
+        assert arm["external_effects"]["provider"] is False
+        assert arm["external_effects"]["provider_attempted"] is True
+        assert arm["external_effects"]["provider_transport_test"] is True
         for day in arm["days"].values():
             assert day["evidence"]["provider_mode"] == "real_grok_private_rehearsal"
             assert "provider-raw" in " ".join(day["artifact_files"])

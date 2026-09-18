@@ -975,6 +975,14 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 reason for day in arm_result["days"].values()
                 for reason in day["incomplete_reasons"]))
             arm_result["complete"] = not arm_result["incomplete_reasons"]
+            if provider_metadata and "transport_test" in provider_metadata:
+                transport_test = bool(provider_metadata["transport_test"])
+                attempted = bool(arm_result["provider_calls"])
+                arm_result["external_effects"].update({
+                    "provider": bool(attempted and not transport_test),
+                    "provider_attempted": attempted,
+                    "provider_transport_test": bool(attempted and transport_test),
+                })
     return arm_result
 
 
