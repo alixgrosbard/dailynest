@@ -116,6 +116,7 @@ class _Client:
 
 def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
     root = _task_root()
+    assert root.parent != Path("/private/tmp").resolve()
     fixture = _fixture()
     try:
         result = run_offline_replay(
@@ -427,10 +428,15 @@ def test_fixture_days_are_strictly_explicit_and_consecutive(mutator, message):
 
 
 def test_fixture_rejects_unapplied_initial_state_fields():
+    root = _task_root()
     fixture = _fixture()
     fixture["user"]["secret_runtime_switch"] = True
-    with pytest.raises(ValueError, match="unsupported fixture user fields"):
-        run_offline_replay(fixture)
+    try:
+        with pytest.raises(ValueError, match="unsupported fixture user fields"):
+            run_offline_replay(
+                fixture, task_root=root, _portable_root=True)
+    finally:
+        _cleanup_replay(root)
 
 
 def test_fixture_timezone_and_effective_initial_state_are_recorded():
