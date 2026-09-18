@@ -38402,6 +38402,10 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
                 recipient_id_by_email[em] = r['id']
     except Exception as e:  # noqa: BLE001
         print(f"[held-send] recipient map skipped (non-fatal): {e}")
+    # Build and validate every personalized envelope before the first provider
+    # call. A later recipient must never discover a source-contract failure
+    # after an earlier recipient already received the letter.
+    envelopes = []
     for recipient in recipients:
         recipient_key = hashlib.sha256(
             str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
@@ -38437,6 +38441,26 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
             text_to_send = hold.get('text_body') or None
             extra_headers = None
         try:
+            _preflight_diagnostics = []
+            assert_source_controls(
+                html_to_send, owner_id=hold.get('user_id'),
+                db=(db if db is not None else Database()),
+                base_url='https://dailynest.io', diagnostics=_preflight_diagnostics)
+        except SourceControlViolation as exc:
+            _log_source_contract_diagnostics(_preflight_diagnostics,
+                                             prefix='[held-send-preflight]')
+            return sent, [{'to': '', 'error':
+                           'source controls invalid: ' + exc.reason}]
+        except Exception:
+            _log_source_contract_diagnostics(_preflight_diagnostics,
+                                             prefix='[held-send-preflight]')
+            return sent, [{'to': '', 'error':
+                           'source controls unavailable: validation_failed_closed'}]
+        envelopes.append((recipient, idempotency_key, html_to_send,
+                          text_to_send, extra_headers))
+
+    for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
+        try:
             provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
@@ -38456,8 +38480,7 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
-            # Treat provider idempotency as delivery proof so a crash-retry can
-            # finish the local lifecycle without sending a second copy.
+            # Treat provider idempotency as delivery proof.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
@@ -38615,6 +38638,44 @@ def _claim_and_release_held_digest(db, hold, recipients):
         result['errors'].append({'to': '', 'error': _source_error})
         return result
     state = _held_delivery_state(claimed, recipients)
+    # Source-only repair is allowed once, before any recipient attempt.  The
+    # parked rows snapshot and current owned row must agree on every
+    # non-source fact; retries reuse the atomically frozen bytes and marker.
+    if not state.get('source_control_freeze') and all(
+            str((p or {}).get('status') or 'pending') == 'pending'
+            and not int((p or {}).get('attempts') or 0)
+            for p in (state.get('recipients') or {}).values()):
+        try:
+            import parked_letter_edit as _ple
+            from held_source_refresh import patch as _patch_source_controls
+            _saved = _ple.load_rows(hold_id)
+            _calendar_builder = None
+            try:
+                from digest_sender import DigestSender as _HeldDigestSender
+                _held_sender = _HeldDigestSender(
+                    None, 'https://dailynest.io', db, claimed.get('user_id'))
+                _calendar_builder = lambda _owner, _kind, _item_id, current, _saved_row: (  # noqa: E731
+                    _held_sender._v2_school_calendar_source_url(current))
+            except Exception:
+                _calendar_builder = None
+            if isinstance(_saved, dict):
+                _patched, _patch_stats = _patch_source_controls(
+                    claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                    db=db, parsed=_saved.get('parsed') or {},
+                    calendar_builder=_calendar_builder)
+                if _patch_stats.get('patched'):
+                    state['source_control_freeze'] = {
+                        'version': 1,
+                        'sha256': _patch_stats['sha256'],
+                        'patched': int(_patch_stats['patched']),
+                    }
+                    if not db.freeze_held_digest_change_notices(
+                            hold_id, _patched, claimed.get('text_body'),
+                            state, claim_status):
+                        raise RuntimeError('source freeze owner lost')
+                    claimed['html'] = _patched
+        except Exception as _source_freeze_err:
+            print(f'[held-source-freeze] skipped: {_source_freeze_err}')
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
