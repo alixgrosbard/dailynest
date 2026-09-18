@@ -18,6 +18,9 @@ Covered:
 import datetime as _dt
 import os
 import sys
+from urllib.parse import quote
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -179,6 +182,62 @@ def test_new_variant_dated_action_row_has_no_did_it_pill():
     html = _sender('new')._v2_render_action_row(dict(DATED_ACTION))
     assert 'Did it' not in html
     assert '/done/' not in html
+
+
+@pytest.mark.parametrize('name,row,source_url,expected_label', [
+    ('email', {
+        **DATED_ACTION,
+        'source_email_id': 'abcdef0123456789',
+        'source_mailbox_user_id': 'u-test',
+    }, 'https://dailynest.io/email/abcdef0123456789', 'See email'),
+    ('sms', {
+        **DATED_ACTION,
+        'source_email_id': 'sms-123',
+        'source_kind': 'text',
+    }, '', ''),
+    ('upload', {
+        **DATED_ACTION,
+        'source_email_id': 'upload-123',
+    }, 'https://dailynest.io/source/upload-123', 'See source'),
+    ('calendar', {
+        **DATED_ACTION,
+        'source': 'school_calendar',
+        'source_subject': 'published school calendar',
+    }, 'https://school.example/calendar/2026-08-05', 'See source'),
+    ('missing', dict(DATED_ACTION), '', 'See email'),
+])
+def test_new_variant_dated_action_source_control_never_fakes_dashboard(
+        monkeypatch, name, row, source_url, expected_label):
+    sender = _sender('new')
+    monkeypatch.setattr(sender, '_v2_source_url', lambda *args, **kwargs: source_url)
+
+    html = sender._v2_render_action_row(dict(row))
+
+    assert 'https://dailynest.io/dashboard' not in html
+    if name == 'sms':
+        assert 'See email' not in html
+        assert 'See source' not in html
+    elif name == 'missing':
+        assert f'>{expected_label}</span>' in html
+        assert 'Original email unavailable' in html
+        assert 'href="https://dailynest.io/dashboard"' not in html
+    else:
+        assert f'>{expected_label}<' in html
+        assert (quote(source_url, safe='') if name == 'email'
+                else source_url) in html
+        if name in ('upload', 'calendar'):
+            assert 'see_email' not in html
+
+
+def test_new_variant_undated_contextual_button_keeps_dashboard_fallback(
+        monkeypatch):
+    sender = _sender('new')
+    monkeypatch.setattr(sender, '_v2_source_url', lambda *args, **kwargs: '')
+
+    html = sender._v2_render_action_row(dict(UNDATED))
+
+    assert '>RSVP<' in html
+    assert 'href="https://dailynest.io/dashboard"' in html
 
 
 def test_new_variant_uses_serif_todo_title():

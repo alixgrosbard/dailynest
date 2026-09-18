@@ -16155,14 +16155,17 @@ class DigestSender:
                            and date_label != 'Ongoing')
         if self._is_new_variant():
             _is_undated = (date_label == 'Ongoing')
-            # The See-email source link (also the button's URL fallback).
-            # Always a real href: signed /email/id, Gmail search, or dashboard.
-            # 7am rows never ship without the third button.
+            _source_label = self._v2_source_link_label(action_dict)
+            # The source URL is also the button's fallback for undated
+            # actions.  Only native email links use the tracked See-email
+            # wrapper; uploaded and calendar sources retain their own URL.
+            # An undated task may still use the dashboard as the contextual
+            # action target, but a dated source control must never point there.
             if source_url:
                 _tracked_src2 = signed_track_url(
                     self.base_url, self.user_id, 'action', action_id,
                     'see_email', source_url, source='digest',
-                ) if action_id else source_url
+                ) if action_id and _source_label == 'See email' else source_url
             else:
                 _tracked_src2 = f'{(self.base_url or "https://dailynest.io").rstrip("/")}/dashboard'
             # Hide link (shared by both row kinds).
@@ -16238,8 +16241,22 @@ class DigestSender:
                 # (Hide + See email); compression = meta + padding only.
                 if _hide_link:
                     quiet_links.append(_hide_link)
-                quiet_links.append(
-                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                if source_url and _source_label:
+                    _source_link_act = self._v2_new_quiet_link(
+                        _tracked_src2, _source_label)
+                elif _source_label:
+                    _reason = ('Published source unavailable'
+                               if _source_label == 'See source'
+                               else 'Original email unavailable')
+                    _source_link_act = (
+                        f'<span aria-disabled="true" '
+                        f'title="{_esc(_reason)}" '
+                        f'style="color:#8a8a94;">{_esc(_source_label)}</span>')
+                else:
+                    # Confirmed text-origin rows have no email/source control.
+                    _source_link_act = ''
+                if _source_link_act:
+                    quiet_links.append(_source_link_act)
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
                 affordances_html = self._v2_split_affordance_row(
