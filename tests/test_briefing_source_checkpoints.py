@@ -193,6 +193,23 @@ def test_source_version_change_invalidates_only_that_result(tmp_path):
     assert result[0]["body"] == "updated"
 
 
+def test_pre_ancestry_detail_checkpoint_is_refetched_on_resume(tmp_path):
+    ctx = context(tmp_path)
+    # Simulate a completed pre-change detail checkpoint.  It has no ancestry
+    # headers and must not be reused by the new source binder.
+    ctx.save('gmail-source:a', {
+        'provider': 'gmail', 'source_id': 'a', 'source_version': {'version': '1'},
+        'details_version': 1,
+    }, details('a'))
+    gmail = FakeGmail(
+        {None: {'messages': [{'id': 'a', 'version': '1'}]}},
+        {'a': {**details('a'), 'message_id': '<a@example.org>',
+               'in_reply_to': '<root@example.org>'}})
+    result = fetch(gmail, ctx)
+    assert gmail.detail_calls == ['a']
+    assert result[0]['message_id'] == '<a@example.org>'
+
+
 def test_concurrent_source_completion_reassembles_gmail_order(tmp_path):
     ctx = context(tmp_path)
     gmail = FakeGmail(

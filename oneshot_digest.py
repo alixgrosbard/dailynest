@@ -4289,6 +4289,9 @@ def _window_email_from_details(mid, details):
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'message_id': details.get('message_id', ''),
+        'in_reply_to': details.get('in_reply_to', ''),
+        'references': details.get('references', ''),
         'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
@@ -4429,7 +4432,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # Gmail list metadata (history/version in fakes and any fields the
             # provider adds) fences reuse when a source revision changes.
             'source_version': {k: v for k, v in message.items() if k != 'id'},
-            'details_version': 1,
+            # Source entries now carry Gmail thread and RFC ancestry headers.
+            # Completed pre-change details cannot prove reply ancestry.
+            'details_version': 2,
         }
         details = (checkpoint_context.load(
             f'gmail-source:{mid}', source_inputs, schema_version=1)
