@@ -43,6 +43,9 @@ def _parsed():
 def sender(tmp_path, monkeypatch):
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
     monkeypatch.setenv('QUIET_START_EMAIL', '0')
+    # The delivery contract intentionally fails closed without a signing key.
+    # Use a synthetic test key for these real send-path lifecycle tests.
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
     monkeypatch.delenv('SEND_HOLD_FOR_REVIEW_ENABLED', raising=False)
     monkeypatch.delenv('RENDER_MANIFEST_ENABLED', raising=False)
     from database import Database
