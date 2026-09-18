@@ -68,20 +68,39 @@ def test_wire_attempts_share_cumulative_budget():
 
     def transport(request):
         attempts.append(request)
-        raise RuntimeError("temporary")
+        return {"content": []}
 
     limits = GrokProviderLimits(max_wire_attempts=2)
     client = RelayMessagesClient(transport=transport, limits=limits)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(MalformedProviderResponse):
         client.messages.create(**_request())
-    with pytest.raises(RuntimeError):
+    with pytest.raises(MalformedProviderResponse):
         client.messages.create(**_request())
     with pytest.raises(ProviderBudgetError, match="wire attempt budget"):
         client.messages.create(**_request())
 
     assert len(attempts) == 2
     assert client.budget.wire_attempts == 2
+
+
+def test_transport_exception_makes_shared_relay_terminal_before_next_reservation():
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        raise RuntimeError("relay process failed")
+
+    client = RelayMessagesClient(transport=transport)
+
+    with pytest.raises(RuntimeError, match="relay process failed"):
+        client.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="transport unavailable"):
+        client.messages.create(**_request())
+
+    assert len(attempts) == 1
+    assert client.budget.wire_attempts == 1
+    assert client.budget.incomplete_reasons.count("transport_unavailable") == 1
 
 
 def test_terminal_timeout_marks_shared_transport_unavailable_before_next_reservation():

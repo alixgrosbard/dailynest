@@ -276,6 +276,13 @@ class RelayMessagesClient:
         self._lock = threading.Lock()
         self._transport_unavailable = False
 
+    def _mark_transport_unavailable(self, reason):
+        self._transport_unavailable = True
+        if reason not in self.budget.incomplete_reasons:
+            self.budget.incomplete_reasons.append(reason)
+        if "transport_unavailable" not in self.budget.incomplete_reasons:
+            self.budget.incomplete_reasons.append("transport_unavailable")
+
     def create(self, **kwargs):
         with self._lock:
             request = dict(kwargs)
@@ -304,19 +311,15 @@ class RelayMessagesClient:
                 raw = self._transport(dict(outgoing, endpoint=XAI_ENDPOINT,
                                            timeout_seconds=timeout))
             except TimeoutError:
-                self.budget.incomplete_reasons.append("timeout")
-                self._transport_unavailable = True
-                self.budget.incomplete_reasons.append("transport_unavailable")
+                self._mark_transport_unavailable("timeout")
                 call_meta["outcome"] = "timeout"
                 raise
             except RelayHTTPError:
-                self.budget.incomplete_reasons.append("transport_error")
-                self._transport_unavailable = True
-                self.budget.incomplete_reasons.append("transport_unavailable")
+                self._mark_transport_unavailable("transport_error")
                 call_meta["outcome"] = "transport_error"
                 raise
             except Exception:
-                self.budget.incomplete_reasons.append("transport_error")
+                self._mark_transport_unavailable("transport_error")
                 call_meta["outcome"] = "transport_error"
                 raise
             try:
