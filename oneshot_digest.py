@@ -8190,6 +8190,12 @@ def _writer_source_emails(emails, self_email, one_brain):
     if removed:
         print(f'[source-intake] excluded {removed} generated/roundup '
               f'email(s) before the writer')
+    elif not one_brain and isinstance(emails, list):
+        # Preserve the legacy writer's exact input object when its
+        # always-on generated-mail filter has nothing to remove.  Some
+        # callers keep identity with the gathered list for flag-off runs;
+        # one-brain still receives the normalized list above.
+        return emails
     return kept
 
 
