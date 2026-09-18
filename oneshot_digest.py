@@ -4033,9 +4033,22 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
     """Validate writer citations once, then give one correction opportunity."""
+    if one_brain:
+        try:
+            from day_highlights import (
+                record_bound, record_normalized, record_writer_raw_attempt)
+        except Exception:
+            record_bound = record_normalized = record_writer_raw_attempt = lambda *_args, **_kwargs: None
+        # This is before source-group expansion and row normalization.  The
+        # preview collector retains only a count, never the model JSON.
+        record_writer_raw_attempt(data)
+    else:
+        record_bound = record_normalized = lambda _value: None
+
     from digest_controls_config import enabled as _controls_v2
     if not one_brain or not _controls_v2():
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
         return parsed, resp, data
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
@@ -4060,13 +4073,14 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                 row.get('source_mailbox_user_id') or '')
         return result
 
-    def _fallback(parsed_rows, error):
+    def _fallback(parsed_rows, error, correction=False):
         # Keep independently proven current-email links when one unrelated
         # citation makes the strict all-row bind fail. MEMORY rows are
         # deliberately left for exact durable-store restoration below.
         bind_parsed_rows_best_effort(parsed_rows, registry,
                                      require_groups=True)
         _stamp_bound_source_proof(parsed_rows)
+        record_bound(parsed_rows, correction=correction)
         return _ship_without_proven_links(parsed_rows, error)
 
     def _salvage_readable_groups(source_data):
@@ -4141,11 +4155,13 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         # ref or grouped marker that could be mistaken for proof.
         data = _salvage_readable_groups(data)
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
         return _fallback(parsed, error), resp, data
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    record_normalized(parsed)
     original_parsed = deepcopy(parsed)
 
-    def _trusted(result):
+    def _trusted(result, correction=False):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
         by_ref = registry.by_ref
@@ -4166,6 +4182,9 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             update['source_mailbox_user_ids'] = [mailbox
                 for mailbox, _gid in identities]
         _stamp_bound_source_proof(result)
+        # This is the source-binding boundary. Highlight validation runs in
+        # the caller after this function returns.
+        record_bound(result, correction=correction)
         return result
     try:
         return _trusted(parsed), resp, data
@@ -4215,11 +4234,13 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                             'source correction returned no JSON object')),
                     resp, data)
         try:
+            record_writer_raw_attempt(retry_data, correction=True)
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
             return (_fallback(original_parsed, expand_error),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
+        record_normalized(retry_parsed, correction=True)
         semantic_after = [
             (key, {k: v for k, v in row.items()
                    if not str(k).startswith('_') and k not in (
@@ -4231,13 +4252,18 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             for key in ('events', 'action_items')
             for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
         if semantic_after != semantic_before:
+            try:
+                from day_highlights import record_rejection
+                record_rejection('source_correction_semantic_change')
+            except Exception:
+                pass
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
                             'source correction changed or removed editorial rows')),
                     resp, data)
         try:
-            return _trusted(retry_parsed), retry, retry_data
+            return _trusted(retry_parsed, correction=True), retry, retry_data
         except SourceBindingError as retry_error:
             return (_fallback(original_parsed, retry_error),
                     resp, data)
@@ -11722,6 +11748,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
+    try:
+        from day_highlights import record_finalized
+        record_finalized(parsed)
+    except Exception:
+        pass
     return parsed
 
 
@@ -13614,27 +13645,53 @@ def spawn_preview(user_id, user_email, days=7):
         local = _norm_email(user_email) or 'user'
         try:
             from database import Database
+            from day_highlights import (
+                preview_diagnostics, preview_diagnostics_payload,
+                record_rendered_html)
             db = Database()
-            parsed = run_oneshot_digest(
-                db, user_id, days=days, persist=False,
-                caller_prefix='oneshot_digest.preview')
-            if parsed.get('error'):
-                err = str(parsed.get('error') or 'preview failed')
-                print(f'[oneshot-preview] fail-closed for {local}: {err}')
+            # This context is installed inside the preview thread, then reset
+            # before it exits.  Normal scheduled runs never see a collector.
+            with preview_diagnostics() as diagnostics:
+                def _diagnostic_comment():
+                    """Best-effort artifact annotation must not fail a preview."""
+                    try:
+                        diagnostic = preview_diagnostics_payload(diagnostics)
+                        return '<!-- day-highlights-diagnostic:%s -->' % (
+                            json.dumps(diagnostic, sort_keys=True,
+                                       separators=(',', ':')),
+                        )
+                    except Exception as diagnostic_error:
+                        print('[oneshot-preview] diagnostics skipped: '
+                              f'{type(diagnostic_error).__name__}')
+                        return ''
+
+                parsed = run_oneshot_digest(
+                    db, user_id, days=days, persist=False,
+                    caller_prefix='oneshot_digest.preview')
+                if parsed.get('error'):
+                    err = str(parsed.get('error') or 'preview failed')
+                    print(f'[oneshot-preview] fail-closed for {local}: {err}')
+                    save_shadow_artifact(
+                        user_email,
+                        f'[2.0 preview failed — {local.split("@")[0]}]',
+                        '<pre>Preview failed: %s</pre>' % (
+                            err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                        ) + _diagnostic_comment(),
+                    )
+                    return
+                html, _text, subject = render_oneshot_html(db, user_id, parsed)
+                try:
+                    record_rendered_html(html)
+                except Exception as diagnostic_error:
+                    print('[oneshot-preview] diagnostics skipped: '
+                          f'{type(diagnostic_error).__name__}')
+                # Fixed numeric schema only.  Do not put user, source, model,
+                # row, or provider data in a preview artifact comment.
                 save_shadow_artifact(
                     user_email,
-                    f'[2.0 preview failed — {local.split("@")[0]}]',
-                    '<pre>Preview failed: %s</pre>' % (
-                        err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
-                    ),
+                    f'[2.0 preview — {local.split("@")[0]}] {subject}',
+                    (html or '') + _diagnostic_comment(),
                 )
-                return
-            html, _text, subject = render_oneshot_html(db, user_id, parsed)
-            save_shadow_artifact(
-                user_email,
-                f'[2.0 preview — {local.split("@")[0]}] {subject}',
-                html or '',
-            )
             print(f'[oneshot-preview] saved for {local}')
         except Exception as e:
             print(f'[oneshot-preview] thread failed for {local}: {e}')

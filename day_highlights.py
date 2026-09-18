@@ -7,6 +7,8 @@ SUNSET: remove the three-account pilot gate after a deliberate fleet rollout dec
 """
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 
 
@@ -17,6 +19,178 @@ DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
 })
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
+
+
+# Preview diagnostics are deliberately context-local.  Scheduled Digest work
+# never installs this collector, so these counters cannot cross a worker or
+# become customer state.
+_PREVIEW_DIAGNOSTICS = ContextVar('day_highlights_preview_diagnostics',
+                                  default=None)
+_DIAGNOSTIC_STAGES = frozenset({
+    'writer_raw_initial', 'writer_raw_correction',
+    'writer_normalized_initial', 'writer_normalized_correction',
+    'post_binding_initial', 'post_binding_correction', 'post_validation',
+    'post_finalize', 'rendered_output',
+})
+_DIAGNOSTIC_REJECTIONS = frozenset({
+    'metadata', 'target_day', 'source_subject', 'source_mailbox',
+    'source_quote', 'source_binding', 'source_identity', 'visibility',
+    'category', 'signature', 'render_source_identity',
+    'source_correction_semantic_change',
+})
+
+
+@contextmanager
+def preview_diagnostics():
+    """Collect fixed, aggregate counters for one preview thread only."""
+    collector = {
+        'version': 1,
+        'stages': {stage: {} for stage in sorted(_DIAGNOSTIC_STAGES)},
+        'rejections': {reason: 0 for reason in sorted(_DIAGNOSTIC_REJECTIONS)},
+    }
+    token = _PREVIEW_DIAGNOSTICS.set(collector)
+    try:
+        yield collector
+    finally:
+        _PREVIEW_DIAGNOSTICS.reset(token)
+
+
+def preview_diagnostics_payload(collector):
+    """Return the allowlisted, JSON-safe preview payload and nothing else."""
+    if not isinstance(collector, dict):
+        return None
+    stages = {}
+    for stage in sorted(_DIAGNOSTIC_STAGES):
+        values = collector.get('stages', {}).get(stage, {})
+        stages[stage] = {
+            key: max(0, int(value or 0))
+            for key, value in values.items()
+            if key in ('tags', 'selected', 'marker', 'invocations')
+        }
+    return {
+        'version': 1,
+        'stages': stages,
+        'rejections': {
+            reason: max(0, int((collector.get('rejections') or {}).get(reason) or 0))
+            for reason in sorted(_DIAGNOSTIC_REJECTIONS)
+        },
+    }
+
+
+def _collector():
+    value = _PREVIEW_DIAGNOSTICS.get()
+    return value if isinstance(value, dict) else None
+
+
+def _record(stage, *, tags=None, selected=None, marker=None, invocations=None,
+            rejection=None):
+    collector = _collector()
+    if collector is None or stage not in _DIAGNOSTIC_STAGES:
+        return
+    target = collector['stages'][stage]
+    for key, value in (('tags', tags), ('selected', selected), ('marker', marker),
+                       ('invocations', invocations)):
+        if value is not None:
+            value = max(0, int(value or 0))
+            # HTML and plaintext both select the same final rows. Keep the
+            # output count as a snapshot, while writer stages may aggregate
+            # across chunks.
+            if key == 'selected':
+                target[key] = max(target.get(key, 0), value)
+            else:
+                target[key] = target.get(key, 0) + value
+    if rejection in _DIAGNOSTIC_REJECTIONS:
+        collector['rejections'][rejection] += 1
+
+
+def _highlight_tag_count(data):
+    """Count metadata keys in writer-shaped dicts without retaining values."""
+    if not isinstance(data, dict):
+        return 0
+    total = 0
+    for key in ('events', 'action_items'):
+        for row in data.get(key) or []:
+            total += int(isinstance(row, dict) and 'day_highlight' in row)
+    groups = data.get('source_groups') or []
+    if isinstance(groups, dict):
+        groups = [groups]
+    for group in groups if isinstance(groups, list) else []:
+        total += _highlight_tag_count(group)
+    return total
+
+
+def record_writer_raw(data):
+    record_writer_raw_attempt(data, correction=False)
+
+
+def record_writer_raw_attempt(data, correction=False):
+    collector = _collector()
+    if collector is None:
+        return
+    try:
+        _record('writer_raw_correction' if correction else 'writer_raw_initial',
+                tags=_highlight_tag_count(data), invocations=1)
+    except Exception:
+        pass
+
+
+def record_normalized(parsed, correction=False):
+    collector = _collector()
+    if collector is None:
+        return
+    try:
+        _record('writer_normalized_correction' if correction
+                else 'writer_normalized_initial',
+                tags=_highlight_tag_count(parsed), invocations=1)
+    except Exception:
+        pass
+
+
+def record_bound(parsed, correction=False):
+    collector = _collector()
+    if collector is None:
+        return
+    try:
+        _record('post_binding_correction' if correction else 'post_binding_initial',
+                tags=_highlight_tag_count(parsed), invocations=1)
+    except Exception:
+        pass
+
+
+def record_finalized(parsed):
+    collector = _collector()
+    if collector is None:
+        return
+    try:
+        _record('post_finalize', tags=_highlight_tag_count(parsed), invocations=1)
+    except Exception:
+        pass
+
+
+def record_validation_invocation():
+    _record('post_validation', invocations=1)
+
+
+def record_rejection(reason):
+    _record('post_validation', rejection=reason)
+
+
+def record_rendered_html(html):
+    _record('rendered_output', marker=int('<!--dn-day-highlights-->' in (html or '')))
+
+
+def _record_rendered_selection(selected, rejections):
+    """Snapshot final selection because HTML and plaintext both inspect it."""
+    collector = _collector()
+    if collector is None:
+        return
+    collector['stages']['rendered_output']['selected'] = max(
+        collector['stages']['rendered_output'].get('selected', 0),
+        max(0, int(selected or 0)))
+    for reason, count in (rejections or {}).items():
+        if reason in _DIAGNOSTIC_REJECTIONS:
+            collector['rejections'][reason] = max(
+                collector['rejections'][reason], max(0, int(count or 0)))
 
 
 def _truthy(value):
@@ -81,13 +255,19 @@ def _source_for(row, note, emails, mailbox_user_id=''):
     """Resolve exactly one source whose subject and body prove the tag."""
     want_subject = _norm(row.get('source_subject'))
     if not want_subject:
-        return None
+        return None, 'source_subject'
+    row_mailbox = _clean(row.get('source_mailbox_user_id'))
     candidates = [source for source in (emails or [])
                   if isinstance(source, dict)
                   and _norm(source.get('subject')) == want_subject
-                  and (not _clean(row.get('source_mailbox_user_id'))
+                  and (not row_mailbox
                        or _clean(source.get('source_mailbox_user_id') or mailbox_user_id)
-                       == _clean(row.get('source_mailbox_user_id')))]
+                       == row_mailbox)]
+    if not candidates:
+        subject_matches = [source for source in (emails or [])
+                           if isinstance(source, dict)
+                           and _norm(source.get('subject')) == want_subject]
+        return None, 'source_mailbox' if subject_matches else 'source_subject'
     quote = _norm(note.get('evidence_quote'))
     supported = []
     for source in candidates:
@@ -98,20 +278,21 @@ def _source_for(row, note, emails, mailbox_user_id=''):
                 str(part.get('body') or '')))) for part in parts):
             supported.append(source)
     if len(supported) != 1:
-        return None
+        return None, 'source_quote'
     source = supported[0]
     bound_id = _clean(row.get('source_email_id'))
     source_id = _clean(source.get('gmail_id') or source.get('id'))
     if not _clean(row.get('_source_binding_ref')) or not bound_id or not source_id:
-        return None
+        return None, 'source_binding'
     if bound_id != source_id:
-        return None
-    return source
+        return None, 'source_identity'
+    return source, None
 
 
 def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
     """Drop only invalid tags; all normal Digest rows remain untouched."""
     parsed = parsed or {}
+    record_validation_invocation()
     try:
         target_day = datetime.strptime(str(today_iso)[:10], '%Y-%m-%d').date()
     except (TypeError, ValueError):
@@ -126,19 +307,26 @@ def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
                     str(row.get(day_field) or '')[:10], '%Y-%m-%d').date()
             except (TypeError, ValueError):
                 row_day = None
-            source = (_source_for(row, note, emails, mailbox_user_id=mailbox_user_id)
-                      if note and target_day and row_day == target_day
-                      and note.get('as_of') == target_day.isoformat() else None)
+            source = None
+            reason = 'metadata'
+            if note and target_day and row_day == target_day \
+                    and note.get('as_of') == target_day.isoformat():
+                source, reason = _source_for(
+                    row, note, emails, mailbox_user_id=mailbox_user_id)
+            elif note:
+                reason = 'target_day'
             source_id = _clean((source or {}).get('gmail_id')
                                or (source or {}).get('id'))
             subject = _clean((source or {}).get('subject'))
             if not source or not (source_id or subject):
                 row.pop('day_highlight', None)
+                record_rejection(reason or 'source_identity')
                 continue
             note['_source_gmail_id'] = source_id
             note['_source_subject'] = subject
             note['_validated_row_signature'] = _row_signature(row, day_field)
             row['day_highlight'] = note
+            _record('post_validation', tags=1)
     return parsed
 
 
@@ -183,24 +371,43 @@ def collect_highlights(parsed, visible, today_iso):
     """Return at most three validated, final visible delivery-day rows."""
     ranked = []
     order = {'one_time_event': 0, 'temporary_change': 1, 'deadline': 2}
+    rejected = {}
+
+    def reject(reason):
+        rejected[reason] = rejected.get(reason, 0) + 1
+
     for kind, key, day_field in (('event', 'events', 'date'),
                                  ('action', 'action_items', 'deadline')):
         for index, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or not visible(row):
+            if not isinstance(row, dict):
+                continue
+            if not visible(row):
+                # Preserve the renderer's existing visibility call for every
+                # row, but count only a tagged row as a highlight rejection.
+                if isinstance(row.get('day_highlight'), dict):
+                    reject('visibility')
                 continue
             note = row.get('day_highlight')
             if not isinstance(note, dict):
                 continue
             category = note.get('category')
-            if (category not in order or note.get('as_of') != str(today_iso)[:10]
-                    or _clean(row.get(day_field))[:10] != str(today_iso)[:10]
-                    or note.get('_validated_row_signature')
-                    != _row_signature(row, day_field)):
+            if category not in order:
+                reject('category')
+                continue
+            if (note.get('as_of') != str(today_iso)[:10]
+                    or _clean(row.get(day_field))[:10] != str(today_iso)[:10]):
+                reject('target_day')
+                continue
+            if note.get('_validated_row_signature') != _row_signature(row, day_field):
+                reject('signature')
                 continue
             if (_clean(note.get('_source_gmail_id'))
                     and _clean(note.get('_source_gmail_id'))
                     != _clean(row.get('source_email_id') or row.get('gmail_id'))):
+                reject('render_source_identity')
                 continue
             ranked.append((order[category], index, kind, row, note))
     ranked.sort(key=lambda item: (item[0], item[1]))
-    return [(kind, row, note) for _rank, _index, kind, row, note in ranked[:3]]
+    selected = [(kind, row, note) for _rank, _index, kind, row, note in ranked[:3]]
+    _record_rendered_selection(len(selected), rejected)
+    return selected

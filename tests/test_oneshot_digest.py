@@ -8,6 +8,7 @@ and no Gmail/API call ever happens (the real API is hard-capped as of
 import json
 import os
 import sys
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -867,7 +868,48 @@ def test_spawn_preview_saves_html_and_does_not_email(monkeypatch, tmp_path):
     body = files[0].read_text()
     assert 'Complete Awana form' in body
     assert '2.0 preview' in body
+    marker = '<!-- day-highlights-diagnostic:'
+    payload = json.loads(body.split(marker, 1)[1].split(' -->', 1)[0])
+    assert payload['version'] == 1
+    assert set(payload) == {'version', 'stages', 'rejections'}
+    # The artifact header names the preview's account. The diagnostic comment
+    # itself is fixed counters only and cannot echo account or Digest content.
+    comment = body.split(marker, 1)[1].split(' -->', 1)[0]
+    assert 'allison.hamilton33@gmail.com' not in comment
+    assert 'Complete Awana form' not in comment
     assert emailed == []
+
+
+def test_spawn_preview_resets_diagnostic_context_when_engine_raises(monkeypatch, tmp_path):
+    import day_highlights
+
+    monkeypatch.setattr(oneshot_digest, 'shadow_artifact_dir',
+                        lambda: str(tmp_path))
+    original_context = day_highlights.preview_diagnostics
+    after_exit = []
+
+    @contextmanager
+    def observed_context():
+        try:
+            with original_context() as collector:
+                yield collector
+        finally:
+            after_exit.append(day_highlights._PREVIEW_DIAGNOSTICS.get() is None)
+
+    monkeypatch.setattr(day_highlights, 'preview_diagnostics', observed_context)
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('boom')))
+
+    class FakeDB:
+        pass
+
+    monkeypatch.setattr('database.Database', lambda: FakeDB())
+    thread = oneshot_digest.spawn_preview('u1', 'preview@example.com')
+    thread.join(3)
+
+    assert thread.is_alive() is False
+    assert after_exit == [True]
+    assert 'Preview failed: boom' in next(tmp_path.glob('*.html')).read_text()
 
 
 def test_shadow_endpoints_no_key_404(client, monkeypatch):
