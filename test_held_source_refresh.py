@@ -9,7 +9,7 @@ class DB:
 def cur(src=''):
  return {'event_id':E,'user_id':O,'title':'Game','description':'Field','child_name':'Casey','start_time':'2026-09-18 17:00','end_time':None,'all_day':0,'calendar_event_id':None,'school_calendar_key':None,'school_calendar_audience':None,'source_email_id':src,'source_mailbox_user_id':M if src else None}
 def saved(title='Game'):
- return {'events':[{'event_id':E,'user_id':O,'title':title,'description':'Field','child':'Casey','date':'2026-09-18 17:00','end_time':None,'all_day':0,'calendar_event_id':None,'school_calendar_key':None,'school_calendar_audience':None,'_source_quote_proof':'verified'}]}
+ return {'events':[{'event_id':E,'user_id':O,'title':title,'description':'Field','child':'Casey','date':'2026-09-18','time':'5:00 PM','end_time':None,'all_day':0,'calendar_event_id':None,'school_calendar_key':None,'school_calendar_audience':None,'_source_quote_proof':'verified'}]}
 def html(): return '<table data-dn-briefing-id="event:event-1"><span aria-disabled="true" title="Original email unavailable">See email</span></table>'
 def test_email_patch_and_existing_facts(monkeypatch):
  monkeypatch.setenv('SECRET_KEY','secret'); out,st=h.patch(html(),owner_id=O,db=DB(cur('a'*32)),parsed=saved(), email_proof_verifier=lambda *_: True); assert st['patched']==1; assert '/email/item/event/event-1?' in out

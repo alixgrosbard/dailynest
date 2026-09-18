@@ -36,35 +36,31 @@ def _regions(text):
     return out
 
 def _facts(kind,saved,current):
-    # Compare only the displayed facts that the parked row actually carries.
-    # Missing storage metadata (audience, calendar IDs, user_id, etc.) is not
-    # invented as a requirement. Ownership is checked from the current row.
     if kind == 'event':
+        required = ('title','child','description','date','time')
+        if any(k not in saved for k in required): return False
         pairs=[('title','title'),('child','child_name'),('description','description')]
-        saved_date=_s(saved.get('date'))
-        if saved_date and saved.get('time') and len(saved_date)<=10:
-            clock=_s(saved.get('time'))
+        saved_date=_s(saved.get('date')); clock=_s(saved.get('time'))
+        if len(saved_date)<=10:
             try: clock=datetime.strptime(clock, '%I:%M %p').strftime('%H:%M')
             except ValueError: pass
             saved_date += ' ' + clock
-        pairs.append(('_date', 'start_time'))
+        if not saved_date or 'start_time' not in current or _d(saved_date) != _d(current['start_time']): return False
     else:
-        pairs=[('task','task'),('child','child_name'),('description','description'),('deadline','deadline')]
+        for key in ('task','child','deadline'):
+            if key not in saved: return False
+        pairs=[('task','task'),('child','child_name'),('deadline','deadline')]
         saved_date=None
     for left,right in pairs:
-        if left == '_date':
-            if not saved_date or right not in current or _d(saved_date) != _d(current[right]):
-                return False
-            continue
-        if left not in saved:
-            continue
-        if right not in current:
-            return False
+        if left not in saved or right not in current: return False
         x,y=saved[left],current[right]
         if isinstance(x,(dict,list)) or isinstance(y,(dict,list)): x,y=repr(x),repr(y)
         else: x,y=' '.join(_s(x).split()),' '.join(_s(y).split())
         if x != y:return False
-    return bool(saved.get('title') or saved.get('task'))
+    for key in ('done','urgency'):
+        if key in saved:
+            if key not in current or saved[key] != current[key]: return False
+    return True
 
 def _safe_url(v,base,*,trusted_external=False):
     try:
@@ -98,6 +94,7 @@ def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', c
         if not inert: continue
         saved=by.get(key); current=owned_source_row(db,owner_id,kind,item); url=''; reason=''
         if not saved or not current or current.get('user_id')!=owner_id: reason='missing_or_foreign_row'
+        elif current.get('dismissed_at') or current.get('hidden_at') or (kind == 'action' and current.get('done')): reason='current_row_ineligible'
         elif not _facts(kind,saved,current): reason='non_source_facts_changed'
         else:
             source=_s(current.get('source_email_id')); mailbox=_s(current.get('source_mailbox_user_id')); proven=False
