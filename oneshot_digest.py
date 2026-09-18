@@ -4016,32 +4016,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         bind_parsed_rows_best_effort, expand_source_groups,
         memory_sources_from_block)
     from copy import deepcopy
-    try:
-        data = expand_source_groups(data)
-    except SourceBindingError as error:
-        # Citation shape errors must not discard the writer's grouped rows.
-        # Flatten readable rows without treating the group as source proof.
-        data = deepcopy(data)
-        groups = data.get('source_groups') or []
-        if isinstance(groups, dict):
-            groups = [groups]
-        if isinstance(groups, list):
-            for key in ('events', 'action_items'):
-                rows = list(data.get(key) or [])
-                for group in groups:
-                    if not isinstance(group, dict):
-                        continue
-                    grouped = group.get(key) or []
-                    if isinstance(grouped, dict):
-                        grouped = [grouped]
-                    if isinstance(grouped, list):
-                        rows.extend(row for row in grouped
-                                    if isinstance(row, dict))
-                data[key] = rows
-        parsed = _normalize_parsed(data, children, one_brain=one_brain)
-        return _ship_without_proven_links(parsed, error), resp, data
-    parsed = _normalize_parsed(data, children, one_brain=one_brain)
-    original_parsed = deepcopy(parsed)
+
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -4061,12 +4036,88 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
 
     def _fallback(parsed_rows, error):
         # Keep independently proven current-email links when one unrelated
-        # MEMORY citation makes the strict all-row bind fail. MEMORY rows are
+        # citation makes the strict all-row bind fail. MEMORY rows are
         # deliberately left for exact durable-store restoration below.
         bind_parsed_rows_best_effort(parsed_rows, registry,
                                      require_groups=True)
         _stamp_bound_source_proof(parsed_rows)
         return _ship_without_proven_links(parsed_rows, error)
+
+    def _salvage_readable_groups(source_data):
+        """Expand valid groups independently, preserving invalid rows raw."""
+        untrusted_binding_fields = (
+            '_source_grouped_input', '_source_binding_ref',
+            '_source_quote_proof', '_source_quote_proof_source',
+            '_source_field_refs',
+        )
+
+        def _untrusted_editorial_row(row):
+            if not isinstance(row, dict):
+                return row
+            clean = deepcopy(row)
+            for field in untrusted_binding_fields:
+                clean.pop(field, None)
+            kind = str(clean.get('source_kind') or '').strip().casefold()
+            known_non_email_kinds = {
+                'memory', 'text', 'sms', 'calendar', 'upload', 'web',
+                'website', 'forward', 'forwarded', 'fwd',
+            }
+            if kind not in known_non_email_kinds:
+                # An invalid or missing group cannot establish an email
+                # source ref. Preserve explicit non-email provenance, which
+                # is handled by its own route and is not email proof.
+                clean.pop('source_ref', None)
+            return clean
+
+        salvaged = deepcopy(source_data)
+        events = [_untrusted_editorial_row(row)
+                  for row in (source_data.get('events') or [])]
+        actions = [_untrusted_editorial_row(row)
+                   for row in (source_data.get('action_items') or [])]
+        groups = source_data.get('source_groups') or []
+        if isinstance(groups, dict):
+            groups = [groups]
+        if not isinstance(groups, list):
+            salvaged['events'] = events
+            salvaged['action_items'] = actions
+            return salvaged
+        for group in groups:
+            try:
+                expanded = expand_source_groups({
+                    'events': [], 'action_items': [],
+                    'source_groups': [group],
+                })
+            except SourceBindingError:
+                if not isinstance(group, dict):
+                    continue
+                for key, target in (('events', events),
+                                    ('action_items', actions)):
+                    rows = group.get(key) or []
+                    if isinstance(rows, dict):
+                        rows = [rows]
+                    if isinstance(rows, list):
+                        target.extend(_untrusted_editorial_row(row)
+                                      for row in rows
+                                      if isinstance(row, dict))
+                continue
+            events.extend(expanded.get('events') or [])
+            actions.extend(expanded.get('action_items') or [])
+        salvaged['events'] = events
+        salvaged['action_items'] = actions
+        return salvaged
+
+    try:
+        data = expand_source_groups(data)
+    except SourceBindingError as error:
+        # Citation shape errors must not discard the writer's grouped rows.
+        # Salvage each structurally valid group independently. Rows from an
+        # invalid group remain readable editorial content, without a source
+        # ref or grouped marker that could be mistaken for proof.
+        data = _salvage_readable_groups(data)
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        return _fallback(parsed, error), resp, data
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    original_parsed = deepcopy(parsed)
 
     def _trusted(result):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,

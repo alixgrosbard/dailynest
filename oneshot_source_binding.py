@@ -639,6 +639,8 @@ def bind_parsed_rows_best_effort(parsed, registry, require_groups=False):
                         'date_evidence_mismatch',
                     'source evidence does not identify one source':
                         'ambiguous_source_identity',
+                    'current email row must be inside source_groups':
+                        'missing_source_group',
                 }
                 row['_source_binding_reason'] = reason_map.get(
                     reason, 'source_binding_failed')
