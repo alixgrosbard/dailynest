@@ -1,4 +1,5 @@
 import html as html_lib
+from datetime import timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import pytest
@@ -104,6 +105,10 @@ def test_forwarded_direct_link_requires_current_retained_owner_record():
     assert "forwarded_source_not_owned" in _codes(
         f'<a href="{source}">See email</a>', owner_id=OWNER, db=Missing())
 
+    foreign = signed_email_url(BASE, "other-owner", "fwd-original")
+    assert "forwarded_source_owner_mismatch" in _codes(
+        f'<a href="{foreign}">See email</a>', owner_id=OWNER, db=DB())
+
 
 def test_forwarded_item_link_requires_current_retained_owner_record():
     source = signed_item_email_url(BASE, OWNER, "event", ITEM_ID,
@@ -131,6 +136,65 @@ def test_forwarded_item_link_requires_current_retained_owner_record():
 
     assert "item_row_not_owned" in _codes(
         f'<a href="{source}">See email</a>', owner_id=OWNER, db=Missing())
+
+
+def test_item_link_uses_current_source_and_mailbox_authority():
+    old_forward = signed_item_email_url(BASE, OWNER, "event", ITEM_ID,
+                                         "fwd-old")
+
+    class DB:
+        def __init__(self, current, mailbox=OWNER):
+            self.current = current
+            self.mailbox = mailbox
+
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+        def get_pending_event(self, item_id):
+            return {"id": item_id, "user_id": OWNER,
+                    "source_email_id": self.current,
+                    "source_mailbox_user_id": self.mailbox}
+
+        def fetch_household(self, household_id):
+            return {"primary_user_id": OWNER}
+
+    # A signed item URL may carry an older source after an authorized retro
+    # repair, but the current row must still be a live, authorized native
+    # mailbox source.
+    assert validate_source_controls(
+        f'<a href="{old_forward}">See email</a>',
+        owner_id=OWNER, db=DB(MESSAGE)) == []
+
+    for current, mailbox in (("", OWNER), ("sms-123", OWNER),
+                             ("email123", OWNER), (MESSAGE, "")):
+        assert "item_row_not_owned" in _codes(
+            f'<a href="{old_forward}">See email</a>',
+            owner_id=OWNER, db=DB(current, mailbox))
+
+    class RevokedMailbox(DB):
+        def get_user(self, user_id):
+            if user_id == "revoked-mailbox":
+                return {"id": user_id, "is_active": 0, "household_id": "h"}
+            return super().get_user(user_id)
+
+    assert "item_row_not_owned" in _codes(
+        f'<a href="{old_forward}">See email</a>', owner_id=OWNER,
+        db=RevokedMailbox(MESSAGE, "revoked-mailbox"))
+
+    class MissingForward(DB):
+        def get_submitted_source(self, owner_id, source_id):
+            return None
+
+    current_forward = signed_item_email_url(BASE, OWNER, "event", ITEM_ID,
+                                             "fwd-current")
+    assert "item_row_not_owned" in _codes(
+        f'<a href="{current_forward}">See email</a>',
+        owner_id=OWNER, db=MissingForward("fwd-current", ""))
+
+
+def test_reconnect_gmail_is_not_an_email_source_control():
+    assert validate_source_controls(
+        '<a href="https://dailynest.io/reconnect">Reconnect Gmail</a>') == []
 
 
 def test_valid_item_uses_current_owned_row_without_requiring_old_source_match():
@@ -304,6 +368,48 @@ def test_normal_source_failure_is_stored_as_reviewable_hold(monkeypatch):
     assert saved["args"][2].startswith("first_letter_freeze|")
     assert saved["args"][3].startswith("<a href=")
     assert saved["kwargs"]["recipients"] == '["owner@example.com"]'
+
+
+def test_generate_cached_second_recipient_failure_creates_reviewable_hold(
+        tmp_path, monkeypatch):
+    import email_service
+    from database import Database
+    from digest_sender import DigestSender
+
+    monkeypatch.setenv("DIGEST_SAFETY_GATE_ENABLED", "0")
+    monkeypatch.setenv("QUIET_START_EMAIL", "0")
+    db = Database(db_path=str(tmp_path / "digest.db"))
+    owner_id = db.create_user("owner@example.com", "g-owner", "Owner")
+    sender = DigestSender(None, BASE, db, user_id=owner_id)
+    sender._maybe_send_quiet_start = lambda _recipients: False
+    bad = '<a href="https://mail.google.com/private">See email</a>'
+
+    class Checkpoint:
+        def load(self, _stage, inputs):
+            if inputs["recipient"] == "second@example.com":
+                return {"html": bad, "text": "bad", "subject": "Bad"}
+            return None
+
+    sender._briefing_checkpoint_context = Checkpoint()
+    sent = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: sent.append(kwargs))
+    date = (sender._v2_now_local() + timedelta(days=1)).strftime("%Y-%m-%d")
+    parsed = {
+        "summary": "Tomorrow",
+        "events": [{"title": "Tomorrow event", "date": date,
+                    "child": "Jack"}],
+        "action_items": [], "schedule_changes": [],
+        "items_to_bring": [], "coming_up": [],
+    }
+
+    assert sender.generate_and_send(
+        ["owner@example.com", "second@example.com"], parsed, 1) is False
+    assert sent == []
+    hold = db.get_held_digest(sender._source_contract_hold_id)
+    assert hold["status"] == "held"
+    assert hold["html"] == bad
+    assert "raw_gmail_destination(1)" in hold["reasons"]
 
 
 def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):

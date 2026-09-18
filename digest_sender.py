@@ -5718,6 +5718,7 @@ class DigestSender:
         # cached recipient envelope before the first provider call so one bad
         # cached copy cannot follow an earlier recipient out the door.
         if _briefing_checkpoint is not None:
+            _preflight_saved = None
             try:
                 from source_delivery_contract import assert_source_controls
                 _preflight_day = self._v2_now_local().strftime('%Y-%m-%d')
@@ -5743,12 +5744,25 @@ class DigestSender:
             except Exception as _preflight_error:
                 from source_delivery_contract import SourceControlViolation
                 if isinstance(_preflight_error, SourceControlViolation):
-                    raise RuntimeError(
-                        'source controls invalid: '
-                        f'{_preflight_error.reason}') from _preflight_error
-                raise RuntimeError(
-                    'source controls unavailable: validation_failed_closed') \
-                    from _preflight_error
+                    _preflight_reason = _preflight_error.reason
+                else:
+                    _preflight_reason = 'validation_failed_closed'
+                _preflight_html = (
+                    _preflight_saved.get('html')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or _briefing_frozen_html
+                _preflight_text = (
+                    _preflight_saved.get('text')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or _briefing_frozen_text
+                _preflight_subject = (
+                    _preflight_saved.get('subject')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or base_subject
+                return self._hold_source_contract_failure(
+                    to_emails, parsed_data, email_count,
+                    _preflight_html, _preflight_text,
+                    _preflight_subject, _preflight_reason)
 
         def _record_sent_letter():
             nonlocal _digest_history_id, _manifest_persisted
@@ -6004,12 +6018,13 @@ class DigestSender:
             except Exception as _final_source_error:
                 from source_delivery_contract import SourceControlViolation
                 if isinstance(_final_source_error, SourceControlViolation):
-                    raise RuntimeError(
-                        'source controls invalid: '
-                        f'{_final_source_error.reason}') from _final_source_error
-                raise RuntimeError(
-                    'source controls unavailable: validation_failed_closed') \
-                    from _final_source_error
+                    _final_source_reason = _final_source_error.reason
+                else:
+                    _final_source_reason = 'validation_failed_closed'
+                return self._hold_source_contract_failure(
+                    to_emails, parsed_data, email_count,
+                    html_to_send, text_to_send,
+                    subject_to_send, _final_source_reason)
 
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.
@@ -9649,8 +9664,6 @@ class DigestSender:
                       and not str(gid).startswith('sms-')):
                     source_label = self._v2_source_link_label(e)
                     url = self._v2_source_url(gid, item=e)
-                    if source_label == 'See email' and not url:
-                        url = signed_email_url(self.base_url, self.user_id, gid)
                     if url and source_label:
                         link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
                                 f'text-decoration:underline;letter-spacing:0.3px;">'

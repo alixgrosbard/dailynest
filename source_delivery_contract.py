@@ -14,7 +14,9 @@ import re
 _LABEL_RE = re.compile(
     r"(?:\bsee(?:\s+the)?(?:\s+teacher(?:['’]s)?)?\s+email\b"
     r"|\b(?:open|view|read)\s+(?:the\s+)?(?:original\s+)?email\b"
-    r"|\bsearch\s+in\s+gmail\b)", re.I)
+    r"|\b(?:open|view|read)\s+in\s+gmail\b"
+    r"|\bsearch\s+in\s+gmail\b"
+    r"|\bteacher(?:['’]s)?\s+email\b)", re.I)
 _HEX_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
 _SAFE_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -132,7 +134,7 @@ def _label(anchor):
 
 def _is_email_control(anchor):
     label = _label(anchor)
-    return bool(_LABEL_RE.search(label) or "gmail" in label.casefold())
+    return bool(_LABEL_RE.search(label))
 
 
 def _violation(code, index):
@@ -179,12 +181,17 @@ def _check_item(db, owner_id, kind, item_id, source):
         raise LookupError("item lookup failed")
     if not row:
         return False
-    mailbox_id = str(row.get("source_mailbox_user_id") or "").strip()
-    if mailbox_id and not _check_owner_mailbox(db, owner_id, mailbox_id):
+    current_source = str(row.get("source_email_id") or "").strip()
+    if current_source.startswith("fwd-"):
+        return _check_forwarded_source(db, owner_id, current_source)
+    from source_email_links import native_gmail_id
+    if (not current_source or current_source.startswith("sms-")
+            or current_source.startswith("upload-")
+            or not native_gmail_id(current_source)):
         return False
-    if str(source or "").startswith("fwd-"):
-        if not _check_forwarded_source(db, owner_id, source):
-            return False
+    mailbox_id = str(row.get("source_mailbox_user_id") or "").strip()
+    if not mailbox_id or not _check_owner_mailbox(db, owner_id, mailbox_id):
+        return False
     # The capability HMAC binds the source ID that was rendered. A later
     # authorized retro repair can legitimately change the row's current
     # source, so the final delivery contract checks current ownership and
@@ -270,6 +277,8 @@ def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
         if not verify_email_token(query["u"], message_id, query["t"]):
             return [_violation("invalid_message_signature", index)]
         if message_id.startswith("fwd-") and owner_id:
+            if query["u"] != owner_id:
+                return [_violation("forwarded_source_owner_mismatch", index)]
             try:
                 if not _check_forwarded_source(db, owner_id, message_id):
                     return [_violation("forwarded_source_not_owned", index)]
