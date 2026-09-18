@@ -38354,7 +38354,7 @@ def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
           f"{source_control_diagnostic_counts(diagnostics)}")
 
 
-def _send_held_digest_snapshot(hold, recipients, db=None):
+def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
@@ -38396,46 +38396,80 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
     holder = (hold.get('user_email') or '').strip().lower()
     recipient_id_by_email = {}
     try:
-        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+        recipient_db = db if db is not None else Database()
+        for r in (recipient_db.get_user_recipients(hold.get('user_id')) or []):
             em = (r.get('email') or '').strip().lower()
             if em and r.get('id'):
                 recipient_id_by_email[em] = r['id']
     except Exception as e:  # noqa: BLE001
         print(f"[held-send] recipient map skipped (non-fatal): {e}")
-    for recipient in recipients:
-        recipient_key = hashlib.sha256(
-            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
-        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
-        html_to_send = hold['html']
-        text_to_send = hold.get('text_body') or None
-        extra_headers = None
-        try:
-            addr = (recipient or '').strip().lower()
-            rid = None if addr == holder else recipient_id_by_email.get(addr)
-            if rid:
-                from digest_sender import (apply_recipient_unsubscribe_footer,
-                                           strip_holder_cancel_footer)
-                base_url = 'https://dailynest.io'
-                unsub = email_service.signed_recipient_unsubscribe_url(
-                    rid, base_url)
-                if unsub:
-                    if email_service.recipient_unsubscribe_enabled():
-                        html_to_send, text_to_send = (
-                            apply_recipient_unsubscribe_footer(
-                                html_to_send, text_to_send, base_url, unsub))
-                    extra_headers = {
-                        'List-Unsubscribe': f'<{unsub}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    }
-                # Always, even with the footer flag off: a co-parent must
-                # not get the holder's Cancel link.
-                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
-        except Exception as e:  # noqa: BLE001
-            print(f"[held-send] recipient footer skipped for {recipient} "
-                  f"(non-fatal): {e}")
+    # Build and validate every personalized envelope before the first provider
+    # call. A later recipient must never discover a source-contract failure
+    # after an earlier recipient already received the letter.
+    envelopes = []
+    _prepared = hold.get('_prepared_envelopes')
+    if isinstance(_prepared, list):
+        wanted = {str(x or '').strip().lower() for x in recipients}
+        envelopes = [item for item in _prepared
+                     if str(item[0] or '').strip().lower() in wanted]
+    else:
+        for recipient in recipients:
+            recipient_key = hashlib.sha256(
+                str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+            idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
             html_to_send = hold['html']
             text_to_send = hold.get('text_body') or None
             extra_headers = None
+            try:
+                addr = (recipient or '').strip().lower()
+                rid = None if addr == holder else recipient_id_by_email.get(addr)
+                if rid:
+                    from digest_sender import (apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    unsub = email_service.signed_recipient_unsubscribe_url(
+                        rid, base_url)
+                    if unsub:
+                        if email_service.recipient_unsubscribe_enabled():
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, unsub))
+                        extra_headers = {
+                            'List-Unsubscribe': f'<{unsub}>',
+                            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                        }
+                    # Always, even with the footer flag off: a co-parent must
+                    # not get the holder's Cancel link.
+                    html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+            except Exception as e:  # noqa: BLE001
+                print(f"[held-send] recipient footer skipped for {recipient} "
+                      f"(non-fatal): {e}")
+                html_to_send = hold['html']
+                text_to_send = hold.get('text_body') or None
+                extra_headers = None
+            try:
+                _preflight_diagnostics = []
+                assert_source_controls(
+                    html_to_send, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io', diagnostics=_preflight_diagnostics)
+            except SourceControlViolation as exc:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls invalid: ' + exc.reason}]
+            except Exception:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls unavailable: validation_failed_closed'}]
+            envelopes.append((recipient, idempotency_key, html_to_send,
+                              text_to_send, extra_headers))
+
+    if preflight_only or hold.get('_source_preflight_only'):
+        sent.envelopes = list(envelopes)
+        return sent, errors
+    for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
             provider_result = email_service.send_email(
                 to=recipient,
@@ -38456,8 +38490,7 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
-            # Treat provider idempotency as delivery proof so a crash-retry can
-            # finish the local lifecycle without sending a second copy.
+            # Treat provider idempotency as delivery proof.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
@@ -38615,6 +38648,54 @@ def _claim_and_release_held_digest(db, hold, recipients):
         result['errors'].append({'to': '', 'error': _source_error})
         return result
     state = _held_delivery_state(claimed, recipients)
+    # Source-only repair is allowed once, before any recipient attempt.  The
+    # parked rows snapshot and current owned row must agree on every
+    # non-source fact; retries reuse the atomically frozen bytes and marker.
+    if not state.get('source_control_freeze') and all(
+            str((p or {}).get('status') or 'pending') == 'pending'
+            and not int((p or {}).get('attempts') or 0)
+            for p in (state.get('recipients') or {}).values()):
+        try:
+            import parked_letter_edit as _ple
+            from held_source_refresh import patch as _patch_source_controls
+            _saved = _ple.load_rows(hold_id)
+            _calendar_builder = None
+            try:
+                from digest_sender import DigestSender as _HeldDigestSender
+                _held_sender = _HeldDigestSender(
+                    None, 'https://dailynest.io', db, claimed.get('user_id'))
+                _calendar_builder = lambda _owner, _kind, _item_id, current, _saved_row: (  # noqa: E731
+                    _held_sender._v2_school_calendar_source_url(current))
+            except Exception:
+                _calendar_builder = None
+            if isinstance(_saved, dict):
+                _patched, _patch_stats = _patch_source_controls(
+                    claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                    db=db, parsed=_saved.get('parsed') or {},
+                    calendar_builder=_calendar_builder)
+                if _patch_stats.get('patched'):
+                    # Validate candidate bytes before making the durable
+                    # source freeze visible to the releaser.
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        _patched, owner_id=claimed.get('user_id'), db=db,
+                        base_url='https://dailynest.io')
+                    state['source_control_freeze'] = {
+                        'version': 1,
+                        'sha256': _patch_stats['sha256'],
+                        'patched': int(_patch_stats['patched']),
+                    }
+                    if not db.freeze_held_digest_change_notices(
+                            hold_id, _patched, claimed.get('text_body'),
+                            state, claim_status):
+                        raise RuntimeError('source freeze owner lost')
+                    claimed['html'] = _patched
+        except Exception as _source_freeze_err:
+            print(f'[held-source-freeze] aborted: {_source_freeze_err}')
+            db.transition_held_digest_status(hold_id, claim_status, 'held')
+            result['errors'].append({
+                'to': '', 'error': 'source freeze failed closed'})
+            return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
@@ -38657,6 +38738,16 @@ def _claim_and_release_held_digest(db, hold, recipients):
         db.transition_held_digest_status(hold_id, claim_status, 'held')
         result['errors'].append({'to': '', 'error': _source_error})
         return result
+    # Preflight all personalized envelopes before any recipient attempt.
+    claimed['_source_preflight_only'] = True
+    _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
+        claimed, recipients, db=db, preflight_only=True)
+    claimed.pop('_source_preflight_only', None)
+    if _preflight_errors:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].extend(_preflight_errors)
+        return result
+    claimed['_prepared_envelopes'] = getattr(_preflight_sent, 'envelopes', [])
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
@@ -38712,7 +38803,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
         _persist_held_delivery_state(db, hold_id, state, claim_status)
 
         sent, errors = _send_held_digest_snapshot(
-            claimed, [progress.get('address')])
+            claimed, [progress.get('address')], db=db)
         if sent:
             progress['status'] = 'sent'
             receipt = getattr(sent, 'receipts', {}).get(key) or {}

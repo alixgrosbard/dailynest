@@ -656,7 +656,7 @@ def test_gray_legacy_hold_releases_with_nonblocking_diagnostic(monkeypatch):
 
     db = DB()
     monkeypatch.setattr(web_server, "_send_held_digest_snapshot",
-                        lambda hold, recipients: (Sent(recipients), []))
+                        lambda hold, recipients, **kwargs: (Sent(recipients), []))
     monkeypatch.setattr(web_server, "_write_history_for_released_hold",
                         lambda *args, **kwargs: True)
     result = web_server._claim_and_release_held_digest(
