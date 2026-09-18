@@ -23,6 +23,35 @@ def test_gate_requires_flag_founder_and_a_non_sunday_delivery(monkeypatch):
     assert dh.enabled_for(FOUNDER, SUNDAY) is False
 
 
+def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    assert dh.pilot_enabled_for(FOUNDER) is True
+    assert dh.pilot_enabled_for('other@example.com') is False
+
+
+def test_classroom_opening_is_suppressed_only_for_enabled_founder(monkeypatch):
+    import classroom_opening
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    calls = []
+    monkeypatch.setattr(classroom_opening, 'freeze_for_send',
+                        lambda *_args, **_kwargs: calls.append(1) or {
+                            'html': 'OLD CLASSROOM', 'text': 'OLD CLASSROOM'})
+    founder = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    founder._cached_user_email, founder._v2_local_now_cache = FOUNDER, SUNDAY
+    founder._classroom_opening_frozen = {'html': 'OLD CACHED CLASSROOM',
+                                         'text': 'OLD CACHED CLASSROOM'}
+    assert founder._classroom_opening_parts({'_one_brain_two_layer': True}) == {
+        'html': '', 'text': ''}
+    assert not calls
+    other = DigestSender(None, 'https://dailynest.io', None, 'u2')
+    other._cached_user_email, other._v2_local_now_cache = 'other@example.com', SUNDAY
+    assert other._classroom_opening_parts({'_one_brain_two_layer': True})['html'] == 'OLD CLASSROOM'
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '0')
+    off = DigestSender(None, 'https://dailynest.io', None, 'u3')
+    off._cached_user_email, off._v2_local_now_cache = FOUNDER, SUNDAY
+    assert off._classroom_opening_parts({'_one_brain_two_layer': True})['text'] == 'OLD CLASSROOM'
+
+
 def test_validator_keeps_only_same_day_high_confidence_source_proven_rows():
     """The validator checks source and date; the writer owns classification."""
     parsed = {'events': [
