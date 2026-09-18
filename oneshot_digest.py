@@ -13440,6 +13440,13 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
         used = parsed.get('_model') or model
         html = (_shadow_banner_html(_norm_email(user_email), model=used)
                 + (html or ''))
+        # The founder-only copy is still a delivered rendering of a
+        # customer's digest. Validate the final bytes, including the shadow
+        # banner, with the same owner/mailbox source contract as the normal
+        # customer send before persisting or crossing the provider boundary.
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=user_id, db=db, base_url=base_url)
         tag = _shadow_model_tag(used)
         prefix = f'[2.0 shadow — {local}'
         if tag:
