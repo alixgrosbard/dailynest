@@ -451,6 +451,62 @@ def test_generate_cached_second_recipient_failure_creates_reviewable_hold(
     assert "raw_gmail_destination(1)" in hold["reasons"]
 
 
+def test_generate_bad_uncached_personalized_second_recipient_never_replays_first(
+        tmp_path, monkeypatch):
+    import json
+    import email_service
+    import web_server
+    from database import Database
+    from digest_sender import DigestSender
+
+    monkeypatch.setenv("DIGEST_SAFETY_GATE_ENABLED", "0")
+    monkeypatch.setenv("QUIET_START_EMAIL", "0")
+    db = Database(db_path=str(tmp_path / "digest.db"))
+    owner_id = db.create_user("owner@example.com", "g-owner", "Owner")
+    db.add_recipient(owner_id, "second@example.com", name="Nanny",
+                     relationship="caregiver")
+    sender = DigestSender(None, BASE, db, user_id=owner_id)
+    sender._maybe_send_quiet_start = lambda _recipients: False
+    bad = '<a href="https://mail.google.com/private">See email</a>'
+    original_generate_html = sender._generate_html
+
+    def render_for_recipient(parsed, count):
+        if getattr(sender, "_recipient_first_name_override", None) == "Nanny":
+            return bad
+        return original_generate_html(parsed, count)
+
+    monkeypatch.setattr(sender, "_generate_html", render_for_recipient)
+    sent = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: sent.append(kwargs) or {"id": "first-1"})
+    date = (sender._v2_now_local() + timedelta(days=1)).strftime("%Y-%m-%d")
+    parsed = {
+        "summary": "Tomorrow",
+        "events": [{"title": "Tomorrow event", "date": date,
+                    "child": "Jack"}],
+        "action_items": [], "schedule_changes": [],
+        "items_to_bring": [], "coming_up": [],
+    }
+
+    assert sender.generate_and_send(
+        ["owner@example.com", "second@example.com"], parsed, 1) is False
+    assert sent == []
+    assert sender._recipient_send_ok == []
+    assert sender._recipient_send_failures == [
+        "owner@example.com", "second@example.com"
+    ]
+    hold = db.get_held_digest(sender._source_contract_hold_id)
+    metadata = json.loads(hold["reasons"].split("|", 1)[1])
+    assert "source_contract_unsent_only" not in metadata
+    assert json.loads(hold["recipients"]) == [
+        "owner@example.com", "second@example.com"
+    ]
+    assert web_server._held_digest_recipients(hold) == [
+        "owner@example.com", "second@example.com"
+    ]
+    assert db.get_user_digest_history(owner_id, 10) == []
+
+
 def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):
     import web_server
 

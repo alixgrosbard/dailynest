@@ -5808,7 +5808,7 @@ class DigestSender:
                 _manifest_persisted = True
             except Exception as _mf_err:
                 print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
-        for recipient_email in to_emails:
+        def _prepare_recipient_envelope(recipient_email):
             override = recipient_name_by_email.get(
                 (recipient_email or '').strip().lower()
             )
@@ -6030,30 +6030,60 @@ class DigestSender:
                          'unsubscribe': _unsub_target,
                          'idempotency_key': idem_key})
 
-            # Final per-recipient check after replaying or creating the exact
-            # envelope and after footer/subject mutations, immediately before
-            # the provider call. The base check above is not enough because a
-            # cached envelope can replace these bytes at this point.
+            # Validate this fully prepared envelope before any provider call.
             _final_source_diagnostics = []
-            try:
-                from source_delivery_contract import assert_source_controls
-                assert_source_controls(
-                    html_to_send, owner_id=self.user_id, db=self.db,
-                    base_url=self.base_url,
-                    diagnostics=_final_source_diagnostics)
-            except Exception as _final_source_error:
-                _log_source_contract_diagnostics(_final_source_diagnostics)
-                from source_delivery_contract import SourceControlViolation
-                if isinstance(_final_source_error, SourceControlViolation):
-                    _final_source_reason = _final_source_error.reason
-                else:
-                    _final_source_reason = 'validation_failed_closed'
-                return self._hold_source_contract_failure(
-                    to_emails, parsed_data, email_count,
-                    html_to_send, text_to_send,
-                    subject_to_send, _final_source_reason)
+            self._source_contract_last_envelope = {
+                'html': html_to_send, 'text': text_to_send,
+                'subject': subject_to_send,
+            }
+            from source_delivery_contract import assert_source_controls
+            assert_source_controls(
+                html_to_send, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url, diagnostics=_final_source_diagnostics)
             _log_source_contract_diagnostics(_final_source_diagnostics)
+            self._source_contract_last_envelope = None
+            return {
+                'recipient': recipient_email,
+                'html': html_to_send,
+                'text': text_to_send,
+                'subject': subject_to_send,
+                'unsubscribe': _unsub_target,
+                'idempotency_key': idem_key,
+            }
+        # Prepare every exact recipient envelope, including personalization,
+        # footer/header changes, checkpoint replay, and the source contract,
+        # before the first provider call. A later bad render therefore cannot
+        # create a hold that includes an already-delivered recipient.
+        _prepared_envelopes = []
+        self._source_contract_last_envelope = None
+        try:
+            for _recipient_email in to_emails:
+                _prepared_envelopes.append(
+                    _prepare_recipient_envelope(_recipient_email))
+        except Exception as _recipient_preflight_error:
+            from source_delivery_contract import SourceControlViolation
+            if isinstance(_recipient_preflight_error, SourceControlViolation):
+                _recipient_preflight_reason = _recipient_preflight_error.reason
+            else:
+                _recipient_preflight_reason = 'validation_failed_closed'
+            _failed_envelope = (
+                getattr(self, '_source_contract_last_envelope', None) or {})
+            self._recipient_send_ok = []
+            self._recipient_send_failures = list(to_emails)
+            return self._hold_source_contract_failure(
+                to_emails, parsed_data, email_count,
+                _failed_envelope.get('html') or _briefing_frozen_html,
+                _failed_envelope.get('text') or _briefing_frozen_text,
+                _failed_envelope.get('subject') or base_subject,
+                _recipient_preflight_reason)
 
+        for _prepared in _prepared_envelopes:
+            recipient_email = _prepared['recipient']
+            html_to_send = _prepared['html']
+            text_to_send = _prepared['text']
+            subject_to_send = _prepared['subject']
+            _unsub_target = _prepared['unsubscribe']
+            idem_key = _prepared['idempotency_key']
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.
             try:
