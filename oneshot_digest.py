@@ -2229,13 +2229,23 @@ def _strip_json_fences(text):
 def _insert_missing_comma(text, pos):
     """`err.pos` on 'Expecting \',\' delimiter' points at the NEXT token,
     not where the comma belongs (Meg Murphy, 2026-09-18: a pretty-printed
-    events array with `}\n    {` between two rows failed exactly there —
-    inserting at `pos` gives `},\n    {`, inserting AT pos with no
-    backtrack gives the still-invalid `}\n    ,{`). Back up over
-    whitespace from pos and insert right after the last real character."""
-    i = pos
+    events array with `}\\n    {` between two rows failed exactly there —
+    inserting AT pos with no backtrack gives the still-invalid
+    `}\\n    ,{`; backing up over whitespace gives `},\\n    {`).
+    Insert right after the last real character. No-op if there isn't a
+    finished JSON value to attach the comma to, so the caller can stop."""
+    if pos is None or pos < 0:
+        return text
+    i = min(int(pos), len(text))
     while i > 0 and text[i - 1] in ' \t\r\n':
         i -= 1
+    if i <= 0:
+        return text
+    prev = text[i - 1]
+    # A comma belongs after a finished value: string, object, array,
+    # number, true/false, null. Never after `{`, `[`, `,`, or `:`.
+    if prev not in '}"le' and not prev.isdigit():
+        return text
     return text[:i] + ',' + text[i:]
 
 
@@ -2329,7 +2339,10 @@ def _salvage_json(text):
             last_err = err
             if "Expecting ',' delimiter" not in err.msg:
                 break
-            candidate = _insert_missing_comma(candidate, err.pos)
+            patched = _insert_missing_comma(candidate, err.pos)
+            if patched == candidate:
+                break
+            candidate = patched
             fixed_comma = True
 
     closed = _close_truncated_json(candidate)
