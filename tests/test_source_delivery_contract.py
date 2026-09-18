@@ -40,6 +40,20 @@ def test_standalone_gray_email_controls_are_rejected_but_prose_is_not():
     assert _codes(f'<a href="{valid}"><span>See email</span></a>') == []
 
 
+def test_void_email_tags_do_not_swallow_later_inert_controls():
+    html = (
+        '<div><img src="cid:logo"><br><meta name="x" content="y">'
+        '<span><b>See</b> email</span></div>')
+    assert _codes(html).count("inert_email_control") == 1
+
+
+def test_unclosed_formatting_is_unwound_before_following_disabled_control():
+    html = (
+        '<div><span>quoted text '
+        '<br><button aria-disabled="true"><b>See email</b></button></div>')
+    assert "inert_email_control" in _codes(html)
+
+
 @pytest.mark.parametrize("href", ["", "#", "javascript:void(0)", "mailto:x@example.com"])
 def test_empty_or_inert_email_anchor_is_rejected(href):
     assert "missing_or_inert_destination" in _codes(

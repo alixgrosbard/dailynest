@@ -19,6 +19,10 @@ _LABEL_RE = re.compile(
     r"|\bteacher(?:['’]s)?\s+email\b)", re.I)
 _HEX_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
 _SAFE_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
 
 
 class SourceControlViolation(ValueError):
@@ -55,6 +59,10 @@ class _AnchorParser(HTMLParser):
             "direct": [], "children": 0,
             "under_anchor": any(e["tag"] == "a" for e in self._elements),
         })
+        # HTML email contains many void elements without an explicit slash.
+        # They cannot become parents of later controls.
+        if tag in _VOID_TAGS:
+            self._elements.pop()
 
     def handle_startendtag(self, tag, attrs):
         tag = tag.lower()
@@ -76,22 +84,28 @@ class _AnchorParser(HTMLParser):
         for position in range(len(self._elements) - 1, -1, -1):
             if self._elements[position]["tag"] != tag:
                 continue
-            node = self._elements.pop(position)
-            if (tag in ("span", "button")
-                    and not node["under_anchor"]
-                    and _normalize_text("".join(node["text"])) == "see email"):
-                parent = self._elements[-1] if self._elements else None
-                standalone = (parent is None or
-                              (parent["children"] == 1
-                               and not "".join(parent["direct"]).strip()))
-                explicitly_disabled = (
-                    str(node["attrs"].get("aria-disabled") or "").lower()
-                    == "true"
-                    or _normalize_text(node["attrs"].get("title"))
-                    == "original email unavailable")
-                if standalone or explicitly_disabled:
-                    self.leaf_controls.append({"tag": tag})
+            # Close any unterminated descendants before the matching element;
+            # otherwise a missing </span> can swallow all following siblings.
+            while len(self._elements) > position:
+                self._record_leaf(self._elements.pop())
             break
+
+    def _record_leaf(self, node):
+        tag = node["tag"]
+        if (tag not in ("span", "button")
+                or node["under_anchor"]
+                or _normalize_text("".join(node["text"])) != "see email"):
+            return
+        parent = self._elements[-1] if self._elements else None
+        # Surrounding prose is identified by direct text on the parent. Other
+        # void/formatting children do not make an exact leaf label prose.
+        standalone = parent is None or not "".join(parent["direct"]).strip()
+        explicitly_disabled = (
+            str(node["attrs"].get("aria-disabled") or "").lower() == "true"
+            or _normalize_text(node["attrs"].get("title"))
+            == "original email unavailable")
+        if standalone or explicitly_disabled:
+            self.leaf_controls.append({"tag": tag})
 
     def handle_data(self, data):
         if self._stack:
@@ -111,11 +125,7 @@ class _AnchorParser(HTMLParser):
                 "text": "".join(anchor["text"]),
             })
         while self._elements:
-            node = self._elements.pop()
-            if (node["tag"] in ("span", "button")
-                    and not node["under_anchor"]
-                    and _normalize_text("".join(node["text"])) == "see email"):
-                self.leaf_controls.append({"tag": node["tag"]})
+            self._record_leaf(self._elements.pop())
         return self.anchors
 
 
