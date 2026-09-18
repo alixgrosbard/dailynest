@@ -528,7 +528,7 @@ SCHOOL_DOMAINS = {
     'riverdale-country-school': 'riverdale.edu',
     'horace-mann-school': 'horacemann.org',
     'saint-ann-s-school': 'saintannsny.org',
-    'the-brownstone-school': 'thebrownstoneschool.org',
+    'the-brownstone-school': 'brownstoneschool.org',
     'keewaydin-elementary': 'mpls.k12.mn.us',
     'keewaydin': 'mpls.k12.mn.us',
     'minneapolis-public-schools': 'mpls.k12.mn.us',
