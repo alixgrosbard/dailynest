@@ -1361,6 +1361,82 @@ def test_send_shadow_delivers_valid_canonical_source_unchanged(
     assert captured['html'].startswith('<div style=')
 
 
+def test_send_shadow_real_renderer_emits_owned_canonical_source(
+        tmp_path, monkeypatch):
+    """The send boundary validates the URL produced by the live renderer."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    from database import Database
+    from html import unescape
+    from urllib.parse import parse_qs, urlsplit
+
+    db = Database(db_path=str(tmp_path / 'dailynest.db'))
+    user_id = db.create_user('beckykatzdavis@gmail.com', 'g-shadow-real',
+                             'Becky')
+    source_id = 'abcdef0123456789abcdef0123456789'
+    event_id = 'event-shadow-real'
+    db.add_pending_event(
+        event_id,
+        title='School picture day',
+        description='Wear uniforms.',
+        start_time='2026-09-20',
+        user_id=user_id,
+        child_name='Family',
+        source_email_id=source_id,
+        source_subject='Picture Day',
+        source_mailbox_user_id=user_id,
+    )
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_email_count': 1,
+        'summary': 'School picture day is coming up.',
+        'events': [{
+            'event_id': event_id,
+            'title': 'School picture day',
+            'date': '2026-09-20',
+            'time': '',
+            'child': 'Family',
+            'description': 'Wear uniforms.',
+            'location': '',
+            'source_subject': 'Picture Day',
+            'source_email_id': source_id,
+            'source_mailbox_user_id': user_id,
+        }],
+        'action_items': [],
+        'coming_up': [],
+        'schedule_changes': [],
+        'items_to_bring': [],
+    }
+    before = db.get_pending_event(event_id)
+    captured = {}
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured.update(to=to, subject=subject, html=html,
+                        text_body=text_body)
+        return {'id': 're_real_renderer'}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *args, **kwargs: dict(parsed))
+    with patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, user_id, 'beckykatzdavis@gmail.com', emails=[])
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert 'mail.google.com' not in captured['html']
+    assert 'See email' in captured['html']
+    import re
+    match = re.search(r'<a href="([^"]+)"[^>]*>See email</a>',
+                      captured['html'])
+    assert match
+    href = unescape(match.group(1))
+    assert urlsplit(href).path == f'/email/{source_id}'
+    query = parse_qs(urlsplit(href).query)
+    assert query['u'] == [user_id]
+    assert query['t'] and len(query['t'][0]) == 32
+    assert db.get_pending_event(event_id) == before
+
+
 def test_resolve_oneshot_model_allowlist():
     assert oneshot_digest.resolve_oneshot_model('') is None
     assert oneshot_digest.resolve_oneshot_model(None) is None
