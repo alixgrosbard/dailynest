@@ -182,11 +182,31 @@ def _check_item(db, owner_id, kind, item_id, source):
     mailbox_id = str(row.get("source_mailbox_user_id") or "").strip()
     if mailbox_id and not _check_owner_mailbox(db, owner_id, mailbox_id):
         return False
+    if str(source or "").startswith("fwd-"):
+        if not _check_forwarded_source(db, owner_id, source):
+            return False
     # The capability HMAC binds the source ID that was rendered. A later
     # authorized retro repair can legitimately change the row's current
     # source, so the final delivery contract checks current ownership and
     # mailbox authorization without rejecting an older signed item URL.
     return True
+
+
+def _check_forwarded_source(db, owner_id, source_id):
+    """Verify a retained forward through its current owner-bound record."""
+    if not owner_id or not db or not str(source_id or "").startswith("fwd-"):
+        raise LookupError("forwarded source lookup unavailable")
+    getter = getattr(db, "get_submitted_source", None)
+    if getter is None:
+        raise LookupError("forwarded source lookup unavailable")
+    try:
+        source = getter(owner_id, source_id)
+    except Exception:
+        raise LookupError("forwarded source lookup failed")
+    return bool(isinstance(source, dict)
+                and source.get("user_id") == owner_id
+                and source.get("source_id") == source_id
+                and source.get("source_kind") == "forwarded_email")
 
 
 def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
@@ -241,13 +261,21 @@ def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
         from digest_sender import verify_email_token
         from source_email_links import native_gmail_id
         message_id = parts[1]
+        is_forwarded = message_id.startswith("fwd-")
         if (not _SAFE_MESSAGE_ID_RE.fullmatch(message_id)
-                or not native_gmail_id(message_id)):
+                or (not native_gmail_id(message_id) and not is_forwarded)):
             return [_violation("malformed_message_viewer", index)]
         if set(query) != {"u", "t"} or not query.get("u") or not query.get("t"):
             return [_violation("malformed_message_viewer", index)]
         if not verify_email_token(query["u"], message_id, query["t"]):
             return [_violation("invalid_message_signature", index)]
+        if message_id.startswith("fwd-") and owner_id:
+            try:
+                if not _check_forwarded_source(db, owner_id, message_id):
+                    return [_violation("forwarded_source_not_owned", index)]
+            except LookupError:
+                return [_violation("forwarded_source_lookup_failed", index)]
+            return []
         if owner_id:
             try:
                 if not _check_owner_mailbox(db, owner_id, query["u"]):

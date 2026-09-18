@@ -5497,9 +5497,10 @@ class DigestSender:
                 except Exception as _source_contract_error:
                     from source_delivery_contract import SourceControlViolation
                     if isinstance(_source_contract_error, SourceControlViolation):
-                        raise RuntimeError(
-                            'source controls invalid: '
-                            f'{_source_contract_error.reason}') from _source_contract_error
+                        return self._hold_source_contract_failure(
+                            to_emails, parsed_data, email_count, base_html,
+                            base_text, _fz_subject,
+                            _source_contract_error.reason)
                     raise RuntimeError(
                         'source controls unavailable: validation_failed_closed') \
                         from _source_contract_error

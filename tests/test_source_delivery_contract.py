@@ -83,6 +83,56 @@ def test_valid_direct_item_and_companion_links_pass_shape_and_hmac():
     assert validate_source_controls(html) == []
 
 
+def test_forwarded_direct_link_requires_current_retained_owner_record():
+    from digest_sender import signed_email_url
+
+    source = signed_email_url(BASE, OWNER, "fwd-original")
+
+    class DB:
+        def get_submitted_source(self, owner_id, source_id):
+            assert (owner_id, source_id) == (OWNER, "fwd-original")
+            return {"user_id": OWNER, "source_id": source_id,
+                    "source_kind": "forwarded_email"}
+
+    assert validate_source_controls(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=DB()) == []
+
+    class Missing:
+        def get_submitted_source(self, owner_id, source_id):
+            return None
+
+    assert "forwarded_source_not_owned" in _codes(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=Missing())
+
+
+def test_forwarded_item_link_requires_current_retained_owner_record():
+    source = signed_item_email_url(BASE, OWNER, "event", ITEM_ID,
+                                   "fwd-original")
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+        def get_pending_event(self, item_id):
+            return {"id": item_id, "user_id": OWNER,
+                    "source_email_id": "fwd-original",
+                    "source_mailbox_user_id": ""}
+
+        def get_submitted_source(self, owner_id, source_id):
+            return {"user_id": OWNER, "source_id": source_id,
+                    "source_kind": "forwarded_email"}
+
+    assert validate_source_controls(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=DB()) == []
+
+    class Missing(DB):
+        def get_submitted_source(self, owner_id, source_id):
+            return None
+
+    assert "item_row_not_owned" in _codes(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=Missing())
+
+
 def test_valid_item_uses_current_owned_row_without_requiring_old_source_match():
     source = signed_item_email_url(BASE, OWNER, "event", ITEM_ID, MESSAGE)
 
