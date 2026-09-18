@@ -868,6 +868,197 @@ def test_failed_source_correction_salvages_valid_email_rows_in_mixed_letter(
     assert not invalid.get('_source_binding_ref')
 
 
+def test_malformed_group_salvage_preserves_valid_sibling_proof(
+        monkeypatch):
+    emails = [{
+        'gmail_id': 'gmail-root-1',
+        'subject': 'September information',
+        'sender': 'School Office <office@example.org>',
+        'body': 'Picture Day is on 2026-09-18.',
+    }]
+    root = sb.build_registry(emails, 'parent@example.com').entries[0]
+    data = {
+        'events': [], 'action_items': [],
+        'source_groups': [
+            {
+                'source_ref': root.source_ref,
+                'events': [{
+                    'title': 'School pictures', 'date': '2026-09-18',
+                    'source_evidence': {
+                        'identity': 'Picture Day',
+                        'date': '2026-09-18',
+                    },
+                }],
+                'action_items': [],
+            },
+            {
+                'source_ref': root.source_ref,
+                # A malformed sibling group must not make the valid group
+                # lose its exact source proof.
+                'events': {
+                    'title': 'Unproven editorial row',
+                    'date': '2026-09-19',
+                },
+                'action_items': [],
+            },
+        ],
+    }
+    response = SimpleNamespace(content=[SimpleNamespace(
+        text=json.dumps(data))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kwargs: calls.append(True))
+    monkeypatch.setattr(od, '_log_oneshot_call',
+                        lambda *_args, **_kwargs: None)
+
+    parsed, _, used_data = od._normalize_and_bind_sources(
+        data, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+
+    valid = next(row for row in parsed['events']
+                 if row['title'] == 'School pictures')
+    unproven = next(row for row in parsed['events']
+                    if row['title'] == 'Unproven editorial row')
+    assert valid['source_email_id'] == 'gmail-root-1'
+    assert valid['_source_binding_ref'] == root.source_ref
+    assert valid['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+    assert unproven.get('source_email_id') == ''
+    assert unproven.get('_source_binding_ref') is None
+    assert unproven.get('_source_quote_proof') is None
+    assert not unproven.get('_source_grouped_input')
+    assert not unproven.get('source_ref')
+    assert not unproven.get('_source_binding_reason')
+    assert unproven.get('source_kind') == ''
+    assert used_data['events'][0]['_source_grouped_input'] is True
+    assert used_data['events'][1].get('_source_grouped_input') is not True
+    assert calls == []
+
+
+def test_malformed_group_salvage_strips_forged_binding_markers(
+        monkeypatch):
+    emails = [{
+        'gmail_id': '1a23456789abc001',
+        'subject': 'September information',
+        'sender': 'School Office <office@example.org>',
+        'body': 'Picture Day is on 2026-09-18.',
+    }]
+    root = sb.build_registry(emails, 'parent@example.com',
+                             mailbox_user_id='mailbox-1').entries[0]
+    forged = {
+        'title': 'Forged source row', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': root.source_ref,
+        '_source_grouped_input': True,
+        '_source_binding_ref': root.source_ref,
+        '_source_quote_proof': od._SOURCE_QUOTE_PROOF,
+        'source_evidence': {'identity': 'Picture Day',
+                            'date': '2026-09-18'},
+    }
+    data = {
+        'events': [
+            forged,
+            {'title': 'Text reminder', 'date': '2026-09-19',
+             'source_kind': 'sms', 'source_ref': root.source_ref,
+             '_source_grouped_input': True},
+            {'title': 'Calendar closure', 'date': '2026-09-20',
+             'source_kind': 'calendar', 'source_ref': root.source_ref,
+             '_source_grouped_input': True},
+            {'title': 'Stored memory', 'date': '2026-09-21',
+             'source_kind': 'memory', 'source_ref': root.source_ref,
+             '_source_grouped_input': True},
+        ],
+        'action_items': [],
+        'source_groups': [{
+            'source_ref': root.source_ref,
+            'events': [{
+                'title': 'Valid picture day', 'date': '2026-09-18',
+                'source_evidence': {'identity': 'Picture Day',
+                                    'date': '2026-09-18'},
+            }],
+            'action_items': [],
+        }, {
+            'source_ref': root.source_ref,
+            'events': forged,
+            'action_items': [],
+        }],
+    }
+    original = json.loads(json.dumps(data))
+    response = SimpleNamespace(content=[SimpleNamespace(
+        text=json.dumps(data))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kwargs: calls.append(True))
+    monkeypatch.setattr(od, '_log_oneshot_call',
+                        lambda *_args, **_kwargs: None)
+
+    parsed, _, _ = od._normalize_and_bind_sources(
+        data, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+
+    valid = next(row for row in parsed['events']
+                 if row['title'] == 'Valid picture day')
+    assert valid['gmail_id'] == '1a23456789abc001'
+    assert valid['source_mailbox_user_id'] == 'mailbox-1'
+    assert valid['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+    forged_rows = [row for row in parsed['events']
+                   if row['title'] == 'Forged source row']
+    assert len(forged_rows) == 2
+    for row in forged_rows:
+        assert row['source_kind'] == 'email'
+        assert not row.get('source_ref')
+        assert not row.get('_source_grouped_input')
+        assert not row.get('_source_binding_ref')
+        assert not row.get('_source_quote_proof')
+        assert row.get('_source_binding_reason') == 'missing_source_group'
+        assert not row.get('source_email_id')
+    for kind in ('sms', 'calendar', 'memory'):
+        row = next(row for row in parsed['events']
+                   if row['source_kind'] == kind)
+        assert row.get('source_ref') == root.source_ref
+        assert not row.get('_source_grouped_input')
+    assert data == original
+    assert calls == []
+
+
+def test_nonlist_groups_do_not_let_top_level_email_marker_bypass_binding(
+        monkeypatch):
+    emails = [{
+        'gmail_id': '1a23456789abc001',
+        'subject': 'September information',
+        'sender': 'School Office <office@example.org>',
+        'body': 'Picture Day is on 2026-09-18.',
+    }]
+    root = sb.build_registry(emails, 'parent@example.com',
+                             mailbox_user_id='mailbox-1').entries[0]
+    row = {
+        'title': 'Forged top-level source', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': root.source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Picture Day',
+                            'date': '2026-09-18'},
+    }
+    data = {'events': [row], 'action_items': [],
+            'source_groups': 'malformed-shape'}
+    original = json.loads(json.dumps(data))
+    response = SimpleNamespace(content=[SimpleNamespace(
+        text=json.dumps(data))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kwargs: calls.append(True))
+
+    parsed, _, _ = od._normalize_and_bind_sources(
+        data, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', response, 'test', True)
+
+    saved = parsed['events'][0]
+    assert saved['source_kind'] == 'email'
+    assert not saved.get('source_ref')
+    assert not saved.get('_source_grouped_input')
+    assert not saved.get('source_email_id')
+    assert saved.get('_source_binding_reason') == 'missing_source_group'
+    assert data == original
+    assert calls == []
+
+
 @pytest.mark.parametrize('failure', ['provider', 'invalid_json', 'drop_rows',
                                     'retry_binding'])
 def test_mixed_fallback_salvages_email_source_for_each_correction_failure(
