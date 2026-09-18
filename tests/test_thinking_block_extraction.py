@@ -74,9 +74,7 @@ def test_live_path_callers_do_not_read_content_zero_text():
     import os
     import re
 
-    exempt = {'sim_september.py', 'resend_grader.py',
-              'september_class_audit.py', 'qc_quality_review.py',
-              'marketing_learner.py', 'llm_client.py'}
+    exempt = {'qc_quality_review.py', 'marketing_learner.py', 'llm_client.py'}
     offenders = []
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for path in glob.glob(os.path.join(root, '*.py')):

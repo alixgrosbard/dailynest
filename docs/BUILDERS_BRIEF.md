@@ -78,11 +78,9 @@ verify with `wc -l` before quoting a number, it grows weekly.
 | `llm_client.py` | Vendor routing. Writer vs checker houses. |
 | `letter_grader.py` | Mechanical grading — dupes, truncation, wrong kid, grade bands. |
 | `letter_repair.py` | Fixes what the grader finds, in the store, recoverably. |
-| `oneshot_cutover.py` | The nightly grade-then-promote waves. |
 | `digest_policy_gate.py` | Compare four downstream policies on one frozen real-mail letter, without sending. |
 | `wrong_hide_audit.py` | Measures what we *miss*, not what's wrong in the letter. |
-| `claude_parser.py` | Retired 1.0 extraction. No customer-letter caller remains. Pending maintenance-tool migration and deletion. |
-| `smart_scanner.py` | Retired 1.0 classifier. No customer-letter caller remains. Pending maintenance-tool migration and deletion. |
+| `oneshot_shared_utils.py` | Small helpers retained from the deleted 1.0 engines because Digest 2.0 still uses them. |
 | `CLAUDE.md` | The long-form contract. Every flag, every sunset, every scar. |
 
 ---

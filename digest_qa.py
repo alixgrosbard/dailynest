@@ -156,10 +156,8 @@ def _quiet_window_guard_enabled():
 #   10:00 UTC   2 users
 #   00:00, 01:00, 09:00, 13:00, 16:00, 21:00 UTC — 1 user each
 #
-# The genuinely empty band is 02:00-08:00 UTC. weekly_number.py:1133-1135
-# asserts 01:00-10:00 in a COMMENT; that comment is wrong at both ends —
-# 01:00 UTC carries one send and 09:00 UTC carries one send. A window is not
-# quiet because a comment says so, so this is the counted band, not that one.
+# The genuinely empty band is 02:00-08:00 UTC. The measured boundary matters:
+# 01:00 UTC carries one send and 09:00 UTC carries one send.
 QUIET_WINDOW_START_HOUR_UTC = 2
 QUIET_WINDOW_END_HOUR_UTC = 8           # exclusive
 

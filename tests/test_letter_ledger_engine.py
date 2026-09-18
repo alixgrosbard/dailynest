@@ -1890,22 +1890,23 @@ def test_a_missing_letter_walks_back_a_few_days_rather_than_reporting_none():
     class DB:
         pass
 
-    import resend_grader as rg
+    import delivered_letter_history as history
 
     def rows(db, uid, start, end):
         seen.append(start)
         return ([{'resend_message_id': 'm1', 'digest_content': '<html/>'}]
                 if start == '2026-09-02' else [])
 
-    orig_rows = rg._digest_rows_in_window
-    orig_fetch = rg._fetch_delivered_html
-    rg._digest_rows_in_window = rows
-    rg._fetch_delivered_html = lambda mid, stored, **kw: ('<html/>', 'resend')
+    orig_rows = history.digest_rows_in_window
+    orig_fetch = history.fetch_delivered_html
+    history.digest_rows_in_window = rows
+    history.fetch_delivered_html = (
+        lambda mid, stored, **kw: ('<html/>', 'resend'))
     try:
         html, source = e.shipped_letter_html(DB(), 'u1', '2026-09-03')
     finally:
-        rg._digest_rows_in_window = orig_rows
-        rg._fetch_delivered_html = orig_fetch
+        history.digest_rows_in_window = orig_rows
+        history.fetch_delivered_html = orig_fetch
     assert html == '<html/>'
     assert source == 'resend (2026-09-02)'      # says which morning it read
     assert seen == ['2026-09-03', '2026-09-02']

@@ -14,6 +14,7 @@ import drip_scheduler
 import lifecycle
 import main
 import web_server
+import founder_notify
 
 
 FLAG = 'CRM_MONEY_PROTECTION_ENABLED'
@@ -155,6 +156,43 @@ def test_exactly_three_reconnect_emails_then_stop(db, flag_on):
     assert len(rec.calls) == 3
     assert 'Reconnect Gmail' in rec.calls[0]['html_body']
     assert 'force_consent=1' in rec.calls[0]['html_body']
+
+
+def test_three_reconnect_steps_have_distinct_founder_receipts_for_pending_user(
+        db, flag_on, monkeypatch):
+    """Each customer step gets one durable founder receipt, with setup copy
+    for an email-first account that never connected Google."""
+    customer = Recorder()
+    founder = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder)
+    uid = db.create_user('pending-receipts@example.com',
+                         'pending:pending-receipts@example.com', 'Sam')
+    user = _pause(db, db.get_user(uid))
+    t0 = datetime(2026, 8, 13, 12, 0, 0)
+
+    lifecycle.process_reconnect_sequence(db, now=t0, sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=4), sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=12), sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=21), sender=customer)
+
+    assert len(customer.calls) == 3
+    assert len(founder.calls) == 3
+    assert [call['subject'] for call in founder.calls] == [
+        'DailyNest: First Gmail setup reminder sent for pending-receipts@example.com',
+        'DailyNest: Second Gmail setup reminder sent for pending-receipts@example.com',
+        'DailyNest: Final Gmail setup reminder sent for pending-receipts@example.com',
+    ]
+    assert all('Gmail reconnect reminder' not in call['text_body']
+               for call in founder.calls)
+    assert all('Gmail setup reminder' in call['text_body']
+               for call in founder.calls)
+    plan = founder_notify.recovery_plan(
+        db, db.get_user(user['id']), 'pending_never_connected')
+    assert 'stopped' in plan.lower()
+    assert 'enabled' not in plan.lower()
 
 
 def test_duplicate_hourly_job_does_not_duplicate_sends(db, flag_on):
@@ -432,6 +470,8 @@ def test_money_protection_reconnect_does_not_need_reauth_rescue_flag(
     must stay silent while money protection is on."""
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     dead = _user(db, 'jsedlis@example.com')
     alerts = []
     fake_ws = mock.Mock()
@@ -440,14 +480,18 @@ def test_money_protection_reconnect_does_not_need_reauth_rescue_flag(
     drip_scheduler.process_reauth_rescue(db)
     assert db.is_reauth_required(dead['id']) is True
     assert rec.calls == []
+    assert len(founder_rec.calls) == 1
     lifecycle.process_reconnect_sequence(db, sender=rec)
     assert len(rec.calls) == 1
+    assert len(founder_rec.calls) == 2
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
 def test_legacy_reauth_path_untouched_when_flag_off(db, flag_off, monkeypatch):
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     monkeypatch.setenv('REAUTH_RESCUE_ENABLED', '1')
     _user(db, 'legacy@example.com')
     alerts = []
@@ -456,12 +500,15 @@ def test_legacy_reauth_path_untouched_when_flag_off(db, flag_off, monkeypatch):
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
     drip_scheduler.process_reauth_rescue(db)
     assert len(rec.calls) == 1
+    assert len(founder_rec.calls) == 2
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
 def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     alerts = []
     fake_ws = mock.Mock()
     fake_ws._send_admin_alert = lambda s, b: alerts.append((s, b))
@@ -473,10 +520,10 @@ def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
     assert db.is_reauth_required(user['id']) is True
     assert len(rec.calls) == 1
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
-    assert alerts[0][0] == 'Customer must reconnect Gmail: now@example.com'
-    assert 'What happened:' in alerts[0][1]
-    assert 'What DailyNest did:' in alerts[0][1]
-    assert 'What you need to do: Nothing right now.' in alerts[0][1]
+    assert len(founder_rec.calls) == 2
+    assert founder_rec.subjects[0] == 'Gmail disconnected: now@example.com'
+    assert 'What happened:' in founder_rec.calls[0]['text_body']
+    assert 'What DailyNest did:' in founder_rec.calls[0]['text_body']
 
 
 # ---------------------------------------------------------------------------

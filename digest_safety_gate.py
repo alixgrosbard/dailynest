@@ -128,23 +128,6 @@ def is_exempt(user_email) -> bool:
     return (user_email or '').lower().strip() in _exempt_emails()
 
 
-# Wall-of-rows hold (2026-06-15). A same-source over-extraction pile
-# (unfolded_source: many rows from ONE email that failed to fold — the
-# mark.anfang / jen.k.himmel / jfasbender camp-season incidents) must NEVER
-# SEND. Founder directive ("test then expand to all users"): HOLD it for ALL
-# non-exempt accounts (held + founder-alerted + releasable), even in the
-# loosened win-back window where a MAJOR normally sends. is_exempt
-# (founder/preview) still never holds. Kill switch UNFOLDED_SOURCE_HOLD=0
-# reverts to send+alert fleet-wide.
-#
-# BANDAID — REMOVE_WHEN_PARSER_NESTS_CONTEXT. This hold is a backstop for the
-# parser shredding one email into many rows, not the cure. When the parser /
-# Understand emits one thing with its context nested as details, there are no
-# walls to hold and this escalation should be deleted (the kill switch can stay
-# as generic insurance). Same removal discipline as the FOLD_PATCH markers in
-# digest_sender.py — grep REMOVE_WHEN_PARSER_NESTS_CONTEXT for every band-aid.
-_WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
-
 # AI is the reviewer (Betty 2026-08-17): title_explosion + size_warn
 # parked her send and emailed the founder. Look-and-fix is supposed to
 # fold extras; a parse miss left three copies and the gate held. These
@@ -155,27 +138,6 @@ _WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
 _AI_REVIEWER_SEND_THROUGH = frozenset({
     'title_explosion', 'title_repeat', 'size_warn',
 })
-
-
-def _wall_hold_enabled() -> bool:
-    """Hold (don't send) a same-source over-extraction wall for every
-    non-exempt account. Default ON (founder directive 2026-06-15, after three
-    camp-season incidents shipped walls to customers). Kill switch:
-    UNFOLDED_SOURCE_HOLD=0/false/no/off reverts to send+alert. Read at call
-    time so a Render flip takes effect on the next digest with no redeploy."""
-    v = (os.environ.get('UNFOLDED_SOURCE_HOLD') or '').strip().lower()
-    return v not in ('0', 'false', 'no', 'off')
-
-
-def _alerts_to_trend_enabled() -> bool:
-    """Alert redesign (presend-quality system, 2026-06-19): fold the per-incident
-    SEND+ALERT founder emails into the daily 'digest health' trend instead of
-    paging on every flagged-but-sent digest. Default OFF (keeps the existing
-    per-incident emails until the founder turns it on — founder-facing, no
-    cohort). The real-time founder PAGE on a real-customer catastrophic HOLD is
-    unaffected. Read at call time. PRESEND_ALERTS_TO_TREND=1/true/on."""
-    return (os.environ.get('PRESEND_ALERTS_TO_TREND') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
 
 
 def running_commit() -> str:
@@ -192,27 +154,6 @@ def gate_enabled() -> bool:
     if v in ('0', 'false', 'no', 'off'):
         return False
     return True
-
-
-def strict_mode_enabled() -> bool:
-    """STRICT GATE MODE (founder directive 2026-06-12: "pause all the emails
-    until we are 100% sure of the quality"). Read at call time; default ON
-    when unset. In strict mode ANY finding — MAJOR or CATASTROPHIC — on a
-    non-test-bed account HOLDS the digest (same held_digests flow: founder
-    alert with signed release link, 2h auto-rerun, deploy re-arm, 48h
-    expiry). Test-bed accounts keep send+alert; digests passing ALL checks
-    send normally.
-
-    WIN-BACK WINDOW (founder directive 2026-06-13: open rate down 15%,
-    "loosen to send-with-flag" so delivery stays high while we re-engage):
-    DEFAULT FLIPPED to OFF (catastrophic-only). Minor (MAJOR) flaws now SEND
-    with a founder alert instead of being held; only CATASTROPHIC issues are
-    held. Set DIGEST_GATE_STRICT=1 (or true/yes/on) to restore full strict
-    mode when the win-back window closes."""
-    v = (os.environ.get('DIGEST_GATE_STRICT') or '').strip().lower()
-    if v in ('1', 'true', 'yes', 'on'):
-        return True
-    return False
 
 
 def first_digest_coverage_gate_enabled() -> bool:
@@ -317,54 +258,14 @@ def ai_review_all_digests_enabled() -> bool:
 
 
 def ai_review_replaces_hold_enabled() -> bool:
-    """AI_REVIEW_REPLACES_HOLD — look AND fix; the founder is not in the
-    loop (2026-08-16: "I don't review. Cut holds from the process.").
-    When ON: numbered inventory so the helper can hide #7; a calm
-    opening over due-today money is stripped and sent; the
-    SEND_HOLD_FOR_REVIEW waiting room is skipped (a hold waits 45
-    minutes and ships the same letter). Leftover findings are consumed
-    quietly — no founder ding. Duplicate-row and slightly-fat
-    safety-gate findings (title_explosion / title_repeat / size_warn)
-    SEND instead of holding (Betty 2026-08-17). Flag OFF = the old
-    waiting room (byte-identical) for 1.0. Digest 2.0 live-path
-    accounts get the Betty send-through and skip the waiting room
-    even with this flag off — holding Betty for a fat letter was
-    the defect. Rollback = unset. Sunset: retire with
-    SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
-    AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
+    """Enable the pre-render look-and-fix pass.
+
+    When enabled, the reviewer may hide a bad duplicate or strip a calm
+    opening that conflicts with an urgent row. Digest 2.0 always sends after
+    the pass and records leftovers for the daily quality report.
+    """
     v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
-
-
-def _user_on_oneshot_live(user_email=None) -> bool:
-    """True when this account's morning send is Digest 2.0. Fail-open
-    to False so a 2.0 import error never widens a send-through."""
-    try:
-        from oneshot_digest import user_on_live_path
-        return bool(user_on_live_path(user_email or ''))
-    except Exception:
-        return False
-
-
-def betty_class_sends_for(user_email=None) -> bool:
-    """Duplicate-row / slightly-fat findings SEND instead of holding.
-    True when AI_REVIEW_REPLACES_HOLD is on (fleet look-and-fix) OR
-    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19)."""
-    return (ai_review_replaces_hold_enabled()
-            or _user_on_oneshot_live(user_email))
-
-
-def oneshot_never_holds(user_email=None) -> bool:
-    """Digest 2.0: fix what we can and SEND. Never park for a founder
-    tap. Quality OS SOP: 2.0 never waits. 1.0 still holds a truly
-    broken letter."""
-    return _user_on_oneshot_live(user_email)
-
-
-def skip_manual_review_park(user_email=None) -> bool:
-    """Cut the SEND_HOLD_FOR_REVIEW waiting room for this send."""
-    return (ai_review_replaces_hold_enabled()
-            or _user_on_oneshot_live(user_email))
 
 
 def presend_review_model():
@@ -377,7 +278,7 @@ def presend_review_model():
     reviewer without touching the nightly QA reviewer, which keeps using
     REVIEW_MODEL directly. Opus-class models are safe here:
     digest_spotcheck.review_first_digest already routes temperature
-    through _model_accepts_temperature. A typo'd model id fails the call
+    through model_accepts_temperature. A typo'd model id fails the call
     -> call_failed -> no reviewed marker. The waiting room is already
     cut while this flag is on, so the digest still sends. Read at call
     time."""
@@ -1702,15 +1603,9 @@ def check_title_repeats(html, parsed_data=None):
     pill can't make two genuinely identical rows look distinct). The kid
     context is discarded before the comparison ever happens.
 
-    Consequence, and the reason this is written out at length rather than left
-    as a TODO: today DIGEST_GATE_STRICT is OFF, so those 8 are 8 harmless
-    alerts. Flipping DIGEST_GATE_STRICT ON without first teaching this check to
-    read kid attribution would HOLD every multi-kid household's digest with a
-    shared-task item, indefinitely and silently — PREVIEW_ALLOWLIST is empty,
-    so the founder is the only exemption. DO NOT flip that flag until this is
-    fixed. The fix is to give the check the kid context, NOT to weaken the
-    duplicate detection; test_title_repeat_sibling_false_positive pins the
-    current behavior so a weakening "fix" fails loudly.
+    Digest 2.0 filters this result after its duplicate janitor runs. The check
+    remains useful in reports, and the sibling false-positive test prevents it
+    from being mistaken for a reliable blocking decision.
     """
     findings = []
     worst = 0
@@ -2327,51 +2222,8 @@ def _send_founder_alert(subject, body):
         return False
 
 
-def _is_first_digest_hold(findings) -> bool:
-    """True iff any of these findings came from
-    check_first_digest_camp_coverage (its check_ids are prefixed
-    'first_digest_' — a namespace no other check in this module uses).
-    Drives the alert wording branch below: a first-digest hold reads as
-    "review this new signup," never as "something broke.\""""
-    return any((f.check_id or '').startswith('first_digest_')
-               for f in (findings or []))
 
 
-def _hold_alert_body(user_email, findings, hold_id, user_id, base_url,
-                     is_first_digest=False):
-    # Deliberately credential-free: the RELEASE link is HMAC-signed (binds
-    # this hold only) and the RE-RUN path is described in words. The
-    # ADMIN_KEY must never sit in an inbox.
-    release = signed_release_url(base_url, hold_id, user_id)
-    if is_first_digest:
-        opening = [
-            f'This is a brand-new customer\'s FIRST digest for {user_email}, '
-            'and it looks like something is missing:',
-            '',
-            *_reason_lines(findings),
-            '',
-            'This is a new-signup quality check, not a system failure — '
-            'take a look before it goes out.',
-        ]
-    else:
-        opening = [
-            f'DailyNest held a digest for {user_email} instead of sending it.',
-            '',
-            'Why:',
-            *_reason_lines(findings),
-        ]
-    lines = opening + [
-        '',
-        f'RELEASE (send the held email as-is): {release}',
-        f'RE-RUN (fresh scan + render): trigger a send for {user_email} '
-        'from /admin.',
-        '',
-        f'If nothing happens, the gate retries one fresh render automatically '
-        f'after {HOLD_RERUN_AFTER_HOURS} hours.',
-        '',
-        'All holds: see /admin/digest-gate/held (open it from /admin).',
-    ]
-    return '\n'.join(lines)
 
 
 def record_pause_skip(db, user_id, user_email):
@@ -2414,38 +2266,20 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
                      render_horizon_date=None, trigger_source=None,
-                     presend_ai_leftovers=None, final_trim_dates=None,
-                     never_hold=False):
-    """Single entry point, called by digest_sender.generate_and_send right
-    before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
-    raises — any internal failure resolves to {'action': 'send'}.
+                     presend_ai_leftovers=None, final_trim_dates=None):
+    """Run the final quality checks immediately before the send loop.
+
+    Digest 2.0 fixes what it can, records any remaining findings, and sends.
+    No founder review queue remains. Any historical open safety hold is
+    released when a fresh 2.0 render reaches this gate. This function never
+    raises; an internal failure resolves to ``{'action': 'send'}``.
 
     trigger_source: FIRST_DIGEST_SENTINEL when this send is the user's
     actual first digest (main.run_digest_for_user sets it from a no-prior-
     digest_history EXISTS query, only when a first-digest flag is on).
-    Used ONLY to scope the first-digest checks (see
-    check_first_digest_camp_coverage + check_first_digest_ai_review) —
-    every other check/severity/hold path in this function is unaffected by
-    it and unchanged for a regular daily send. None (the default, and what
-    every other existing caller passes) never runs those checks. The
-    parameter keeps its historical name so no caller signature moves; it
-    no longer carries raw digest_jobs trigger-source values.
-
-    never_hold: run the deterministic checks and record their findings, but
-    never create a held_digests row or pause delivery. Used by the one-brain
-    architecture, where safety remains visible but nobody reviews a queue.
-
-    Verdicts (all logged with the greppable '[safety-gate]' prefix):
-      - PASS            -> send; auto-release any stale open hold (a fresh
-                           good render supersedes it: released_auto).
-      - MAJOR only      -> STRICT MODE (default, see strict_mode_enabled):
-                           hold, exactly like a catastrophic.
-                           Non-strict (DIGEST_GATE_STRICT=0): send + one
-                           batched founder alert, <=1 alert/user/day.
-      - CATASTROPHIC    -> hold: persist held_digests row, alert the founder
-                           with one-click RELEASE + RE-RUN links. Never for
-                           founder/preview accounts (they get send + alert).
-      - gate disabled   -> send (checks still run, log-only).
+    Used only to scope the first-digest checks. None, the default, skips
+    those checks. Every 2.0 send records findings without creating a review
+    hold.
     """
     result = {'action': 'send', 'findings': []}
     try:
@@ -2509,12 +2343,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                     findings.extend(check_first_digest_ai_review(
                         db, user_id, _fd_text, _fd_children,
                         user_email=user_email, parsed_data=parsed_data))
-            elif skip_manual_review_park(user_email):
-                # NON-first sends (AI_REVIEW_REPLACES_HOLD, or 2.0 live):
-                # consume leftover findings quietly. Nobody works a
-                # leftover hold. Consume-only — NO model call. This
-                # run's leftovers ride the sender object (preferred
-                # over the shared per-user stash).
+            else:
+                # Non-first 2.0 sends consume leftover findings quietly.
+                # Nobody works a review queue. Consume-only, with no model
+                # call. This run's leftovers ride the sender object.
                 findings.extend(check_presend_ai_review_leftovers(
                     user_id, user_email=user_email,
                     leftovers=presend_ai_leftovers))
@@ -2527,23 +2359,21 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # mode). Kept out of hold_findings below by construction.
         alerts = [f for f in findings if f.severity == 'alert']
 
-        # Duplicate / slightly-fat findings SEND (Betty 2026-08-17).
-        # 2.0 live-path accounts get this even when AI_REVIEW_REPLACES_HOLD
-        # is off — holding Betty for three copies of one to-do was the defect.
-        if betty_class_sends_for(user_email):
-            dropped = [f for f in findings
-                       if f.check_id in _AI_REVIEWER_SEND_THROUGH]
-            if dropped:
-                print(f'[safety-gate] Betty-class send-through — sending despite '
-                      f'{[f.check_id for f in dropped]} for '
-                      f'{user_email or user_id} (nobody works a leftover hold)')
-                findings = [f for f in findings
-                            if f.check_id not in _AI_REVIEWER_SEND_THROUGH]
-                result['findings'] = findings
-                catastrophic = [f for f in findings
-                                if f.severity == 'catastrophic']
-                major = [f for f in findings if f.severity == 'major']
-                alerts = [f for f in findings if f.severity == 'alert']
+        # Duplicate and slightly-fat findings are already handled by the 2.0
+        # janitor. Do not count a leftover as a fresh quality failure.
+        dropped = [f for f in findings
+                   if f.check_id in _AI_REVIEWER_SEND_THROUGH]
+        if dropped:
+            print(f'[safety-gate] 2.0 send-through — ignoring repaired '
+                  f'{[f.check_id for f in dropped]} for '
+                  f'{user_email or user_id}')
+            findings = [f for f in findings
+                        if f.check_id not in _AI_REVIEWER_SEND_THROUGH]
+            result['findings'] = findings
+            catastrophic = [f for f in findings
+                            if f.severity == 'catastrophic']
+            major = [f for f in findings if f.severity == 'major']
+            alerts = [f for f in findings if f.severity == 'alert']
 
         if not gate_enabled():
             print(f'[safety-gate] DISABLED — bypassed for {user_email or user_id} '
@@ -2558,79 +2388,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception as e:
             print(f'[safety-gate] stale-hold sweep skipped (non-fatal): {e}')
 
-        # In STRICT mode any finding is hold-worthy; otherwise only the
-        # narrow catastrophic tier holds. Test-bed accounts are never held.
-        hold_findings = list(catastrophic + major if strict_mode_enabled()
-                             else catastrophic)
-        # Wall-of-rows hold (2026-06-15): a same-source over-extraction pile
-        # (unfolded_source) must never SEND — for ANY account, even in the
-        # win-back window where a MAJOR normally sends. HOLD it (founder-
-        # alerted + releasable). is_exempt (founder/preview) still bypasses the
-        # hold below. Kill switch UNFOLDED_SOURCE_HOLD=0. Fail-open: any error
-        # here leaves the prior send+alert path.
-        try:
-            if _wall_hold_enabled():
-                for f in findings:
-                    if (f.check_id in _WALL_HOLD_CHECKS
-                            and f not in hold_findings):
-                        hold_findings.append(f)
-                        print('[safety-gate] WALL HOLD escalation '
-                              f'({f.check_id}) user={user_email or user_id}')
-        except Exception as e:
-            print(f'[safety-gate] wall-hold escalation failed open: {e}')
-        # Quality OS: Digest 2.0 never parks. Hide/fold/strip already
-        # ran. Leftover peel already ran. A Today/Tomorrow whale sends
-        # oversized. 1.0 still holds a truly broken letter.
-        if never_hold or oneshot_never_holds(user_email):
-            if hold_findings or catastrophic or major or alerts:
-                reason = ('one-brain send-only' if never_hold
-                          else '2.0 fix-and-send')
-                print(f'[safety-gate] {reason} — sending despite '
-                      f'{[f.check_id for f in (hold_findings or findings)]} '
-                      f'for {user_email or user_id}')
-                try:
-                    for f in (hold_findings or findings or []):
-                        db.log_quality_event(
-                            user_id=user_id, user_email=user_email,
-                            kind='flagged', detail=f.check_id,
-                            severity=f.severity)
-                except Exception:
-                    pass
-            try:
-                open_hold = (db.get_open_safety_hold_for_user(user_id)
-                             if db else None)
-                if open_hold:
-                    db.update_held_digest_status(
-                        open_hold['id'], 'released_auto')
-                    print(f'[safety-gate] hold_id={open_hold["id"]} '
-                          f'released_auto (2.0 never waits)')
-            except Exception as e:
-                print(f'[safety-gate] 2.0 hold release skipped: {e}')
-            return result
-        if hold_findings and not is_exempt(user_email):
-            # Trend data (always-on, append-only, founder-invisible): a real-
-            # customer HOLD is a 'held' event. The real-time founder PAGE is in
-            # _hold (unchanged) — the one alert we keep.
-            try:
-                for f in hold_findings:
-                    db.log_quality_event(user_id=user_id, user_email=user_email,
-                                         kind='held', detail=f.check_id,
-                                         severity=f.severity)
-            except Exception:
-                pass
-            return _hold(db, user_id, user_email, findings, hold_findings,
-                         html, text_body, subject, recipients, base_url,
-                         result, strict_major=not catastrophic)
-
         if catastrophic or major or alerts:
-            # Send + alert (exempt-account catastrophics land here too; ALERT
-            # tier always lands here — it never holds).
-            tag = ('EXEMPT-CATASTROPHIC' if catastrophic
-                   else 'MAJOR' if major else 'ALERT')
-            print(f'[safety-gate] SEND+ALERT ({tag}) user={user_email or user_id} '
-                  f'checks={[f.check_id for f in findings]}')
-            # Trend data (always-on): every flagged-but-sent finding is logged
-            # for the daily 'digest health' section, by type.
+            print(f'[safety-gate] 2.0 fix-and-send — sending despite '
+                  f'{[f.check_id for f in findings]} for '
+                  f'{user_email or user_id}')
             try:
                 for f in findings:
                     db.log_quality_event(user_id=user_id, user_email=user_email,
@@ -2638,116 +2399,24 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                                          severity=f.severity)
             except Exception:
                 pass
-            # Alert redesign (flag-gated, default OFF): fold the per-incident
-            # founder email into the daily trend instead of paging. Still SENDS.
-            if _alerts_to_trend_enabled():
-                return result
-            try:
-                if not db.gate_alert_sent_today(user_id):
-                    db.record_gate_alert(
-                        user_id, user_email,
-                        json.dumps([f.message for f in findings]))
-                    subj = (f'DailyNest digest sent with issues: {user_email}'
-                            + (' (test-bed account, not held)' if catastrophic else ''))
-                    body = '\n'.join([
-                        f'The digest for {user_email} was SENT, but the '
-                        'pre-send gate flagged:',
-                        '',
-                        *_reason_lines(findings),
-                    ])
-                    _send_founder_alert(subj, body)
-                else:
-                    print(f'[safety-gate] alert throttled (already alerted '
-                          f'today) user={user_email or user_id}')
-            except Exception as e:
-                print(f'[safety-gate] alert path failed (non-fatal): {e}')
-            return result
 
-        # Clean pass — a fresh good render supersedes any open hold.
+        # A fresh 2.0 render supersedes any historical open safety hold.
         try:
-            open_hold = db.get_open_safety_hold_for_user(user_id)
+            open_hold = (db.get_open_safety_hold_for_user(user_id)
+                         if db else None)
             if open_hold:
                 db.update_held_digest_status(open_hold['id'], 'released_auto')
                 print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
-                      f'(fresh render passed) user={user_email or user_id}')
+                      f'(2.0 never waits) user={user_email or user_id}')
         except Exception as e:
             print(f'[safety-gate] auto-release failed (non-fatal): {e}')
-        print(f'[safety-gate] PASS user={user_email or user_id}')
+        if not findings:
+            print(f'[safety-gate] PASS user={user_email or user_id}')
         return result
     except Exception as e:
         print(f'[safety-gate] error (fail-open, sending): {e}')
         result['error'] = str(e)
         return result
-
-
-def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
-          subject, recipients, base_url, result, strict_major=False):
-    """Persist the hold + alert the founder. Deduped: while an open hold
-    exists for this user, re-runs don't stack rows — they send at most ONE
-    reminder, then stay quiet (the per-user-per-day throttle).
-
-    strict_major: this hold exists ONLY because strict mode promoted MAJOR
-    findings (no catastrophic present) — the alert subject says so, so the
-    founder can tell a would-have-sent-anyway hold from a true catastrophe.
-    """
-    open_hold = db.get_open_safety_hold_for_user(user_id)
-    if open_hold:
-        hold_id = open_hold['id']
-        # Keep the hold's reasons current with the LATEST failed attempt so
-        # the sweep's reminder reports what's wrong NOW (non-fatal).
-        try:
-            db.update_held_digest_reasons(
-                hold_id, json.dumps([f.message for f in hold_findings]))
-        except Exception as e:
-            print(f'[safety-gate] reasons refresh failed (non-fatal): {e}')
-        if not open_hold.get('reminder_sent_at'):
-            db.mark_hold_reminder_sent(hold_id)
-            _rendered_bytes = len((html or '').encode('utf-8'))
-            _send_founder_alert(
-                f'DailyNest digest STILL HELD: {user_email} (hold {hold_id})',
-                '\n'.join([
-                    f'A fresh render for {user_email} failed the gate again — '
-                    f'the digest is still held.',
-                    '',
-                    f'Rendered size of this attempt: {_rendered_bytes:,} bytes '
-                    f'(the [digest-bytes] figure; raw HTML over '
-                    f'{GMAIL_CLIP_HTML_BYTES:,} arrives clipped).',
-                    '',
-                    'Why (latest attempt):',
-                    *_reason_lines(hold_findings),
-                    '',
-                    f'RELEASE: {signed_release_url(base_url, hold_id, user_id)}',
-                ]))
-        print(f'[safety-gate] HOLD (deduped into hold_id={hold_id}) '
-              f'user={user_email}')
-        result.update(action='hold', hold_id=hold_id)
-        return result
-
-    hold_id = db.create_held_digest(
-        user_id=user_id, user_email=user_email,
-        reasons=json.dumps([f.message for f in hold_findings]),
-        html=html, subject=subject, text_body=text_body,
-        recipients=json.dumps(list(recipients or [])))
-    is_first_digest = _is_first_digest_hold(hold_findings)
-    if is_first_digest:
-        alert_subject = (f"DailyNest held a NEW CUSTOMER'S FIRST digest: "
-                         f'{user_email} — review needed')
-    elif strict_major:
-        checks = ', '.join(f.check_id for f in hold_findings)
-        alert_subject = (f'DailyNest held a digest (strict mode): '
-                         f'{user_email} — {checks}')
-    else:
-        alert_subject = (f'DailyNest HELD a digest: {user_email} — '
-                         f'{hold_findings[0].check_id}')
-    _send_founder_alert(
-        alert_subject,
-        _hold_alert_body(user_email, findings, hold_id, user_id, base_url,
-                         is_first_digest=is_first_digest))
-    print(f'[safety-gate] HOLD{" (strict)" if strict_major else ""} '
-          f'user={user_email} hold_id={hold_id} '
-          f'checks={[f.check_id for f in hold_findings]}')
-    result.update(action='hold', hold_id=hold_id)
-    return result
 
 
 # ======================================================= stale-hold recovery

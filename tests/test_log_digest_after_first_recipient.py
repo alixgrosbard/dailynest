@@ -217,12 +217,12 @@ def test_friday_update_survives_ordinary_digest_until_saturday_delivery(
 def test_early_log_keeps_manifest_row_linked(sender, monkeypatch):
     """log_digest's return id still feeds the sent-manifest persist."""
     import email_service
-    from weekly_number import CONSENTED_ACCOUNTS
+    from measurement_consent import CONSENTED_ACCOUNTS
     s, db, uid = sender
     monkeypatch.setenv('RENDER_MANIFEST_ENABLED', '1')
     # Consent gate: only consented accounts write a manifest row.
     monkeypatch.setattr(
-        'weekly_number.CONSENTED_ACCOUNTS',
+        'measurement_consent.CONSENTED_ACCOUNTS',
         frozenset(set(CONSENTED_ACCOUNTS) | {'blair@example.com'}))
 
     def _fake_send(to=None, subject=None, html_body=None, text_body=None,

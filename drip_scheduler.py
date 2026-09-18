@@ -595,17 +595,13 @@ def process_reauth_rescue(db: Database = None):
         try:
             if db.mark_reauth_required(u['id']):
                 try:
-                    from web_server import _send_admin_alert
-                    _send_admin_alert(
-                        f"Customer must reconnect Gmail: {u.get('email')}",
-                        f"What happened: DailyNest can no longer read "
-                        f"{u.get('email')}'s Gmail.\n\n"
-                        f"What DailyNest did: Paused briefings and stopped "
-                        f"automatic retries. The approved reconnect sequence "
-                        f"will contact the customer when enabled.\n\n"
-                        f"What you need to do: Nothing right now. If the customer "
-                        f"does not reconnect, follow up from the admin page.\n\n"
-                        f"Customer ID: {u['id']}")
+                    from founder_notify import queue_gmail_status_alert
+                    fresh_user = db.get_user(u['id']) or u
+                    queue_gmail_status_alert(
+                        db, fresh_user,
+                        next_step='Review Admin if the customer needs a personal follow-up.',
+                        episode_id=fresh_user.get('reconnect_episode_id') or
+                                   fresh_user.get('reauth_required_at'))
                 except Exception as _ae:
                     print(f"[ReauthRescue] founder alert failed for "
                           f"{u.get('email')}: {_ae}")
@@ -653,8 +649,36 @@ def process_reauth_rescue(db: Database = None):
         try:
             send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
             db.mark_reauth_email_sent(u['id'])
+            try:
+                from founder_notify import queue_recovery_alert
+                fresh_user = db.get_user(u['id']) or u
+                from lifecycle import build_reconnect_email
+                first_name = (u.get('display_name') or '').split()
+                built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                              u['email'])
+                queue_recovery_alert(
+                    db, fresh_user, recovery_step='Gmail reconnect reminder',
+                    subject=built['subject'], result='sent',
+                    next_step='Automatic reminders have stopped. Follow up personally if needed.',
+                    event_step='legacy_reconnect_1')
+            except Exception as _ae:
+                print(f"[ReauthRescue] founder recovery receipt failed for {u.get('email')}: {_ae}")
         except Exception as e:
             print(f"[ReauthRescue] send failed for {u.get('email')}: {e}")
+            try:
+                from founder_notify import queue_recovery_alert
+                fresh_user = db.get_user(u['id']) or u
+                from lifecycle import build_reconnect_email
+                first_name = (u.get('display_name') or '').split()
+                built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                              u['email'])
+                queue_recovery_alert(
+                    db, fresh_user, recovery_step='Gmail reconnect reminder',
+                    subject=built['subject'], result='failed',
+                    next_step='DailyNest will retry this reminder; check Admin if it keeps failing.',
+                    event_step='legacy_reconnect_1')
+            except Exception as _ae:
+                print(f"[ReauthRescue] founder failure receipt failed for {u.get('email')}: {_ae}")
 
 
 # Local hour (24h) at which the summer camp blast goes out in each user's
@@ -1068,6 +1092,18 @@ def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
     customer send at its trigger point, so it dedups on its own column
     (users.connect_stall_alerted_at, stamped by the caller).
     """
+    if kind == 'stalled_at_connect':
+        try:
+            from founder_notify import queue_gmail_status_alert
+            alert_db = Database()
+            full = (alert_db.get_user(user.get('id')) or user)
+            queue_gmail_status_alert(
+                alert_db, full,
+                next_step='Review Admin if the customer needs a personal follow-up.',
+                episode_id='pending_signup')
+        except Exception as e:
+            print(f"[FounderAlert] durable Gmail setup alert failed: {e}")
+        return
     try:
         from email_service import send_email
     except Exception as e:

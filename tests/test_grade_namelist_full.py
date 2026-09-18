@@ -221,7 +221,6 @@ def test_magnus_league_as_action(monkeypatch):
 # ------------------------------------------- the call sites are wired
 
 @pytest.mark.parametrize('path,count', [
-    ('claude_parser.py', 2),    # 6b pre-attribution + 6d per-kid refinement
     ('web_server.py', 1),       # _grade_regrade_context (admin replay)
     ('digest_sender.py', 1),    # today safety-net (missed 2026-08-04, fixed 2026-08-11)
 ])

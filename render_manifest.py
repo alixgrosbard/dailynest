@@ -44,7 +44,7 @@ stamps zero markers, writes zero rows, and the HTML is byte-identical.
 CONSENT (pre-flip fix, post-ba17f81): manifest_enabled() alone is NOT the
 gate at the digest_sender call sites. Mirroring smart_scanner's
 scan_dispositions ledger, digest_sender additionally requires the account's
-email to be in weekly_number.CONSENTED_ACCOUNTS before it stamps a marker
+email to be in measurement_consent.CONSENTED_ACCOUNTS before it stamps a marker
 or persists a row — see digest_sender.DigestSender._manifest_write_allowed.
 This module stays pure (no DB/consent lookup here) on purpose; the consent
 check lives with the account context, in digest_sender.py.

@@ -2116,22 +2116,11 @@ def test_one_brain_flag_is_visible_in_admin_registry():
     assert 'ONESHOT_ONE_BRAIN_TWO_LAYER' in names
 
 
-def test_one_brain_adds_no_manual_review_hold():
-    """Catches the architecture accidentally re-entering a waiting room."""
-    sender = _one_brain_sender()
-    sender._oneshot_path = True
-    parsed = {
-        '_one_brain_two_layer': True,
-        'events': [{'title': 'A real kid row'}],
-        'action_items': [],
-    }
-    assert sender._oneshot_live_skips_manual_park(parsed) is True
 
 
 def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     """Catches the deterministic safety gate becoming a waiting room."""
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     finding = Finding(
         check_id='test_catastrophic', layer='render',
         severity='catastrophic', message='Test-only broken render.')
@@ -2147,18 +2136,12 @@ def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     result = digest_safety_gate.evaluate_and_act(
         db=db, user_id='u1', html='<div>letter</div>', text_body='letter',
         subject='DailyNest', parsed_data={'_one_brain_two_layer': True},
-        recipients=[OUTSIDER], never_hold=True)
+        recipients=[OUTSIDER])
 
     assert result['action'] == 'send'
     db.create_held_digest.assert_not_called()
 
 
-def test_one_brain_sender_marks_safety_gate_send_only():
-    """Catches the live sender forgetting the no-hold architecture marker."""
-    sender = _one_brain_sender()
-    assert sender._one_brain_safety_gate_never_holds({
-        '_one_brain_two_layer': True}) is True
-    assert sender._one_brain_safety_gate_never_holds({}) is False
 
 
 def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():

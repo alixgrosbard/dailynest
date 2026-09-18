@@ -391,12 +391,6 @@ def test_build_report_clean(monkeypatch):
     assert '<html' in html
 
 
-def test_build_report_engine_off(monkeypatch):
-    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
-    subject, _html, text = oneshot_qa.build_oneshot_qa_report(
-        _FakeDB(), now=NOW, roster=['alixgrosbard@gmail.com'])
-    assert 'engine is off' in subject
-    assert 'Nobody got a 2.0 digest' in text
 
 
 def test_flag_registered():

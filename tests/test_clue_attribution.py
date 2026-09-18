@@ -63,18 +63,6 @@ def test_flag_on_values(monkeypatch, val):
     assert clue.enabled() is True
 
 
-def test_parser_only_calls_when_enabled():
-    """OFF = byte-identical: the parser never invokes apply_to_parsed."""
-    from pathlib import Path
-    src = Path(__file__).resolve().parents[1] / 'claude_parser.py'
-    text = src.read_text()
-    assert 'if _clue.enabled():' in text
-    assert '_clue.apply_to_parsed(' in text
-    on_idx = text.find('if _clue.enabled():')
-    call_idx = text.find('_clue.apply_to_parsed(')
-    assert on_idx != -1 and call_idx > on_idx
-
-
 def test_sawyer_eddie_becomes_charlie_louie():
     it = {'title': SAWYER, 'child': 'Eddie', 'child_name': 'Eddie'}
     src = clue.apply_to_item(it, MEG_KIDS)

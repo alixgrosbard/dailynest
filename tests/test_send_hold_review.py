@@ -54,44 +54,12 @@ PARSED = {'summary': 'x', 'events': [
     'reminders': [], 'coming_up': []}
 
 
-def test_flag_off_no_hold(monkeypatch):
-    monkeypatch.delenv('SEND_HOLD_FOR_REVIEW_ENABLED', raising=False)
-    s = _sender_with_db()
-    with mock.patch.object(s, '_send_via_provider', create=True):
-        try:
-            s.generate_and_send(['hold@example.com'], PARSED, 3, dry_run=True)
-        except Exception:
-            pass
-    s.db.create_held_digest.assert_not_called()
 
 
-def test_flag_on_parks_and_completes(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    result = s.generate_and_send(['hold@example.com'], PARSED, 3)
-    assert result is True
-    assert s.db.create_held_digest.called
-    args, kwargs = s.db.create_held_digest.call_args
-    assert args[2].split('|', 1)[0] == 'manual_review_hold'   # reason kind
-    import json
-    meta = json.loads(args[2].split('|', 1)[1])                # meta payload
-    assert meta['email_count'] == 3 and meta['items_count'] == 1
-    assert 'hold@example.com' in (kwargs.get('recipients') or '')
 
 
-def test_dry_run_exempt(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    s.generate_and_send(['hold@example.com'], PARSED, 3, dry_run=True)
-    s.db.create_held_digest.assert_not_called()
 
 
-def test_first_digest_reason_suffix(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db(first=True)
-    s.generate_and_send(['hold@example.com'], PARSED, 3)
-    args, _ = s.db.create_held_digest.call_args
-    assert args[2].split('|', 1)[0] == 'manual_review_hold:first'
 
 
 # ---- releaser -----------------------------------------------------------------
@@ -765,22 +733,6 @@ def test_first_park_ping_only_when_alone():
     assert sent == []
 
 
-def test_park_calls_first_park_ping(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    s.db.list_held_digests.return_value = [
-        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
-    ]
-    pings = []
-    with mock.patch.object(shr, 'notify_first_park',
-                           side_effect=lambda *a, **k: pings.append(a) or True):
-        # The import inside generate_and_send rebinds the name from the
-        # module; patch the module the call site imports.
-        with mock.patch('send_hold_review.notify_first_park',
-                        side_effect=lambda *a, **k: pings.append(a) or True):
-            assert s.generate_and_send(['hold@example.com'], PARSED, 3) is True
-    assert pings
-    assert pings[0][1] == 'hold@example.com'
 
 
 def test_doorbell_roster_fresh_only_and_stamps():

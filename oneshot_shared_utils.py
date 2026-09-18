@@ -1,16 +1,7 @@
-"""Small, unrelated-to-each-other utility pieces shared between the 2.0
-digest pipeline (oneshot_digest.py, digest_sender.py) and the legacy 1.0
-pipeline (claude_parser.py, smart_scanner.py).
+"""Small utilities used by the active Digest 2.0 pipeline.
 
-Pure code-movement, no behavior change. Each piece below was extracted
-verbatim from its original home in claude_parser.py / smart_scanner.py so
-that 2.0 no longer has to import those 12,000+ / 3,000+ line files just to
-reach a small, genuinely-shared utility. claude_parser.py and
-smart_scanner.py import these symbols BACK (same names) so their own
-internal callers -- staticmethods/classmethods on ClaudeParser and
-SmartScanner that other code calls by that path -- keep working unchanged,
-and there is exactly one source of truth for each piece. See each piece's
-comment for where it used to live.
+These generic helpers were extracted before the retired ingestion engines
+were deleted. Keeping them here avoids tying active delivery to old code.
 """
 import re
 
