@@ -498,6 +498,8 @@ def test_generate_bad_uncached_personalized_second_recipient_never_replays_first
     hold = db.get_held_digest(sender._source_contract_hold_id)
     metadata = json.loads(hold["reasons"].split("|", 1)[1])
     assert "source_contract_unsent_only" not in metadata
+    assert hold["html"] == bad
+    assert "owner@example.com" not in hold["html"]
     assert json.loads(hold["recipients"]) == [
         "owner@example.com", "second@example.com"
     ]
@@ -505,6 +507,93 @@ def test_generate_bad_uncached_personalized_second_recipient_never_replays_first
         "owner@example.com", "second@example.com"
     ]
     assert db.get_user_digest_history(owner_id, 10) == []
+
+
+def test_generate_preflights_valid_personalized_envelopes_once_each(
+        tmp_path, monkeypatch):
+    import email_service
+    from database import Database
+    from digest_sender import DigestSender
+
+    monkeypatch.setenv("DIGEST_SAFETY_GATE_ENABLED", "0")
+    monkeypatch.setenv("QUIET_START_EMAIL", "0")
+    db = Database(db_path=str(tmp_path / "digest.db"))
+    owner_id = db.create_user("owner@example.com", "g-owner", "Owner")
+    db.add_recipient(owner_id, "second@example.com", name="Nanny",
+                     relationship="caregiver")
+    sender = DigestSender(None, BASE, db, user_id=owner_id)
+    sender._maybe_send_quiet_start = lambda _recipients: False
+    renders = []
+
+    def render_for_recipient(_parsed, _count):
+        name = (getattr(sender, "_recipient_first_name_override", None)
+                or "Owner")
+        renders.append(name)
+        return f"<html><body>{name}</body></html>"
+
+    monkeypatch.setattr(sender, "_generate_html", render_for_recipient)
+    sent = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: sent.append(kwargs) or {
+                            "id": f"sent-{len(sent)}"})
+    parsed = {
+        "summary": "Tomorrow", "events": [], "action_items": [],
+        "schedule_changes": [], "items_to_bring": [], "coming_up": [],
+    }
+
+    assert sender.generate_and_send(
+        ["owner@example.com", "second@example.com"], parsed, 1) is True
+    assert renders == ["Owner", "Nanny"]
+    assert [item["to"] for item in sent] == [
+        "owner@example.com", "second@example.com"
+    ]
+    assert [item["html_body"] for item in sent] == [
+        "<html><body>Owner</body></html>",
+        "<html><body>Nanny</body></html>",
+    ]
+    assert len(db.get_user_digest_history(owner_id, 10)) == 1
+
+
+def test_generate_personalized_render_failure_keeps_base_envelope(
+        tmp_path, monkeypatch):
+    import email_service
+    from database import Database
+    from digest_sender import DigestSender
+
+    monkeypatch.setenv("DIGEST_SAFETY_GATE_ENABLED", "0")
+    monkeypatch.setenv("QUIET_START_EMAIL", "0")
+    db = Database(db_path=str(tmp_path / "digest.db"))
+    owner_id = db.create_user("owner@example.com", "g-owner", "Owner")
+    db.add_recipient(owner_id, "second@example.com", name="Nanny",
+                     relationship="caregiver")
+    sender = DigestSender(None, BASE, db, user_id=owner_id)
+    sender._maybe_send_quiet_start = lambda _recipients: False
+    base = "<html><body>base envelope</body></html>"
+    renders = []
+
+    def render_for_recipient(_parsed, _count):
+        name = (getattr(sender, "_recipient_first_name_override", None)
+                or "Owner")
+        renders.append(name)
+        if name == "Nanny":
+            raise RuntimeError("personalization unavailable")
+        return base
+
+    monkeypatch.setattr(sender, "_generate_html", render_for_recipient)
+    sent = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: sent.append(kwargs) or {
+                            "id": f"sent-{len(sent)}"})
+    parsed = {
+        "summary": "Tomorrow", "events": [], "action_items": [],
+        "schedule_changes": [], "items_to_bring": [], "coming_up": [],
+    }
+
+    assert sender.generate_and_send(
+        ["owner@example.com", "second@example.com"], parsed, 1) is True
+    assert renders == ["Owner", "Nanny"]
+    assert [item["html_body"] for item in sent] == [base, base]
+    assert len(db.get_user_digest_history(owner_id, 10)) == 1
 
 
 def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):
