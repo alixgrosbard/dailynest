@@ -65,6 +65,10 @@ def test_legacy_persistence_keeps_proven_mailbox_and_rerenders_link(
     action_url = sender._v2_source_url(action['source_email_id'], item=action_item)
     assert f'/email/item/event/{event["event_id"]}?' in event_url
     assert f'/email/item/action/{action["item_id"]}?' in action_url
+    event_html = sender._v2_render_event_row(event_item)
+    action_html = sender._v2_render_action_row(action_item)
+    assert '<a href="' in event_html and '>See email</a>' in event_html
+    assert '<a href="' in action_html and '>See email</a>' in action_html
 
 
 def test_legacy_persistence_rejects_unverified_mailbox_metadata(family):
@@ -102,6 +106,43 @@ def test_verified_mailbox_proof_is_bound_to_unchanged_source_tuple(
     assert db.get_pending_event(saved['events'][0]['event_id'])[
         'source_mailbox_user_id'] in (None, '')
     assert db.get_action_item(saved['action_items'][0]['_action_id'])[
+        'source_mailbox_user_id'] in (None, '')
+
+
+def test_serialized_or_missing_email_proof_cannot_restore_mailbox(
+        family, monkeypatch):
+    import copy
+    import json
+    import oneshot_digest
+
+    db, owner, partner = family
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    parsed = oneshot_digest.attach_source_from_emails(
+        _parsed(), _emails(partner), require_subject_proof=True)
+    serialized = json.loads(json.dumps(parsed))
+    copied = copy.deepcopy(parsed)
+    for payload in (serialized, copied):
+        saved = oneshot_digest.persist_parsed(
+            db, owner, payload, 'https://dailynest.io')
+        assert db.get_pending_event(saved['events'][0]['event_id'])[
+            'source_mailbox_user_id'] in (None, '')
+        assert db.get_action_item(saved['action_items'][0]['_action_id'])[
+            'source_mailbox_user_id'] in (None, '')
+
+
+def test_pregraded_without_fetched_emails_does_not_restore_mailbox(
+        family, monkeypatch):
+    import oneshot_digest
+
+    db, owner, partner = family
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    parsed = oneshot_digest.attach_source_from_emails(
+        _parsed(), _emails(partner), require_subject_proof=True)
+    result = oneshot_digest.run_oneshot_digest(
+        db, owner, parsed=parsed, emails=None, persist=True, check=False,
+        as_of='2026-09-18')
+    assert 'error' not in result
+    assert db.get_pending_event(result['events'][0]['event_id'])[
         'source_mailbox_user_id'] in (None, '')
 
 

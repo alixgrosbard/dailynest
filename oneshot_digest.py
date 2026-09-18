@@ -12562,13 +12562,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         if parsed is not None:
             import copy
             parsed = copy.deepcopy(parsed)
-            # The pregraded payload may have crossed a JSON/checkpoint
-            # boundary, so process-local source proof markers are gone. Rebind
-            # only against the exact fetched email set before legacy
-            # persistence; never revive model-supplied mailbox metadata.
-            if emails:
-                parsed = attach_source_from_emails(
-                    parsed, emails, require_subject_proof=True)
             if calendar_live:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso,
@@ -12615,6 +12608,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 else:
                     parsed = _stub_render_urls(parsed)
                 return parsed
+            # The legacy pregraded payload may have crossed a JSON/checkpoint
+            # boundary, so process-local source proof markers are gone. Rebind
+            # only here, after the one-brain branch has returned, and only
+            # against the exact fetched email set.
+            if emails:
+                parsed = attach_source_from_emails(
+                    parsed, emails, require_subject_proof=True)
             hide_flags = parsed.get('_check_flags') or []
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
