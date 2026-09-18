@@ -392,14 +392,22 @@ class MultiUserScheduler:
                 delivered_job = last_job
                 try:
                     import digest_safety_gate as _dsg_fd
-                    if (last_job and _dsg_fd.first_digest_on_schedule_enabled()
-                            and (last_job.get('trigger_source') == 'initial_scan'
-                                 or last_job.get('status') == 'skipped')):
+                    _exact_no_send = bool(
+                        last_job and last_job.get('trigger_source')
+                        == 'horizon_empty')
+                    _first_digest_non_send = bool(
+                        last_job
+                        and _dsg_fd.first_digest_on_schedule_enabled()
+                        and (last_job.get('trigger_source') == 'initial_scan'
+                             or last_job.get('status') == 'skipped'))
+                    if _exact_no_send or _first_digest_non_send:
                         delivered_job = self._latest_sending_digest_job(primary_uid)
                 except Exception as fd_err:
                     print(f"[Scheduler] first-digest delivered-check filter "
                           f"failed open: {fd_err}")
-                    delivered_job = last_job
+                    delivered_job = (
+                        None if last_job and last_job.get('trigger_source')
+                        == 'horizon_empty' else last_job)
 
                 if delivered_job:
                     last_time = delivered_job.get('created_at')
@@ -412,7 +420,9 @@ class MultiUserScheduler:
                     # the customer has the email. Without this, the 409-FYI
                     # reclassification would make catch-up re-render (new idem
                     # key) and send a REAL duplicate digest.
-                    if (delivered_job.get('status') in ('success', 'duplicate_blocked')
+                    if (delivered_job.get('trigger_source') != 'horizon_empty'
+                            and delivered_job.get('status')
+                            in ('success', 'duplicate_blocked')
                             and last_time >= expected_last):
                         continue  # They're up to date
 
