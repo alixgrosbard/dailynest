@@ -69,6 +69,8 @@ def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', c
                 url=''; reason='verified_source_unavailable'
         if not url:
             stats['unchanged']+=1; stats['reasons'][reason or 'unchanged']=stats['reasons'].get(reason or 'unchanged',0)+1; return m.group(0)
-        stats['patched']+=1; replacement='<a href="'+html.escape(url,quote=True)+'" class="dn-quiet-link">See email</a>'
+        stats['patched']+=1
+        label = 'See source' if (calendar_builder and not source) else 'See email'
+        replacement = '<a href="' + html.escape(url, quote=True) + '" class="dn-quiet-link">' + label + '</a>'
         return m.group('open')+body[:inert.start()]+replacement+body[inert.end():]
     out=_ROW.sub(one,original); stats['sha256']=hashlib.sha256(out.encode()).hexdigest(); return out,stats
