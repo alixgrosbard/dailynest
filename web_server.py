@@ -43092,9 +43092,9 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
-    # Founder-only Digest 2.0 pilot. OFF by default; day_highlights also
-    # hard-narrows to Alix and skips Sunday planning. SUNSET: remove after two
-    # clean founder weeks and an explicit rollout decision.
+    # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
+    # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
+    # remove after two clean pilot weeks and an explicit rollout decision.
     ('DAY_HIGHLIGHTS_ENABLED', 'bool', None),
     #   SUNDAY_PLANNING (2026-09-11, unset = ON for Digest 2.0) — adds a
     #     source-backed planning panel above unchanged regular rows on the

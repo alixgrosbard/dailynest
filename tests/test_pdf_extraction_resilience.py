@@ -233,6 +233,27 @@ def _message_with_pdf(attachment_id='att1'):
     }
 
 
+def test_get_email_details_preserves_reply_ancestry_headers():
+    message = {
+        'threadId': 'thread-1',
+        'payload': {'mimeType': 'text/plain', 'headers': [
+            {'name': 'Subject', 'value': 'Family Fun'},
+            {'name': 'From', 'value': 'School <school@example.org>'},
+            {'name': 'Date', 'value': 'Fri, 18 Sep 2026 12:00:00 +0000'},
+            {'name': 'Message-ID', 'value': '<reply@example.org>'},
+            {'name': 'In-Reply-To', 'value': '<root@example.org>'},
+            {'name': 'References', 'value': '<root@example.org>'},
+        ], 'body': {'data': _b64('Quoted Family Fun Friday, September 18.')}},
+    }
+    c = _client()
+    c.service = FakeService(attach_data=None, fail_first_n=0, message=message)
+    email = c._get_email_details('reply-id')
+    assert email['threadId'] == 'thread-1'
+    assert email['message_id'] == '<reply@example.org>'
+    assert email['in_reply_to'] == '<root@example.org>'
+    assert email['references'] == '<root@example.org>'
+
+
 @pytest.mark.xfail(reason="pre-existing: PDF extractor returns 0 parts/empty text under mock (pypdf mock shape changed)", strict=False)
 def test_get_email_details_flags_failed_pdf():
     """Integration: a persistent PDF-fetch failure → email still returns (body

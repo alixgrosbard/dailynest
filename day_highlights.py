@@ -3,14 +3,18 @@
 The writer may classify an existing row. This module only validates that
 metadata and selects already-rendered rows; it never writes new parent copy.
 
-SUNSET: remove the founder gate after a deliberate fleet rollout decision.
+SUNSET: remove the three-account pilot gate after a deliberate fleet rollout decision.
 """
 import os
 import re
 from datetime import datetime
 
 
-DAY_HIGHLIGHTS_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+})
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
 
@@ -24,13 +28,13 @@ def _norm_email(value):
 
 
 def pilot_enabled_for(email):
-    """Founder-only pilot gate shared by all pilot-only presentation changes."""
+    """Three-account pilot gate shared by pilot-only presentation changes."""
     return bool(_truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
                 and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST)
 
 
 def enabled_for(email, local_dt):
-    """Hard-narrowed founder pilot, never active on Sunday planning."""
+    """Hard-narrowed pilot, never active on Sunday planning."""
     return bool(
         pilot_enabled_for(email)
         and getattr(local_dt, 'weekday', lambda: 6)() != 6)
@@ -138,13 +142,41 @@ def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
     return parsed
 
 
+def _clock_signature(value):
+    """Match the renderer's accepted clock formats for signature stability."""
+    text = _clean(value).replace('.', '')
+    stamped = re.match(r'^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})', text)
+    if stamped:
+        return stamped.group(1)
+    for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+        try:
+            return datetime.strptime(text.upper(), fmt).strftime('%H:%M')
+        except ValueError:
+            continue
+    return ''
+
+
+def _event_day_signature(row):
+    """Treat a renderer-added matching clock as the same event fact."""
+    raw = _clean(row.get('date'))
+    day = raw[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', raw) else raw
+    stamped_clock = _clock_signature(raw)
+    time_clock = _clock_signature(row.get('time'))
+    if stamped_clock and time_clock and stamped_clock != time_clock:
+        return f'{day}|{stamped_clock}!{time_clock}'
+    return f'{day}|{stamped_clock or time_clock}'
+
+
 def _row_signature(row, day_field):
     """A later repair invalidates a pre-repair tag instead of retargeting it."""
-    return [_clean(row.get(field)) for field in (
-        'title' if day_field == 'date' else 'task', day_field, 'time',
-        'end_time', 'child', 'location', 'description', 'urgency', 'gmail_id',
-        'source_email_id', 'source_subject', 'source_mailbox_user_id',
-        '_source_binding_ref')]
+    day_value = (_event_day_signature(row) if day_field == 'date'
+                 else _clean(row.get(day_field)))
+    title_key = 'title' if day_field == 'date' else 'task'
+    return [_clean(row.get(title_key)), day_value] + [
+        _clean(row.get(field)) for field in (
+            'time', 'end_time', 'child', 'location', 'description', 'urgency',
+            'gmail_id', 'source_email_id', 'source_subject',
+            'source_mailbox_user_id', '_source_binding_ref')]
 
 
 def collect_highlights(parsed, visible, today_iso):
