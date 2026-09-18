@@ -573,7 +573,7 @@ def test_attachment_download_rejects_declared_size_before_fetch(client, sources,
     import source_email_links
     _, uid, _, calls = sources
     service = _attachment_service({'mimeType': 'application/pdf', 'body': {
-        'attachmentId': 'large', 'size': 11 * 1024 * 1024}})
+        'attachmentId': 'large', 'size': 26 * 1024 * 1024}})
     monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
     url = source_email_links.signed_item_attachment_url(
         'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'large')
@@ -951,3 +951,55 @@ def test_proven_email_origin_wins_over_stale_text_marker(sources):
     assert sender._v2_source_link_label(item) == 'See email'
     assert urlsplit(sender._v2_source_url('original-mail', item=item)).path == \
         '/email/item/event/first'
+
+
+def test_rotated_12mb_pdf_downloads_with_stable_part_id(client, sources, monkeypatch):
+    """The verified 12,119,689-byte Nora PDF stays bounded and downloadable."""
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, _ = sources
+    declared = 12_119_689
+    payload_a = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'large.pdf',
+        'body': {'attachmentId': 'ephemeral-A', 'size': declared},
+    }]}
+    payload_b = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'large.pdf',
+        'body': {'attachmentId': 'ephemeral-B', 'size': declared},
+    }]}
+    pdf = b'%PDF-' + (b'x' * (declared - 5))
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.side_effect = [
+        {'payload': payload_a}, {'payload': payload_b}]
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': base64.urlsafe_b64encode(pdf).decode()}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(item_url(uid)))
+    assert viewer.status_code == 200
+    attachment_url = html.unescape(re.search(
+        rb'href="([^"]*/email/item/event/first/attachment/1\?[^\"]*p=1[^\"]*)"',
+        viewer.data).group(1).decode())
+    downloaded = client.get(attachment_url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == pdf
+    attachment_get = service.users.return_value.messages.return_value.attachments.return_value.get
+    assert [call.kwargs['id'] for call in attachment_get.call_args_list] == ['ephemeral-B']
+    assert source_email_links.verify_item_attachment_token(
+        uid, 'event', 'first', 'original-mail', '1',
+        parse_qs(urlsplit(attachment_url).query)['t'][0], part_id='1')
+
+
+def test_attachment_declared_size_above_25mb_rejected_before_fetch(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, calls = sources
+    service = _attachment_service({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'too-large', 'size': 25 * 1024 * 1024 + 1}})
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'too-large')
+    assert client.get(path(url)).status_code == 413
+    assert service.users.return_value.messages.return_value.attachments.return_value.get.call_count == 0
+    assert calls == []
