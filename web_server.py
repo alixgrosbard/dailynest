@@ -709,6 +709,18 @@ def _run_boot_lane_queues(label='boot'):
     print(f"[boot-lane] queue run COMPLETE (lane={label}, lanes_run={ran})")
 
 
+def _ensure_horizon_empty_proof(db, marker, intended_slot):
+    """Create one success proof for one owned no-send marker and slot."""
+    hold_id = marker.get('id')
+    user_id = marker.get('user_id')
+    if not hold_id or not user_id or not intended_slot:
+        raise RuntimeError('horizon-empty proof is missing marker ownership')
+    return db.record_horizon_empty_proof(
+        user_id, proof_key=f'hold-{hold_id}',
+        intended_slot=intended_slot,
+        parent_job_id=f'held_digest:{hold_id}')
+
+
 # Start the multi-user digest scheduler in the background
 # Defined ABOVE _start_scheduler on purpose (P0 lesson, 2026-08-14):
 # _start_scheduler runs at boot and references this name directly in
@@ -778,6 +790,50 @@ def _release_expired_review_holds():
                             'superseded'):
                         print(f"[freeze] founder TEST hold_id={row['id']} "
                               "retired at its slot, not mailed")
+                continue
+            if (_is_freeze
+                    and _flf.automatic_snapshot_is_no_send(reason)):
+                _marker_user = db.get_user(row.get('user_id')) or {}
+                _marker_state, _marker_slot = \
+                    _flf.horizon_empty_marker_state(
+                        reason, _marker_user, now=now)
+                if _marker_state == 'pending':
+                    continue
+                if _marker_state in ('stale', 'invalid'):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held', 'expired'):
+                        print(f"[freeze] horizon-empty marker "
+                              f"hold_id={row['id']} {_marker_state}; "
+                              "expired without service proof")
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] invalid horizon-empty marker',
+                            f"Marker {row['id']} for "
+                            f"{row.get('user_email')} was {_marker_state} "
+                            "and did not create a service proof.")
+                    continue
+                # Own the marker before writing the proof. A concurrent
+                # releaser that loses this CAS cannot suppress recovery.
+                if not db.transition_held_digest_status(
+                        row['id'], row.get('status') or 'held', 'releasing'):
+                    continue
+                try:
+                    _ensure_horizon_empty_proof(
+                        db, row, intended_slot=_marker_slot)
+                except Exception as proof_error:  # noqa: BLE001
+                    # Return ownership for an immediate next-minute retry.
+                    # A process crash instead relies on the existing stale
+                    # releasing-claim requeue at the top of this sweep.
+                    db.transition_held_digest_status(
+                        row['id'], 'releasing', 'held')
+                    print(f"[freeze] horizon-empty service proof failed; "
+                          f"marker remains held: {proof_error}")
+                    continue
+                retired = db.transition_held_digest_status(
+                    row['id'], 'releasing', 'superseded')
+                if retired:
+                    print(f"[freeze] horizon-empty marker "
+                          f"hold_id={row['id']} retired at its slot; "
+                          "no email was due")
                 continue
             if _is_freeze:
                 if (not _is_partial

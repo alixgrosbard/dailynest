@@ -291,10 +291,22 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         import digest_recovery as _drec_mdw
         slot_since_utc = _drec_mdw.slot_window_start_utc(household, now_utc)
+        slot_identity = _drec_mdw.slot_identity_utc(household, now_utc)
     except Exception:                             # noqa: BLE001 — fail-open
         slot_since_utc = since_utc
+        slot_identity = None
 
-    sent = db.has_digest_job_since(primary_uid, slot_since_utc, statuses=_SENT_STATUSES)
+    if slot_identity:
+        no_send = db.has_horizon_empty_proof_for_slot(
+            primary_uid, slot_identity)
+        if no_send is None:
+            return {'_skip': 'jobs_query_error'}
+        if no_send:
+            return {'_skip': 'sent_today'}
+
+    sent = db.has_digest_job_since(
+        primary_uid, slot_since_utc, statuses=_SENT_STATUSES,
+        exclude_triggers=('horizon_empty',))
     if sent is None:
         return {'_skip': 'jobs_query_error'}
     if sent:

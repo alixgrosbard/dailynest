@@ -931,6 +931,30 @@ def duplicate_send_guard_enabled():
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
+def _served_slot_iso(user, now=None):
+    """UTC ISO for the scheduled slot whose window is currently open."""
+    import digest_recovery
+    now = now or datetime.now(timezone.utc)
+    return digest_recovery.slot_identity_utc(user, now)
+
+
+def _horizon_empty_served_for_slot(
+        db, user, job_id, allow_repeat=False, now=None):
+    """Automatic send-time callers stop on this slot's terminal no-send."""
+    if allow_repeat or not db or not user:
+        return False
+    try:
+        job = db.get_digest_job(job_id) if job_id else None
+        trigger = str((job or {}).get('trigger_source') or '').strip()
+        if trigger not in {'scheduled', 'catch_up', 'recovery'}:
+            return False
+        return db.has_horizon_empty_proof_for_slot(
+            user.get('id'), _served_slot_iso(user, now=now)) is True
+    except Exception as error:
+        print(f'[horizon-empty] slot proof check failed open: {error}')
+        return False
+
+
 def _already_sent_recently(db, user_id, job_id, user_email='',
                           allow_repeat=False):
     """True when this job is about to email a letter the family already
@@ -1059,6 +1083,17 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # duplicate skip instead of a false architecture failure.
     if _already_sent_recently(db, user_id, job_id, user_email,
                              allow_repeat=allow_repeat):
+        return None
+    if (_use_letter_ledger and _horizon_empty_served_for_slot(
+            db, user, job_id, allow_repeat=allow_repeat)):
+        try:
+            db.complete_digest_job(
+                job_id, status='skipped_duplicate',
+                error='horizon-empty slot already served without email')
+        except Exception:
+            pass
+        print(f'[horizon-empty] automatic send-time job {job_id} stopped; '
+              'this slot already has a no-send proof')
         return None
     if _use_letter_ledger:
         try:
@@ -1214,6 +1249,19 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     if not success:
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
+    if getattr(sender, '_horizon_empty_skipped', False):
+        if getattr(sender, '_freeze_parked', False):
+            _finalize_freeze_park(db, job_id, sender)
+        else:
+            db.complete_digest_job(
+                job_id, status='skipped',
+                error=('skipped: every visible row is beyond the 90-day '
+                       'digest horizon'))
+            db.record_horizon_empty_proof(
+                user_id, proof_key=f'job-{job_id}',
+                intended_slot=_served_slot_iso(user),
+                parent_job_id=job_id)
+        return parsed
     if _use_letter_ledger and not getattr(sender, '_freeze_parked', False):
         raise RuntimeError(
             'live letter ledger returned without storing its advance snapshot')

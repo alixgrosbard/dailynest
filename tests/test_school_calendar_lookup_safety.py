@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from datetime import timedelta
 
 import pytest
 
@@ -429,14 +430,18 @@ def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_pat
     db = Database(db_path=str(tmp_path / 'range-source.db'))
     uid = db.create_user('range-source@example.com', 'range-source', 'Parent')
     db.add_child(uid, 'Sam', school='North Academy')
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    span_start = sender._v2_now_local().date() + timedelta(days=60)
+    span_end = span_start + timedelta(days=4)
+    contained_day = span_start + timedelta(days=1)
     sc.apply_dates(db, 'North Academy', 'North Academy', [{
-        'date': '2026-12-21', 'end_date': '2026-12-25',
+        'date': span_start.isoformat(), 'end_date': span_end.isoformat(),
         'title': 'Winter break, no school', 'kind': 'no_school',
     }], source='web', feed_url='https://north.example/calendar?view=family&term=fall')
-    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
     row = {
         'title': 'North Academy: Winter break, school closed',
-        'date': '2026-12-22', 'child': 'Sam', 'location': 'North Academy',
+        'date': contained_day.isoformat(), 'child': 'Sam',
+        'location': 'North Academy',
         'source': 'school_calendar', '_school_calendar': True,
         '_school_calendar_key': 'north-academy',
         '_school_calendar_children': ['Sam'],
@@ -456,7 +461,11 @@ def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_pat
     assert 'See source' in fallback
     assert 'calendar?view=family&amp;term=fall' in fallback
 
-    extended = dict(row, date='2026-12-20', end_date='2026-12-26')
+    extended = dict(
+        row,
+        date=(span_start - timedelta(days=1)).isoformat(),
+        end_date=(span_end + timedelta(days=1)).isoformat(),
+    )
     assert sender._v2_source_url('', row['source_subject'], item=extended) == ''
 
 

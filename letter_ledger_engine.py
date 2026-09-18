@@ -144,13 +144,16 @@ HIGH, LOW = 'high', 'low'
 
 # The letter shows what is DUE; memory holds everything else. A published
 # school calendar is read through the end of the academic year so the
-# ledger knows June's last day in September, but the letter only prints
-# rows inside this window -- the same 60 days Digest 2.0's Coming Up uses.
-# Rows beyond it are CARRIED (open, on the ledger, not rendered) and become
-# due as the window reaches them. Undated rows are always due. Measured
+# ledger knows June's last day in September. Durable due-state decisions and
+# render floors retain their original 60-day scope. Letter supply reaches the
+# renderer's maximum adaptive 90-day window; the renderer chooses 30, 60, or
+# 90 from that candidate set. Rows beyond it are CARRIED (open, on the ledger,
+# not rendered) and become due as the window reaches them.
+# Undated rows are always due. Measured
 # 2026-09-02 (founder shadow, graded D): 14 school-calendar rows through
 # June 2027 rendered in one morning letter because "due" meant "open".
 DUE_HORIZON_DAYS = 60
+RENDER_SUPPLY_HORIZON_DAYS = 90
 
 # A deterministic floor for parent-life admin that the writer let in with a
 # verified quote: a delivery estimate, an order, a rental, onboarding swag.
@@ -1121,7 +1124,9 @@ def apply_render_floors(state, day, children=None, findings=None):
     judgment and always leaves a survivor).
     """
     state = _copy_state(state)
-    parsed = to_parsed(state, day=day)
+    # Floors mutate durable state, so keep their historical 60-day scope even
+    # though the customer renderer receives candidates through day 90.
+    parsed = to_parsed(state, day=day, horizon_days=DUE_HORIZON_DAYS)
     if findings is None:
         try:
             import oneshot_digest as od
@@ -2738,7 +2743,27 @@ def due_entries(state, day, horizon_days=DUE_HORIZON_DAYS):
             if row_is_due(r, day, horizon_days)]
 
 
-def to_parsed(state, email_count=0, day=None):
+def render_entries(state, day):
+    """Rows selected by the same adaptive 30/60/90 output projection."""
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    parsed = to_parsed(
+        state, day=day, horizon_days=RENDER_SUPPLY_HORIZON_DAYS)
+    from digest_sender import one_brain_render_projection
+    projected = one_brain_render_projection(
+        parsed, datetime.strptime(day, '%Y-%m-%d').date())
+    rendered_ids = {
+        str(item.get('_ledger_id') or '').strip()
+        for key in ('events', 'action_items')
+        for item in projected.get(key) or []
+        if isinstance(item, dict)
+        if str(item.get('_ledger_id') or '').strip()
+    }
+    return [row for row in open_entries(state)
+            if str(row.get('id') or '').strip() in rendered_ids]
+
+
+def to_parsed(state, email_count=0, day=None,
+              horizon_days=RENDER_SUPPLY_HORIZON_DAYS):
     """The ledger as the parsed dict the 2.0 renderer already eats.
 
     Rows are carried word-for-word out of the ledger. Nothing here
@@ -2755,20 +2780,21 @@ def to_parsed(state, email_count=0, day=None):
     for row in (state.get('rows') or {}).values():
         if not isinstance(row, dict) or row.get('status') != 'floor_hidden':
             continue
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             # A hidden row beyond the window would name a survivor the
             # letter does not print; it joins the footer when it is due.
             continue
         floor_hidden.append({
             'id': row.get('id') or '',
             'title': row.get('title') or '',
+            'date': row.get('date') or '',
             'floor_name': row.get('floor_name') or '',
             'floor_reason': row.get('floor_reason') or '',
         })
     due_ids = []
     carried_ids = []
     for row in open_entries(state):
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             carried_ids.append(row.get('id'))
             continue
         due_ids.append(row.get('id'))
@@ -3009,10 +3035,11 @@ def compare_to_shipped(state, shipped_html, day=None):
         from the other end.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    # Only DUE rows are compared: a row the window has not reached yet
-    # was never supposed to be in the letter, so counting it as "only in
-    # the ledger" would grade the design choice as a loss.
-    ledger_rows = due_entries(state, day)
+    # Compare the exact adaptive candidate set the output renderer receives.
+    # Durable floors and twin mutation remain scoped to 60 days, but a sparse
+    # letter expands to 90; comparison must not call a rendered day-75 row
+    # absent from the ledger.
+    ledger_rows = render_entries(state, day)
     carried = len(open_entries(state)) - len(ledger_rows)
     shipped_raw = rows_from_shipped(shipped_html)
     shipped = dedupe_shipped(shipped_raw, ledger_rows)
@@ -3927,7 +3954,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))
-        report['due'] = len(due_entries(state, day))
+        report['due'] = len(render_entries(state, day))
         report['carried_beyond_window'] = report['rows'] - report['due']
         report['high'] = sum(
             1 for row in open_entries(state)
