@@ -34,6 +34,18 @@ def _normalize_digest_history_sent_at(value):
         return None
 
 
+def _normalize_utc_slot_iso(value):
+    """Canonical aware-UTC identity for one configured digest slot."""
+    try:
+        parsed = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(timezone.utc).replace(
+            microsecond=0).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
 def _held_release_requeue_status(delivery_state, source_status='releasing'):
     """Lifecycle to resume after a stale immutable-snapshot release claim.
 
@@ -15834,6 +15846,65 @@ class Database:
             )
         return job_id
 
+    def record_horizon_empty_proof(self, user_id: str, proof_key: str,
+                                   intended_slot: str,
+                                   parent_job_id: str = None) -> str:
+        """Atomically record one terminal no-email proof.
+
+        It is inserted directly as success so the generic stale-running-job
+        watchdog can never mistake this bookkeeping row for a lost build and
+        dispatch a customer digest. The deterministic id makes marker and
+        caller retries idempotent.
+        """
+        key = re.sub(r'[^A-Za-z0-9_.:-]+', '-', str(proof_key or '')).strip('-')
+        slot = _normalize_utc_slot_iso(intended_slot)
+        if not key or not slot:
+            raise ValueError('horizon-empty proof requires key and slot')
+        proof_id = f'horizon-empty:{key}'
+        error = ('served without email: all rows begin beyond 90 days; '
+                 f'slot_at={slot}')
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute(
+                """INSERT OR IGNORE INTO digest_jobs
+                       (id, user_id, status, trigger_source, error,
+                        completed_at, retry_count, parent_job_id)
+                   VALUES (?, ?, 'success', 'horizon_empty', ?,
+                           CURRENT_TIMESTAMP, 0, ?)""",
+                (proof_id, user_id, error, parent_job_id))
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                'SELECT * FROM digest_jobs WHERE id = ?',
+                (proof_id,)).fetchone()
+            proof = dict(row) if row else {}
+            if (proof.get('user_id') != user_id
+                    or proof.get('status') != 'success'
+                    or proof.get('trigger_source') != 'horizon_empty'
+                    or f'slot_at={slot}' not in str(proof.get('error') or '')):
+                raise RuntimeError(
+                    'horizon-empty proof key belongs to different facts')
+        return proof_id
+
+    def has_horizon_empty_proof_for_slot(
+            self, user_id: str, intended_slot: str):
+        """Fail-soft exact-slot lookup for a terminal no-email proof."""
+        try:
+            slot = _normalize_utc_slot_iso(intended_slot)
+            if not slot:
+                raise ValueError('horizon-empty lookup requires aware slot')
+            error = ('served without email: all rows begin beyond 90 days; '
+                     f'slot_at={slot}')
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                    "AND trigger_source = 'horizon_empty' "
+                    "AND status = 'success' AND error = ? LIMIT 1",
+                    (user_id, error)).fetchone()
+            return row is not None
+        except Exception as e:
+            print(f"[DB] exact horizon-empty proof lookup failed: {e}")
+            return None
+
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
         """Mark a digest job as completed (success or failed)."""
         checkpoint = None
@@ -16298,7 +16369,8 @@ class Database:
     def get_latest_sending_digest_job(self, user_id: str) -> Optional[Dict]:
         """The most recent digest_jobs row that represents a SENDING
         attempt: excludes trigger_source='initial_scan' (the signup backfill
-        never sends a digest) and status='skipped' (the first-send readiness
+        never sends a digest), trigger_source='horizon_empty' (an exact-slot
+        no-email proof), and status='skipped' (the first-send readiness
         gate's marker). Built 2026-09-09 for `scheduler._latest_sending_digest_job`,
         which previously ran this SELECT inline with a SQLite-only
         `sqlite3.Row` row_factory. Deliberately does NOT call
@@ -16310,7 +16382,8 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT * FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "AND trigger_source NOT IN ('initial_scan', 'horizon_empty') "
+                "AND status != 'skipped' "
                 "ORDER BY created_at DESC LIMIT 1",
                 (user_id,))
             row = cursor.fetchone()
@@ -22139,6 +22212,7 @@ class Database:
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
                                             end: str = None, kinds=None):
+        import school_calendar as _sc
         cals = self.list_school_calendars_for_user(user_id)
         out = []
         for cal in cals:
@@ -22148,12 +22222,7 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
-                feed_url = str(cal.get('feed_url') or '').strip()
-                source = str(cal.get('source') or '').strip()
-                r['source_url'] = (
-                    feed_url if feed_url.startswith(('http://', 'https://'))
-                    else source if source.startswith(('http://', 'https://'))
-                    else '')
+                r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out

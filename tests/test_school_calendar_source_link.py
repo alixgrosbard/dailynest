@@ -76,7 +76,7 @@ def test_source_url_never_searches_gmail_for_the_literal(sender):
 def test_source_url_does_not_disguise_calendar_as_email(sender):
     row = _calendar_row(source_url='https://school.example.org/calendar')
     assert sender._v2_source_url('', row['source_subject'], item=row) == ''
-    assert sender._v2_source_link_label(row) == 'See email'
+    assert sender._v2_source_link_label(row) == 'See source'
     # A non-http value is not a link.
     row = _calendar_row(source_url='javascript:alert(1)')
     assert sender._v2_source_url('', row['source_subject'], item=row) == ''
@@ -96,7 +96,7 @@ def test_a_calendar_row_renders_no_see_email(sender, variant):
     assert 'mail.google.com' not in html
     assert 'See email</a>' not in html
     if variant == 'new':
-        assert 'See email</span>' in html
+        assert 'See source</span>' in html
     assert 'published%20school%20calendar' not in html
     assert 'Labor Day' in html
 
@@ -109,6 +109,6 @@ def test_a_calendar_row_with_a_url_never_mislabels_calendar_as_email(sender, var
     assert 'mail.google.com' not in html
     assert 'See email</a>' not in html
     if variant == 'new':
-        assert 'See email</span>' in html
+        assert 'See source</span>' in html
     assert 'See calendar' not in html
     assert 'school.example.org' not in html

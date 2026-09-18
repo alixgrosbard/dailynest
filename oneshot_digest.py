@@ -2225,21 +2225,178 @@ success cannot survive.'''
 # JSON extraction (same approach as digest_spotcheck._extract_json)
 # --------------------------------------------------------------------------
 
-def _extract_json(text):
-    """Pull the JSON object out of a model reply, tolerating ```json fences
-    and leading/trailing prose. Raises on no parseable object. Mirrors
-    digest_spotcheck._extract_json (kept local so this module imports light)."""
+def _strip_json_fences(text):
+    """Drop a ```json ... ``` wrapper if the reply has one."""
     t = (text or '').strip()
     if t.startswith('```'):
         t = re.sub(r'^```[a-zA-Z]*\n?', '', t)
         t = re.sub(r'\n?```$', '', t).strip()
+    return t
+
+
+def _insert_missing_comma(text, pos):
+    """`err.pos` on 'Expecting \',\' delimiter' points at the NEXT token,
+    not where the comma belongs (Meg Murphy, 2026-09-18: a pretty-printed
+    events array with `}\\n    {` between two rows failed exactly there —
+    inserting AT pos with no backtrack gives the still-invalid
+    `}\\n    ,{`; backing up over whitespace gives `},\\n    {`).
+    Insert right after the last real character. No-op if there isn't a
+    finished JSON value to attach the comma to, so the caller can stop."""
+    if pos is None or pos < 0:
+        return text
+    i = min(int(pos), len(text))
+    while i > 0 and text[i - 1] in ' \t\r\n':
+        i -= 1
+    if i <= 0:
+        return text
+    prev = text[i - 1]
+    # A comma belongs after a finished value: string, object, array,
+    # number, true/false, null. Never after `{`, `[`, `,`, or `:`.
+    if prev not in '}"le' and not prev.isdigit():
+        return text
+    return text[:i] + ',' + text[i:]
+
+
+def _drop_incomplete_tail_property(result):
+    """The tail is either a complete value, a bare `"key"` with no colon
+    yet, or `"key":` with no value at all. Only the last two are ours to
+    drop — never invent the missing value. Leaves a complete value
+    (including a string we just re-closed) untouched."""
+    stripped = result.rstrip()
+    # "key":  (colon written, value never arrived)
+    m = re.search(r'"(?:[^"\\]|\\.)*"\s*:\s*$', stripped)
+    if m:
+        head = stripped[:m.start()].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    # bare "key" with no colon after it at all (cut before the colon)
+    m = re.search(r'(?:^|[{,])\s*("(?:[^"\\]|\\.)*")\s*$', stripped)
+    if m:
+        head = stripped[:m.start(1)].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    return stripped
+
+
+def _close_truncated_json(text):
+    """Best-effort close of a reply cut off mid-token (max_tokens). Closes
+    a dangling string, strips a trailing comma, drops an incomplete
+    trailing property, then closes every open bracket/brace in order.
+    Returns None when the text is already balanced (nothing to close) —
+    a truncated last row is fine to end up short; no letter is not."""
+    stack = []
+    in_string = False
+    escape = False
+    for ch in text:
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in '{[':
+                stack.append(ch)
+            elif ch in '}]':
+                if stack:
+                    stack.pop()
+    if not stack and not in_string:
+        return None
+
+    result = text
+    if in_string:
+        if escape:
+            result = result[:-1]  # dangling backslash right before EOF
+        result += '"'
+
+    result = result.rstrip()
+    if result.endswith(','):
+        result = result[:-1].rstrip()
+
+    if stack and stack[-1] == '{':
+        result = _drop_incomplete_tail_property(result)
+
+    while stack:
+        opener = stack.pop()
+        result += '}' if opener == '{' else ']'
+    return result
+
+
+def _salvage_json(text):
+    """Repair a near-miss writer reply instead of fail-closing the whole
+    build. Two classes, in order: (A) a missing comma between pretty-
+    printed rows — reapplied up to 8 times, a long letter can miss
+    several; (B) a reply cut off mid-token at max_tokens. Never invents
+    row content, only closes/drops what the model already started.
+    Raises the underlying JSONDecodeError when nothing parses."""
+    candidate = text
+    last_err = None
+    fixed_comma = False
+    for _ in range(8):
+        try:
+            data = json.loads(candidate)
+            if fixed_comma:
+                print('[oneshot] salvaged writer JSON (comma)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+            if "Expecting ',' delimiter" not in err.msg:
+                break
+            patched = _insert_missing_comma(candidate, err.pos)
+            if patched == candidate:
+                break
+            candidate = patched
+            fixed_comma = True
+
+    closed = _close_truncated_json(candidate)
+    if closed is not None:
+        try:
+            data = json.loads(closed)
+            print('[oneshot] salvaged writer JSON (truncated)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+
+    raise last_err
+
+
+def _extract_json(text):
+    """Pull the JSON object out of a model reply, tolerating ```json fences,
+    leading/trailing prose, a missing comma between pretty-printed rows,
+    and a reply cut off mid-token (max_tokens). Raises on no parseable
+    object — never returns None. Mirrors digest_spotcheck._extract_json
+    (kept local so this module imports light)."""
+    t = _strip_json_fences(text)
     try:
         return json.loads(t)
-    except Exception:
+    except Exception as err:
+        try:
+            return _salvage_json(t)
+        except Exception:
+            pass
         m = re.search(r'\{.*\}', t, re.DOTALL)
-        if not m:
-            raise
-        return json.loads(m.group(0))
+        if m:
+            slice_ = m.group(0)
+            try:
+                return json.loads(slice_)
+            except Exception:
+                try:
+                    return _salvage_json(slice_)
+                except Exception:
+                    pass
+        else:
+            first_brace = t.find('{')
+            if first_brace != -1:
+                try:
+                    return _salvage_json(t[first_brace:])
+                except Exception:
+                    pass
+        raise err
 
 
 def _json_nudge_retry_enabled():
@@ -2260,7 +2417,10 @@ _JSON_NUDGE_INSTRUCTION = (
 
 
 def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
-    """Parse the model reply; on non-JSON prose, re-ask ONCE with a nudge.
+    """Parse the model reply; on TRUE prose with no JSON object anywhere,
+    re-ask ONCE with a nudge. Malformed-but-almost-JSON is not prose — it
+    goes back to the caller so `_brief_gathered`'s existing chunk split
+    can retry a smaller window, without spending a nudge call on it.
 
     Grok sometimes answers a briefing window with a one-sentence refusal
     (~25 output tokens, no JSON anywhere — Allison R, 2026-08-24: nine
@@ -2275,6 +2435,12 @@ def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
     try:
         return _extract_json(text), resp
     except Exception:
+        # Meg Sawyer, 2026-09-18: a reply starting `{ "summary": ...`
+        # that _extract_json's salvage still couldn't parse is almost-
+        # JSON, not prose. Nudging it wastes a full writer retry on a
+        # reply that was never going to become "no, here's the object."
+        if '{' in _strip_json_fences(text):
+            raise
         if not _json_nudge_retry_enabled():
             raise
         snippet = ' '.join((text or '').split())[:300]
@@ -4144,6 +4310,9 @@ def _window_email_from_details(mid, details):
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'message_id': details.get('message_id', ''),
+        'in_reply_to': details.get('in_reply_to', ''),
+        'references': details.get('references', ''),
         'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
@@ -4284,7 +4453,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # Gmail list metadata (history/version in fakes and any fields the
             # provider adds) fences reuse when a source revision changes.
             'source_version': {k: v for k, v in message.items() if k != 'id'},
-            'details_version': 1,
+            # Source entries now carry Gmail thread and RFC ancestry headers.
+            # Completed pre-change details cannot prove reply ancestry.
+            'details_version': 2,
         }
         details = (checkpoint_context.load(
             f'gmail-source:{mid}', source_inputs, schema_version=1)

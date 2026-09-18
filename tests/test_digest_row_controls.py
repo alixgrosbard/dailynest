@@ -105,8 +105,8 @@ def test_calendar_source_without_url_preserves_honest_disabled_slot(sender):
     rendered = sender._v2_one_brain_row(
         _row(source='school_calendar', source_subject='published school calendar',
              source_url=''), 'event')
-    assert re.search(r'<span[^>]*aria-disabled="true"[^>]*>See email</span>', rendered)
-    assert 'Original email unavailable' in rendered
+    assert re.search(r'<span[^>]*aria-disabled="true"[^>]*>See source</span>', rendered)
+    assert 'Published source unavailable' in rendered
     assert 'See calendar' not in rendered
 
 
@@ -173,7 +173,9 @@ def test_event_control_contract_ignores_flags_source_and_state(
         source_url='https://school.example/calendar', _state_status=state), 'event')
     controls = BeautifulSoup(rendered, 'html.parser').select(
         'a.dn-quiet-link, [aria-disabled="true"]')
-    assert [control.get_text() for control in controls] == ['+Calendar', 'See email', 'Hide']
+    expected_source = 'See source' if source == 'school_calendar' else 'See email'
+    assert [control.get_text() for control in controls] == [
+        '+Calendar', expected_source, 'Hide']
     assert 'Correct this' not in rendered
     assert 'https://school.example/calendar' not in rendered
     if source == 'school_calendar':
@@ -198,8 +200,10 @@ def test_new_layout_fallback_keeps_three_event_controls(sender, source, compress
     rendered = sender._v2_render_event_row(row)
     soup = BeautifulSoup(rendered, 'html.parser')
     controls = [tag for tag in soup.select('a, [aria-disabled="true"]')
-                if tag.get_text() in ('+Calendar', 'See email', 'Hide')]
-    assert [tag.get_text() for tag in controls] == ['+Calendar', 'See email', 'Hide']
+                if tag.get_text() in ('+Calendar', 'See email', 'See source', 'Hide')]
+    expected_source = 'See source' if source == 'school_calendar' else 'See email'
+    assert [tag.get_text() for tag in controls] == [
+        '+Calendar', expected_source, 'Hide']
     assert '+ Calendar' not in rendered
     assert 'See calendar' not in rendered
     assert 'Correct this' not in rendered

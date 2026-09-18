@@ -53,6 +53,10 @@ class SourceEntry:
     archive_body: str = ''
     raw_html: str = ''
     truncated: bool = False
+    thread_id: str = ''
+    message_id: str = ''
+    in_reply_to: str = ''
+    references: str = ''
 
 
 @dataclass(frozen=True)
@@ -92,11 +96,18 @@ def build_registry(emails, account_scope, mailbox_user_id=''):
                        if '_source_archive_raw_html' in email
                        else email.get('raw_html') or '')
         truncated = bool(email.get('truncated') or email.get('body_truncated'))
+        thread_id = str(email.get('threadId') or email.get('thread_id') or '')
+        message_id = str(email.get('message_id') or email.get('messageId') or '')
+        in_reply_to = str(email.get('in_reply_to') or email.get('in-reply-to') or '')
+        references = str(email.get('references') or '')
         root_ref = _ref(account_scope, gid, 'gmail', index, body)
         entries.append(SourceEntry(root_ref, gid, subject, sender, body,
                                    mailbox_user_id=source_mailbox,
                                    archive_body=archive_body, raw_html=raw_html,
-                                   truncated=truncated))
+                                   truncated=truncated, thread_id=thread_id,
+                                   message_id=message_id,
+                                   in_reply_to=in_reply_to,
+                                   references=references))
         for part_index, part in enumerate(email.get('source_parts') or []):
             if not isinstance(part, dict) or not str(part.get('body') or '').strip():
                 continue
@@ -108,7 +119,9 @@ def build_registry(emails, account_scope, mailbox_user_id=''):
                 part_ref, gid, subject, sender, part_body,
                 parent_ref=root_ref, kind=str(part.get('kind') or 'attachment'),
                 mailbox_user_id=source_mailbox, archive_body=archive_body,
-                raw_html=raw_html, truncated=truncated))
+                raw_html=raw_html, truncated=truncated,
+                thread_id=thread_id, message_id=message_id,
+                in_reply_to=in_reply_to, references=references))
     return SourceRegistry(str(account_scope or ''), tuple(entries))
 
 
@@ -181,6 +194,147 @@ def _evidence(entry, value, substantive=True):
         raise SourceBindingError('source evidence is not substantive')
     if quote not in haystack:
         raise SourceBindingError('source evidence not found in cited source')
+
+
+def _date_evidence_year_matches(entry, quote, dated):
+    """Keep an explicit row year tied to the cited occurrence.
+
+    A source may contain unrelated years in a footer, heading, or disclaimer.
+    When the citation omits a year, any conflicting year anywhere in the
+    evidence-bearing entry makes the ancestry exception unsafe. An explicit
+    cited year must agree with the row, and its local occurrence is checked
+    for conflicting years as well.
+    """
+    row_years = set(re.findall(r'\b20\d{2}\b', str(dated or '')))
+    if not row_years:
+        return True
+    quote_norm = _norm(quote)
+    haystack = _norm('\n'.join((entry.subject, entry.body)))
+    if not quote_norm:
+        return False
+    quote_years = set(re.findall(r'\b20\d{2}\b', quote_norm))
+    source_years = set(re.findall(r'\b20\d{2}\b', haystack))
+    if quote_years:
+        # An explicit year in the writer's citation must agree with the row;
+        # the occurrence-level check below still rejects nearby conflicts.
+        if not quote_years <= row_years:
+            return False
+    elif source_years - row_years:
+        # With an omitted year, a distant heading or calendar-year label is
+        # still evidence that this ancestry exception is unsafe. Stay
+        # conservative rather than treating the unqualified date as proof.
+        return False
+    start = 0
+    occurrences = []
+    while True:
+        position = haystack.find(quote_norm, start)
+        if position < 0:
+            break
+        occurrences.append(position)
+        start = position + max(1, len(quote_norm))
+    if not occurrences:
+        return False
+    for position in occurrences:
+        window = haystack[max(0, position - 80):
+                          min(len(haystack), position + len(quote_norm) + 80)]
+        years = set(re.findall(r'\b20\d{2}\b', window))
+        # Any conflicting year in the cited occurrence's window makes this
+        # exception unsafe, even if an unrelated same-window footer happens
+        # to contain the row year too.
+        if years and years - row_years:
+            return False
+    return True
+
+
+def _reply_ancestry_proves_root(entry, roots, entries):
+    """Accept quoted descendants only with provider-returned ancestry data.
+
+    Thread IDs and RFC headers are transport metadata, not independently
+    authenticated authorship claims; they only narrow an already supported
+    source identity.
+    """
+    if not entry:
+        return False
+    by_ref = {candidate.source_ref: candidate for candidate in entries}
+    selected = entry
+    seen = set()
+    while selected.parent_ref:
+        if selected.source_ref in seen:
+            return False
+        seen.add(selected.source_ref)
+        selected = by_ref.get(selected.parent_ref)
+        if selected is None:
+            return False
+    if (not selected.mailbox_user_id or not selected.thread_id
+            or not selected.message_id):
+        return False
+    if not roots or len(roots) < 2:
+        return False
+    if len({root.message_id for root in roots}) != len(roots):
+        return False
+    if any(not root.mailbox_user_id
+           or root.mailbox_user_id != selected.mailbox_user_id
+           or not root.thread_id
+           or root.thread_id != selected.thread_id
+           or not root.message_id for root in roots):
+        return False
+    ids = {root.message_id for root in roots}
+    edges = {
+        candidate.message_id: {
+            token for token in
+            (candidate.in_reply_to + ' ' + candidate.references).split()
+            if token.strip() and token.strip() in ids
+        }
+        for candidate in roots
+    }
+    visiting = set()
+    visited = set()
+
+    def acyclic(node):
+        if node in visiting:
+            return False
+        if node in visited:
+            return True
+        visiting.add(node)
+        if any(not acyclic(parent) for parent in edges[node]):
+            return False
+        visiting.remove(node)
+        visited.add(node)
+        return True
+
+    if any(not acyclic(node) for node in edges):
+        return False
+    root_candidates = []
+    for candidate in roots:
+        refs = {token.strip() for token in
+                (candidate.in_reply_to + ' ' + candidate.references).split()
+                if token.strip()}
+        if not refs & ids:
+            root_candidates.append(candidate)
+    if root_candidates != [selected]:
+        return False
+    for descendant in roots:
+        if descendant is selected:
+            continue
+        refs = {token.strip() for token in
+                (descendant.in_reply_to + ' ' + descendant.references).split()
+                if token.strip()}
+        if selected.message_id not in refs:
+            return False
+    return True
+
+
+def _source_root(entry, entries):
+    """Resolve a source part to its exact parent Gmail message."""
+    by_ref = {candidate.source_ref: candidate for candidate in entries}
+    seen = set()
+    current = entry
+    while current and current.parent_ref:
+        if current.source_ref in seen:
+            return None
+        seen.add(current.source_ref)
+        current = by_ref.get(current.parent_ref)
+    return current
 
 
 def memory_sources_from_block(block):
@@ -272,13 +426,47 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                               candidate.root_gmail_id) in matching_roots]
                 content = {(_norm(candidate.subject), _norm(candidate.body))
                            for candidate in roots}
-                if (len(content) != 1 or not roots
-                        or (roots[0].mailbox_user_id,
-                            roots[0].root_gmail_id) != entry_identity):
+                ancestry_proves_root = _reply_ancestry_proves_root(
+                    entry, roots, registry.entries)
+                if ancestry_proves_root:
+                    selected_root = _source_root(entry, registry.entries)
+                    field_roots = {
+                        (_source_root(by_ref.get(field_ref), registry.entries)
+                         if by_ref.get(field_ref) is not None else None)
+                        for field_ref in field_refs.values()
+                    }
+                    if (selected_root is None or
+                            any(root is None or
+                                (root.mailbox_user_id,
+                                 root.root_gmail_id) !=
+                                (selected_root.mailbox_user_id,
+                                 selected_root.root_gmail_id)
+                                for root in field_roots)):
+                        ancestry_proves_root = False
+                    if ancestry_proves_root:
+                        dated = str(row.get('date') or row.get('deadline') or '')
+                        date_entry = (by_ref.get(field_refs.get('date'))
+                                      if field_refs.get('date') else entry)
+                        date_quote = evidence.get('date')
+                        if isinstance(date_quote, dict):
+                            date_quote = date_quote.get('quote')
+                        if (date_entry is None or
+                                not _date_evidence_year_matches(
+                                    date_entry, date_quote, dated)):
+                            ancestry_proves_root = False
+                if (not ancestry_proves_root and
+                        (len(content) != 1 or not roots
+                         or (roots[0].mailbox_user_id,
+                             roots[0].root_gmail_id) != entry_identity)):
+                    row['_source_binding_reason'] = (
+                        'ambiguous_source_identity')
                     raise SourceBindingError(
                         'source evidence does not identify one source')
             stamps.append((row, entry, field_refs))
     for row, entry, field_refs in stamps:
+        # A prior best-effort attempt may have left a bounded diagnostic on
+        # this row.  A fresh proof supersedes that transient failure reason.
+        row.pop('_source_binding_reason', None)
         row['gmail_id'] = entry.root_gmail_id
         row['source_email_id'] = entry.root_gmail_id
         row['source_subject'] = entry.subject
@@ -316,7 +504,24 @@ def bind_parsed_rows_best_effort(parsed, registry, require_groups=False):
             try:
                 bind_parsed_rows({key: [row]}, registry,
                                  require_groups=require_groups)
-            except SourceBindingError:
+            except SourceBindingError as error:
+                reason = str(error)
+                reason_map = {
+                    'unknown source_ref': 'unknown_source_ref',
+                    'missing source_ref': 'missing_source_ref',
+                    'unknown field source_ref': 'unknown_field_source_ref',
+                    'missing source evidence': 'missing_source_evidence',
+                    'source evidence is not substantive':
+                        'non_substantive_source_evidence',
+                    'source evidence not found in cited source':
+                        'source_evidence_not_found',
+                    'missing date source evidence': 'missing_date_evidence',
+                    'missing time source evidence': 'missing_time_evidence',
+                    'source evidence does not identify one source':
+                        'ambiguous_source_identity',
+                }
+                row['_source_binding_reason'] = reason_map.get(
+                    reason, 'source_binding_failed')
                 continue
     return parsed
 
