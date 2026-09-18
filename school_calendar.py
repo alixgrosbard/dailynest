@@ -968,7 +968,10 @@ def published_source_url(cal, event_row):
     """The source bound to this stored calendar and exact published row."""
     if not isinstance(cal, dict) or not isinstance(event_row, dict):
         return ''
-    for candidate in (cal.get('feed_url'), cal.get('source')):
+    # source_url is a verified display/provenance link.  It must win over
+    # the refresh feed because a public PDF or page is not necessarily an
+    # ingestible feed.  Refresh continues to read feed_url only.
+    for candidate in (cal.get('source_url'), cal.get('feed_url'), cal.get('source')):
         safe = valid_published_source_url(candidate)
         if safe:
             return safe
