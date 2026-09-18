@@ -5004,6 +5004,7 @@ class Database:
                     school_key TEXT NOT NULL UNIQUE,
                     school_name TEXT,
                     feed_url TEXT,
+                    source_url TEXT,
                     source TEXT,
                     status TEXT,
                     last_fetched_at TIMESTAMP,
@@ -5011,6 +5012,16 @@ class Database:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # A verified public source must be independent from the refresh
+            # feed.  Add this column to existing SQLite databases without
+            # rebuilding the table or touching its calendar events.
+            calendar_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendars)").fetchall()
+            }
+            if 'source_url' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21961,33 +21972,49 @@ class Database:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active') -> int:
+                               status: str = 'active', source_url: str = '') -> int:
         """Insert or update one school-scoped calendar. Returns id."""
+        import school_calendar as _sc
+        verified_source_url = _sc.valid_published_source_url(source_url)
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id FROM school_calendars WHERE school_key = ?",
+                "SELECT id, feed_url FROM school_calendars WHERE school_key = ?",
                 (school_key,))
             row = cur.fetchone()
             if row:
                 cal_id = int(row['id'])
+                incoming_feed_url = str(feed_url or '').strip()
+                existing_feed_url = str(row['feed_url'] or '').strip()
+                clear_stale_source_url = bool(
+                    incoming_feed_url
+                    and incoming_feed_url != existing_feed_url
+                    and not verified_source_url)
                 cur.execute(
                     """UPDATE school_calendars
                           SET school_name = COALESCE(NULLIF(?, ''), school_name),
                               feed_url = CASE WHEN ? != '' THEN ? ELSE feed_url END,
+                              source_url = CASE
+                                  WHEN ? != '' THEN ?
+                                  WHEN ? = 1 THEN ''
+                                  ELSE source_url
+                              END,
                               source = COALESCE(NULLIF(?, ''), source),
                               status = COALESCE(NULLIF(?, ''), status)
                         WHERE id = ?""",
-                    (school_name or '', feed_url or '', feed_url or '',
+                    (school_name or '', incoming_feed_url, incoming_feed_url,
+                     verified_source_url, verified_source_url,
+                     int(clear_stale_source_url),
                      source or '', status or '', cal_id))
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source, status)
-                   VALUES (?, ?, ?, ?, ?)""",
+                       (school_key, school_name, feed_url, source_url,
+                        source, status)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
                 (school_key, school_name or school_key, feed_url or '',
-                 source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active'))
             return int(cur.lastrowid)
 
     def get_school_calendar_by_key(self, school_key: str):
