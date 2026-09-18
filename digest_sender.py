@@ -6707,7 +6707,7 @@ class DigestSender:
                 hour = self._v2_now_local().hour
             except Exception:
                 hour = 7
-        return 'Before you head out' if hour < 12 else 'For the rest of your day'
+        return 'Before you head out' if hour < 12 else 'Worth knowing'
 
     def _one_brain_day_highlights_html(self, parsed_data: Dict) -> str:
         rows = self._one_brain_day_highlights(parsed_data)

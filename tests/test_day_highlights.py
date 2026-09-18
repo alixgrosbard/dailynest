@@ -274,8 +274,8 @@ def test_opening_heading_uses_the_recipient_slot_not_overnight_render_clock():
     class _Db:
         def __init__(self, slot): self.slot = slot
         def get_user(self, _user_id): return {'digest_time': self.slot}
-    for slot, expected in [('11:59', 'Before you head out'), ('12:00', 'For the rest of your day'),
-                           ('18:00', 'For the rest of your day')]:
+    for slot, expected in [('11:59', 'Before you head out'), ('12:00', 'Worth knowing'),
+                           ('18:00', 'Worth knowing')]:
         sender = DigestSender(None, 'https://dailynest.io', _Db(slot), 'u1')
         sender._v2_local_now_cache = datetime(2026, 9, 17, 22, 0)
         assert sender._one_brain_day_highlights_heading() == expected
