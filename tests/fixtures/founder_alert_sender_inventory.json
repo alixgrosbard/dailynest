@@ -17,7 +17,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Requested account diagnostic report; recoverable collection lease and frozen durable handoff. Retry the existing envelope without re-running customer effects; respect legacy completed markers."
     },
     {
       "module": "account_diagnostics.py",
@@ -145,7 +145,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Explicit rehearsal report through the durable founder queue; provider submission and queued status stay distinct."
     },
     {
       "module": "drip_scheduler.py",
@@ -153,7 +153,7 @@
       "callee": "queue_gmail_status_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Stuck-signup state or billing escalation; distinguish never-connected from disconnected Gmail."
+      "policy": "Unfinished signup needs attention; durable founder notice, with the caller marker advanced only after handoff. The notice never resends the customer reminder."
     },
     {
       "module": "drip_scheduler.py",
@@ -161,7 +161,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Unfinished signup needs attention; durable founder notice, with the caller marker advanced only after handoff. The notice never resends the customer reminder."
     },
     {
       "module": "drip_scheduler.py",
@@ -489,7 +489,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Shared founder incident adapter. Freeze the request and deduplicate its identity within the ET day; retain failed handoffs for bounded retry without repeating caller actions."
     },
     {
       "module": "oneshot_digest.py",
@@ -521,7 +521,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Automatic legacy scoreboard stays quiet; explicit manual report uses the durable founder queue."
     },
     {
       "module": "parked_letter_review.py",
@@ -529,7 +529,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Automatic clean or cosmetic review stays quiet; material or unknown issues use a daily issue fingerprint. Explicit manual reports retain separate identity."
     },
     {
       "module": "recovery_delivery.py",
@@ -601,15 +601,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
-    },
-    {
-      "module": "web_server.py",
-      "qualname": "_alert_founder_empty_hold",
-      "callee": "send_founder_alert",
-      "count": 1,
-      "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Routine successful cleanup stays quiet; actionable or explicitly requested reports use a frozen durable founder envelope."
     },
     {
       "module": "web_server.py",
@@ -617,7 +609,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Uncertain held delivery needs review; durable hold-specific notice. Re-notify only recent unresolved incidents, retaining terminal customer state."
     },
     {
       "module": "web_server.py",
@@ -641,7 +633,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "General founder incident adapter uses durable daily deduplication. User-facing copy remains brief; raw diagnostics stay in logs."
     },
     {
       "module": "web_server.py",
@@ -689,7 +681,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Authorized cron relay to the durable founder queue; response distinguishes submission from queued or failed handoff."
     },
     {
       "module": "web_server.py",
@@ -753,7 +745,7 @@
       "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+      "policy": "Failing checks use a daily failing-check fingerprint so identical repeated runs do not create repeated mail. Safe work-record link, no admin secret."
     },
     {
       "module": "web_server.py",

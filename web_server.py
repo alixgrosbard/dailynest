@@ -38340,28 +38340,16 @@ def _write_history_for_released_hold(db, hold, delivery_state=None):
 
 def _alert_founder_empty_hold(hold, *, db=None, sender=None, now=None):
     """Review fix 2026-08-14 (edge): a hold with no recipients or no HTML
-    used to be marked released silently - a silent drop. Alert instead."""
-    try:
-        notify = os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com'
-        subject = f"[DailyNest Alert] held digest {hold.get('id')} is empty"
-        body = (f"Held digest {hold.get('id')} for {hold.get('user_email')} "
-                "could not be released because its saved recipients or HTML "
-                "snapshot is missing. It needs a manual look.\n\n"
-                f"Work record: {FOUNDER_WORK_RECORD_URL}")
-        html_body = (
-            f"<p>Held digest {html.escape(str(hold.get('id') or ''))} for "
-            f"{html.escape(str(hold.get('user_email') or ''))} could not be "
-            "released because its saved recipients or HTML snapshot is "
-            "missing. It needs a manual look.</p>"
-            f"<p><a href=\"{FOUNDER_WORK_RECORD_URL}\">Open work record</a></p>")
-        from founder_ops import send_founder_alert
-        return send_founder_alert(
-            subject, body, recipient=notify, db=db, html_body=html_body,
-            kind='incident', incident_key='empty-hold:' + str(hold.get('id')),
-            sender=sender, now=now)
-    except Exception as e:  # noqa: BLE001
-        print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
-        return False
+    used to be marked released silently - a silent drop. Alert instead.
+
+    Keep the same hold-specific incident identity as the zero-row release
+    path. A terminal sweep can see either failure shape on the next tick, and
+    must retry the durable row without creating a second founder notice.
+    """
+    return _alert_held_delivery_failure(
+        hold,
+        'The saved recipients or HTML snapshot is missing.',
+        db=db, sender=sender, now=now)
 
 
 @app.route('/admin/send-hold')

@@ -769,38 +769,52 @@ class TestReleaser:
 
     def test_due_zero_row_automatic_snapshot_is_blocked(
             self, db, monkeypatch):
+        import email_service
         uid = _mk_user(db)
         past = (datetime.now(timezone.utc)
                 - timedelta(minutes=2)).isoformat()
         hid = _park_advance(
             db, uid, 'frozen@example.com', past,
             html='<html><p>We found nothing.</p></html>')
-        alerts = []
+        provider_calls = []
         monkeypatch.setattr(
-            flf, 'alert_advance_failure',
-            lambda subject, body: alerts.append((subject, body)) or True)
+            email_service, 'send_email',
+            lambda **kwargs: (provider_calls.append(kwargs)
+                              or {'id': 'founder-hold-alert-1'}))
 
         sent = self._run_releaser(db, monkeypatch)
+        repeated = self._run_releaser(db, monkeypatch)
 
         assert sent == []
+        assert repeated == []
         assert db.get_held_digest(hid)['status'] == 'release_failed_empty'
-        assert len(alerts) == 1
-        assert 'zero-row' in alerts[0][0].lower()
+        assert len(provider_calls) == 1
+        row = db.get_lifecycle_send(
+            'founder', 'founder_ops', 'incident', f'held-delivery:{hid}')
+        assert row['send_status'] == 'sent'
+        assert row['provider_message_id'] == 'founder-hold-alert-1'
+        assert row['episode_id'] == f'held-delivery:{hid}'
 
     def test_due_horizon_empty_marker_retires_without_sending_or_alerting(
             self, db, monkeypatch):
         uid = _mk_user(db)
         hid, _reason = _current_horizon_marker(db, uid)
         alerts = []
+        founder_alerts = []
         monkeypatch.setattr(
             flf, 'alert_advance_failure',
             lambda subject, body: alerts.append((subject, body)) or True)
+        monkeypatch.setattr(
+            'founder_ops.send_founder_alert',
+            lambda *args, **kwargs: founder_alerts.append((args, kwargs))
+            or {'status': 'submitted'})
 
         sent = self._run_releaser(db, monkeypatch)
 
         assert sent == []
         assert db.get_held_digest(hid)['status'] == 'superseded'
         assert alerts == []
+        assert founder_alerts == []
         with db._connection() as conn:
             assert conn.execute(
                 'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
