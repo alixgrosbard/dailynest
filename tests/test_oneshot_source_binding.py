@@ -156,6 +156,292 @@ def test_same_gmail_id_in_two_mailboxes_is_not_one_source():
         sb.bind_parsed_rows(parsed, registry)
 
 
+def test_same_thread_quoted_replies_do_not_make_root_ambiguous():
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>',
+        'subject': 'Family Fun School Kickoff Event', 'sender': 'School',
+        'body': ('Family Fun School Kickoff Event is Friday, September 18 '
+                 'between 5:00PM-7:00PM.'),
+    }
+    replies = [
+        {'gmail_id': 'reply-1', 'threadId': 'thread-1',
+         'message_id': '<reply1@example.org>',
+         'in_reply_to': '<root@example.org>',
+         'references': '<root@example.org>', 'subject': 'Re: Family Fun School Kickoff Event',
+         'sender': 'Parent A', 'body': 'We will be there.\n\nQuoted: ' + original['body']},
+        {'gmail_id': 'reply-2', 'threadId': 'thread-1',
+         'message_id': '<reply2@example.org>',
+         'in_reply_to': '<root@example.org>',
+         'references': '<root@example.org> <reply1@example.org>',
+         'subject': 'Re: Family Fun School Kickoff Event', 'sender': 'Parent B',
+         'body': 'Count us in.\n\nQuoted: ' + original['body']},
+    ]
+    # Gmail windows are newest-first; the root may appear after descendants.
+    registry = sb.build_registry([replies[1], replies[0], original], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    root = next(e for e in registry.entries if e.root_gmail_id == 'root-message')
+    assert root.thread_id == 'thread-1'
+    assert next(e for e in registry.entries
+                if e.root_gmail_id == 'reply-1').in_reply_to == '<root@example.org>'
+    parsed = {'events': [{
+        'title': 'Family Fun Kickoff', 'date': '2026-09-18 17:00',
+        'time': '5:00 PM', 'source_kind': 'email',
+        'source_ref': root.source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {
+            'identity': 'Family Fun School Kickoff Event',
+            'date': 'Friday, September 18',
+            'time': 'between 5:00PM-7:00PM',
+        },
+    }], 'action_items': []}
+    sb.bind_parsed_rows(parsed, registry, require_groups=True)
+    assert parsed['events'][0]['gmail_id'] == 'root-message'
+
+
+def test_same_thread_reply_ancestry_allows_attachment_root_source():
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>', 'subject': 'Weekly update',
+        'sender': 'School', 'body': 'See attached calendar.',
+        'source_parts': [{'kind': 'pdf', 'locator': 'calendar.pdf',
+                          'title': 'calendar.pdf',
+                          'body': 'Family Fun School Kickoff Event Friday, September 18.'}],
+    }
+    reply = {
+        'gmail_id': 'reply-1', 'threadId': 'thread-1',
+        'message_id': '<reply@example.org>', 'in_reply_to': '<root@example.org>',
+        'references': '<root@example.org>', 'subject': 'Re: Weekly update',
+        'sender': 'Parent', 'body': 'Quoted Family Fun School Kickoff Event Friday, September 18.',
+        'source_parts': [{'kind': 'pdf', 'locator': 'reply.pdf',
+                          'title': 'reply.pdf',
+                          'body': 'Family Fun School Kickoff Event Friday, September 18.'}],
+    }
+    registry = sb.build_registry([reply, original], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    attachment = next(e for e in registry.entries
+                      if e.parent_ref and e.root_gmail_id == 'root-message')
+    parsed = {'events': [{
+        'title': 'Family Fun Kickoff', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': attachment.source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun School Kickoff Event',
+                            'date': 'Friday, September 18'},
+    }], 'action_items': []}
+    sb.bind_parsed_rows(parsed, registry, require_groups=True)
+    assert parsed['events'][0]['gmail_id'] == 'root-message'
+    reply_root = next(e for e in registry.entries
+                      if not e.parent_ref and e.root_gmail_id == 'reply-1')
+    parsed['events'][0]['source_evidence']['date'] = {
+        'source_ref': reply_root.source_ref,
+        'quote': 'Friday, September 18',
+    }
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+    reply_attachment = next(e for e in registry.entries
+                            if e.parent_ref and e.root_gmail_id == 'reply-1')
+    parsed['events'][0]['source_ref'] = reply_attachment.source_ref
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+
+
+def test_reply_ancestry_cycle_stays_fail_closed():
+    emails = [
+        {'gmail_id': 'root', 'threadId': 'thread-1',
+         'message_id': '<root@example.org>', 'subject': 'Family Fun',
+         'sender': 'School', 'body': 'Family Fun Friday, September 18.'},
+        {'gmail_id': 'a', 'threadId': 'thread-1',
+         'message_id': '<a@example.org>', 'in_reply_to': '<root@example.org>',
+         'references': '<root@example.org> <b@example.org>',
+         'subject': 'Re: Family Fun', 'sender': 'Parent A',
+         'body': 'Quoted Family Fun Friday, September 18.'},
+        {'gmail_id': 'b', 'threadId': 'thread-1',
+         'message_id': '<b@example.org>', 'in_reply_to': '<root@example.org>',
+         'references': '<root@example.org> <a@example.org>',
+         'subject': 'Re: Family Fun', 'sender': 'Parent B',
+         'body': 'Quoted Family Fun Friday, September 18.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    root = next(e for e in registry.entries if e.root_gmail_id == 'root')
+    parsed = {'events': [{
+        'title': 'Family Fun', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': root.source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun',
+                            'date': 'Friday, September 18'},
+    }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+
+
+def test_same_thread_rule_rejects_cross_thread_or_nonroot_selection():
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>', 'subject': 'Family Fun',
+        'sender': 'School', 'body': 'Family Fun Friday, September 18.',
+    }
+    reply = {
+        'gmail_id': 'reply-1', 'threadId': 'thread-2',
+        'message_id': '<reply@example.org>',
+        'in_reply_to': '<root@example.org>',
+        'references': '<root@example.org>', 'subject': 'Re: Family Fun',
+        'sender': 'Parent', 'body': 'Quoted Family Fun Friday, September 18.',
+    }
+    registry = sb.build_registry([original, reply], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    def parsed(ref):
+        return {'events': [{
+            'title': 'Family Fun', 'date': '2026-09-18',
+            'source_kind': 'email', 'source_ref': ref,
+            '_source_grouped_input': True,
+            'source_evidence': {'identity': 'Family Fun',
+                                'date': 'Friday, September 18'},
+        }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed(registry.entries[0].source_ref), registry,
+                            require_groups=True)
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed(registry.entries[1].source_ref), registry,
+                            require_groups=True)
+
+
+def test_same_thread_rule_does_not_override_wrong_year_evidence():
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>', 'subject': 'Family Fun',
+        'sender': 'School', 'body': 'Family Fun Friday, September 18, 2025.',
+    }
+    reply = {
+        'gmail_id': 'reply-1', 'threadId': 'thread-1',
+        'message_id': '<reply@example.org>',
+        'in_reply_to': '<root@example.org>',
+        'references': '<root@example.org>', 'subject': 'Re: Family Fun',
+        'sender': 'Parent',
+        'body': 'Quoted Family Fun Friday, September 18, 2025.',
+    }
+    registry = sb.build_registry([original, reply], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    parsed = {'events': [{
+        'title': 'Family Fun', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': registry.entries[0].source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun',
+                            'date': 'Friday, September 18'},
+    }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+
+
+def test_same_thread_attachment_date_year_is_checked_in_selected_source_part():
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>', 'subject': 'Weekly update',
+        'sender': 'School', 'body': 'See attachment.',
+        'source_parts': [{'kind': 'pdf', 'locator': 'calendar.pdf',
+                          'body': ('Family Fun Friday, September 18, 2025. '
+                                   'District year 2026 footer.')}],
+    }
+    reply = {
+        'gmail_id': 'reply-1', 'threadId': 'thread-1',
+        'message_id': '<reply@example.org>',
+        'in_reply_to': '<root@example.org>',
+        'references': '<root@example.org>', 'subject': 'Re: Weekly update',
+        'sender': 'Parent',
+        'body': 'Quoted Family Fun Friday, September 18, 2025.',
+    }
+    registry = sb.build_registry([reply, original], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    attachment = next(entry for entry in registry.entries
+                      if entry.parent_ref and entry.root_gmail_id == 'root-message')
+    parsed = {'events': [{
+        'title': 'Family Fun', 'date': '2026-09-18', 'source_kind': 'email',
+        'source_ref': attachment.source_ref, '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun',
+                            'date': 'September 18'},
+    }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+
+
+@pytest.mark.parametrize('prefix', [
+    '2025 SCHOOL CALENDAR\n' + ('x ' * 70),
+    'ACADEMIC YEAR\n2025\n' + ('x ' * 70),
+])
+def test_same_thread_attachment_omitted_year_rejects_distant_source_year(prefix):
+    original = {
+        'gmail_id': 'root-message', 'threadId': 'thread-1',
+        'message_id': '<root@example.org>', 'subject': 'Weekly update',
+        'sender': 'School', 'body': 'See attachment.',
+        'source_parts': [{'kind': 'pdf', 'locator': 'calendar.pdf',
+                          'body': prefix + 'Family Fun September 18.'}],
+    }
+    reply = {
+        'gmail_id': 'reply-1', 'threadId': 'thread-1',
+        'message_id': '<reply@example.org>', 'in_reply_to': '<root@example.org>',
+        'references': '<root@example.org>', 'subject': 'Re: Weekly update',
+        'sender': 'Parent', 'body': 'Quoted Family Fun September 18.',
+    }
+    registry = sb.build_registry([reply, original], 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    attachment = next(entry for entry in registry.entries
+                      if entry.parent_ref and entry.root_gmail_id == 'root-message')
+    parsed = {'events': [{
+        'title': 'Family Fun', 'date': '2026-09-18', 'source_kind': 'email',
+        'source_ref': attachment.source_ref, '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun', 'date': 'September 18'},
+    }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+
+
+def test_best_effort_records_bounded_reason_and_clears_it_on_rebind():
+    registry = sb.build_registry([{
+        'gmail_id': 'root-message', 'subject': 'Good notice',
+        'sender': 'School', 'body': 'Good event is on 2026-09-18.',
+    }], 'parent@example.com')
+    row = {'title': 'Good event', 'date': '2026-09-18',
+           'source_kind': 'email', 'source_ref': 'osrc_missing',
+           '_source_binding_reason': 'old_failure',
+           'source_evidence': {'identity': 'Good event',
+                               'date': '2026-09-18'}}
+    parsed = {'events': [row], 'action_items': []}
+    sb.bind_parsed_rows_best_effort(parsed, registry)
+    assert row['_source_binding_reason'] == 'unknown_source_ref'
+
+    row['source_ref'] = registry.entries[0].source_ref
+    sb.bind_parsed_rows_best_effort(parsed, registry)
+    assert '_source_binding_reason' not in row
+    assert row['source_email_id'] == 'root-message'
+
+
+def test_quoted_reply_ambiguity_without_provider_ancestry_stays_fail_closed():
+    emails = [
+        {'gmail_id': 'root-message', 'threadId': 'thread-1',
+         'subject': 'Family Fun School Kickoff Event', 'sender': 'School',
+         'body': 'Family Fun School Kickoff Event Friday, September 18.'},
+        {'gmail_id': 'reply-1', 'threadId': 'thread-1',
+         'subject': 'Re: Family Fun School Kickoff Event', 'sender': 'Parent',
+         'body': 'Quoted Family Fun School Kickoff Event Friday, September 18.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    parsed = {'events': [{
+        'title': 'Family Fun Kickoff', 'date': '2026-09-18',
+        'source_kind': 'email', 'source_ref': registry.entries[0].source_ref,
+        '_source_grouped_input': True,
+        'source_evidence': {'identity': 'Family Fun School Kickoff Event',
+                            'date': 'Friday, September 18'},
+    }], 'action_items': []}
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
+        sb.bind_parsed_rows(parsed, registry, require_groups=True)
+    assert parsed['events'][0]['_source_binding_reason'] == 'ambiguous_source_identity'
+
+
 def test_prompt_keeps_same_gmail_id_sources_from_two_mailboxes_distinct(
         monkeypatch):
     monkeypatch.delenv('DIGEST_CONTROLS_V2', raising=False)
