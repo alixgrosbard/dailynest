@@ -518,7 +518,9 @@ def test_same_thread_rule_does_not_override_wrong_year_evidence():
         sb.bind_parsed_rows(parsed, registry, require_groups=True)
 
 
-def test_same_thread_attachment_date_year_is_checked_in_selected_source_part():
+@pytest.mark.parametrize('use_companion_ref', [False, True])
+def test_same_thread_attachment_date_year_is_checked_in_selected_source_part(
+        use_companion_ref):
     original = {
         'gmail_id': 'root-message', 'threadId': 'thread-1',
         'message_id': '<root@example.org>', 'subject': 'Weekly update',
@@ -539,13 +541,16 @@ def test_same_thread_attachment_date_year_is_checked_in_selected_source_part():
                                  mailbox_user_id='mailbox-1')
     attachment = next(entry for entry in registry.entries
                       if entry.parent_ref and entry.root_gmail_id == 'root-message')
+    date_evidence = 'September 18'
+    if use_companion_ref:
+        date_evidence = {'source_ref': attachment.source_ref,
+                         'quote': date_evidence}
     parsed = {'events': [{
         'title': 'Family Fun', 'date': '2026-09-18', 'source_kind': 'email',
         'source_ref': attachment.source_ref, '_source_grouped_input': True,
         'source_evidence': {
             'identity': 'Family Fun',
-            'date': {'source_ref': attachment.source_ref,
-                     'quote': 'September 18'},
+            'date': date_evidence,
         },
     }], 'action_items': []}
     with pytest.raises(sb.SourceBindingError,
