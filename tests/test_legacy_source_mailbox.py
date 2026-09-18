@@ -83,3 +83,62 @@ def test_legacy_persistence_rejects_unverified_mailbox_metadata(family):
     assert action['source_email_id'] == 'b' * 32
     assert event['source_mailbox_user_id'] in (None, '')
     assert action['source_mailbox_user_id'] in (None, '')
+
+
+@pytest.mark.parametrize('field', ['gmail_id', 'source_subject',
+                                   'source_sender', 'source_mailbox_user_id'])
+def test_verified_mailbox_proof_is_bound_to_unchanged_source_tuple(
+        family, monkeypatch, field):
+    import oneshot_digest
+
+    db, owner, partner = family
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    parsed = oneshot_digest.attach_source_from_emails(
+        _parsed(), _emails(partner), require_subject_proof=True)
+    for row in parsed['events'] + parsed['action_items']:
+        row[field] = 'changed-' + field
+    saved = oneshot_digest.persist_parsed(
+        db, owner, parsed, 'https://dailynest.io')
+    assert db.get_pending_event(saved['events'][0]['event_id'])[
+        'source_mailbox_user_id'] in (None, '')
+    assert db.get_action_item(saved['action_items'][0]['_action_id'])[
+        'source_mailbox_user_id'] in (None, '')
+
+
+def test_run_oneshot_digest_pregraded_legacy_flow_keeps_partner_mailbox(
+        family, monkeypatch):
+    import oneshot_digest
+
+    db, owner, partner = family
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '0')
+    result = oneshot_digest.run_oneshot_digest(
+        db, owner, emails=_emails(partner), persist=True, check=False,
+        as_of='2026-09-18', parsed=_parsed())
+    assert 'error' not in result
+    event = db.get_pending_event(result['events'][0]['event_id'])
+    action = db.get_action_item(result['action_items'][0]['_action_id'])
+    assert event['source_mailbox_user_id'] == partner
+    assert action['source_mailbox_user_id'] == partner
+
+
+def test_run_oneshot_digest_ordinary_legacy_flow_keeps_partner_mailbox(
+        family, monkeypatch):
+    import copy
+    import oneshot_digest
+
+    db, owner, partner = family
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '0')
+    graded = _parsed()
+    monkeypatch.setattr(
+        oneshot_digest, '_brief_daily',
+        lambda *args, **kwargs: (copy.deepcopy(graded), None, {}, False))
+    result = oneshot_digest.run_oneshot_digest(
+        db, owner, emails=_emails(partner), persist=True, check=False,
+        as_of='2026-09-18')
+    assert 'error' not in result
+    event = db.get_pending_event(result['events'][0]['event_id'])
+    action = db.get_action_item(result['action_items'][0]['_action_id'])
+    assert event['source_mailbox_user_id'] == partner
+    assert action['source_mailbox_user_id'] == partner

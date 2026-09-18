@@ -10163,7 +10163,12 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         if authoritative:
             item['source_mailbox_user_id'] = mailbox_user_id
             if mailbox_user_id:
-                item['_source_mailbox_proof'] = _VERIFIED_SOURCE_MAILBOX
+                item['_source_mailbox_proof'] = (
+                    _VERIFIED_SOURCE_MAILBOX,
+                    (str(item.get('gmail_id') or '').strip(),
+                     str(item.get('source_subject') or '').strip(),
+                     str(item.get('source_sender') or '').strip(),
+                     mailbox_user_id))
         elif mailbox_user_id and not str(
                 item.get('source_mailbox_user_id') or '').strip():
             item['source_mailbox_user_id'] = mailbox_user_id
@@ -11675,8 +11680,13 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     def verified_mailbox(item):
         """Accept only the process-local mailbox stamp from proof mode."""
         mailbox = str(item.get('source_mailbox_user_id') or '').strip()
-        if (item.get('_source_mailbox_proof') is not
-                _VERIFIED_SOURCE_MAILBOX or not mailbox):
+        proof = item.get('_source_mailbox_proof')
+        expected = (str(item.get('gmail_id') or '').strip(),
+                    str(item.get('source_subject') or '').strip(),
+                    str(item.get('source_sender') or '').strip(), mailbox)
+        if (not isinstance(proof, tuple) or len(proof) != 2
+                or proof[0] is not _VERIFIED_SOURCE_MAILBOX
+                or proof[1] != expected or not mailbox):
             return None
         try:
             from source_email_links import authorized_mailbox
@@ -12552,6 +12562,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         if parsed is not None:
             import copy
             parsed = copy.deepcopy(parsed)
+            # The pregraded payload may have crossed a JSON/checkpoint
+            # boundary, so process-local source proof markers are gone. Rebind
+            # only against the exact fetched email set before legacy
+            # persistence; never revive model-supplied mailbox metadata.
+            if emails:
+                parsed = attach_source_from_emails(
+                    parsed, emails, require_subject_proof=True)
             if calendar_live:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso,
