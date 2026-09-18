@@ -25,6 +25,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import hashlib
 import json
 import os
 import threading
@@ -4243,6 +4244,113 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                     resp, data)
 
 
+def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
+    """Re-prove checkpoint citations using this account's fetched sources.
+
+    JSON preserves citation strings but cannot preserve process-local proof or
+    archive handles. Chunk-local references remain valid only when their full
+    account, source and body hash can be reconstructed from the current input.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    from copy import deepcopy
+    from oneshot_source_binding import bind_parsed_rows, build_registry
+
+    source_fields = (
+        'gmail_id', 'source_email_id', 'source_subject', 'source_sender',
+        'source_mailbox_user_id', '_source_binding_ref',
+        '_source_archive_token', '_source_field_refs')
+    proof_fields = ('_source_quote_proof', '_source_quote_proof_source',
+                    '_source_mailbox_proof')
+    rows = [(key, row) for key in ('events', 'action_items')
+            for row in parsed.get(key) or [] if isinstance(row, dict)]
+    for _, row in rows:
+        for field in proof_fields:
+            row.pop(field, None)
+    try:
+        scope = str(account_scope or user_id or '')
+        registry = build_registry(emails or [], scope,
+                                  mailbox_user_id=str(user_id or ''))
+    except Exception:
+        registry = None
+
+    # Hash each body once. Retain ambiguous aliases as ambiguous instead of
+    # allowing a duplicate source ID in another mailbox to win by list order.
+    aliases = {}
+
+    def add_alias(ref, entry):
+        identity = (entry.mailbox_user_id, entry.root_gmail_id, entry.kind,
+                    entry.subject, entry.sender, entry.body, entry.parent_ref)
+        aliases.setdefault(ref, {}).setdefault(identity, entry)
+
+    if registry is not None:
+        for entry in registry.entries:
+            add_alias(entry.source_ref, entry)
+            if entry.kind != 'gmail':
+                continue
+            body_hash = hashlib.sha256(entry.body.encode()).hexdigest()
+            for index in range(len(emails or [])):
+                material = '\x1f'.join((scope, entry.root_gmail_id, 'gmail',
+                                        str(index), body_hash))
+                ref = 'osrc_' + hashlib.sha256(material.encode()).hexdigest()[:24]
+                add_alias(ref, entry)
+
+    def resolve(ref):
+        matches = aliases.get(str(ref or ''), {})
+        return next(iter(matches.values())) if len(matches) == 1 else None
+
+    for key, row in rows:
+        if str(row.get('source_kind') or '').strip().casefold() != 'email':
+            continue
+        trial = deepcopy(row)
+        # Failed validation must not leave a serialized binding masquerading
+        # as a proven current-email source in later rendering or persistence.
+        for field in source_fields:
+            row.pop(field, None)
+        row['_source_binding_reason'] = 'checkpoint_source_unverified'
+        if (registry is None or not trial.get('_source_grouped_input')
+                or not trial.get('_source_binding_ref')):
+            continue
+        entry = resolve(trial.get('source_ref'))
+        if (entry is None
+                or entry.root_gmail_id != str(trial.get('source_email_id')
+                                             or trial.get('gmail_id') or '')
+                or entry.mailbox_user_id != str(
+                    trial.get('source_mailbox_user_id') or '')):
+            continue
+        trial['source_ref'] = entry.source_ref
+        evidence = trial.get('source_evidence')
+        if not isinstance(evidence, dict):
+            continue
+        valid = True
+        for field in ('date', 'time'):
+            companion = evidence.get(field)
+            if isinstance(companion, dict):
+                companion_entry = resolve(companion.get('source_ref'))
+                if companion_entry is None:
+                    valid = False
+                    break
+                companion['source_ref'] = companion_entry.source_ref
+        if not valid:
+            continue
+        trial.pop('_source_field_refs', None)
+        try:
+            bind_parsed_rows({key: [trial]}, registry, require_groups=True)
+        except Exception:
+            continue
+        for field in (*source_fields, 'source_ref', 'source_evidence'):
+            if field in trial:
+                row[field] = trial[field]
+        row.pop('_source_binding_reason', None)
+        proof_tuple = tuple(str(row.get(field) or '') for field in (
+            'source_email_id', 'source_subject', 'source_sender',
+            'source_mailbox_user_id'))
+        row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+        row['_source_quote_proof_source'] = proof_tuple
+        row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
+    return parsed
+
+
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                  remember, caller, one_brain=None, checkpoint_context=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
@@ -4264,7 +4372,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return (saved['parsed'], None, saved.get('data') or {},
+            restored = _restore_source_binding_proofs(
+                saved['parsed'], source, user_id,
+                account_scope=(user or {}).get('email') or user_id)
+            return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     writer_source = source
     prompt = build_oneshot_prompt(
@@ -13000,7 +13111,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         if checkpoint_context is not None else None)
                     if isinstance(_sr_saved, dict) and isinstance(
                             _sr_saved.get('parsed'), dict):
-                        parsed = _sr_saved['parsed']
+                        parsed = _restore_source_binding_proofs(
+                            _sr_saved['parsed'], emails, user_id,
+                            account_scope=user_email or user_id)
                     else:
                         from first_letter_read import second_read
                         parsed = second_read(
@@ -14613,7 +14726,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -14750,7 +14865,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
