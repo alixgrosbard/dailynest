@@ -13812,7 +13812,7 @@ def download_uploaded_source(kind, item_id):
         return _email_unavailable('This source is temporarily unavailable.', 503)
 
 
-MAX_SOURCE_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_SOURCE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_MIME_DEPTH = 32
 MAX_SOURCE_MIME_PARTS = 1000
 
