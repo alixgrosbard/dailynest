@@ -114,6 +114,61 @@ def test_action_link_uses_owned_action_store(client, sources):
     assert calls == [(uid, 'form-mail')]
 
 
+def test_uploaded_source_download_is_item_and_owner_bound(client, sources,
+                                                          monkeypatch):
+    db, uid, other, calls = sources
+    source = 'upload-job-123456'
+    monkeypatch.setenv(
+        'ENCRYPTION_KEY',
+        'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    db.save_uploaded_source(uid, uid, source, 'school.pdf', 'application/pdf',
+                            b'%PDF-upload')
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_email_id=? WHERE event_id=?",
+                     (source, 'first'))
+    import source_email_links
+    url = source_email_links.signed_item_upload_url(
+        'https://dailynest.io', uid, 'event', 'first', source)
+    response = client.get(path(url))
+    assert response.status_code == 200
+    assert response.data == b'%PDF-upload'
+    assert response.headers['Content-Type'].startswith('application/octet-stream')
+    assert response.headers['Content-Disposition'].startswith('attachment;')
+    assert response.headers['X-Content-Type-Options'] == 'nosniff'
+    assert 'private' in response.headers['Cache-Control']
+    assert 'no-store' in response.headers['Cache-Control']
+    tampered = url.replace('u=' + uid, 'u=' + other)
+    assert client.get(path(tampered)).status_code == 401
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_email_id='upload-job-other' WHERE event_id='first'")
+    assert client.get(path(url)).status_code == 404
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_email_id=? WHERE event_id=?",
+                     (source, 'first'))
+    db.update_user(uid, is_active=0)
+    assert client.get(path(url)).status_code == 404
+    assert calls == []
+
+
+def test_owned_upload_wins_over_calendar_enrichment_in_renderer(client, sources,
+                                                                monkeypatch):
+    db, uid, _, _ = sources
+    monkeypatch.setenv(
+        'ENCRYPTION_KEY',
+        'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    source = 'upload-job-calendar'
+    db.save_uploaded_source(uid, uid, source, 'calendar.pdf', 'ignored', b'%PDF-calendar')
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_email_id=? WHERE event_id=?",
+                     (source, 'first'))
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+    url = sender._v2_source_url('', 'published school calendar', {
+        'event_id': 'first', 'source_email_id': source,
+        '_school_calendar': True,
+    })
+    assert '/upload/source/event/first?' in url
+
+
 def test_item_source_viewer_exposes_nested_attachment_download(client, sources,
                                                                monkeypatch):
     import googleapiclient.discovery

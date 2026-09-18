@@ -5,6 +5,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import base64
 import binascii
+import hashlib
 import html
 import json
 import os
@@ -13700,7 +13701,8 @@ def _email_unavailable(reason, status=503, sign_in=False):
 def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
     """Resolve only the signed user's exact saved item, never a subject match."""
     from source_email_links import (authorized_mailbox, native_gmail_id,
-                                    owned_source_row, signed_item_email_url)
+                                    owned_source_row, signed_item_email_url,
+                                    signed_item_upload_url)
     from digest_sender import signed_email_url
     try:
         db = Database()
@@ -13709,6 +13711,9 @@ def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
             return ''
         source = str(row.get('source_email_id') or '').strip()
         mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if source.startswith('upload-'):
+            return signed_item_upload_url(request.host_url.rstrip('/'), user_id,
+                                          kind, item_id, source)
         if source.startswith('fwd-'):
             # Forward submissions belong to the state owner, not a Gmail
             # mailbox. The viewer checks the exact retained source record.
@@ -13773,6 +13778,38 @@ def view_item_email(kind, item_id):
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
+
+
+@app.route('/upload/source/<kind>/<item_id>')
+def download_uploaded_source(kind, item_id):
+    """Download an owner- and item-bound uploaded calendar artifact."""
+    from source_email_links import (verify_item_upload_token,
+                                    owned_source_row)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_upload_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This source link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This source is unavailable.', 404)
+        payload = db.get_uploaded_source(user_id, source)
+        if not payload or not isinstance(payload.get('data'), bytes):
+            return _email_unavailable('This source is unavailable.', 404)
+        filename = str(payload.get('filename') or 'uploaded-calendar')
+        filename = re.sub(r'[\x00-\x1f\x7f\r\n"\\/]+', '_', filename)
+        filename = filename.strip(' .')[:160] or 'uploaded-calendar'
+        response = Response(payload['data'], mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{filename}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception:
+        return _email_unavailable('This source is temporarily unavailable.', 503)
 
 
 MAX_SOURCE_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -44277,6 +44314,16 @@ def upload_calendar():
         )
 
     import upload_jobs
+    # Multipart framing and the small form fields add bounded overhead. This
+    # early check avoids touching request.files for obviously oversized bodies;
+    # requests without Content-Length still receive the bounded read below.
+    multipart_overhead = 256 * 1024
+    if (request.content_length
+            and request.content_length > upload_jobs.MAX_UPLOAD_BYTES + multipart_overhead):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That file is over 10 MB. Try a smaller photo or splitting the PDF.",
+        )
     f = request.files.get('file') or request.files.get('pdf')
     if f is None:
         return render_template('upload.html', user=user, children=children,
@@ -44287,7 +44334,7 @@ def upload_calendar():
         return render_template('upload.html', user=user, children=children,
                                error="No file selected. Pick a PDF or a photo and try again.")
 
-    file_bytes = f.read()
+    file_bytes = f.read(upload_jobs.MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
                                error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
@@ -44346,11 +44393,11 @@ def upload_working(job_id):
             ),
         )
     events = list(job.get('events') or [])
-    events.sort(key=lambda e: (e.get('date') or ''))
     return render_template(
         'upload_review.html',
         user=user,
         children=children,
+        job_id=job_id,
         events=events,
         events_json=_json.dumps(events),
         calendar_label=job.get('calendar_label') or job.get('filename') or '',
@@ -44364,18 +44411,23 @@ def upload_working(job_id):
 def upload_calendar_confirm():
     """User submitted the review form — write selected events to
     pending_events and redirect to dashboard with a success flash."""
-    import json as _json
-    import uuid as _uuid
-
     db = Database()
-    user_id = session['user_id']
+    submitter_id = session['user_id']
+    state_owner_id = _resolve_state_owner_uid(
+        db, db.get_user(submitter_id)) or submitter_id
 
-    events_json = request.form.get('events_json') or '[]'
-    try:
-        all_events = _json.loads(events_json)
-    except Exception:
-        flash("Something went wrong reading your selections — try uploading again.", "error")
+    import upload_jobs
+    job_id = (request.form.get('job_id') or '').strip()
+    job = upload_jobs.get_job(job_id, submitter_id, include_bytes=True)
+    if not job or job.get('status') != 'done' or not isinstance(job.get('events'), list):
+        flash("That upload expired. Try dropping the file in again.", "error")
         return redirect(url_for('upload_calendar'))
+    all_events = list(job.get('events') or [])
+    file_bytes = job.get('file_bytes')
+    if not isinstance(file_bytes, (bytes, bytearray)):
+        flash("That upload is no longer available. Try dropping the file in again.", "error")
+        return redirect(url_for('upload_calendar'))
+    source_id = 'upload-' + job_id
 
     # Selected indices come in as a list under "keep" (one entry per
     # checked checkbox). Plus per-event title/date overrides.
@@ -44389,6 +44441,16 @@ def upload_calendar_confirm():
     if not keep_indices:
         flash("No events selected — nothing was added.", "info")
         return redirect(url_for('dashboard'))
+
+    try:
+        db.save_uploaded_source(
+            state_owner_id, submitter_id, source_id,
+            job.get('filename') or 'uploaded-calendar',
+            job.get('content_type') or '', file_bytes)
+    except Exception as e:
+        print(f"[upload] source retention failed closed: {type(e).__name__}: {e}")
+        flash("We couldn't safely retain that upload. Try uploading it again.", "error")
+        return redirect(url_for('upload_calendar'))
 
     today_str = datetime.now().strftime('%Y-%m-%d')
     saved = 0
@@ -44422,19 +44484,30 @@ def upload_calendar_confirm():
             except ValueError:
                 pass
         kid = ev.get('child') or 'Family'
+        # The server-owned source and parsed index form a stable per-event
+        # identity. A retry after a partial save skips only the exact event
+        # already written, leaving other selected events eligible.
+        event_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, f'{state_owner_id}:{source_id}:{idx}'))
+        existing = db.get_pending_event(event_id)
+        if existing:
+            if str(existing.get('user_id') or '') != state_owner_id:
+                print(f"[upload] refusing colliding event identity {event_id}")
+                continue
+            continue
         try:
             db.add_pending_event(
-                event_id=str(_uuid.uuid4()),
+                event_id=event_id,
                 title=title,
                 start_time=start_time,
                 end_time=end_date,
                 description=ev.get('description') or '',
                 all_day=all_day,
                 child_name=kid,
-                source_email_id='',           # no source email for uploads
-                source_subject=f"Uploaded calendar — {request.form.get('calendar_label', '')}",
+                source_email_id=source_id,
+                source_subject=f"Uploaded calendar — {job.get('calendar_label') or job.get('filename') or ''}",
                 source_sender='upload@dailynest.io',
-                user_id=user_id,
+                user_id=state_owner_id,
                 memory_type='durable',
             )
             saved += 1

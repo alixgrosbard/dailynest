@@ -9726,6 +9726,8 @@ class DigestSender:
         """Use the agreed source control label for every digest row."""
         if isinstance(item, dict):
             source_id = str(item.get('source_email_id') or item.get('gmail_id') or '')
+            if source_id.startswith('upload-'):
+                return 'See source'
             if source_id and item.get('source_mailbox_user_id'):
                 from source_email_links import native_gmail_id
                 if native_gmail_id(source_id):
@@ -11768,14 +11770,16 @@ class DigestSender:
         """Open an exact source; saved items follow their current provenance."""
         from source_email_links import (
             authorized_mailbox, native_gmail_id, owned_source_row, rendered_item_identity,
-            signed_item_email_url,
+            signed_item_email_url, signed_item_upload_url,
         )
         subj = (source_subject or '').strip()
-        if _is_school_calendar_source(subj, item):
-            return self._v2_school_calendar_source_url(item)
         canonical_id = (str(item.get('source_email_id') or '').strip()
                         if isinstance(item, dict) else '')
         gid = canonical_id or (gmail_id or '').strip()
+        # A verified uploaded artifact is the source of record even if a
+        # later enrichment adds calendar metadata to the same item.
+        if not gid.startswith('upload-') and _is_school_calendar_source(subj, item):
+            return self._v2_school_calendar_source_url(item)
         forwarded = False
         if gid.startswith('fwd-') and self.db and self.user_id:
             try:
@@ -11786,7 +11790,8 @@ class DigestSender:
                              and retained.get('source_kind') == 'forwarded_email')
             except Exception:
                 pass
-        if not (native_gmail_id(gid) or forwarded) or not self.user_id:
+        is_uploaded = gid.startswith('upload-')
+        if not (native_gmail_id(gid) or forwarded or is_uploaded) or not self.user_id:
             return ''
         identity = rendered_item_identity(item)
         if identity and self.db:
@@ -11796,6 +11801,11 @@ class DigestSender:
                 # item merely because the ID happened to exist.
                 if not stored or stored.get('source_email_id') != gid:
                     return ''
+                if gid.startswith('upload-'):
+                    if self.db.get_uploaded_source(self.user_id, gid) is None:
+                        return ''
+                    return signed_item_upload_url(
+                        self.base_url, self.user_id, *identity, gid)
                 if not forwarded and not stored.get('source_mailbox_user_id'):
                     # Preserve the old exact capability until historical
                     # mailbox ownership is proved. Do not mint a new item
@@ -11808,6 +11818,10 @@ class DigestSender:
                     self.base_url, self.user_id, *identity, gid)
             except Exception:
                 return ''
+        if is_uploaded:
+            # Upload artifacts are only reachable through the exact saved
+            # item capability. Never fall back to a message URL without it.
+            return ''
         mailbox = (str(item.get('source_mailbox_user_id') or '').strip()
                    if isinstance(item, dict) else '') or self.user_id
         if not forwarded and mailbox != self.user_id:
