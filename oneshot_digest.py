@@ -4030,6 +4030,75 @@ def _ship_without_proven_links(parsed, error):
     print('[oneshot] source-bind: shipping letter '
           f'without proven links: {error}')
     return parsed
+
+
+_SOURCE_TRANSFER_FIELDS = frozenset({
+    'source_kind', 'source_ref', 'source_evidence', 'source_quote',
+    'source_subject', 'source_email_num', 'source_email_id', 'gmail_id',
+    'source_sender', 'source_mailbox_user_id', '_source_grouped_input',
+    '_source_binding_ref', '_source_archive_token', '_source_field_refs',
+    '_source_quote_proof', '_source_quote_proof_source',
+    '_source_mailbox_proof', '_source_binding_reason',
+    '_source_email_id_claim', '_source_mailbox_user_id_claim',
+})
+
+
+def _editorial_fingerprint(row, kind):
+    """Canonical full non-source row facts for correction-only mapping."""
+    if not isinstance(row, dict):
+        return None
+    facts = {key: value for key, value in row.items()
+             if key not in _SOURCE_TRANSFER_FIELDS}
+    try:
+        return (kind, json.dumps(facts, sort_keys=True,
+                                 separators=(',', ':')))
+    except (TypeError, ValueError):
+        return None
+
+
+def _copy_retry_source_metadata(original, retry):
+    """Copy only a freshly validated email proof onto an original row."""
+    if (not isinstance(original, dict) or not isinstance(retry, dict)
+            or str(original.get('source_kind') or '').casefold() != 'email'
+            or str(retry.get('source_kind') or '').casefold() != 'email'
+            or not retry.get('_source_binding_ref')
+            or retry.get('_source_quote_proof') is not _SOURCE_QUOTE_PROOF):
+        return False
+    for field in _SOURCE_TRANSFER_FIELDS:
+        original.pop(field, None)
+    for field in _SOURCE_TRANSFER_FIELDS:
+        if field in retry:
+            original[field] = retry[field]
+    return True
+
+
+def _transfer_retry_sources(original, retry):
+    """Transfer retry source metadata only under a unique row bijection."""
+    original_rows = {}
+    retry_rows = {}
+    for key in ('events', 'action_items'):
+        original_rows[key] = {}
+        retry_rows[key] = {}
+        for row in original.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in original_rows[key]:
+                return False
+            original_rows[key][fingerprint] = row
+        for row in retry.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in retry_rows[key]:
+                return False
+            retry_rows[key][fingerprint] = row
+        if set(original_rows[key]) != set(retry_rows[key]):
+            return False
+    transferred = False
+    for key in ('events', 'action_items'):
+        for fingerprint, original_row in original_rows[key].items():
+            transferred |= _copy_retry_source_metadata(
+                original_row, retry_rows[key][fingerprint])
+    return transferred
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
@@ -4162,9 +4231,18 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     record_normalized(parsed)
     original_parsed = deepcopy(parsed)
 
-    def _trusted(result, correction=False):
+    def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
+        _resolve_state_updates(result)
+        _stamp_bound_source_proof(result)
+        # This is the source-binding boundary. Highlight validation runs in
+        # the caller after this function returns.
+        if record:
+            record_bound(result, correction=correction)
+        return result
+
+    def _resolve_state_updates(result):
         by_ref = registry.by_ref
         for update in result.get('_state_updates') or []:
             refs = update.pop('source_refs', []) or []
@@ -4182,24 +4260,14 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             update['source_email_ids'] = [gid for _mailbox, gid in identities]
             update['source_mailbox_user_ids'] = [mailbox
                 for mailbox, _gid in identities]
-        _stamp_bound_source_proof(result)
-        # This is the source-binding boundary. Highlight validation runs in
-        # the caller after this function returns.
-        record_bound(result, correction=correction)
-        return result
     try:
         return _trusted(parsed), resp, data
     except SourceBindingError as error:
-        semantic_before = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        semantic_before = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in parsed.get(key) or [] if isinstance(row, dict)]
+        }
         correction = (
             'Your JSON has invalid source citations: %s. Return the COMPLETE '
             'JSON again. Every current email row must cite an exact SOURCE ref '
@@ -4238,20 +4306,15 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             record_writer_raw_attempt(retry_data, correction=True)
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
-            return (_fallback(original_parsed, expand_error),
+            return (_fallback(original_parsed, expand_error, correction=True),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
         record_normalized(retry_parsed, correction=True)
-        semantic_after = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        semantic_after = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in retry_parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
+        }
         if semantic_after != semantic_before:
             try:
                 from day_highlights import record_rejection
@@ -4261,13 +4324,38 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed editorial rows')),
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
                     resp, data)
         try:
-            return _trusted(retry_parsed, correction=True), retry, retry_data
+            retry_bound = _trusted(retry_parsed, record=False)
         except SourceBindingError as retry_error:
-            return (_fallback(original_parsed, retry_error),
+            bind_parsed_rows_best_effort(
+                retry_parsed, registry, require_groups=True)
+            _stamp_bound_source_proof(retry_parsed)
+            retry_bound = retry_parsed
+        # Preserve any source proof that was already valid on the original
+        # parse when the retry fixes a different row but invalidates this one.
+        bind_parsed_rows_best_effort(
+            original_parsed, registry, require_groups=True)
+        _stamp_bound_source_proof(original_parsed)
+        try:
+            _resolve_state_updates(original_parsed)
+        except SourceBindingError as state_error:
+            return (_fallback(original_parsed, state_error, correction=True),
                     resp, data)
+        if not _transfer_retry_sources(original_parsed, retry_bound):
+            return (_fallback(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
+                    resp, data)
+        # Keep the original normalized editorial rows and state updates. The
+        # correction response contributes only independently validated source
+        # metadata, so a reorder or a model rewrite cannot alter the letter.
+        record_bound(original_parsed, correction=True)
+        return original_parsed, retry, data
 
 
 def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
