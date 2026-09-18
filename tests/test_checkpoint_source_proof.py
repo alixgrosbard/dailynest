@@ -172,45 +172,88 @@ def test_gathered_checkpoint_restore_rebases_chunk_source(monkeypatch):
     assert od.verified_source_update(out['events'][0])
 
 
-def test_chunk_rebase_rewrites_companion_field_reference():
+def test_gathered_companion_restore_persists_and_rearchives(temp_db, monkeypatch):
+    uid = temp_db.create_user('parent@example.org', 'google-parent')
+    temp_db.add_child(uid, 'Casey')
+    temp_db.add_child(uid, 'Other')
+    temp_db.add_pending_event('target', 'Picture Day', '2026-09-18',
+                              user_id=uid, child_name='Casey')
+    with temp_db._connection() as conn:
+        conn.execute("INSERT INTO pending_events "
+                     "(event_id,user_id,title,start_time,child_name) "
+                     "VALUES (?,?,?,?,?)",
+                     ('sibling', uid, 'Picture Day', '2026-09-18', 'Other'))
+    sibling_before = dict(temp_db.get_pending_event('sibling'))
     unrelated = {'gmail_id': '1a23456789abc009', 'subject': 'Unrelated',
-                 'sender': 'Other <other@example.org>', 'body': 'Other.',
-                 'source_mailbox_user_id': 'owner-1'}
-    companion = {'gmail_id': '1a23456789abc008', 'subject': 'Calendar',
-                 'sender': 'School <school@example.org>',
-                 'body': 'Picture Day is September 18, 2026.',
-                 'source_mailbox_user_id': 'owner-1'}
-    target = {'gmail_id': '1a23456789abc007', 'subject': 'Notice',
-              'sender': 'School <school@example.org>',
-              'body': 'Picture Day school notice.',
-              'source_mailbox_user_id': 'owner-1'}
-    local_registry = sb.build_registry(
-        [companion, target], 'parent@example.org', mailbox_user_id='owner-1')
-    primary, companion_entry = local_registry.entries[1], local_registry.entries[0]
-    data = {'events': [], 'action_items': [], 'source_groups': [{
+                 'sender': 'other@example.org', 'body': 'Other.',
+                 'source_mailbox_user_id': uid}
+    target = {'gmail_id': '1a23456789abc007', 'subject': 'Picture day notice',
+              'sender': 'school@example.org', 'body': 'Picture Day is coming.',
+              'source_mailbox_user_id': uid}
+    companion = {'gmail_id': '1a23456789abc008', 'subject': 'Confirmed date',
+                 'sender': 'school@example.org',
+                 'body': 'Confirmed September 18, 2026 at 10am.',
+                 'source_mailbox_user_id': uid}
+    scope = 'parent@example.org'
+    local = sb.build_registry([target, companion], scope, mailbox_user_id=uid)
+    primary, date_source = local.entries
+    data = {'source_groups': [{
         'source_ref': primary.source_ref,
-        'events': [{'title': 'Picture Day', 'date': {
-            'source_ref': companion_entry.source_ref,
-            'quote': 'Picture Day is September 18, 2026'},
+        'events': [{'title': 'Picture Day', 'date': '2026-09-18',
                     'child': 'Casey',
-                    'source_evidence': {'identity': 'Picture Day school notice'}}],
+                    'source_evidence': {
+                        'identity': 'Picture Day is coming',
+                        'date': {'source_ref': date_source.source_ref,
+                                 'quote': 'September 18, 2026'}}}],
         'action_items': [],
     }]}
-    parsed = od._normalize_parsed(
-        sb.expand_source_groups(data), [{'name': 'Casey'}], one_brain=True)
-    sb.bind_parsed_rows(parsed, local_registry, require_groups=True)
-    restored = json.loads(json.dumps(parsed))
-    out = od._restore_source_binding_proofs(
-        restored, [unrelated, companion, target], 'owner-1',
-        account_scope='parent@example.org')
-    assert od.verified_source_update(out['events'][0])
-    def contains(value, needle):
-        if isinstance(value, dict):
-            return any(contains(item, needle) for item in value.values())
-        if isinstance(value, list):
-            return any(contains(item, needle) for item in value)
-        return value == needle
-    assert not contains(out['events'][0], companion_entry.source_ref)
+    parsed = od._normalize_parsed(sb.expand_source_groups(data),
+                                  [{'name': 'Casey'}], one_brain=True)
+    assert parsed['events'][0]['date'] == '2026-09-18'
+    assert parsed['events'][0]['source_evidence']['date']['source_ref'] == \
+        date_source.source_ref
+    sb.bind_parsed_rows(parsed, local, require_groups=True)
+    old_token = parsed['events'][0]['_source_archive_token']
+    encoded = json.dumps(parsed)
+    sb._ARCHIVE_SNAPSHOTS.clear()
+
+    class Checkpoint:
+        def load(self, stage, _inputs):
+            assert stage == 'writer-gathered'
+            return {'parsed': json.loads(encoded)}
+
+    monkeypatch.setattr(od, '_writer_source_emails', lambda value, *_: value)
+    monkeypatch.setattr(od, '_stamp_calendar_facts', lambda value, *_: value)
+    monkeypatch.setattr(od, 'cap_brief_emails', lambda value, *_args, **_kw: value)
+    emails = [unrelated, target, companion]
+    out = od._brief_gathered({'email': scope}, [{'name': 'Casey'}], emails,
+                             '2026-09-18', object(), 'model', uid, chunk_size=2,
+                             one_brain=True, checkpoint_context=Checkpoint())
+    row = out['events'][0]
+    assert od.verified_source_update(row)
+    global_date = sb.build_registry(emails, scope, mailbox_user_id=uid).entries[2]
+    assert row['source_evidence']['date']['source_ref'] == global_date.source_ref
+    assert row['_source_field_refs']['date'] == global_date.source_ref
+    assert row['_source_archive_token'] != old_token
+    assert row['_source_archive_token'] in sb._ARCHIVE_SNAPSHOTS
+    od.persist_one_brain_letter(temp_db, uid, out, 'https://dailynest.io')
+    assert temp_db.get_pending_event('target')['source_email_id'] == target['gmail_id']
+    assert dict(temp_db.get_pending_event('sibling')) == sibling_before
+
+
+def test_failed_restore_removes_forged_serialized_binding_and_memory_proof():
+    emails, parsed = _bound_parsed()
+    row = parsed['events'][0]
+    row['source_evidence']['identity'] = 'Unsupported different event'
+    row['_source_quote_proof'] = 'verified-source-quote'
+    row['_stored_control_proof'] = 'verified-stored-control'
+    row['_stored_control_id'] = 'unproved-control'
+    row['_stored_control_snapshot'] = []
+    od._restore_source_binding_proofs(parsed, emails, 'owner-1')
+    assert od.verified_source_update(row) is None
+    assert od.verified_stored_control_id(row, 'event') is None
+    assert not row.get('source_email_id')
+    assert not row.get('_source_binding_ref')
 
 
 def test_daily_checkpoint_restore_rebinds_proof_before_return(monkeypatch):
