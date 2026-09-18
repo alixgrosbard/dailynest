@@ -38459,7 +38459,7 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
         envelopes.append((recipient, idempotency_key, html_to_send,
                           text_to_send, extra_headers))
 
-    if preflight_only:
+    if preflight_only or hold.get('_source_preflight_only'):
         return sent, errors
     for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
@@ -38683,8 +38683,10 @@ def _claim_and_release_held_digest(db, hold, recipients):
                 'to': '', 'error': 'source freeze failed closed'})
             return result
     # Preflight all personalized envelopes before any recipient attempt.
+    claimed['_source_preflight_only'] = True
     _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
-        claimed, recipients, preflight_only=True)
+        claimed, recipients)
+    claimed.pop('_source_preflight_only', None)
     if _preflight_errors:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
         result['errors'].extend(_preflight_errors)
