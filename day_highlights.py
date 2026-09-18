@@ -3,14 +3,18 @@
 The writer may classify an existing row. This module only validates that
 metadata and selects already-rendered rows; it never writes new parent copy.
 
-SUNSET: remove the founder gate after a deliberate fleet rollout decision.
+SUNSET: remove the three-account pilot gate after a deliberate fleet rollout decision.
 """
 import os
 import re
 from datetime import datetime
 
 
-DAY_HIGHLIGHTS_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+})
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
 
@@ -24,13 +28,13 @@ def _norm_email(value):
 
 
 def pilot_enabled_for(email):
-    """Founder-only pilot gate shared by all pilot-only presentation changes."""
+    """Three-account pilot gate shared by pilot-only presentation changes."""
     return bool(_truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
                 and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST)
 
 
 def enabled_for(email, local_dt):
-    """Hard-narrowed founder pilot, never active on Sunday planning."""
+    """Hard-narrowed pilot, never active on Sunday planning."""
     return bool(
         pilot_enabled_for(email)
         and getattr(local_dt, 'weekday', lambda: 6)() != 6)

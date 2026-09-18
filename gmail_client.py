@@ -176,6 +176,11 @@ class GmailClient:
             subject = ''
             sender = ''
             date = ''
+            # Gmail/provider-returned transport metadata. RFC header values
+            # are sender-authored and are never treated as independent proof.
+            message_id_header = ''
+            in_reply_to = ''
+            references = ''
             # `To` is carried so the scanner can tell a real hand-off (a parent
             # forwarding a flyer TO HERSELF) from ordinary work mail she
             # forwarded to a colleague, which also lands in SENT with a 'Fwd:'
@@ -192,6 +197,12 @@ class GmailClient:
                     date = header.get('value', '')
                 elif name == 'to':
                     recipient = header.get('value', '')
+                elif name == 'message-id':
+                    message_id_header = header.get('value', '')
+                elif name == 'in-reply-to':
+                    in_reply_to = header.get('value', '')
+                elif name == 'references':
+                    references = header.get('value', '')
 
             # Keep the unaugmented email body. The live parser still receives
             # the historical flattened body below, while the shadow journal can
@@ -328,6 +339,9 @@ class GmailClient:
             result = {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
+                'message_id': message_id_header,
+                'in_reply_to': in_reply_to,
+                'references': references,
                 # Gmail-owned receipt clock. The Date header below is sender
                 # controlled; freshness-sensitive consumers must use this.
                 'received_at': message.get('internalDate', ''),

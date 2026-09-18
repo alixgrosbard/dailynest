@@ -8,17 +8,21 @@ from digest_sender import DigestSender
 
 
 FOUNDER = 'alixgrosbard@gmail.com'
+BECKY = 'beckykatzdavis@gmail.com'
+JORDAN = 'jpkafenbaum@gmail.com'
 FRIDAY = datetime(2026, 9, 18, 7, 0)
 SUNDAY = datetime(2026, 9, 20, 7, 0)
 
 
-def test_gate_requires_flag_founder_and_a_non_sunday_delivery(monkeypatch):
+def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
     """Removing any rollout guard must suppress the opening."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
     assert dh.enabled_for(FOUNDER, FRIDAY) is False
 
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     assert dh.enabled_for(FOUNDER, FRIDAY) is True
+    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is True
+    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
     assert dh.enabled_for('other@example.com', FRIDAY) is False
     assert dh.enabled_for(FOUNDER, SUNDAY) is False
 
