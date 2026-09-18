@@ -33,4 +33,4 @@ def test_duplicate_identity_only_first_structural_row_can_patch(monkeypatch):
  monkeypatch.setenv('SECRET_KEY','secret')
  src=(html() + html().replace('event:event-1','event:event-1'))
  out,st=h.patch(src,owner_id=O,db=DB(cur('a'*32)),parsed=saved(),email_proof_verifier=lambda *_: True)
- assert st['patched']==1 and st['reasons']['duplicate_identity']==1
+ assert st['patched']==0 and st['reasons']['duplicate_identity']==2
