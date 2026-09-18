@@ -1,5 +1,7 @@
 """Saved-item links repair one item's source without redirecting shared mail."""
 import base64
+import html
+import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 from unittest.mock import MagicMock
 
@@ -110,6 +112,420 @@ def test_action_link_uses_owned_action_store(client, sources):
     response = client.get(path(item_url(uid, 'action', 'task-first')), follow_redirects=True)
     assert response.status_code == 200
     assert calls == [(uid, 'form-mail')]
+
+
+def test_item_source_viewer_exposes_nested_attachment_download(client, sources,
+                                                               monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, _ = sources
+    attachment = {
+        'mimeType': 'application/pdf',
+        'filename': 'school/..\\calendar\r\n".pdf',
+        'body': {'attachmentId': 'att-1', 'size': 4},
+    }
+    payload = {'id': 'original-mail', 'payload': {
+        'mimeType': 'multipart/mixed', 'parts': [{
+            'mimeType': 'multipart/alternative', 'parts': [
+                {'mimeType': 'text/plain', 'body': {
+                    'data': base64.urlsafe_b64encode(b'body').decode()}},
+            ]}, attachment]}}
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = payload
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': base64.urlsafe_b64encode(b'%PDF').decode()}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(item_url(uid)))
+    assert viewer.status_code == 200
+    assert b'calendar' in viewer.data
+    attachment_url = html.unescape(re.search(
+        rb'href="([^"]*/email/item/event/first/attachment/att-1[^"]*)"',
+        viewer.data).group(1).decode())
+    downloaded = client.get(attachment_url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == b'%PDF'
+    assert downloaded.headers['Content-Disposition'].startswith('attachment;')
+    assert 'calendar_' in downloaded.headers['Content-Disposition']
+    assert 'school/' not in downloaded.headers['Content-Disposition']
+    assert '\r' not in downloaded.headers['Content-Disposition']
+    assert '\n' not in downloaded.headers['Content-Disposition']
+    assert '".pdf' not in downloaded.headers['Content-Disposition']
+    assert downloaded.headers['X-Content-Type-Options'] == 'nosniff'
+
+
+def test_item_source_viewer_keeps_body_and_marks_oversized_attachment(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import web_server
+    monkeypatch.setattr(web_server, 'MAX_SOURCE_ATTACHMENT_BYTES', 4)
+    payload = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {
+            'data': base64.urlsafe_b64encode(b'body remains readable').decode()}},
+        {'mimeType': 'application/pdf', 'filename': 'large.pdf',
+         'body': {'attachmentId': 'large', 'size': 5}},
+    ]}
+    service = _attachment_service(payload)
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(item_url(sources[1])))
+    assert viewer.status_code == 200
+    assert b'body remains readable' in viewer.data
+    assert b'large.pdf' in viewer.data
+    assert b'Too large to download.' in viewer.data
+    assert b'href=' not in viewer.data.split(b'large.pdf', 1)[1][:100]
+
+
+def test_item_source_viewer_keeps_body_when_attachment_tree_is_invalid(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    duplicate = {'mimeType': 'application/pdf', 'filename': 'dup.pdf',
+                 'body': {'attachmentId': 'same', 'size': 4}}
+    payload = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {
+            'data': base64.urlsafe_b64encode(b'body remains readable').decode()}},
+        duplicate, dict(duplicate),
+    ]}
+    service = _attachment_service(payload)
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(item_url(sources[1])))
+    assert viewer.status_code == 200
+    assert b'body remains readable' in viewer.data
+    assert b'Attachments are unavailable for this email.' in viewer.data
+
+
+def test_direct_source_viewer_exposes_message_attachment_download(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    from digest_sender import signed_email_url
+    _, uid, _, _ = sources
+    payload = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {
+            'data': base64.urlsafe_b64encode(b'direct body').decode()}},
+        {'mimeType': 'application/pdf', 'filename': 'direct.pdf',
+         'body': {'attachmentId': 'direct-att', 'size': 4}},
+    ]}
+    service = _attachment_service(payload, base64.urlsafe_b64encode(b'%PDF').decode())
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(signed_email_url(
+        'https://dailynest.io', uid, 'original-mail')))
+    assert viewer.status_code == 200
+    attachment_url = html.unescape(re.search(
+        rb'href="([^"]*/email/original-mail/attachment/direct-att[^"]*)"',
+        viewer.data).group(1).decode())
+    downloaded = client.get(attachment_url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == b'%PDF'
+    assert service.users.return_value.messages.return_value.attachments.return_value.get.call_count == 1
+
+
+def test_session_authenticated_direct_viewer_mints_own_attachment_link(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    _, uid, _, _ = sources
+    payload = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {
+            'data': base64.urlsafe_b64encode(b'session body').decode()}},
+        {'mimeType': 'application/pdf', 'filename': 'session.pdf',
+         'body': {'attachmentId': 'session-att', 'size': 4}},
+    ]}
+    service = _attachment_service(payload, base64.urlsafe_b64encode(b'%PDF').decode())
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    monkeypatch.setitem(client.application.config, 'SESSION_COOKIE_DOMAIN', None)
+    with client.session_transaction() as session:
+        session['user_id'] = uid
+    viewer = client.get('/email/original-mail')
+    assert viewer.status_code == 200
+    assert b'session.pdf' in viewer.data
+    assert b'/email/original-mail/attachment/session-att' in viewer.data
+
+
+def test_unauthenticated_or_invalid_direct_viewer_never_mints_attachment_link(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    from digest_sender import signed_email_url
+    _, uid, _, _ = sources
+    service = _attachment_service({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'hidden', 'size': 4}})
+    build = MagicMock(return_value=service)
+    monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    assert client.get('/email/original-mail').status_code == 401
+    invalid = signed_email_url('https://dailynest.io', uid, 'original-mail')
+    parsed = urlsplit(invalid)
+    params = parse_qs(parsed.query)
+    params['t'] = ['invalid']
+    response = client.get(parsed.path + '?' + urlencode(params, doseq=True))
+    assert response.status_code == 401
+    assert b'/attachment/' not in response.data
+    build.assert_not_called()
+
+
+def test_direct_attachment_token_binds_message_path(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    _, uid, _, _ = sources
+    build = MagicMock()
+    monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    direct = source_email_links.signed_email_attachment_url(
+        'https://dailynest.io', uid, 'original-mail', 'att-1')
+    parsed = urlsplit(direct)
+    tampered_path = parsed.path.replace('/original-mail/', '/other-mail/')
+    assert client.get(tampered_path + '?' + parsed.query).status_code == 401
+    build.assert_not_called()
+
+
+def test_direct_attachment_capability_rejects_tamper_revoke_and_item_token(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, other, calls = sources
+    build = MagicMock()
+    monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    direct = source_email_links.signed_email_attachment_url(
+        'https://dailynest.io', uid, 'original-mail', 'direct-att')
+    parsed = urlsplit(direct)
+    params = parse_qs(parsed.query)
+    params['u'] = [other]
+    assert client.get(parsed.path + '?' + urlencode(params, doseq=True)).status_code == 401
+    params = parse_qs(parsed.query)
+    params['a'] = ['other-att']
+    assert client.get(parsed.path + '?' + urlencode(params, doseq=True)).status_code == 401
+    item = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'direct-att')
+    item_params = parse_qs(urlsplit(item).query)
+    assert client.get(parsed.path + '?' + urlencode(item_params, doseq=True)).status_code == 401
+    with db._connection() as conn:
+        conn.execute('UPDATE users SET is_active=0 WHERE id=?', (uid,))
+    assert client.get(path(direct)).status_code == 404
+    assert client.get(path(item)).status_code == 404
+    assert calls == []
+    build.assert_not_called()
+
+
+def test_attachment_capability_rejects_item_source_and_attachment_mismatch(
+        client, sources, monkeypatch):
+    import source_email_links
+    db, uid, _, calls = sources
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'att-1')
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query)
+    params['s'] = ['private-mail']
+    response = client.get(parsed.path + '?' + urlencode(params, doseq=True))
+    assert response.status_code == 401
+    assert calls == []
+
+
+def test_attachment_capability_rejects_item_mismatch_source_change_and_unknown_part(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, calls = sources
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        'payload': {'mimeType': 'multipart/mixed', 'parts': [{
+            'mimeType': 'application/pdf', 'filename': 'ok.pdf',
+            'body': {'attachmentId': 'att-1', 'size': 4}}]}}
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': base64.urlsafe_b64encode(b'%PDF').decode()}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'att-1')
+    parsed = urlsplit(url)
+    wrong_item = parsed.path.replace('/event/first/', '/event/second/')
+    assert client.get(wrong_item + '?' + parsed.query).status_code == 401
+    change_source(db, 'first', 'changed-mail')
+    assert client.get(path(url)).status_code == 404
+    assert calls == []
+
+    # A valid item capability cannot turn an arbitrary attachment id into a
+    # download when the current Gmail payload does not contain that part.
+    change_source(db, 'first', 'original-mail')
+    unknown = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'att-2')
+    assert client.get(path(unknown)).status_code == 404
+    assert calls == []
+    params = parse_qs(urlsplit(url).query)
+    params['a'] = ['other-attachment']
+    response = client.get(urlsplit(url).path + '?' + urlencode(params, doseq=True))
+    assert response.status_code == 401
+    assert calls == []
+
+
+def test_attachment_download_rejects_duplicate_attachment_ids(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, calls = sources
+    service = MagicMock()
+    duplicate = {'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'duplicate', 'size': 4}}
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        'payload': {'mimeType': 'multipart/mixed',
+                    'parts': [duplicate, dict(duplicate)]}}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail',
+        'duplicate')
+    assert client.get(path(url)).status_code == 404
+    assert calls == []
+
+
+def test_attachment_download_rejects_foreign_owner_and_mailbox(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, other, calls = sources
+    build = MagicMock()
+    monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    foreign = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', other, 'event', 'first', 'original-mail', 'att-1')
+    assert client.get(path(foreign)).status_code == 404
+    with db._connection() as conn:
+        conn.execute('UPDATE pending_events SET source_mailbox_user_id=? WHERE event_id=?',
+                     (other, 'first'))
+    owned = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'att-1')
+    assert client.get(path(owned)).status_code == 404
+    assert calls == []
+    build.assert_not_called()
+
+
+def _attachment_service(payload, attachment_data=None):
+    from unittest.mock import MagicMock
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        'payload': payload}
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': attachment_data if attachment_data is not None else base64.urlsafe_b64encode(b'%PDF').decode()}
+    return service
+
+
+def test_attachment_download_rejects_declared_size_before_fetch(client, sources,
+                                                                 monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    _, uid, _, calls = sources
+    service = _attachment_service({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'large', 'size': 11 * 1024 * 1024}})
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'large')
+    assert client.get(path(url)).status_code == 413
+    assert service.users.return_value.messages.return_value.attachments.return_value.get.call_count == 0
+    assert calls == []
+
+
+@pytest.mark.parametrize('size,data,expected', [
+    (4, 'A' * 20, 413),
+    (4, base64.urlsafe_b64encode(b'12345').decode(), 413),
+    (4, '%%%not-base64%%%', 404),
+])
+def test_attachment_download_bounds_and_validates_payload(client, sources,
+                                                          monkeypatch, size, data,
+                                                          expected):
+    import googleapiclient.discovery
+    import source_email_links
+    import web_server
+    _, uid, _, calls = sources
+    monkeypatch.setattr(web_server, 'MAX_SOURCE_ATTACHMENT_BYTES', 4)
+    service = _attachment_service({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'bounded', 'size': size}}, data)
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'bounded')
+    assert client.get(path(url)).status_code == expected
+    assert calls == []
+
+
+@pytest.mark.parametrize('declared_size', ['unknown', -1])
+def test_attachment_download_rejects_malformed_declared_size(
+        client, sources, monkeypatch, declared_size):
+    import googleapiclient.discovery
+    import source_email_links
+    _, uid, _, calls = sources
+    service = _attachment_service({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'malformed', 'size': declared_size}})
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'malformed')
+    assert client.get(path(url)).status_code == 404
+    assert service.users.return_value.messages.return_value.attachments.return_value.get.call_count == 0
+    assert calls == []
+
+
+def test_attachment_download_rejects_excessively_deep_mime_tree(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, calls = sources
+    payload = {'mimeType': 'multipart/mixed', 'parts': []}
+    root = payload
+    for _ in range(40):
+        child = {'mimeType': 'multipart/mixed', 'parts': []}
+        root['parts'].append(child)
+        root = child
+    root['parts'].append({'mimeType': 'application/pdf', 'body': {
+        'attachmentId': 'deep', 'size': 4}})
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        'payload': payload}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'deep')
+    assert client.get(path(url)).status_code == 404
+    assert calls == []
+
+
+def test_attachment_download_rejects_excessively_broad_mime_tree(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    import source_email_links
+    import web_server
+    _, uid, _, calls = sources
+    monkeypatch.setattr(web_server, 'MAX_SOURCE_MIME_PARTS', 3)
+    payload = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {}},
+        {'mimeType': 'text/plain', 'body': {}},
+        {'mimeType': 'application/pdf', 'body': {
+            'attachmentId': 'broad', 'size': 4}},
+    ]}
+    service = _attachment_service(payload)
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *a, **k: service)
+    url = source_email_links.signed_item_attachment_url(
+        'https://dailynest.io', uid, 'event', 'first', 'original-mail', 'broad')
+    assert client.get(path(url)).status_code == 404
+    assert calls == []
+
+
+def test_attachment_filename_fallback_is_fixed_and_safe():
+    import web_server
+    assert web_server._attachment_filename({'filename': ''}, 'bad"\r\n') == 'attachment.bin'
+
+
+def test_mime_part_limit_allows_exact_boundary_and_rejects_next_part(monkeypatch):
+    import web_server
+    monkeypatch.setattr(web_server, 'MAX_SOURCE_MIME_PARTS', 3)
+    valid = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {}},
+        {'mimeType': 'text/plain', 'body': {}},
+    ]}
+    assert len(list(web_server._gmail_attachment_parts(valid))) == 0
+    invalid = {'mimeType': 'multipart/mixed', 'parts': [
+        {'mimeType': 'text/plain', 'body': {}},
+        {'mimeType': 'text/plain', 'body': {}},
+        {'mimeType': 'text/plain', 'body': {}},
+    ]}
+    with pytest.raises(ValueError, match='too many parts'):
+        list(web_server._gmail_attachment_parts(invalid))
 
 
 @pytest.mark.parametrize('source', ['', 'sms-123', 'fwd-123', '<rfc@example.com>'])
