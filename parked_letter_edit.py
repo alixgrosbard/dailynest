@@ -388,6 +388,33 @@ def _refold_inventory(saved):
     return out
 
 
+def _clear_game_fold_guards(parsed):
+    """Drop the one-brain duplicate-pass marker before rows are persisted."""
+    for row in (parsed or {}).get('events') or []:
+        if isinstance(row, dict):
+            row.pop('_one_brain_game_fold_guard', None)
+
+
+def _refold_has_context(parsed):
+    """Whether a renderer-visible event/task relationship is provable.
+
+    Context is display-only.  The helper returns copies, so this check cannot
+    change saved facts or move an action out of ``action_items``.
+    """
+    try:
+        from digest_sender import DigestSender
+        from event_context import build_context_rows
+        events, _standalone_actions = build_context_rows(
+            (parsed or {}).get('events') or [],
+            (parsed or {}).get('action_items') or [],
+            DigestSender._one_brain_row_is_visible)
+        return any(event.get('_context_actions') for event in events)
+    except Exception:  # noqa: BLE001
+        # A parked-letter repair must remain conservative if the renderer's
+        # display helper is unavailable or cannot prove the relationship.
+        return False
+
+
 def refold(db, hold_id, execute=False, expected_html_sha256=None,
            base_url=BASE_URL):
     """Preview or replace a held letter using only its saved duplicate rows.
@@ -416,15 +443,19 @@ def refold(db, hold_id, execute=False, expected_html_sha256=None,
     if json.loads(original_rows_bytes) != saved:
         raise RuntimeError('the saved rows changed; preview it again')
     candidate = copy.deepcopy(saved)
-    from oneshot_digest import _one_brain_fold_paraphrase_twins
+    from oneshot_digest import (_one_brain_fold_paraphrase_twins,
+                                _one_brain_group_game_occurrences)
+    _one_brain_group_game_occurrences(candidate['parsed'])
     _one_brain_fold_paraphrase_twins(
         candidate['parsed'], db.get_user_children(hold['user_id']) or [])
+    _clear_game_fold_guards(candidate['parsed'])
     before, after = visible_count(saved), visible_count(candidate)
+    has_context = _refold_has_context(candidate['parsed'])
     result = {'ok': True, 'hold_id': int(hold_id), 'dry_run': not execute,
-              'changed': after < before, 'original_html_sha256': original_hash,
+              'changed': False, 'original_html_sha256': original_hash,
               'before_rows': _refold_inventory(saved),
               'after_rows': _refold_inventory(candidate)}
-    if after >= before:
+    if after >= before and not has_context:
         return result
     if after < 1:
         raise RuntimeError('refold would leave no rows; nothing was changed')
@@ -432,6 +463,10 @@ def refold(db, hold_id, execute=False, expected_html_sha256=None,
     rendered_count = html.count('<!--dn-row-->')
     if rendered_count != after or not text.strip():
         raise RuntimeError('the rendered rows do not match the saved rows; nothing was changed')
+    changed = html != original_html or text != (hold.get('text_body') or '')
+    result['changed'] = changed
+    if not changed:
+        return result
     result.update(html=html, text=text, rendered_row_count=rendered_count,
                   updated_html_sha256=hashlib.sha256(html.encode('utf-8')).hexdigest())
     if not execute:

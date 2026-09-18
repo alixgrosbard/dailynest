@@ -1922,7 +1922,8 @@ Return STRICT JSON, nothing else, exactly this shape:
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
+      "source_quote": str, "description": "one short context bullet or empty",
+      "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
@@ -1935,8 +1936,12 @@ Rules:{classroom_rule}
    that email names a registered kid. RSVP with no due date uses the
    matching event's date. One game or match is one event row: keep its
    schedule in the header and put same-occurrence snack, gear, warm-up, or
-   coaching notes in that row's description. Keep an RSVP, payment, or other
-   independent deadline as its own to-do. Dated
+   coaching updates in that row's description. A real RSVP, payment, form,
+   bring, or other task for an event stays an action_items row even when it
+   belongs under that event: set related_event_title to the exact event title
+   and related_event_date to that event's exact date. Its own deadline stays
+   on the task, including when it is earlier than the event. Leave both fields
+   blank when the relationship is not explicit. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
    already on the
    calendar. A signup that opens in six weeks with nothing to do today
@@ -3635,6 +3640,19 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            # Relationship fields are display claims only.  A model never
+            # supplies a trusted event id; the renderer can later match this
+            # exact title/date to one visible event or leave the task alone.
+            related_title = str(a.get('related_event_title') or '').strip()
+            raw_related_date = str(a.get('related_event_date') or '').strip()
+            related_date = _normalize_date(raw_related_date)
+            # Preserve a malformed explicit date as a claim rather than
+            # silently loosening it into title-only matching.  The display
+            # matcher rejects that claim and leaves the task standalone.
+            if related_title:
+                row['related_event_title'] = related_title
+            if raw_related_date:
+                row['related_event_date'] = related_date or raw_related_date
             try:
                 from day_highlights import normalize_highlight
                 highlight = normalize_highlight(a.get('day_highlight'))
@@ -11214,7 +11232,7 @@ def _one_brain_group_game_occurrences(parsed):
             if index == anchor_index or kind not in ('generic', 'duty'):
                 continue
             if not _one_brain_game_schedule_conflicts(anchor, row):
-                supports.append((index, row))
+                supports.append((index, row, kind))
         if not supports:
             continue
 
@@ -11225,7 +11243,9 @@ def _one_brain_group_game_occurrences(parsed):
         schedule_values = {}
         for field in ('time', 'location', 'end_time', 'end_date'):
             values = [( _one_brain_game_text_key(row.get(field)), row.get(field))
-                      for _index, row in [(anchor_index, anchor)] + supports
+                      for _index, row in ([(anchor_index, anchor)]
+                                          + [(index, row)
+                                             for index, row, _kind in supports])
                       if _one_brain_game_text_key(row.get(field))]
             if len({key for key, _value in values}) > 1:
                 supports = []
@@ -11238,15 +11258,20 @@ def _one_brain_group_game_occurrences(parsed):
 
         details = []
         _one_brain_add_game_detail(details, anchor.get('description'))
+        context_titles = list(anchor.get('_context_event_titles') or [])
         source_refs = list(anchor.get('_game_source_refs') or [])
         source_members = list(anchor.get('_game_source_members') or [])
-        for index, row in sorted(
+        for index, row, kind in sorted(
                 supports,
                 key=lambda item: (_one_brain_game_text_key(item[1].get('title')),
                                   _one_brain_game_text_key(item[1].get('description')),
                                   str(item[1].get('source_ref') or ''))):
             _one_brain_add_game_detail(details, row.get('title'))
             _one_brain_add_game_detail(details, row.get('description'))
+            if kind == 'generic':
+                title = str(row.get('title') or '').strip()
+                if title and title not in context_titles:
+                    context_titles.append(title)
             source_ref = str(row.get('source_ref') or '').strip()
             if source_ref and source_ref not in source_refs:
                 source_refs.append(source_ref)
@@ -11262,6 +11287,8 @@ def _one_brain_group_game_occurrences(parsed):
             anchor['_game_source_refs'] = source_refs
         if source_members:
             anchor['_game_source_members'] = source_members
+        if context_titles:
+            anchor['_context_event_titles'] = context_titles
         print('[one-brain] grouped team game: %s (%d details)' % (
             str(anchor.get('title') or '')[:80], len(supports)))
 
