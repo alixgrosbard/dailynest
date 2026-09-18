@@ -425,6 +425,47 @@ def test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href(
     assert links[0]['href'] == expected_url
 
 
+def test_published_closure_title_equivalence_is_strict_and_source_only():
+    assert sc._published_closure_titles_match(
+        'MEA, no school', 'MEA - school closed')
+    assert not sc._published_closure_titles_match(
+        'MEA, no school', 'MEA - delayed opening')
+    assert not sc._published_closure_titles_match(
+        'MEA, no school', 'Yom Kippur - school closed')
+    assert not sc._published_closure_titles_match(
+        'MEA, no school', 'MEA - school closed for a different campus')
+    assert sc._structure_titles_match(
+        'MEA, no school', 'MEA - school closed') is False
+
+
+def test_mea_closure_equivalence_resolves_source_but_rejects_scope_changes(tmp_path):
+    from digest_sender import DigestSender
+    preset = sc.PRESETS['hopkins-eisenhower-2026-27']
+    db = Database(db_path=str(tmp_path / 'mea-source.db'))
+    uid = db.create_user('mea@example.com', 'mea', 'Parent')
+    db.update_user(uid, timezone=preset['timezone'])
+    db.add_child(uid, 'Casey', school='Eisenhower Elementary Hopkins')
+    sc.apply_dates(db, preset['school_key'], preset['school_name'],
+                   list(preset['dates']), source='preset')
+    item = {
+        'title': 'MEA - school closed', 'date': '2026-10-15',
+        'end_date': '2026-10-16', 'child': 'Casey',
+        '_school_calendar_key': preset['school_key'],
+        'source_subject': 'published school calendar',
+    }
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    expected = preset['source_url']
+    assert sender._v2_source_url('', item['source_subject'], item=item) == expected
+    assert sender._v2_source_url('', item['source_subject'], item=dict(
+        item, title='MEA - delayed opening')) == ''
+    assert sender._v2_source_url('', item['source_subject'], item=dict(
+        item, date='2026-10-20', end_date='2026-10-21')) == ''
+    assert sender._v2_source_url('', item['source_subject'], item=dict(
+        item, _school_calendar_key='other-school')) == ''
+    assert sender._v2_source_url('', item['source_subject'], item=dict(
+        item, child='Other')) == ''
+
+
 def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_path):
     from digest_sender import DigestSender
     db = Database(db_path=str(tmp_path / 'range-source.db'))

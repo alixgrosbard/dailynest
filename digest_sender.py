@@ -11873,6 +11873,7 @@ class DigestSender:
             if not key or not school_name:
                 continue
             school_children = []
+            calendar_for_key = None
             for child in children:
                 school = str(child.get('school') or '').strip()
                 if not school:
@@ -11885,6 +11886,7 @@ class DigestSender:
                 if calendar and sc._calendar_comparison_school_key(
                         calendar.get('school_key'), calendar.get('school_name')) == \
                         sc._calendar_comparison_school_key(key, school_name):
+                    calendar_for_key = calendar
                     school_children.append(child)
             eligible = sc._eligible_school_kids(school_children, row.get('title'))
             if not eligible:
@@ -11899,7 +11901,33 @@ class DigestSender:
                 [candidate], date, row.get('title'), calendar_key=key,
                 eligible_names=eligible, family_names=family_names,
                 calendar_name=school_name)
+            if (not exact and sc._published_closure_titles_match(
+                    candidate.get('title'), row.get('title'), school_name)):
+                # Preserve every existing guard, adding only a strict
+                # closure-title fallback for equivalent published wording.
+                guarded_candidate = dict(candidate)
+                guarded_candidate['title'] = row.get('title')
+                exact = sc._existing_covers_published_day(
+                    [guarded_candidate], date, row.get('title'),
+                    calendar_key=key, eligible_names=eligible,
+                    family_names=family_names, calendar_name=school_name)
             url = sc.valid_published_source_url(row.get('source_url'))
+            if (exact and not url
+                    and candidate.get('title') != row.get('title')
+                    and sc._published_closure_titles_match(
+                        candidate.get('title'), row.get('title'), school_name)):
+                preset = sc.preset_for_calendar_row(calendar_for_key)
+                for published in (preset or {}).get('dates') or ():
+                    if (str(published.get('date') or '')[:10] == date
+                            and str(published.get('end_date')
+                                    or published.get('date') or '')[:10]
+                            == str(row.get('end_date') or row.get('date') or '')[:10]
+                            and sc._published_closure_titles_match(
+                                candidate.get('title'),
+                                published.get('title'), school_name)):
+                        url = sc.valid_published_source_url(
+                            preset.get('source_url'))
+                        break
             if exact and url:
                 matches.add(url)
         return next(iter(matches)) if len(matches) == 1 else ''
