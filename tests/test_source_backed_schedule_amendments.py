@@ -1,0 +1,351 @@
+from copy import deepcopy
+
+import pytest
+
+
+AMENDMENT = (
+    'HHS Girls Varsity Soccer Youth Appreciation Night vs Bayside game '
+    'has an amended kick off time of 5pm - not 7pm as originally scheduled. '
+    'See everyone at 5pm at Harbor Stadium tomorrow (9/18). '
+    'Activities start at 4:30pm.'
+)
+
+
+def _parsed():
+    return {
+        'events': [
+            {
+                'title': 'HHS Girls Soccer: Youth Appreciation Night',
+                'date': '2026-09-18 19:00:00',
+                'time': '',
+                'child': 'Unknown',
+                'gmail_id': 'old-source',
+                'source_kind': 'memory',
+                '_state_item_id': 'soccer-night',
+            },
+            {
+                'title': ('HHS Girls Varsity Soccer: Youth Appreciation '
+                          'Night vs Bayside'),
+                'date': '2026-09-18',
+                'time': '5 PM',
+                'child': 'Unknown',
+                'description': '',
+            },
+            {
+                'title': 'Youth activities',
+                'date': '2026-09-18',
+                'time': '4:30 PM',
+                'child': 'Unknown',
+                'description': 'Activities start at 4:30 PM.',
+            },
+        ],
+        'action_items': [],
+        'schedule_changes': [],
+        'items_to_bring': [],
+        'coming_up': [],
+    }
+
+
+def _stored():
+    return [{
+        'event_id': 'soccer-night',
+        'title': 'HHS Girls Soccer: Youth Appreciation Night',
+        'start_time': '2026-09-18 19:00:00',
+        'child_name': 'Unknown',
+        'source_email_id': 'old-source',
+        'source_mailbox_user_id': 'mailbox-1',
+        'created_at': '2026-09-14 08:00:00',
+    }]
+
+
+def _emails():
+    return [{
+        'gmail_id': 'new-source',
+        'source_mailbox_user_id': 'mailbox-1',
+        'subject': 'Youth Appreciation Night update',
+        'sender': 'athletics@example.test',
+        'date': '2026-09-17 08:00:00',
+        'body': AMENDMENT,
+    }]
+
+
+def test_preview_reconciles_unique_explicit_amendment_without_changing_activity():
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+
+    parsed = _parsed()
+    original = deepcopy(parsed)
+    result = reconcile_source_backed_schedule_amendments(
+        parsed, _stored(), _emails(), '2026-09-17')
+
+    game, activity = result['events']
+    assert game['_state_item_id'] == 'soccer-night'
+    assert game['date'] == '2026-09-18'
+    assert game['time'] == '5:00 PM'
+    assert game['gmail_id'] == 'new-source'
+    assert game['source_mailbox_user_id'] == 'mailbox-1'
+    assert game['description'] == 'Activities start at 4:30pm.'
+    assert game['_context_event_titles'] == [
+        'HHS Girls Soccer: Youth Appreciation Night']
+    assert activity == original['events'][2]
+    assert result['_source_backed_schedule_updates'][0]['item_id'] == 'soccer-night'
+
+
+def test_live_accepts_self_contained_amendment_without_legacy_baseline(temp_db):
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    uid = temp_db.create_user('harbor@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'soccer-night', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='soccer-night'")
+        conn.commit()
+    update = {
+        'kind': 'event', 'item_id': 'soccer-night', 'confirmed': True,
+        'values': {'start_time': '2026-09-18 17:00:00'},
+        'field_quotes': {'start_time': AMENDMENT}, 'evidence_quote': AMENDMENT,
+        'source_email_ids': ['new-source'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-18 19:00:00',
+            'new_value': '2026-09-18 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [update], _emails(), schedule_only=True)
+
+    assert result['accepted'][0]['item_id'] == 'soccer-night'
+    assert temp_db.get_pending_event('soccer-night')['start_time'] == \
+        '2026-09-18 17:00:00'
+    assert temp_db.get_pending_event('soccer-night')['description'] == \
+        'Activities start at 4:30pm.'
+
+
+def test_rejected_projected_amendment_restores_parent_corrected_event_before_persist(
+        temp_db, monkeypatch):
+    """A rejected live repair must not leave the projected row as a sibling."""
+    import oneshot_digest
+
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'harbor@example.test')
+    uid = temp_db.create_user('harbor@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'soccer-night', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='soccer-night'")
+        conn.commit()
+
+    projected = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), _stored(), _emails(), '2026-09-17')
+    # The parent changes the occurrence after preview reconstruction but
+    # before the attempted durable update.
+    assert temp_db.save_parent_item_correction(
+        uid, 'event', 'soccer-night', new_date='2026-09-19 19:00:00')
+    out = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, projected, _emails(), apply_updates=True)
+
+    restored = out['events'][0]
+    assert restored['title'] == 'HHS Girls Soccer: Youth Appreciation Night'
+    assert restored['date'] == '2026-09-19 19:00:00'
+    assert restored['time'] == '7:00 PM'
+    assert restored['gmail_id'] == 'old-source'
+    assert '_source_backed_amendment_proof' not in restored
+    persisted = oneshot_digest.persist_one_brain_letter(
+        temp_db, uid, out, 'https://example.test')
+    assert [row['event_id'] for row in persisted['events']
+            if row['title'] == 'HHS Girls Soccer: Youth Appreciation Night'] == \
+        ['soccer-night']
+    with temp_db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM pending_events WHERE user_id=?', (uid,)
+        ).fetchone()[0] == 2
+
+
+def test_accepted_amendment_reuses_original_control_id_and_is_idempotent(
+        temp_db, monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'harbor@example.test')
+    uid = temp_db.create_user('harbor@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'soccer-night', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='soccer-night'")
+        conn.commit()
+
+    parsed = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), _stored(), _emails(), '2026-09-17')
+    parsed = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, parsed, _emails(), apply_updates=True)
+    persisted = oneshot_digest.persist_one_brain_letter(
+        temp_db, uid, parsed, 'https://example.test')
+    games = [row for row in persisted['events'] if 'Soccer' in row['title']]
+    assert [row['event_id'] for row in games] == ['soccer-night']
+    stored = temp_db.get_pending_event('soccer-night')
+    assert stored['start_time'] == '2026-09-18 17:00:00'
+    assert stored['source_email_id'] == 'new-source'
+    assert stored['description'] == 'Activities start at 4:30pm.'
+
+    state = {row['item_id']: row for row in
+             temp_db.get_briefing_remember_state(uid)}
+    replay = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), [stored], _emails(), '2026-09-17',
+        state_by_event_id=state)
+    replay_games = [row for row in replay['events'] if 'Soccer' in row['title']]
+    assert len(replay_games) == 1
+    assert replay_games[0]['_state_item_id'] == 'soccer-night'
+    assert replay_games[0]['gmail_id'] == 'new-source'
+
+    stale_source = _emails()
+    stale_source[0]['gmail_id'] = 'different-old-source'
+    stale = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), [stored], stale_source, '2026-09-17',
+        state_by_event_id=state)
+    assert len([row for row in stale['events'] if 'Soccer' in row['title']]) == 2
+
+
+def test_amendment_projection_rejects_canceled_target_and_invalid_new_range():
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+
+    canceled = reconcile_source_backed_schedule_amendments(
+        _parsed(), _stored(), _emails(), '2026-09-17',
+        state_by_event_id={'soccer-night': {'canceled': 1}})
+    assert len(canceled['events']) == 3
+
+    impossible = _stored()
+    impossible[0]['end_time'] = '2026-09-18 16:00:00'
+    invalid = reconcile_source_backed_schedule_amendments(
+        _parsed(), impossible, _emails(), '2026-09-17')
+    assert len(invalid['events']) == 3
+
+
+@pytest.mark.parametrize('case', [
+    'ambiguous_sources', 'ambiguous_targets', 'wrong_mailbox',
+    'wrong_school', 'named_child_conflict', 'older_source',
+])
+def test_amendment_projection_requires_one_current_source_owned_target(case):
+    """Every source and target identity guard fails closed."""
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+
+    parsed, stored, emails = _parsed(), _stored(), _emails()
+    if case == 'ambiguous_sources':
+        second = deepcopy(emails[0])
+        second['gmail_id'] = 'new-source-2'
+        emails.append(second)
+    elif case == 'ambiguous_targets':
+        second = deepcopy(stored[0])
+        second['event_id'] = 'other-soccer-night'
+        stored.append(second)
+    elif case == 'wrong_mailbox':
+        emails[0]['source_mailbox_user_id'] = 'mailbox-2'
+    elif case == 'wrong_school':
+        emails[0]['body'] = AMENDMENT.replace('HHS', 'Riverside')
+    elif case == 'named_child_conflict':
+        parsed['events'][1]['child'] = 'Taylor'
+    elif case == 'older_source':
+        emails[0]['date'] = '2026-09-13 08:00:00'
+
+    result = reconcile_source_backed_schedule_amendments(
+        parsed, stored, emails, '2026-09-17')
+    assert len(result['events']) == 3
+    assert not result.get('_source_backed_schedule_updates')
+
+
+def test_model_spoofed_control_marker_cannot_authorize_stored_event_id():
+    from oneshot_digest import verified_stored_control_id
+
+    forged = {
+        '_stored_control_id': 'soccer-night',
+        '_stored_control_proof': 'verified-stored-control',
+        '_stored_control_snapshot': ('event', 'soccer-night', 'new-source',
+                                     'unknown', '2026-09-18 17:00:00'),
+        'source_email_id': 'new-source', 'child': 'Unknown',
+        'date': '2026-09-18', 'time': '5:00 PM',
+    }
+    assert verified_stored_control_id(forged, 'event') is None
+
+
+def test_pregraded_one_brain_entrypoint_projects_without_writes_then_reuses_id(
+        temp_db, monkeypatch):
+    """The pregraded path must not skip amendment reconciliation."""
+    import oneshot_digest
+
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'harbor@example.test')
+    uid = temp_db.create_user('harbor@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'soccer-night', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='soccer-night'")
+        conn.commit()
+
+    preview = oneshot_digest.run_oneshot_digest(
+        temp_db, uid, parsed=_parsed(), emails=_emails(), persist=False,
+        check=False, as_of='2026-09-17')
+    preview_games = [row for row in preview['events'] if 'Soccer' in row['title']]
+    assert len(preview_games) == 1
+    assert preview_games[0]['time'] == '5:00 PM'
+    assert temp_db.get_pending_event('soccer-night')['start_time'] == \
+        '2026-09-18 19:00:00'
+
+    live = oneshot_digest.run_oneshot_digest(
+        temp_db, uid, parsed=_parsed(), emails=_emails(), persist=True,
+        check=False, as_of='2026-09-17')
+    live_games = [row for row in live['events'] if 'Soccer' in row['title']]
+    assert [row['event_id'] for row in live_games] == ['soccer-night']
+    stored = temp_db.get_pending_event('soccer-night')
+    assert stored['start_time'] == '2026-09-18 17:00:00'
+    assert stored['source_email_id'] == 'new-source'
+
+
+def test_state_store_error_restores_or_drops_projected_amendment(temp_db, monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'harbor@example.test')
+    uid = temp_db.create_user('harbor@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'soccer-night', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='soccer-night'")
+        conn.commit()
+    projected = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), _stored(), _emails(), '2026-09-17')
+
+    def fail_state_write(*_args, **_kwargs):
+        raise RuntimeError('temporary state store failure')
+
+    monkeypatch.setattr(temp_db, 'apply_briefing_state_updates', fail_state_write)
+    restored = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, projected, _emails(), apply_updates=True)
+    games = [row for row in restored['events'] if 'Soccer' in row['title']]
+    assert len(games) == 1
+    assert games[0]['time'] == '7:00 PM'
+    assert games[0]['gmail_id'] == 'old-source'
+
+    # If the canonical target disappears during the same failure window, the
+    # projected correction is omitted rather than recreating that target.
+    projected = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _parsed(), _stored(), _emails(), '2026-09-17')
+    with temp_db._connection() as conn:
+        conn.execute("DELETE FROM pending_events WHERE event_id='soccer-night'")
+        conn.commit()
+    dropped = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, projected, _emails(), apply_updates=True)
+    assert not [row for row in dropped['events'] if 'Soccer' in row['title']]
