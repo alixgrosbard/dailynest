@@ -29,3 +29,8 @@ def test_legacy_id_without_reviewed_proof_stays_inert(monkeypatch):
  parsed={'events':[dict(saved()['events'][0], _source_quote_proof='')]}
  out,st=h.patch(html(),owner_id=O,db=DB(cur('a'*32)),parsed=parsed)
  assert out==html() and st['patched']==0
+def test_duplicate_identity_only_first_structural_row_can_patch(monkeypatch):
+ monkeypatch.setenv('SECRET_KEY','secret')
+ src=(html() + html().replace('event:event-1','event:event-1'))
+ out,st=h.patch(src,owner_id=O,db=DB(cur('a'*32)),parsed=saved(),email_proof_verifier=lambda *_: True)
+ assert st['patched']==1 and st['reasons']['duplicate_identity']==1
