@@ -38,7 +38,11 @@ def test_claim_preflights_bad_second_envelope_before_any_send(db,monkeypatch):
     hold=db.get_held_digest(hid)
     result=web_server._claim_and_release_held_digest(db,hold,['held@example.com',second])
     assert result['sent']==[] and result['errors']
-    assert db.get_held_digest(hid)['status']=='held'
+    persisted = db.get_held_digest(hid)
+    assert persisted['status']=='held'
+    state = json.loads(persisted['delivery_state'] or '{}')
+    assert all(int(row.get('attempts') or 0) == 0
+               for row in (state.get('recipients') or {}).values())
 
 def test_source_freeze_cas_loss_aborts_before_send(db,monkeypatch):
     import web_server, held_source_refresh, email_service, parked_letter_edit
@@ -98,9 +102,10 @@ def test_retry_reuses_frozen_source_bytes(db, monkeypatch):
     assert sent_bodies == ['<html><body>patched</body></html>']
 
 
-def test_calendar_refresh_uses_database_strict_resolver(db):
+def test_calendar_refresh_patches_real_parked_event_with_strict_resolver(db):
     import school_calendar
     from digest_sender import DigestSender
+    from held_source_refresh import patch
 
     uid = _user(db)
     db.add_child(uid, 'Sam', school='North Academy')
@@ -108,8 +113,29 @@ def test_calendar_refresh_uses_database_strict_resolver(db):
         db, 'North Academy', 'North Academy',
         [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'closure'}],
         source='web', feed_url='https://north.example/calendar')
+    event_id = 'event-calendar-1'
+    db.add_pending_event(
+        event_id, 'School closed', '2026-09-21 00:00',
+        description='No classes', child_name='Sam', user_id=uid)
     sender = DigestSender(None, 'https://dailynest.io', db, uid)
-    url = sender._v2_school_calendar_source_url({
-        'date': '2026-09-21', 'title': 'School closed', 'child': 'Sam',
-    })
-    assert url == 'https://north.example/calendar'
+    original = ('<div data-dn-briefing-id="event:event-calendar-1">'
+                '<p>School closed</p>'
+                '<span aria-disabled="true" title="Original email unavailable">'
+                'See email</span></div>')
+    parsed = {'events': [{
+        'event_id': event_id, 'title': 'School closed',
+        'description': 'No classes', 'child': 'Sam',
+        'date': '2026-09-21', 'time': '12:00 AM',
+    }]}
+    out, stats = patch(
+        original, owner_id=uid, db=db, parsed=parsed,
+        calendar_builder=lambda *_args: sender._v2_school_calendar_source_url(
+            db.get_pending_event(event_id)))
+    assert stats['patched'] == 1
+    assert 'See source' in out
+    assert 'https://north.example/calendar' in out
+    assert out.replace(
+        '<a href="https://north.example/calendar" class="dn-quiet-link">'
+        'See source</a>',
+        '<span aria-disabled="true" title="Original email unavailable">'
+        'See email</span>') == original
