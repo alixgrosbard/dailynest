@@ -27,10 +27,13 @@ def _facts(kind,saved,current):
         if x!=y:return False
     return True
 
-def _safe_url(v,base):
+def _safe_url(v, base, *, trusted_external=False):
     try:
         p=urlsplit(_s(v)); expected=(urlsplit(base).hostname or '').lower(); host=(p.hostname or '').lower()
-        return p.scheme=='https' and host==expected and not p.username and not p.password and p.port in (None,443) and len(_s(v))<=12000
+        return (p.scheme=='https' and bool(host) and not p.username
+                and not p.password and p.port in (None,443)
+                and (trusted_external or host == expected)
+                and len(_s(v))<=12000)
     except ValueError:return False
 
 def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', calendar_builder=None):
@@ -47,7 +50,8 @@ def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', c
             if not url and calendar_builder:
                 try:url=calendar_builder(owner_id,kind,item,current,saved) or ''
                 except Exception:url=''
-            if not _safe_url(url,base_url): url=''; reason='verified_source_unavailable'
+            if not _safe_url(url,base_url, trusted_external=bool(calendar_builder and not source)):
+                url=''; reason='verified_source_unavailable'
         if not url:
             stats['unchanged']+=1; stats['reasons'][reason or 'unchanged']=stats['reasons'].get(reason or 'unchanged',0)+1; return m.group(0)
         stats['patched']+=1; replacement='<a href="'+html.escape(url,quote=True)+'" class="dn-quiet-link">See email</a>'
