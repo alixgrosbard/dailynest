@@ -1922,8 +1922,7 @@ Return STRICT JSON, nothing else, exactly this shape:
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
-      "source_quote": str, "description": "one short context bullet or empty",
-      "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
+      "source_quote": str, "description": "one short context bullet or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
@@ -1934,14 +1933,7 @@ Rules:{classroom_rule}
    form, pay, schedule, watch-for). Skip "if interested", optional,
    donate, photos. Keep "if you have not already" registration when
    that email names a registered kid. RSVP with no due date uses the
-   matching event's date. One game or match is one event row: keep its
-   schedule in the header and put same-occurrence snack, gear, warm-up, or
-   coaching updates in that row's description. A real RSVP, payment, form,
-   bring, or other task for an event stays an action_items row even when it
-   belongs under that event: set related_event_title to the exact event title
-   and related_event_date to that event's exact date. Its own deadline stays
-   on the task, including when it is earlier than the event. Leave both fields
-   blank when the relationship is not explicit. Dated
+   matching event's date. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
    already on the
    calendar. A signup that opens in six weeks with nothing to do today
