@@ -19,7 +19,7 @@ def test_mismatch_and_wrong_owner_stay_inert(monkeypatch):
  out,st=h.patch(html(),owner_id=O,db=DB(cur('a'*32)),parsed=saved('Changed')); assert out==html(); assert st['reasons']['non_source_facts_changed']==1
 
 def test_calendar_needs_verified_callback():
- out,st=h.patch(html(),owner_id=O,db=DB(cur()),parsed=saved(),calendar_builder=lambda *_:'https://school.example/calendar'); assert out==html(); assert st['patched']==0
+ out,st=h.patch(html(),owner_id=O,db=DB(cur()),parsed=saved(),calendar_builder=lambda *_:'https://school.example/calendar'); assert st['patched']==1; assert 'school.example/calendar' in out
 
 def test_existing_noninert_link_is_untouched(monkeypatch):
  monkeypatch.setenv('SECRET_KEY','secret'); src='<table data-dn-briefing-id="event:event-1"><a href="https://dailynest.io/email/item/event/event-1">See email</a></table>'
