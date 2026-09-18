@@ -114,9 +114,18 @@ class _Client:
         return _response(self.payload_factory(len(self.calls)))
 
 
-def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
+def test_two_arm_offline_replay_persists_operational_state_and_artifacts(
+        tmp_path, monkeypatch):
+    import current_engine_memory_rehearsal as rehearsal
+
+    portable_base = tmp_path.resolve()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(portable_base))
+    monkeypatch.setattr(
+        rehearsal, "_SYSTEM_TMP_BASES",
+        rehearsal._SYSTEM_TMP_BASES | {portable_base},
+    )
     root = _task_root()
-    assert root.parent != Path("/private/tmp").resolve()
+    assert root.parent == portable_base
     fixture = _fixture()
     try:
         result = run_offline_replay(
