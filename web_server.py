@@ -38354,7 +38354,7 @@ def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
           f"{source_control_diagnostic_counts(diagnostics)}")
 
 
-def _send_held_digest_snapshot(hold, recipients, db=None):
+def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
@@ -38459,6 +38459,8 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
         envelopes.append((recipient, idempotency_key, html_to_send,
                           text_to_send, extra_headers))
 
+    if preflight_only:
+        return sent, errors
     for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
             provider_result = email_service.send_email(
@@ -38680,6 +38682,13 @@ def _claim_and_release_held_digest(db, hold, recipients):
             result['errors'].append({
                 'to': '', 'error': 'source freeze failed closed'})
             return result
+    # Preflight all personalized envelopes before any recipient attempt.
+    _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
+        claimed, recipients, db=db, preflight_only=True)
+    if _preflight_errors:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].extend(_preflight_errors)
+        return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
