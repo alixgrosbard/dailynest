@@ -20,6 +20,7 @@ def sources(client, monkeypatch):
     import web_server
     import googleapiclient.discovery
     monkeypatch.setenv('SECRET_KEY', 'item-source-test-secret')
+    import source_provider_deadline
     db = web_server.Database()
     uid = db.create_user('source-parent@example.com', 'google-source', 'Parent')
     other = db.create_user('other-parent@example.com', 'google-other', 'Other')
@@ -32,10 +33,12 @@ def sources(client, monkeypatch):
     with db._connection() as conn:
         conn.execute('UPDATE pending_events SET source_mailbox_user_id=user_id')
         conn.execute('UPDATE action_items SET source_mailbox_user_id=user_id')
-    monkeypatch.setattr(web_server, 'get_user_credentials', lambda user: user)
+    monkeypatch.setattr(web_server, 'get_user_credentials', lambda user, **kwargs: user)
     calls = []
 
-    def build(api, version, credentials):
+    def build(api, version, **kwargs):
+        transport = kwargs.get('http')
+        credentials = getattr(transport, 'credentials', None) or kwargs.get('credentials')
         service = MagicMock()
         def fetch(**kwargs):
             calls.append((credentials, kwargs['id']))
@@ -50,6 +53,20 @@ def sources(client, monkeypatch):
         service.users.return_value.messages.return_value.get.side_effect = fetch
         return service
     monkeypatch.setattr(googleapiclient.discovery, 'build', build)
+    class FakeHttp:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class FakeAuthorizedHttp:
+        def __init__(self, credentials, **kwargs):
+            self.credentials = credentials
+            self.kwargs = kwargs
+
+    def provider_modules():
+        return (FakeAuthorizedHttp, FakeHttp,
+                googleapiclient.discovery.build)
+
+    monkeypatch.setattr(source_provider_deadline, '_provider_modules', provider_modules)
     return db, uid, other, calls
 
 
@@ -705,7 +722,7 @@ def test_disconnected_explicit_mailbox_never_retries_primary(client, sources, mo
         conn.execute('UPDATE pending_events SET source_mailbox_user_id=? WHERE event_id=?',
                      (other, 'first'))
     requested = []
-    def credentials(user):
+    def credentials(user, **kwargs):
         requested.append(user)
         return None if user == other else user
     monkeypatch.setattr(web_server, 'get_user_credentials', credentials)

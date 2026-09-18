@@ -30,7 +30,7 @@ def test_saved_original_survives_inbox_loss(client, retained, monkeypatch, partn
     db.save_native_source(owner, 'original-mail', mailbox, '<Original subject>',
                           'School', '<script>private original text</script>', '', True)
     if failure == 'disconnected':
-        monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid: None)
+        monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid, **kwargs: None)
     else:
         service = MagicMock()
         error = HttpError(httplib2.Response({'status':404}), b'not found')
@@ -65,7 +65,7 @@ def test_member_departure_blocks_saved_copy_without_trying_primary(client, retai
         conn.execute('UPDATE pending_events SET source_mailbox_user_id=? WHERE event_id=?', (partner,'first'))
     db.save_native_source(owner, 'original-mail', partner, 'Saved', 'School', 'PRIVATE PARTNER COPY')
     db.update_user(partner, household_id='left-household')
-    monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid: None)
+    monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid, **kwargs: None)
     response=client.get(path(item_url(owner)), follow_redirects=True)
     assert response.status_code == 404
     assert b'PRIVATE PARTNER COPY' not in response.data
@@ -77,7 +77,7 @@ def test_saved_html_is_sandboxed(client, retained, monkeypatch):
     db, owner, _, _ = retained
     db.save_native_source(owner, 'original-mail', owner, 'Original', 'School', '',
                           '<script>alert(1)</script><p>Original HTML</p>')
-    monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid: None)
+    monkeypatch.setattr(web_server, 'get_user_credentials', lambda uid, **kwargs: None)
     response=client.get(path(item_url(owner)), follow_redirects=True)
     assert response.status_code == 200
     assert b'&lt;script&gt;' in response.data
