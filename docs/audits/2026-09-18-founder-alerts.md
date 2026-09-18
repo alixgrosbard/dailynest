@@ -110,3 +110,10 @@ Validation and the exact release candidate will be recorded after integrating cu
 
 
 Final local integration follow-up: parent verified **140 passing checks** for the freeze, held-delivery and sender-inventory suites after adapting the newer main test and unifying the empty-hold incident identity. That correction prevents a second founder notice on the terminal recheck. The prior integrated run's only failure is resolved; its other 1,288 passes and two expected failures remain the recorded broader result. Changed-code Ruff and whitespace checks pass. Full CI for the pushed candidate is tracked on PR444; this is not a claim of green full CI or live delivery.
+
+
+### Full-suite follow-up
+
+The first complete local Python 3.11 run found 31 failures and 15,273 passes, with three skipped, 54 expected failures and 11 unexpected passes. Seventeen failure names were absent from the exact main comparison: old trial-reminder fixtures expected overnight sending, pause/hold fixtures rejected the new durable sender arguments, render-probe callbacks supplied no provider receipt, and a deep-scan assertion required the removed broken route. Those fixtures now exercise the real daytime gate and durable handoff semantics, with an explicit overnight no-stamp regression. The pause-alert copy also no longer implies that Notion directly releases a pause. Parent verified the adapted alert/diagnostic subset with 33 passes and one expected failure; the author verified 107 timing checks. A complete local rerun is in progress; final results belong on PR444 and the existing work record.
+
+Hosted run 35339601431 was canceled at its 45-minute limit after reaching 38 percent of the suite. It produced no complete verdict and does not establish zero new failures. The same new report/queue/recovery checks passed separately under Python 3.11 (82 passes in 5.68 seconds), and the first full local run completed in 253.33 seconds. These observations do not establish the cause of the hosted slowdown. The exact unchanged-main hosted run completed with 22 failures and 15,122 passes. No release or live setting change occurred.

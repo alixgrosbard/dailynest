@@ -2258,8 +2258,8 @@ def record_pause_skip(db, user_id, user_email):
                 f'{n} customer digest(s) have been skipped so far; further '
                 'skips are recorded without sending another alert.',
                 '',
-                'Review the affected account and release the pause from the '
-                'DailyNest work record: '
+                'Review the affected account and use the DailyNest work record '
+                'to coordinate resuming delivery: '
                 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4',
             ]), db=db, kind='pause', incident_key=f'pause:{day}')
         if queued:
