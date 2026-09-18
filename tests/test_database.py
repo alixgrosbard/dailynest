@@ -9,6 +9,13 @@ from datetime import datetime, timedelta
 import pytest
 
 
+def test_digest_history_timestamp_normalizer_still_converts_truthy_values():
+    from database import _normalize_digest_history_sent_at
+
+    assert _normalize_digest_history_sent_at(
+        '2026-09-18T07:00:00-04:00') == '2026-09-18 11:00:00.000000'
+
+
 class TestUserCRUD:
     """User create / read / update operations."""
 

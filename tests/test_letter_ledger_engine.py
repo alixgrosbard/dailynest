@@ -598,6 +598,56 @@ def test_the_ledger_selects_the_complete_chronological_renderer():
     assert parsed['action_items'][0]['gmail_id'] == 'mail-2'
 
 
+def test_the_ledger_supplies_the_renderer_through_day_ninety():
+    """The adaptive renderer cannot choose 90 days if intake stops at 60."""
+    state = seeded([
+        {'kind': 'event', 'title': 'Day 61', 'date': '2026-11-02'},
+        {'kind': 'action', 'title': 'Day 90', 'date': '2026-12-01'},
+        {'kind': 'event', 'title': 'Day 91', 'date': '2026-12-02'},
+    ])
+
+    parsed = e.to_parsed(state, day='2026-09-02')
+
+    assert [row['title'] for row in parsed['events']] == ['Day 61']
+    assert [row['task'] for row in parsed['action_items']] == ['Day 90']
+    assert parsed['_letter_ledger_due_ids'] == ['r1', 'r2']
+    assert parsed['_letter_ledger_carried_ids'] == ['r3']
+
+
+def test_floor_hidden_metadata_is_supplied_through_day_ninety_with_its_date():
+    state = seeded([
+        {'kind': 'event', 'title': 'Hidden day 61', 'date': '2026-11-02'},
+        {'kind': 'event', 'title': 'Hidden day 91', 'date': '2026-12-02'},
+    ])
+    for row in state['rows'].values():
+        row['status'] = 'floor_hidden'
+        row['floor_name'] = 'test_floor'
+
+    parsed = e.to_parsed(state, day='2026-09-02')
+
+    assert parsed['_letter_ledger_floor_hidden'] == [{
+        'id': 'r1', 'title': 'Hidden day 61', 'date': '2026-11-02',
+        'floor_name': 'test_floor', 'floor_reason': '',
+    }]
+
+
+def test_day_seventy_five_twins_do_not_mutate_durable_floor_state():
+    state = seeded([
+        {'kind': 'event', 'title': 'Winter concert', 'date': '2026-11-16'},
+        {'kind': 'event', 'title': 'Winter concert', 'date': '2026-11-16'},
+    ])
+    for row in state['rows'].values():
+        row['gmail_id'] = 'same-source'
+        row['child'] = 'Lucie'
+
+    updated, log = e.apply_render_floors(
+        state, '2026-09-02', children=[], findings=[])
+
+    assert log == []
+    assert [row['status'] for row in updated['rows'].values()] == [
+        'open', 'open']
+
+
 # ---------------------------------------------------------------------------
 # State on disk
 # ---------------------------------------------------------------------------
@@ -705,6 +755,23 @@ def test_every_difference_against_the_shipped_letter_is_explained(monkeypatch):
     assert 'checker hid it' in diff['only_in_ledger'][0]['why']
     assert diff['only_in_shipped'][0]['title'] == 'Bus route change'
     assert diff['only_in_shipped'][0]['why']
+
+
+def test_day_seventy_five_row_uses_same_adaptive_projection_as_output(
+        monkeypatch):
+    state = seeded([{
+        'kind': 'event', 'title': 'Winter concert', 'child': 'Jack',
+        'date': '2026-11-15',
+    }])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda _html: [
+        {'title': 'Winter concert', 'child': 'Jack'}])
+
+    diff = e.compare_to_shipped(state, '<html/>', day='2026-09-01')
+
+    assert diff['ledger_rows'] == 1
+    assert diff['both'] == 1
+    assert diff['only_in_ledger'] == []
+    assert diff['only_in_shipped'] == []
 
 
 def test_a_letter_we_could_not_read_is_not_graded_as_empty(tmp_path):

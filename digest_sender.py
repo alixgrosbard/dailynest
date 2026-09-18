@@ -4156,6 +4156,75 @@ def row_src_token(source_id, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
+    """Pure 30/60/90 projection shared by output and ledger comparison."""
+    source = parsed_data or {}
+    candidates = []
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        date_key = 'date' if kind == 'event' else 'deadline'
+        for item in source.get(key) or []:
+            if not isinstance(item, dict) or item.get('dismissed_at'):
+                continue
+            if item.get('done') in (True, 1, '1'):
+                continue
+            if item.get('hidden_at') and not item.get('user_unhidden_at'):
+                continue
+            if item.get('_check_hidden'):
+                continue
+            value = str(item.get(date_key) or '').strip()
+            try:
+                day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+            except (TypeError, ValueError):
+                day = None
+            candidates.append((kind, item, day))
+
+    horizon_days = 90
+    for candidate_days in (30, 60, 90):
+        cutoff = today + timedelta(days=candidate_days)
+        eligible_count = sum(
+            1 for _kind, _item, day in candidates
+            if day is None or day <= cutoff)
+        horizon_days = candidate_days
+        if eligible_count >= 10:
+            break
+
+    cutoff = today + timedelta(days=horizon_days)
+    projected = dict(source)
+    projected['events'] = []
+    projected['action_items'] = []
+    deferred_ledger_ids = []
+    for kind, item, day in candidates:
+        if day is not None and day > cutoff:
+            ledger_id = str(item.get('_ledger_id') or '').strip()
+            if ledger_id:
+                deferred_ledger_ids.append(ledger_id)
+            continue
+        key = 'events' if kind == 'event' else 'action_items'
+        projected[key].append(item)
+
+    projected_hidden = []
+    for row in source.get('_letter_ledger_floor_hidden') or []:
+        if not isinstance(row, dict):
+            continue
+        value = str(row.get('date') or '').strip()
+        try:
+            hidden_day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            hidden_day = None
+        if hidden_day is None or hidden_day <= cutoff:
+            projected_hidden.append(row)
+    if '_letter_ledger_floor_hidden' in source:
+        projected['_letter_ledger_floor_hidden'] = projected_hidden
+
+    projected['_render_horizon_days'] = horizon_days
+    projected['_render_deferred_ledger_ids'] = deferred_ledger_ids
+    projected['_render_source_candidate_count'] = len(candidates)
+    projected['_render_deferred_row_count'] = sum(
+        1 for _kind, _item, day in candidates
+        if day is not None and day > cutoff)
+    return projected
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -4677,10 +4746,32 @@ class DigestSender:
         raw_due = [str(value) for value in
                    (parsed_data.get('_letter_ledger_due_ids') or []) if value]
         render_deferred = []
+        projection_deferred_ids = []
+        input_ids = []
+        for key in ('events', 'action_items'):
+            for item in parsed_data.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                row_id = str(item.get('_ledger_id') or '').strip()
+                if row_id:
+                    input_ids.append(row_id)
         if parsed_data.get('_one_brain_two_layer'):
             projection = self._one_brain_render_projection(parsed_data)
-            deferred_set = set(
-                projection.get('_render_deferred_ledger_ids') or [])
+            projection_deferred_ids = [
+                str(value) for value in
+                (projection.get('_render_deferred_ledger_ids') or [])
+                if value]
+            deferred_set = set(projection_deferred_ids)
+            eligible_set = {
+                str(item.get('_ledger_id') or '').strip()
+                for key in ('events', 'action_items')
+                for item in projection.get(key) or []
+                if isinstance(item, dict)
+                if str(item.get('_ledger_id') or '').strip()
+            }
+            # An id shared by a due row and a future row is not safely
+            # deferred. Keep it due, then fail the duplicate-input check.
+            deferred_set -= eligible_set
             render_deferred = [row_id for row_id in raw_due
                                if row_id in deferred_set]
         else:
@@ -4694,15 +4785,28 @@ class DigestSender:
                 emitted.append(row_id)
 
         from collections import Counter
+        raw_due_counts = Counter(raw_due)
+        input_counts = Counter(input_ids)
         due_counts = Counter(due)
         emitted_counts = Counter(emitted)
         missing = sorted(row_id for row_id in due_counts
                          if emitted_counts[row_id] == 0)
-        repeated = sorted(row_id for row_id, count in emitted_counts.items()
-                          if count > 1 or due_counts[row_id] > 1)
+        repeated = sorted({
+            row_id for counts in (raw_due_counts, input_counts, emitted_counts)
+            for row_id, count in counts.items() if count > 1
+        })
         unexpected = sorted(row_id for row_id in emitted_counts
                             if row_id not in due_counts)
-        if not raw_due and not parsed_data.get('_empty_proven'):
+        raw_due_set = set(raw_due)
+        unexpected_input = sorted(
+            row_id for row_id in set(input_ids) if row_id not in raw_due_set)
+        unexpected_deferred = sorted(
+            row_id for row_id in set(projection_deferred_ids)
+            if row_id not in raw_due_set)
+        intentional_no_send = self._one_brain_horizon_empty(parsed_data)
+        if (not raw_due and not parsed_data.get('_empty_proven')
+                and not intentional_no_send
+                and not self._has_rendered_classroom_opening()):
             missing = ['empty-proof']
         manifest = {
             'due_ids': due,
@@ -4711,7 +4815,12 @@ class DigestSender:
             'missing_ids': missing,
             'repeated_ids': repeated,
             'unexpected_ids': unexpected,
-            'conservation_ok': not (missing or repeated or unexpected),
+            'unexpected_input_ids': unexpected_input,
+            'unexpected_deferred_ids': unexpected_deferred,
+            'intentional_no_send': intentional_no_send,
+            'conservation_ok': not (
+                missing or repeated or unexpected
+                or unexpected_input or unexpected_deferred),
         }
         parsed_data['_letter_ledger_manifest'] = manifest
         if not manifest['conservation_ok']:
@@ -4720,6 +4829,12 @@ class DigestSender:
                 detail.append('missing=' + ','.join(missing))
             if repeated:
                 detail.append('repeated=' + ','.join(repeated))
+            if unexpected_input:
+                detail.append('unexpected_input=' + ','.join(
+                    unexpected_input))
+            if unexpected_deferred:
+                detail.append('unexpected_deferred=' + ','.join(
+                    unexpected_deferred))
             if unexpected:
                 detail.append('unexpected=' + ','.join(unexpected))
             raise RuntimeError(
@@ -4728,16 +4843,38 @@ class DigestSender:
         return manifest
 
     def _anchor_live_ledger_render_clock(self, parsed_data):
-        """Render an advance snapshot as the letter's delivery day.
+        """Render every parked one-brain snapshot as its delivery slot.
 
         The ordinary renderer correctly uses the current local clock. An
         advance build happens the prior evening, so its Today/Tomorrow labels
         and date header must instead use the scheduled delivery slot recorded
         by the ledger. Missing or malformed delivery facts fail closed.
         """
-        if not (parsed_data or {}).get('_letter_ledger_live'):
+        source = parsed_data or {}
+        park = getattr(self, '_freeze_park', None) or {}
+        render_at = park.get('render_at') or park.get('slot_at')
+        if source.get('_one_brain_two_layer') and render_at:
+            try:
+                slot = datetime.fromisoformat(
+                    str(render_at).replace('Z', '+00:00'))
+                if slot.tzinfo is None:
+                    raise ValueError('slot_at is naive')
+                user = (self.db.get_user(self.user_id)
+                        if self.db and self.user_id else None)
+                if not user:
+                    raise ValueError('missing user')
+                import pytz
+                zone = pytz.timezone(str(
+                    user.get('timezone') or 'America/New_York').strip())
+                self._v2_local_now_cache = slot.astimezone(zone)
+                return
+            except Exception as err:
+                raise RuntimeError(
+                    'parked one-brain letter has no valid delivery-slot clock'
+                ) from err
+        if not source.get('_letter_ledger_live'):
             return
-        day = str((parsed_data or {}).get('_letter_ledger_day') or '')[:10]
+        day = str(source.get('_letter_ledger_day') or '')[:10]
         try:
             datetime.strptime(day, '%Y-%m-%d')
             user = self.db.get_user(self.user_id) if self.db and self.user_id else None
@@ -4875,6 +5012,7 @@ class DigestSender:
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+        self._horizon_empty_skipped = False
 
         self._anchor_live_ledger_render_clock(parsed_data)
 
@@ -5038,6 +5176,25 @@ class DigestSender:
         if dry_run:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
+
+        # A one-brain letter can truthfully have no CURRENT rows when every
+        # known row starts beyond the maximum 90-day window. That is a normal
+        # no-send day, not an extraction failure and not a reason to mail an
+        # empty shell. Live-ledger advance builds store a timed no-send marker
+        # so the scheduled path cannot race in and retry at the slot.
+        if self._one_brain_horizon_empty(parsed_data):
+            self._horizon_empty_skipped = True
+            if getattr(self, '_freeze_park', None):
+                try:
+                    self._park_horizon_empty_marker(
+                        to_emails, parsed_data, email_count,
+                        base_html, base_text, base_subject)
+                except Exception as error:
+                    raise RuntimeError(
+                        f'advance no-send marker park failed: {error}') from error
+            print(f'[digest] no send for user {self.user_id}: every visible '
+                  'row is beyond the 90-day horizon')
+            return True
 
         # FINAL ZERO-ROW INTERLOCK. Upstream one-brain builders search wider,
         # recover source-backed stored rows, and fail closed when they still
@@ -5266,11 +5423,7 @@ class DigestSender:
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
                     (parsed_data or {}).get('_letter_ledger_live'))
-                _fz_items = (
-                    len(parsed_data.get('events', []) or [])
-                    + len(parsed_data.get('action_items', []) or [])
-                    + len(parsed_data.get('schedule_changes', []) or [])
-                    + len(parsed_data.get('items_to_bring', []) or []))
+                _fz_items = self._body_true_items_count(parsed_data)
                 _fz_meta = _fz_json.dumps({
                     'release_at': _fz.get('release_at'),
                     'founder_test': bool(_fz.get('founder_test')),
@@ -5466,12 +5619,7 @@ class DigestSender:
         # member whose send failed while others succeeded.
         sent_recipients = []
         failed_recipients = []
-        items_count = (
-            len(parsed_data.get('events', [])) +
-            len(parsed_data.get('action_items', [])) +
-            len(parsed_data.get('schedule_changes', [])) +
-            len(parsed_data.get('items_to_bring', []))
-        )
+        items_count = self._body_true_items_count(parsed_data)
         # Record the send as soon as the FIRST recipient succeeds (Blair
         # 2026-08-31: worker died mid-loop, her copy reached Resend, Matt
         # never got that one, digest_history was empty, every later job
@@ -5817,49 +5965,98 @@ class DigestSender:
         stands on its own, so a near action deadline survives even when its
         related event is beyond the selected horizon.
         """
-        source = parsed_data or {}
         today = self._v2_now_local().date()
-        candidates = []
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            date_key = 'date' if kind == 'event' else 'deadline'
-            for item in source.get(key) or []:
-                if not self._one_brain_row_is_visible(item):
-                    continue
-                value = str(item.get(date_key) or '').strip()
-                try:
-                    day = datetime.strptime(value[:10], '%Y-%m-%d').date()
-                except (TypeError, ValueError):
-                    day = None
-                candidates.append((kind, item, day))
-
-        horizon_days = 90
-        for candidate_days in (30, 60, 90):
-            cutoff = today + timedelta(days=candidate_days)
-            eligible_count = sum(
-                1 for _kind, _item, day in candidates
-                if day is None or day <= cutoff)
-            horizon_days = candidate_days
-            if eligible_count >= 10:
-                break
-
-        cutoff = today + timedelta(days=horizon_days)
-        projected = dict(source)
-        projected['events'] = []
-        projected['action_items'] = []
-        deferred_ledger_ids = []
-        for kind, item, day in candidates:
-            if day is not None and day > cutoff:
-                ledger_id = str(item.get('_ledger_id') or '').strip()
-                if ledger_id:
-                    deferred_ledger_ids.append(ledger_id)
-                continue
-            key = 'events' if kind == 'event' else 'action_items'
-            projected[key].append(item)
-
-        projected['_render_horizon_days'] = horizon_days
-        projected['_render_deferred_ledger_ids'] = deferred_ledger_ids
-        self._render_horizon_days = horizon_days
+        projected = one_brain_render_projection(parsed_data, today)
+        self._render_horizon_days = projected['_render_horizon_days']
+        self._render_horizon_source_count = projected[
+            '_render_source_candidate_count']
+        self._render_horizon_deferred_count = projected[
+            '_render_deferred_row_count']
         return projected
+
+    def _one_brain_horizon_empty(self, parsed_data: Dict) -> bool:
+        """True only when known future rows were intentionally deferred."""
+        source = parsed_data or {}
+        if not source.get('_one_brain_two_layer'):
+            return False
+        if self._has_rendered_classroom_opening():
+            return False
+        projection = self._one_brain_render_projection(source)
+        visible = (len(projection.get('events') or [])
+                   + len(projection.get('action_items') or []))
+        candidates = int(projection.get('_render_source_candidate_count') or 0)
+        deferred = int(projection.get('_render_deferred_row_count') or 0)
+        if (visible == 0 and candidates > 0 and deferred == candidates
+                and projection.get('_render_horizon_days') == 90):
+            return True
+        return bool(
+            source.get('_letter_ledger_live')
+            and not source.get('_letter_ledger_due_ids')
+            and source.get('_letter_ledger_carried_ids')
+            and visible == 0)
+
+    def _has_rendered_classroom_opening(self) -> bool:
+        """Whether this frozen render includes customer-visible opening news."""
+        frozen = getattr(self, '_classroom_opening_frozen', None) or {}
+        return bool(isinstance(frozen, dict) and frozen.get('html'))
+
+    def _body_true_items_count(self, parsed_data: Dict) -> int:
+        """Use rendered body truth for one-brain; preserve legacy counting."""
+        source = parsed_data or {}
+        if (source.get('_one_brain_two_layer')
+                and getattr(self, '_v2_rendered_count_available', False)):
+            return int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+        return (
+            len(source.get('events', []) or [])
+            + len(source.get('action_items', []) or [])
+            + len(source.get('schedule_changes', []) or [])
+            + len(source.get('items_to_bring', []) or []))
+
+    def _park_horizon_empty_marker(self, to_emails, parsed_data, email_count,
+                                   base_html, base_text, base_subject):
+        """Reserve a live-ledger slot without ever sending an empty letter."""
+        park = getattr(self, '_freeze_park', None)
+        if not (park and self.db and self.user_id):
+            raise RuntimeError('horizon-empty advance build has no park stamp')
+        import json as _json
+        import first_letter_freeze as _flf
+        meta = {
+            'release_at': park.get('release_at'),
+            'slot_at': park.get('slot_at'),
+            'render_at': park.get('render_at'),
+            'founder_test': bool(park.get('founder_test')),
+            'overnight_hold': bool(park.get('overnight_hold')),
+            'email_count': email_count,
+            'items_count': 0,
+            'no_send': 'horizon_empty',
+            'digest_state': getattr(self, '_v2_digest_state', None),
+            'base_subject': (base_subject or '').strip() or None,
+            'letter_ledger_version': parsed_data.get('_letter_ledger_version'),
+            'letter_ledger_source_cursor': parsed_data.get(
+                '_letter_ledger_source_cursor'),
+            'letter_ledger_manifest': parsed_data.get(
+                '_letter_ledger_manifest'),
+        }
+        user = self.db.get_user(self.user_id) or {}
+        if not meta['slot_at'] and not meta['founder_test']:
+            raise RuntimeError('horizon-empty marker has no intended slot')
+        reason_prefix = (_flf.REASON_PREFIX if meta['founder_test']
+                         else _flf.ADVANCE_SNAPSHOT_PREFIX)
+        hold_id = self.db.replace_held_digest(
+            self.user_id, user.get('email') or '',
+            reason_prefix + '|' + _json.dumps(meta),
+            base_html or '<html><body></body></html>',
+            subject=self._thread_unique_subject(base_subject, force=True),
+            text_body=base_text,
+            recipients=_json.dumps(list(to_emails)),
+            replace_reason_prefixes=(
+                _flf.REASON_PREFIX, _flf.ADVANCE_SNAPSHOT_PREFIX),
+        )
+        if not hold_id:
+            raise RuntimeError('horizon-empty marker store returned no id')
+        self._freeze_parked = True
+        print(f'[freeze] horizon-empty no-send marker stored '
+              f'(hold_id={hold_id}, user={self.user_id})')
 
     def _generate_subject(self, parsed_data: Dict) -> str:
         subject = self._generate_subject_impl(parsed_data)

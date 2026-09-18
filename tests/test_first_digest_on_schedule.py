@@ -23,7 +23,7 @@ import os
 import sqlite3
 import sys
 import threading as _threading_mod
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 
 import pytest
 import pytz
@@ -487,6 +487,40 @@ class TestCatchUpDeliveredCheck:
         _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=1)
 
         assert self._run(temp_db, monkeypatch, hh) == []
+
+    def test_horizon_empty_success_stops_catch_up_without_history(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid, hh = self._household(
+            temp_db, monkeypatch,
+            email='future-only@example.com', gid='g-future-only')
+        import digest_recovery
+        temp_db.record_horizon_empty_proof(
+            uid, proof_key='catch-up-slot',
+            intended_slot=digest_recovery.slot_identity_utc(
+                temp_db.get_user(uid), datetime.now(timezone.utc)))
+
+        assert temp_db.get_user_digest_history(uid, limit=10) == []
+        assert self._run(temp_db, monkeypatch, hh) == []
+
+    def test_late_prior_slot_horizon_proof_does_not_block_today_catch_up(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid, hh = self._household(
+            temp_db, monkeypatch,
+            email='late-old-proof@example.com', gid='g-late-old-proof')
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        current_slot = datetime.fromisoformat(
+            digest_recovery.slot_identity_utc(temp_db.get_user(uid), now))
+        temp_db.record_horizon_empty_proof(
+            uid, proof_key='yesterday-released-late',
+            intended_slot=(current_slot - timedelta(days=1)).isoformat())
+
+        assert digest_recovery.has_letter_today(
+            temp_db, temp_db.get_user(uid), now) is False
+        assert temp_db.get_latest_sending_digest_job(uid) is None
+        assert len(self._run(temp_db, monkeypatch, hh)) == 1
 
     def test_flag_on_initial_scan_success_does_not_eat_the_catch_up(
             self, temp_db, monkeypatch):

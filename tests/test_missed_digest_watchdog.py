@@ -249,6 +249,24 @@ class TestMissedAlert:
         assert out['skipped'].get('sent_today') == 1
         assert cap.calls == []
 
+    def test_horizon_proof_is_exact_to_one_multi_slot(self, temp_db):
+        uid, _ = _mk_household(
+            temp_db, 'watch-two-slot@example.com',
+            digest_time='07:00,11:00', tz='UTC')
+        seven = _local_today_at('UTC', 7, 0)
+        temp_db.record_horizon_empty_proof(
+            uid, proof_key='watch-seven', intended_slot=seven.isoformat())
+
+        first = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(seven + timedelta(minutes=31)),
+            send_alert_fn=_Capture(), enabled=True)
+        second = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(seven + timedelta(hours=4, minutes=30)),
+            send_alert_fn=_Capture(), enabled=True)
+
+        assert first['skipped'].get('sent_today') == 1
+        assert len(second['missed']) == 1
+
     def test_duplicate_blocked_counts_as_sent(self, temp_db):
         uid, _ = _mk_household(temp_db, 'dupe@example.com')
         _add_job(temp_db, uid, 'duplicate_blocked',
