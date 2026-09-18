@@ -104,7 +104,11 @@ def fetch_attachment_pair(service, message_id, attachment_id, preflight=None,
     message = execute_request(service.users().messages().get(
         userId='me', id=message_id, format='full'))
     if preflight is not None:
-        preflight(message, attachment_id)
+        resolved_attachment_id = preflight(message, attachment_id)
+        # Stable MIME-part preflights return the current ephemeral Gmail
+        # attachmentId. Legacy preflights return the validated part object.
+        if isinstance(resolved_attachment_id, str):
+            attachment_id = resolved_attachment_id
     payload = execute_request(service.users().messages().attachments().get(
         userId='me', messageId=message_id, id=attachment_id))
     encoded = str((payload or {}).get('data') or '')

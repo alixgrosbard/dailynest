@@ -13867,6 +13867,45 @@ def _gmail_attachment_part_for_download(message, attachment_id):
     return part
 
 
+def _gmail_attachment_part_for_part_id(message, part_locator):
+    """Select exactly one MIME part by Gmail's stable partId.
+
+    ``__root__`` represents Gmail's valid empty root partId.  No filename,
+    array position, or old ephemeral attachmentId is used as a fallback.
+    """
+    wanted = '' if part_locator == '__root__' else str(part_locator or '')
+    if not part_locator and part_locator != '__root__':
+        raise ValueError('MIME part identity is missing')
+    matches = []
+    for candidate in _gmail_attachment_parts(message.get('payload') or {}):
+        raw = candidate.get('partId')
+        if raw is None:
+            continue
+        if str(raw) == wanted:
+            matches.append(candidate)
+    if len(matches) != 1:
+        raise ValueError('MIME part identity is not uniquely present')
+    part = matches[0]
+    body = part.get('body') or {}
+    attachment_id = str(body.get('attachmentId') or '').strip()
+    if not attachment_id:
+        raise ValueError('MIME part has no downloadable attachment')
+    try:
+        declared_size = int(body.get('size') or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('attachment size is invalid') from exc
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_id_for_part_id(message, part_locator):
+    return str((_gmail_attachment_part_for_part_id(message, part_locator)
+                .get('body') or {}).get('attachmentId') or '').strip()
+
+
 def _validate_gmail_attachment(message, attachment_id, decoded):
     """Validate one already-fetched attachment against its source MIME tree."""
     part = _gmail_attachment_part_for_download(message, attachment_id)
@@ -13888,9 +13927,14 @@ def download_item_email_attachment(kind, item_id, attachment_id):
     user_id = (request.args.get('u') or '').strip()
     source = (request.args.get('s') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
     token = (request.args.get('t') or '').strip()
-    if query_attachment != attachment_id or not verify_item_attachment_token(
-            user_id, kind, item_id, source, attachment_id, token):
+    if ((stable_part is None and query_attachment != attachment_id)
+            or (stable_part is not None and stable_part != attachment_id)
+            or not verify_item_attachment_token(
+                user_id, kind, item_id, source, attachment_id, token,
+                part_id=stable_part)):
         return _email_unavailable('This attachment link could not be verified.',
                                   401, sign_in=True)
     try:
@@ -13908,11 +13952,17 @@ def download_item_email_attachment(kind, item_id, attachment_id):
                 raise ProviderCredentialsMissing('mailbox credentials unavailable')
             service = build_gmail_service(creds)
             return fetch_attachment_pair(
-                service, source, attachment_id,
-                preflight=_gmail_attachment_part_for_download,
+                service, source, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
                 max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
         message, decoded = run_provider_phase(provider_phase)
-        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -13942,10 +13992,14 @@ def download_email_attachment(message_id, attachment_id):
     )
     user_id = (request.args.get('u') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
     token = (request.args.get('t') or '').strip()
-    if (query_attachment != attachment_id
+    if (((stable_part is None and query_attachment != attachment_id)
+         or (stable_part is not None and stable_part != attachment_id))
             or not verify_email_attachment_token(
-                user_id, message_id, attachment_id, token)):
+                user_id, message_id, attachment_id, token,
+                part_id=stable_part)):
         return _email_unavailable('This attachment link could not be verified.',
                                   401, sign_in=True)
     try:
@@ -13959,11 +14013,17 @@ def download_email_attachment(message_id, attachment_id):
                 raise ProviderCredentialsMissing('mailbox credentials unavailable')
             service = build_gmail_service(creds)
             return fetch_attachment_pair(
-                service, message_id, attachment_id,
-                preflight=_gmail_attachment_part_for_download,
+                service, message_id, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
                 max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
         message, decoded = run_provider_phase(provider_phase)
-        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -14310,6 +14370,11 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                         'attachmentId') or '').strip()
                     if not attachment_id:
                         continue
+                    # Gmail attachmentIds rotate.  When the provider supplies
+                    # an immutable MIME partId, sign that identity instead;
+                    # retain the old capability format only for legacy
+                    # payloads that cannot provide one.
+                    part_id = part.get('partId')
                     try:
                         declared_size = int((part.get('body') or {}).get('size') or 0)
                     except (TypeError, ValueError):
@@ -14334,12 +14399,13 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                         attachment_url = signed_email_attachment_url(
                             request.host_url.rstrip('/'),
                             direct_attachment_user_id, message_id,
-                            attachment_id)
+                            attachment_id, part_id=part_id)
                     else:
                         attachment_url = signed_item_attachment_url(
                             request.host_url.rstrip('/'), _archive_owner_id,
                             _archive_kind, _archive_item_id,
-                            _archive_source_id or message_id, attachment_id)
+                            _archive_source_id or message_id, attachment_id,
+                            part_id=part_id)
                     attachments.append({
                         'filename': _attachment_filename(part, attachment_id),
                         'url': attachment_url,

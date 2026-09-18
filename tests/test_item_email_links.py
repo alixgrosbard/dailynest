@@ -226,6 +226,60 @@ def test_item_source_viewer_exposes_nested_attachment_download(client, sources,
     assert downloaded.headers['X-Content-Type-Options'] == 'nosniff'
 
 
+def test_attachment_link_uses_stable_part_id_when_gmail_attachment_id_rotates(
+        client, sources, monkeypatch):
+    """The viewer's old attachmentId must not be reused after a fresh read."""
+    import googleapiclient.discovery
+    import source_email_links
+    db, uid, _, _ = sources
+    first = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'proof.pdf',
+        'body': {'attachmentId': 'ephemeral-A', 'size': 4},
+    }]}
+    refreshed = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'proof.pdf',
+        'body': {'attachmentId': 'ephemeral-B', 'size': 4},
+    }]}
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.side_effect = [
+        {'payload': first}, {'payload': refreshed}]
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': base64.urlsafe_b64encode(b'%PDF').decode()}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(item_url(uid)))
+    assert viewer.status_code == 200
+    attachment_url = html.unescape(re.search(
+        rb'href="([^"]*/email/item/event/first/attachment/1\?[^\"]*p=1[^\"]*)"',
+        viewer.data).group(1).decode())
+    downloaded = client.get(attachment_url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == b'%PDF'
+    attachment_get = service.users.return_value.messages.return_value.attachments.return_value.get
+    assert attachment_get.call_args.kwargs['id'] == 'ephemeral-B'
+    assert [call.kwargs['id'] for call in attachment_get.call_args_list] == ['ephemeral-B']
+    assert source_email_links.verify_item_attachment_token(
+        uid, 'event', 'first', 'original-mail', '1',
+        parse_qs(urlsplit(attachment_url).query)['t'][0], part_id='1')
+
+
+def test_stable_attachment_selector_accepts_empty_root_part_id_and_rejects_duplicate(
+        monkeypatch):
+    import web_server
+    root = {'partId': '', 'mimeType': 'application/pdf',
+            'body': {'attachmentId': 'root-A', 'size': 2}}
+    assert web_server._gmail_attachment_part_for_part_id(
+        {'payload': root}, '__root__') is root
+    duplicate = {'mimeType': 'multipart/mixed', 'parts': [
+        {'partId': '7', 'mimeType': 'application/pdf',
+         'body': {'attachmentId': 'a', 'size': 2}},
+        {'partId': '7', 'mimeType': 'application/pdf',
+         'body': {'attachmentId': 'b', 'size': 2}},
+    ]}
+    with pytest.raises(ValueError, match='not uniquely'):
+        web_server._gmail_attachment_part_for_part_id(duplicate, '7')
+
+
 def test_item_source_viewer_keeps_body_and_marks_oversized_attachment(
         client, sources, monkeypatch):
     import googleapiclient.discovery
@@ -292,6 +346,39 @@ def test_direct_source_viewer_exposes_message_attachment_download(
     assert downloaded.status_code == 200
     assert downloaded.data == b'%PDF'
     assert service.users.return_value.messages.return_value.attachments.return_value.get.call_count == 1
+
+
+def test_direct_attachment_link_uses_current_id_after_part_id_selection(
+        client, sources, monkeypatch):
+    import googleapiclient.discovery
+    from digest_sender import signed_email_url
+    _, uid, _, _ = sources
+    first = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'direct.pdf',
+        'body': {'attachmentId': 'direct-A', 'size': 4},
+    }]}
+    refreshed = {'mimeType': 'multipart/mixed', 'parts': [{
+        'partId': '1', 'mimeType': 'application/pdf', 'filename': 'direct.pdf',
+        'body': {'attachmentId': 'direct-B', 'size': 4},
+    }]}
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.side_effect = [
+        {'payload': first}, {'payload': refreshed}]
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        'data': base64.urlsafe_b64encode(b'%PDF').decode()}
+    monkeypatch.setattr(googleapiclient.discovery, 'build',
+                        lambda *args, **kwargs: service)
+    viewer = client.get(path(signed_email_url(
+        'https://dailynest.io', uid, 'original-mail')))
+    assert viewer.status_code == 200
+    attachment_url = html.unescape(re.search(
+        rb'href="([^"]*/email/original-mail/attachment/1\?[^\"]*p=1[^\"]*)"',
+        viewer.data).group(1).decode())
+    downloaded = client.get(attachment_url)
+    assert downloaded.status_code == 200
+    assert downloaded.data == b'%PDF'
+    attachment_get = service.users.return_value.messages.return_value.attachments.return_value.get
+    assert [call.kwargs['id'] for call in attachment_get.call_args_list] == ['direct-B']
 
 
 def test_session_authenticated_direct_viewer_mints_own_attachment_link(
