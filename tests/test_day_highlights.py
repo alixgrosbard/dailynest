@@ -1,9 +1,14 @@
 """Contract tests for the bounded, source-proven Daily Digest opening."""
 from datetime import datetime
 import json
+import os
+import shutil
+import tempfile
 
 import day_highlights as dh
 import oneshot_digest
+import pytest
+from database import Database
 from digest_sender import DigestSender
 
 
@@ -12,6 +17,33 @@ BECKY = 'beckykatzdavis@gmail.com'
 JORDAN = 'jpkafenbaum@gmail.com'
 FRIDAY = datetime(2026, 9, 18, 7, 0)
 SUNDAY = datetime(2026, 9, 20, 7, 0)
+
+
+def _fallback_exact_twin(top_description='Bring friends.',
+                         bound_description='Bring friends.'):
+    """Production-shaped source-bind fallback: top-level then grouped twin."""
+    from oneshot_source_binding import build_registry, bind_parsed_rows_best_effort
+
+    email = {'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
+             'subject': 'Friday plans',
+             'body': 'Friday Play Club 3:30 PM at Central Park.'}
+    source_ref = build_registry([email], FOUNDER, 'box-a').entries[0].source_ref
+    base = {'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
+            'child': 'Alex', 'location': 'Central Park', 'source_kind': 'email',
+            'source_ref': source_ref, 'source_evidence': {
+                'identity': 'Friday Play Club', 'date': 'Friday Play Club',
+                'time': '3:30 PM'}, 'day_highlight': {
+                    'category': 'one_time_event', 'as_of': '2026-09-18',
+                    'confidence': 'high',
+                    'evidence_quote': 'Friday Play Club 3:30 PM'}}
+    top = dict(base, description=top_description)
+    bound = dict(base, description=bound_description, _source_grouped_input=True)
+    parsed = {'events': [top, bound], 'action_items': []}
+    bind_parsed_rows_best_effort(
+        parsed, build_registry([email], FOUNDER, 'box-a'), require_groups=True)
+    dh.validate_parsed_highlights(parsed, [email], '2026-09-18',
+                                  mailbox_user_id='box-a')
+    return parsed
 
 
 def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
@@ -127,6 +159,97 @@ def test_collector_drops_a_tag_after_a_checker_repairs_its_row():
 
     assert dh.collect_highlights({'events': [row], 'action_items': []},
                                  lambda _row: True, '2026-09-18') == []
+
+
+def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
+    """Clock stamping must not make a source-validated same-day tag stale."""
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    from oneshot_source_binding import build_registry, bind_parsed_rows
+
+    email = {'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
+             'subject': 'Friday plans',
+             'body': 'Friday Play Club 3:30 PM at Central Park.'}
+    registry = build_registry([email], BECKY, 'box-a')
+    row = {
+        'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
+        'child': 'Alex', 'location': 'Central Park',
+        'source_kind': 'email', 'source_ref': registry.entries[0].source_ref,
+        '_source_grouped_input': True, 'source_evidence': {
+            'identity': 'Friday Play Club', 'date': 'Friday Play Club',
+            'time': '3:30 PM'},
+        'day_highlight': {'category': 'one_time_event', 'as_of': '2026-09-18',
+                          'confidence': 'high', 'evidence_quote': 'Friday Play Club'},
+    }
+    parsed = {'_one_brain_two_layer': True, 'events': [row], 'action_items': []}
+    bind_parsed_rows(parsed, registry, require_groups=True)
+    dh.validate_parsed_highlights(parsed, [email], '2026-09-18',
+                                  mailbox_user_id='box-a')
+    assert parsed['events'][0]['day_highlight'].get('_validated_row_signature')
+    folder = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(folder, 'render.db'))
+        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        assert db.update_user(user_id, digest_time='12:00')
+        html, text, _subject = oneshot_digest.render_oneshot_html(
+            db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    assert 'Worth knowing' in html
+    assert 'WORTH KNOWING.' in text
+
+
+@pytest.mark.parametrize('time_value', ['3:30 PM', '3:30 p.m.', '15:30:00'])
+def test_clock_signature_matches_each_renderer_time_format(time_value):
+    row = {'title': 'Friday Play Club', 'date': '2026-09-18',
+           'time': time_value, 'child': 'Alex', 'gmail_id': 'play',
+           'source_email_id': 'play', 'source_subject': 'Friday plans',
+           'source_mailbox_user_id': 'box-a', '_source_binding_ref': 'osrc_play'}
+    before = dh._row_signature(row, 'date')
+    stamped = oneshot_digest._stamp_parsed_clocks({'events': [row]})
+
+    assert dh._row_signature(stamped['events'][0], 'date') == before
+
+
+def test_clock_stamping_rejects_an_actual_clock_change():
+    row = {
+        'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
+        'child': 'Alex', 'source_subject': 'Friday plans',
+        'source_email_id': 'play', 'gmail_id': 'play',
+        'source_mailbox_user_id': 'box-a', '_source_binding_ref': 'osrc_play',
+        'day_highlight': {'category': 'one_time_event', 'as_of': '2026-09-18',
+                          'confidence': 'high', 'evidence_quote': 'Friday Play Club'},
+    }
+    row['day_highlight']['_source_gmail_id'] = 'play'
+    row['day_highlight']['_source_subject'] = 'Friday plans'
+    row['day_highlight']['_validated_row_signature'] = dh._row_signature(row, 'date')
+    stamped = oneshot_digest._stamp_parsed_clocks({'events': [row], 'action_items': []})
+
+    assert dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+    stamped['events'][0]['date'] = '2026-09-18 17:00'
+    assert not dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+
+
+def test_source_bound_exact_twin_survives_fallback_without_retargeting():
+    parsed = _fallback_exact_twin()
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    assert len(out['events']) == 1
+    assert out['events'][0]['source_email_id'] == 'play'
+    assert dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+
+
+def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
+    parsed = _fallback_exact_twin(
+        top_description='Bring friends and a picnic blanket.',
+        bound_description='Bring friends.')
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    assert len(out['events']) == 1
+    assert out['events'][0]['description'] == 'Bring friends and a picnic blanket.'
+    assert not dh.collect_highlights(out, lambda _row: True, '2026-09-18')
 
 
 def test_validator_rejects_unbound_wrong_quote_or_id_and_accepts_attachment():
