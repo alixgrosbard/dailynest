@@ -31,6 +31,7 @@ import threading
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,6 +66,31 @@ _IMAGE_MARKER = attachment_text.IMAGE_MARKER
 _ATTACHMENT_MARKERS = attachment_text.MARKERS
 
 VALID_URGENCIES = ('low', 'medium', 'high')
+
+
+def _is_daily_nest_generated_email(email):
+    """Recognize our generated mail by its sender address only.
+
+    Subjects and bodies are customer data and may legitimately mention
+    DailyNest.  Keep this allowlist tied to the send identities instead of
+    broad domain or text matching.  The configured addresses cover the normal
+    digest, demo, and forward-in confirmation senders.
+    """
+    if not isinstance(email, dict):
+        return False
+    raw_sender = str(email.get('sender') or email.get('from') or '').strip()
+    address = parseaddr(raw_sender)[1].strip().casefold()
+    if not address:
+        return False
+    configured = {
+        'digest@dailynest.io', 'briefing@dailynest.io', 'save@dailynest.io',
+    }
+    for value in (os.environ.get('FROM_EMAIL'),
+                  os.environ.get('FORWARD_IN_ADDRESS')):
+        configured_address = parseaddr(str(value or ''))[1].strip().casefold()
+        if configured_address:
+            configured.add(configured_address)
+    return address in configured
 
 # Conservation is a net for homework, not a dump of the junk tables.
 # Open TO-DOS with a deadline in the next 14 days (or no deadline —
@@ -4347,8 +4373,7 @@ def _window_email_from_details(mid, details):
     on a mock that only has body + marker."""
     if not details:
         return None
-    sender = (details.get('sender') or '').lower()
-    if 'dailynest' in sender:
+    if _is_daily_nest_generated_email(details):
         return None
     row = {
         'gmail_id': mid,
@@ -8154,17 +8179,16 @@ def _writer_source_emails(emails, self_email, one_brain):
     A third-party AI summary is not family evidence.  It may omit the real
     message, blend several messages, or invent a relationship between them.
     The existing shared roundup predicate proves only that source type; it
-    does not judge kid relevance.  Flag-off callers receive the original
-    object unchanged.
+    does not judge kid relevance.  Generated DailyNest mail is excluded in
+    every writer mode; the one-brain flag only controls the roundup filter.
     """
-    if not one_brain:
-        return emails
     source = list(emails or [])
     kept = [email for email in source
-            if not _is_roundup_email(email, self_email)]
+            if not _is_daily_nest_generated_email(email)
+            and (not one_brain or not _is_roundup_email(email, self_email))]
     removed = len(source) - len(kept)
     if removed:
-        print(f'[one-brain] excluded {removed} machine roundup '
+        print(f'[source-intake] excluded {removed} generated/roundup '
               f'email(s) before the writer')
     return kept
 
@@ -10111,11 +10135,28 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     slice has been resolved, so a later pass over a MERGED window can
     never reuse a slice-local index."""
     parsed = parsed or {}
+    # Keep the original positions for source_email_num.  The writer's prompt
+    # is filtered before model output, but pregraded and legacy callers may
+    # still carry numbers from the unfiltered window.  Removing a generated
+    # message here would shift every later number onto a different email.
     emails = [em for em in (emails or []) if isinstance(em, dict)]
+    source_emails = [em for em in emails
+                     if not _is_daily_nest_generated_email(em)]
+    # Keep inert placeholders so the validated index+subject agreement still
+    # uses the caller's original positions.  The placeholder cannot match a
+    # subject, quote, or ID, so a self slot can never resolve a row.
+    source_index_emails = [
+        em if not _is_daily_nest_generated_email(em) else {}
+        for em in emails]
+    generated_ids = {
+        str(em.get('gmail_id') or em.get('id') or '').strip()
+        for em in emails if _is_daily_nest_generated_email(em)
+    }
+    generated_ids.discard('')
     by_subject = {}
     subject_counts = {}
     by_id = {}
-    for em in emails:
+    for em in source_emails:
         em_id = (em.get('gmail_id') or em.get('id') or '').strip()
         if em_id:
             by_id[em_id] = em
@@ -10209,6 +10250,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         it is the defect; kept to measure the gap while the flag is off."""
         num = _email_num(item)
         if num:
+            if _is_daily_nest_generated_email(emails[num - 1]):
+                return None
             return emails[num - 1]
         subj = (item.get('source_subject') or '').strip().lower()
         em = by_subject.get(subj) if subj else None
@@ -10228,10 +10271,11 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         the model made up is in no email and proves nothing, which is
         the failure mode we want (2026-09-01)."""
         quote = (item.get('source_quote') or '').strip()
+        num = _email_num(item)
         quote_match_count = None
         try:
             from source_link_repair import find_by_quote
-            hits = find_by_quote(quote, emails)
+            hits = find_by_quote(quote, source_emails)
             quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
@@ -10248,14 +10292,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             # same email independently proved by its subject. Do not use a
             # subject-only fallback, and do not break a quote tied across
             # multiple messages.
-            num = _email_num(item)
             if (quote_match_count == 0 and num
                     and not item.get('_stored_source_provenance')):
-                em = _source_email_for(item, emails)
+                em = _source_email_for(item, source_index_emails)
                 if em is emails[num - 1]:
                     return em
             return None
-        em = _source_email_for(item, emails)
+        em = _source_email_for(item, source_index_emails)
         if em:
             return em
         subj = (item.get('source_subject') or '').strip().lower()
@@ -10314,6 +10357,21 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     quoted = sum(1 for item in rows
                  if (item.get('source_quote') or '').strip())
     for item in rows:
+        # A model cannot mint a source by copying our own sender or an ID from
+        # a generated message that was deliberately withheld from its prompt.
+        # Clear only that self-claimed provenance; unrelated customer facts
+        # remain untouched.
+        claimed_sender = {'sender': item.get('source_sender')}
+        claimed_id = str(item.get('source_email_id') or
+                         item.get('gmail_id') or '').strip()
+        if (_is_daily_nest_generated_email(claimed_sender)
+                or claimed_id in generated_ids):
+            for key in ('gmail_id', 'source_email_id', 'source_subject',
+                        'source_sender', 'source_mailbox_user_id'):
+                item[key] = ''
+            item.pop('_source_quote_proof', None)
+            item.pop('_source_quote_proof_source', None)
+            continue
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
                 or item.get('_stored_memory_identity')):
