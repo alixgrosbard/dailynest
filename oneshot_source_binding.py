@@ -314,6 +314,19 @@ def _explicit_date_evidence_status(quote, dated):
     quote_norm = _norm(quote)
     if not quote_norm:
         return 'unsupported'
+    # Do not treat one recognized substring as proof for a larger list or
+    # range that this small parser cannot interpret as a whole.
+    month_ranges = list(_MONTH_RANGE_RE.finditer(str(quote or '')))
+    if re.search(r'\band\b', quote_norm, re.I):
+        return 'unsupported'
+    if re.search(r'\b(?:through|thru|to)\b', quote_norm, re.I):
+        if not month_ranges:
+            return 'unsupported'
+    explicit_numeric = (r'(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|'
+                        r'\d{1,2}/\d{1,2}/\d{4})')
+    if re.search(explicit_numeric + r'\s*(?:-|–|—)\s*' +
+                 explicit_numeric, quote_norm):
+        return 'unsupported'
     values = _date_values_from_quote(quote, target.year)
     if not values:
         return 'unsupported'
@@ -321,7 +334,14 @@ def _explicit_date_evidence_status(quote, dated):
 
 
 def _date_evidence_year_matches(entry, quote, dated):
-    """Keep the existing conservative year/ancestry rule unchanged."""
+    """Keep an explicit row year tied to the cited occurrence.
+
+    A source may contain unrelated years in a footer, heading, or disclaimer.
+    When the citation omits a year, any conflicting year anywhere in the
+    evidence-bearing entry makes the ancestry exception unsafe. An explicit
+    cited year must agree with the row, and its local occurrence is checked
+    for conflicting years as well.
+    """
     row_years = set(re.findall(r'\b20\d{2}\b', str(dated or '')))
     if not row_years:
         return True
@@ -332,9 +352,14 @@ def _date_evidence_year_matches(entry, quote, dated):
     quote_years = set(re.findall(r'\b20\d{2}\b', quote_norm))
     source_years = set(re.findall(r'\b20\d{2}\b', haystack))
     if quote_years:
+        # An explicit year in the writer's citation must agree with the row;
+        # the occurrence-level check below still rejects nearby conflicts.
         if not quote_years <= row_years:
             return False
     elif source_years - row_years:
+        # With an omitted year, a distant heading or calendar-year label is
+        # still evidence that this ancestry exception is unsafe. Stay
+        # conservative rather than treating the unqualified date as proof.
         return False
     start = 0
     occurrences = []
@@ -350,6 +375,9 @@ def _date_evidence_year_matches(entry, quote, dated):
         window = haystack[max(0, position - 80):
                           min(len(haystack), position + len(quote_norm) + 80)]
         years = set(re.findall(r'\b20\d{2}\b', window))
+        # Any conflicting year in the cited occurrence's window makes this
+        # exception unsafe, even if an unrelated same-window footer happens
+        # to contain the row year too.
         if years and years - row_years:
             return False
     return True
@@ -563,11 +591,14 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                         ancestry_proves_root = False
                     if ancestry_proves_root:
                         dated = str(row.get('date') or row.get('deadline') or '')
+                        date_entry = (by_ref.get(field_refs.get('date'))
+                                      if field_refs.get('date') else entry)
                         date_quote = evidence.get('date')
                         if isinstance(date_quote, dict):
                             date_quote = date_quote.get('quote')
-                        if not _date_evidence_year_matches(entry, date_quote,
-                                                           dated):
+                        if (date_entry is None or
+                                not _date_evidence_year_matches(
+                                    date_entry, date_quote, dated)):
                             ancestry_proves_root = False
                 if (not ancestry_proves_root and
                         (len(content) != 1 or not roots

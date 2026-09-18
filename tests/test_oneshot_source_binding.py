@@ -173,6 +173,9 @@ def test_relative_date_without_a_trusted_reference_remains_unclassified():
 @pytest.mark.parametrize('quote,row_date', [
     ('9/13', '2026-09-14'),
     ('Sept. 18', '2026-09-19'),
+    ('2026-09-13 through 2026-09-15', '2026-09-14'),
+    ('September 13, 2026 through September 15, 2026', '2026-09-14'),
+    ('September 18 and 19, 2026', '2026-09-19'),
 ])
 def test_unsupported_date_forms_do_not_become_false_contradictions(
         quote, row_date):
@@ -495,8 +498,11 @@ def test_same_thread_attachment_date_year_is_checked_in_selected_source_part():
     parsed = {'events': [{
         'title': 'Family Fun', 'date': '2026-09-18', 'source_kind': 'email',
         'source_ref': attachment.source_ref, '_source_grouped_input': True,
-        'source_evidence': {'identity': 'Family Fun',
-                            'date': 'September 18'},
+        'source_evidence': {
+            'identity': 'Family Fun',
+            'date': {'source_ref': attachment.source_ref,
+                     'quote': 'September 18'},
+        },
     }], 'action_items': []}
     with pytest.raises(sb.SourceBindingError,
                        match='does not identify one source'):
