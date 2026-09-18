@@ -282,6 +282,49 @@ def test_upload_post_does_not_call_parser(app, temp_db):
     assert '/upload/working/job-test' in (resp.headers.get('Location') or '')
 
 
+def test_upload_declared_oversize_rejected_before_file_access(app, temp_db):
+    import web_server as ws
+    uid = temp_db.create_user('oversize@example.com', 'g-oversize', 'Alix')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1, is_active=1)
+    with app.test_request_context(
+            '/upload', method='POST',
+            environ_overrides={'CONTENT_LENGTH': str(
+                upload_jobs.MAX_UPLOAD_BYTES + 256 * 1024 + 1)}):
+        from flask import session
+        session['user_id'] = uid
+        response = ws.upload_calendar()
+    assert 'over 10 MB' in response
+
+
+def test_upload_file_read_is_bounded(app, temp_db, monkeypatch):
+    import web_server as ws
+    uid = temp_db.create_user('bounded@example.com', 'g-bounded', 'Alix')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1, is_active=1)
+
+    class RecordingFile:
+        filename = 'calendar.pdf'
+        mimetype = 'application/pdf'
+        def __init__(self):
+            self.limit = None
+        def read(self, limit=-1):
+            self.limit = limit
+            return b'%PDF-' + b'x' * 200
+        def close(self):
+            pass
+
+    uploaded = RecordingFile()
+    with app.test_request_context('/upload', method='POST'):
+        from flask import session
+        session['user_id'] = uid
+        monkeypatch.setattr(ws.request, 'files', {'file': uploaded})
+        monkeypatch.setattr(upload_jobs, 'start_job',
+                            lambda *args, **kwargs: ('job-bounded', ''))
+        response = ws.upload_calendar()
+        monkeypatch.undo()
+    assert response.status_code in (301, 302, 303)
+    assert uploaded.limit == upload_jobs.MAX_UPLOAD_BYTES + 1
+
+
 def test_confirm_uses_server_job_and_retries_partial_events(app, monkeypatch):
     import web_server as ws
     from flask import session

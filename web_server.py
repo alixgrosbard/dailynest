@@ -44258,6 +44258,16 @@ def upload_calendar():
         )
 
     import upload_jobs
+    # Multipart framing and the small form fields add bounded overhead. This
+    # early check avoids touching request.files for obviously oversized bodies;
+    # requests without Content-Length still receive the bounded read below.
+    multipart_overhead = 256 * 1024
+    if (request.content_length
+            and request.content_length > upload_jobs.MAX_UPLOAD_BYTES + multipart_overhead):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That file is over 10 MB. Try a smaller photo or splitting the PDF.",
+        )
     f = request.files.get('file') or request.files.get('pdf')
     if f is None:
         return render_template('upload.html', user=user, children=children,
@@ -44268,7 +44278,7 @@ def upload_calendar():
         return render_template('upload.html', user=user, children=children,
                                error="No file selected. Pick a PDF or a photo and try again.")
 
-    file_bytes = f.read()
+    file_bytes = f.read(upload_jobs.MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
                                error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
