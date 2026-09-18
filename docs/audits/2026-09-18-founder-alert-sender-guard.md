@@ -26,3 +26,7 @@ On failure, review the added or removed paths in the assertion output. Confirm r
 This is conservative syntax matching, not whole-program execution analysis. It cannot prove which branches run or which address a variable holds. It does not follow arbitrary callbacks, complex alias assignments, computed imports, dynamic `getattr`, arbitrary HTTP/SMTP calls, or a new transport/helper name missing from the covered set. A change to recipients, content, or policy that keeps the same call-site count still requires normal code review and behavioral tests.
 
 The guard does not certify incident deduplication, durable retry, provider acceptance, delivered HTML, open rates, deployed flags, or scheduled operation. The broader alert audit and the requested daily business email remain separate work. Classifications are source-based and require parent review before merge; no production behavior or delivery proof is claimed.
+
+## Business-report consolidation review
+
+The previous scheduled morning report and its manual route no longer call the mail transport separately. Both use `business_report.send_business_report`, classified founder-only after inspecting its frozen request, shared daily identity, CAS claim, and provider-receipt handling. The exact manifest change removes those two old sites and adds one shared site. There are now 95 reviewed groups and 102 named calls, counted directly with high confidence; these remain static code counts, not production email volumes.

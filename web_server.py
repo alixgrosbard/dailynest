@@ -1499,51 +1499,68 @@ def _start_scheduler():
         except Exception as _plr_err:  # noqa: BLE001
             print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
 
-        # ============ MORNING QA REPORT ============
-        # The founder's ONE merged morning email: what the evening spot-check
-        # found and what the overnight fixer handled (Production Log). Runs
-        # daily at 10:45 UTC — after the
-        # 23:45 UTC evening sweep persisted findings and the overnight fixer
-        # logged its work. Threaded like every other interval/cron job so the
-        # assembly + Notion read + Resend send never hold APScheduler's
-        # max_instances=1 slot (see the scheduler-resilience comment above).
-        # The SEND is gated on MORNING_REPORT_ENABLED (default OFF, read at
-        # call time) so nothing emails until the founder flips it; the job
-        # otherwise assembles and no-ops.
+        # ============ MORNING BUSINESS REPORT ============
+        # Prepare delivered-letter quality evidence in small read-only passes
+        # before the report window. The quality worker owns its own bounded
+        # provider/model budget and persists only review facts.
+        def _business_report_quality_prepare_tick():
+            enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+            if enabled not in ('1', 'true', 'yes', 'on'):
+                return
+            prepare_now = datetime.now(pytz.timezone('America/New_York'))
+            if prepare_now.hour == 0 and prepare_now.minute == 0:
+                return
+            try:
+                from business_report_prepare import run_business_quality_tick
+                run_business_quality_tick(Database())
+            except Exception as _e:
+                print(f"[Scheduler] business report quality preparation failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_business_report_quality_prepare_tick, 'business_report_quality_prepare'),
+            trigger=CronTrigger(hour='0,1', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
+            id='business_report_quality_prepare',
+            name='Prepare delivered Digest quality for morning report',
+            replace_existing=True,
+        )
+        print("[Scheduler] Business report quality preparation started (00:15-01:45 ET, gated)")
+
+        # The existing job id is retained so deploys replace the former QA
+        # sender in place. It runs every 15 minutes through 08:45 ET; the
+        # time gate below makes 06:45 ET the primary send and later ticks
+        # same-morning retries only.
         def _morning_qa_report_tick():
+            now_et = datetime.now(pytz.timezone('America/New_York'))
+            if (now_et.hour, now_et.minute) < (6, 45) or now_et.hour >= 9:
+                return
             enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
             if enabled not in ('1', 'true', 'yes', 'on'):
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import (build_morning_report,
-                                            should_send_morning_report)
+                from business_report import send_business_report
                 notion = None
                 try:
                     from notion_api import NotionClient
                     notion = NotionClient()
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
-                subject, html, text = build_morning_report(Database(), notion)
-                if not should_send_morning_report(subject):
-                    print("[Scheduler] morning QA report quiet (all clear)")
-                    return
-                from email_service import send_email
-                to = (os.environ.get('NOTIFY_EMAIL')
-                      or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-                send_email(to, subject, html, text_body=text)
-                print(f"[Scheduler] morning QA report sent to {to}")
+                result = send_business_report(Database(), notion_client=notion,
+                                              now=now_et)
+                print(f"[Scheduler] morning business report {result.get('status')}")
             except Exception as _e:
-                print(f"[Scheduler] morning QA report failed: {_e}")
+                print(f"[Scheduler] morning business report failed: {_e}")
 
         scheduler.scheduler.add_job(
             func=_threaded(_morning_qa_report_tick, 'morning_qa_report'),
-            trigger=CronTrigger(hour=10, minute=45, timezone=pytz.utc),
+            trigger=CronTrigger(hour='6,7,8', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
             id='morning_qa_report',
-            name='Morning QA merged report (found + handled + waiting)',
+            name='Morning business report (previous ET day)',
             replace_existing=True,
         )
-        print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
+        print("[Scheduler] Morning business report started (06:45 ET plus 15-minute retries; gated on MORNING_REPORT_ENABLED)")
 
         # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
         # August), so the report can say who actually got a briefing.
@@ -27217,7 +27234,7 @@ def admin_qa_morning_report():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
-    from morning_report import build_morning_report
+    from business_report import build_business_report, send_business_report
 
     def _notion():
         try:
@@ -27228,7 +27245,10 @@ def admin_qa_morning_report():
             return None
 
     try:
-        subject, html, text = build_morning_report(Database(), _notion())
+        db = Database()
+        notion = _notion()
+        report_now = datetime.now(pytz.timezone('America/New_York'))
+        subject, html, text = build_business_report(db, notion, now=report_now)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -27236,15 +27256,13 @@ def admin_qa_morning_report():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            result = send_business_report(db, notion_client=notion,
+                                          now=report_now, allow_manual=True)
+            return {'status': result.get('status'), 'subject': subject}, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
-    return {'status': 'ok', 'subject': subject, 'text': text}, 200
+    return {'status': 'ok', 'subject': subject, 'html': html, 'text': text}, 200
 
 
 @app.route('/admin/digest-policy-gate', methods=['GET', 'POST'])

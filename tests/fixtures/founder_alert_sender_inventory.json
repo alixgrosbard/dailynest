@@ -44,6 +44,14 @@
       "policy": "Alert only for a confirmed pending Publish this card blocked by missing credentials; retain cooldown."
     },
     {
+      "module": "business_report.py",
+      "qualname": "send_business_report",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "One previous-day business report for the founder. Shared scheduled/manual sender freezes destination, sender, body and idempotency key; durable CAS claims; bounded same-morning scheduled retries; explicit manual same-day send; never resends customer mail. Provider acceptance is not delivered-email proof."
+    },
+    {
       "module": "calendar_connect.py",
       "qualname": "send_guinea_pig_email",
       "callee": "send_email",
@@ -637,14 +645,6 @@
     },
     {
       "module": "web_server.py",
-      "qualname": "_start_scheduler._morning_qa_report_tick",
-      "callee": "send_email",
-      "count": 1,
-      "classification": "founder",
-      "policy": "Scheduled merged QA report; current all-clear suppression preserved."
-    },
-    {
-      "module": "web_server.py",
       "qualname": "admin_demo_funnel_test_send",
       "callee": "send_email",
       "count": 1,
@@ -730,14 +730,6 @@
       "count": 1,
       "classification": "manual-test",
       "policy": "Explicit customer trial-ending template preview."
-    },
-    {
-      "module": "web_server.py",
-      "qualname": "admin_qa_morning_report",
-      "callee": "send_email",
-      "count": 1,
-      "classification": "manual-test",
-      "policy": "Explicit admin send=1 of founder morning report; dry response otherwise."
     },
     {
       "module": "web_server.py",
