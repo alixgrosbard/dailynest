@@ -355,6 +355,10 @@ PRESETS = {
         'generic': True,
         'domains': ('mpls.k12.mn.us', 'mpschools.org'),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1773169079/'
+            'mplsk12mnus/ge5clwh0shgydwvthwbs/'
+            'SYCalendar-English-2026-27.pdf'),
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
         'schools': ('keewaydin',),
         'dates': MPS_2026_27,
@@ -370,6 +374,9 @@ PRESETS = {
         'families': ('krissi85de@gmail.com',),
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'place_words': ('cobb', 'cobbk12', 'kennesaw', 'harrison high'),
         'dates': COBB_HARRISON_HIGH_2026_27,
     },
@@ -378,6 +385,9 @@ PRESETS = {
         'school_name': 'Lost Mountain Middle School',
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'dates': COBB_LOST_MOUNTAIN_MIDDLE_2026_27,
     },
 
@@ -386,6 +396,7 @@ PRESETS = {
         'school_name': 'Ethical Culture Fieldston School',
         'domains': ('ecfs.org',),
         'timezone': 'America/New_York',
+        'source_url': 'https://www.ecfs.org/ecfs-short-calendar/',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
     },
     'avenues-ny-2026-27': {
@@ -404,6 +415,9 @@ PRESETS = {
         'families': ('norafmurphy@gmail.com',),
         'domains': ('hopkinsschools.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://www.hopkinsschools.org/fs/resource-manager/view/'
+            'b207b195-c695-41e7-869b-0cd2d6158af3'),
         'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
         'dates': HOPKINS_EISENHOWER_2026_27,
     },
@@ -412,6 +426,10 @@ PRESETS = {
         'school_name': 'Waverly Park',
         'domains': ('fwisd.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1789593116/fwisdorg/'
+            'jucfh8l7efkl4n1nio8g/'
+            'Calendar-2026-2027_Traditional-English.pdf'),
         'place_words': ('fwisd', 'fort worth', 'fortworth'),
         'dates': FWISD_WAVERLY_PARK_2026_27,
     },
@@ -919,6 +937,56 @@ def preset_for_calendar_row(cal):
         if _preset_key(preset) in keys:
             return preset
     return None
+
+
+def valid_published_source_url(value):
+    """Return a safe public HTTP(S) source URL, never a browser capability."""
+    raw = str(value or '').strip()
+    if (not raw or any(char in raw for char in '\\"\'<>')
+            or any(ord(char) < 33 or char.isspace() for char in raw)):
+        return ''
+    try:
+        parsed = urlparse(raw)
+        parsed.port
+    except (TypeError, ValueError):
+        return ''
+    if (parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or not _url_is_fetchable(raw)):
+        return ''
+    try:
+        import ipaddress
+        address = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        return ''
+    return raw
+
+
+def published_source_url(cal, event_row):
+    """The source bound to this stored calendar and exact published row."""
+    if not isinstance(cal, dict) or not isinstance(event_row, dict):
+        return ''
+    for candidate in (cal.get('feed_url'), cal.get('source')):
+        safe = valid_published_source_url(candidate)
+        if safe:
+            return safe
+    preset = preset_for_calendar_row(cal)
+    if not preset:
+        return ''
+    source_url = valid_published_source_url(preset.get('source_url'))
+    if not source_url:
+        return ''
+    date = str(event_row.get('date') or '')[:10]
+    title = str(event_row.get('title') or '').strip()
+    for published in preset.get('dates') or ():
+        if (str(published.get('date') or '')[:10] == date
+                and str(published.get('end_date') or published.get('date') or '')[:10]
+                    == str(event_row.get('end_date') or event_row.get('date') or '')[:10]
+                and _structure_titles_match(title, published.get('title'))):
+            return source_url
+    return ''
 
 
 def _row_allowed(cal, typed_name, user_ctx):
