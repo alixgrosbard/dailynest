@@ -117,6 +117,23 @@ def test_identity_must_be_in_the_amendment_proposition_not_another_sentence():
 
 
 @pytest.mark.parametrize('body', [
+    ('Springfield varsity football game remains at 6 PM / Riverdale varsity '
+     'soccer game amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Unlike Springfield varsity football game Riverdale varsity soccer game '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Springfield varsity football game (Riverdale varsity soccer game) '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Springfield varsity football game: Riverdale varsity soccer game '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+])
+def test_ambiguous_pre_amendment_subject_cannot_retime_named_target(body):
+    from source_backed_amendments import amendment_identity_matches
+
+    assert not amendment_identity_matches(
+        'Springfield varsity football game', body, '2026-09-22', '17:00')
+
+
+@pytest.mark.parametrize('body', [
     ('Springfield varsity football game remains at 6 PM; Riverdale varsity '
      'soccer game amended kickoff to 5pm - instead of 6pm. Tuesday September 22.'),
     ('Springfield varsity football game remains at 6 PM, but Riverdale varsity '
@@ -150,6 +167,45 @@ def test_acronym_bridge_requires_current_statement_with_new_clock_and_day():
     assert not amendment_identity_matches(
         'HHS Girls Soccer Youth Appreciation Night', old_clock_only,
         '2026-09-18', '17:00')
+
+
+def test_acronym_bridge_requires_ordered_non_acronym_title_prefix():
+    from source_backed_amendments import amendment_identity_matches
+
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Bayside '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Boys Soccer Youth Appreciation Night vs Bayside plays at 5pm on 9/18.'
+    )
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
+
+
+def test_acronym_bridge_cannot_borrow_later_team_words_after_its_acronym():
+    from source_backed_amendments import amendment_identity_matches
+
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Bayside '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Boys Soccer cheers on GHS Girls Soccer Team vs Bayside at 5pm on 9/18.'
+    )
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
+
+
+@pytest.mark.parametrize('body', [
+    ('HHS Athletics: Harbor Girls Varsity Soccer Youth Appreciation Night vs '
+     'Bayside amended kickoff to 5pm - instead of 7pm. '
+     'HHS Girls Soccer Team vs Bayside at 5pm on 9/18.'),
+    ('RHS Girls Varsity Soccer Youth Appreciation Night vs Bayside amended '
+     'kickoff to 5pm - instead of 7pm. '
+     'HHS Girls Soccer Team vs Bayside at 5pm on 9/18.'),
+])
+def test_acronym_bridge_rejects_acronym_in_or_competing_with_amendment_subject(body):
+    from source_backed_amendments import amendment_identity_matches
+
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
 
 
 def test_acronym_bridge_keeps_immediately_linked_activity_context():

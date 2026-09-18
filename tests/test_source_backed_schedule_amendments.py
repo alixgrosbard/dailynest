@@ -357,7 +357,19 @@ def test_state_store_error_restores_or_drops_projected_amendment(temp_db, monkey
     assert not [row for row in dropped['events'] if 'Soccer' in row['title']]
 
 
-def test_other_event_amendment_cannot_project_or_write_target_schedule(temp_db):
+@pytest.mark.parametrize('source_body', [
+    CROSS_EVENT_AMENDMENT,
+    ('Springfield varsity football game remains at 6 PM / Riverdale varsity '
+     'soccer game amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Unlike Springfield varsity football game Riverdale varsity soccer game '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Springfield varsity football game (Riverdale varsity soccer game) '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Springfield varsity football game: Riverdale varsity soccer game '
+     'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+])
+def test_other_event_amendment_cannot_project_or_write_target_schedule(
+        temp_db, source_body):
     """Whole-email token overlap cannot retime a different same-day event."""
     from oneshot_digest import reconcile_source_backed_schedule_amendments
     from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
@@ -380,7 +392,7 @@ def test_other_event_amendment_cannot_project_or_write_target_schedule(temp_db):
     sources = [{
         'gmail_id': 'new-source', 'source_mailbox_user_id': 'mailbox-1',
         'subject': 'Schedule update', 'sender': 'athletics@example.test',
-        'date': '2026-09-21 08:00:00', 'body': CROSS_EVENT_AMENDMENT,
+        'date': '2026-09-21 08:00:00', 'body': source_body,
     }]
     projected = reconcile_source_backed_schedule_amendments(
         parsed, stored, sources, '2026-09-21')
@@ -400,8 +412,8 @@ def test_other_event_amendment_cannot_project_or_write_target_schedule(temp_db):
     forged_current_process_update = {
         'kind': 'event', 'item_id': 'football', 'confirmed': True,
         'values': {'start_time': '2026-09-22 17:00:00'},
-        'field_quotes': {'start_time': CROSS_EVENT_AMENDMENT},
-        'evidence_quote': CROSS_EVENT_AMENDMENT,
+        'field_quotes': {'start_time': source_body},
+        'evidence_quote': source_body,
         'source_email_ids': ['new-source'],
         '_source_backed_amendment': {
             'proof': SOURCE_BACKED_AMENDMENT_PROOF,

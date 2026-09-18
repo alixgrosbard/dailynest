@@ -189,6 +189,112 @@ def _amendment_proposition(body):
                      right).split())
 
 
+_SUBJECT_AMENDMENT_VERB = re.compile(r'\b(?:amended|changed|moved)\b', re.I)
+_SUBJECT_AMBIGUITY = re.compile(
+    r'\b(?:unlike|compared\s+(?:with|to)|rather\s+than)\b|[\[\]()\/]', re.I)
+_SUBJECT_BETWEEN = _NOISE | {'varsity'}
+_SUBJECT_CARRIER = {'game', 'team', 'has', 'an', 'a', 'the'}
+
+
+def _amendment_subject(proposition):
+    """Return only the local subject immediately before the amendment verb."""
+    match = _SUBJECT_AMENDMENT_VERB.search(str(proposition or ''))
+    if not match:
+        return ''
+    return str(proposition)[:match.start()].strip()
+
+
+def _subject_tail_is_allowed(tail):
+    """Allow only a carrier or an explicit opponent phrase before the verb."""
+    if not tail or all(token in _SUBJECT_CARRIER for token in tail):
+        return True
+    if tail[0] not in {'vs', 'versus'}:
+        return False
+    carrier_index = next(
+        (index for index, token in enumerate(tail[1:], 1)
+         if token in _SUBJECT_CARRIER), len(tail))
+    opponent = tail[1:carrier_index]
+    return bool(opponent) and all(
+        token in _SUBJECT_CARRIER for token in tail[carrier_index:])
+
+
+def _ordered_amendment_subject_matches(title, proposition, *, omit_token=''):
+    """Prove a title is the amendment subject with no unknown trailing prose."""
+    subject = _amendment_subject(proposition)
+    if not subject or _SUBJECT_AMBIGUITY.search(subject):
+        return False
+    title_tokens = _identity_tokens(title)
+    if omit_token:
+        title_tokens = [token for token in title_tokens
+                        if token != omit_token]
+    if len(title_tokens) < 3:
+        return False
+    subject_tokens = re.findall(r'[a-z0-9]+', subject.casefold())
+    for start, token in enumerate(subject_tokens):
+        if token != title_tokens[0]:
+            continue
+        position = start + 1
+        matched = True
+        for expected in title_tokens[1:]:
+            while position < len(subject_tokens) and \
+                    subject_tokens[position] in _SUBJECT_BETWEEN and \
+                    subject_tokens[position] != expected:
+                position += 1
+            if position >= len(subject_tokens) or \
+                    subject_tokens[position] != expected:
+                matched = False
+                break
+            position += 1
+        if matched and _subject_tail_is_allowed(subject_tokens[position:]):
+            return True
+    return False
+
+
+def _ordered_title_prefix_in_bridge(title, clause, acronym_token):
+    """Require the bridge's first two non-acronym title tokens after its acronym."""
+    title_tokens = [token for token in _identity_tokens(title)
+                    if token != acronym_token]
+    opponent_tokens = _opponent_tokens(title)
+    core = [token for token in title_tokens if token not in opponent_tokens]
+    if len(core) < 2:
+        return False
+    clause_tokens = re.findall(r'[a-z0-9]+', str(clause or '').casefold())
+    acronym_indexes = [index for index, token in enumerate(clause_tokens)
+                       if token == acronym_token]
+    if len(acronym_indexes) != 1:
+        return False
+    position = acronym_indexes[0] + 1
+    matched_count = 0
+    while matched_count < len(core):
+        expected = core[matched_count]
+        while position < len(clause_tokens) and \
+                clause_tokens[position] == 'varsity' and \
+                clause_tokens[position] != expected:
+            position += 1
+        if position >= len(clause_tokens):
+            break
+        if clause_tokens[position] != expected:
+            # Missing core words can only be a trailing suffix.  An unrelated
+            # word before the first two core tokens is another event.
+            tail = clause_tokens[position:]
+            return bool(
+                matched_count >= 2 and
+                tail and tail[0] in {'team', 'game', 'vs', 'versus',
+                                     'plays', 'at'} and
+                not any(token in core[matched_count:] for token in tail))
+        position += 1
+        matched_count += 1
+    return matched_count >= 2
+
+
+def _bridge_clause_is_certain(clause):
+    """A bridge cannot supply identity when it is speculative or negated."""
+    text = str(clause or '')
+    return not (('?' in text) or _UNCERTAIN_AMENDMENT.search(text) or
+                re.search(r"\b(?:if|unless|whether|not|never)\b|\b\w+n['’]t\b",
+                          text, re.I))
+
+
 def _opponent_tokens(text):
     """Extract distinctive opponent words from a plainly stated vs clause."""
     match = re.search(
@@ -320,9 +426,16 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock):
     acronym = raw_acronyms[0]
     tokens = _identity_tokens(title)
     acronym_token = acronym.casefold()
-    proposition_tokens = set(re.findall(r'[a-z0-9]+', proposition.casefold()))
-    missing = set(tokens) - proposition_tokens
-    if missing != {acronym_token} or not has_identity_phrase(title, proposition):
+    subject = _amendment_subject(proposition)
+    if (re.search(r'(?<!\w)' + re.escape(acronym) + r'(?!\w)', subject, re.I) or
+            any(found != acronym for found in re.findall(r'\b[A-Z]{2,}\b', subject))):
+        # A bridge only covers the one narrow spelled-out-versus-acronym gap.
+        # If the stored acronym is already in the amendment subject, direct
+        # matching must carry it.  A different explicit acronym is an unsafe
+        # competing organization, not an alias we can infer.
+        return ''
+    if not _ordered_amendment_subject_matches(
+            title, proposition, omit_token=acronym_token):
         return ''
     amendment_opponent = _opponent_tokens(proposition)
     if not amendment_opponent:
@@ -333,12 +446,12 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock):
         for clause_index, clause in enumerate(_bounded_clauses(statement)):
             if not re.search(r'(?<!\w)' + re.escape(acronym) + r'(?!\w)', clause):
                 continue
-            statement_tokens = set(re.findall(r'[a-z0-9]+', clause.casefold()))
-            if len((set(tokens) - {acronym_token}) & statement_tokens) < 2:
+            if not _ordered_title_prefix_in_bridge(title, clause, acronym_token):
                 continue
             statement_clocks = {clock(value) for value in re.findall(
                 r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', clause, re.I)}
-            if (statement_clocks != {new_clock} or not names_day(clause, day)):
+            if (statement_clocks != {new_clock} or not names_day(clause, day) or
+                    not _bridge_clause_is_certain(clause)):
                 continue
             bridge_opponent = _opponent_tokens(clause)
             if amendment_opponent <= bridge_opponent:
@@ -378,8 +491,7 @@ def amendment_identity_context(title, body, day, new_clock):
     proposition = _amendment_proposition(body)
     if not proposition:
         return ''
-    if (has_all_identity_tokens(title, proposition) and
-            has_identity_phrase(title, proposition)):
+    if _ordered_amendment_subject_matches(title, proposition):
         if not _direct_day_is_associated(body, proposition, day, new_clock):
             return ''
         following_activity = _following_activity_after_amendment(
