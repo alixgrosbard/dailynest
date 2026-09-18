@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 
 from database import Database
@@ -13,14 +15,15 @@ def family(tmp_path):
     return db, owner, partner
 
 
-def _parsed():
+def _parsed(day=None):
+    day = day or (date.today() + timedelta(days=3)).isoformat()
     return {
         'events': [{
-            'title': 'Field trip', 'date': '2026-09-21', 'child': 'Casey',
+            'title': 'Field trip', 'date': day, 'child': 'Casey',
             'source_subject': 'Field trip details',
         }],
         'action_items': [{
-            'task': 'Return form', 'deadline': '2026-09-21', 'child': 'Casey',
+            'task': 'Return form', 'deadline': day, 'child': 'Casey',
             'source_subject': 'Field trip details',
         }],
     }
@@ -140,46 +143,66 @@ def test_pregraded_without_fetched_emails_does_not_restore_mailbox(
         _parsed(), _emails(partner), require_subject_proof=True)
     result = oneshot_digest.run_oneshot_digest(
         db, owner, parsed=parsed, emails=None, persist=True, check=False,
-        as_of='2026-09-18')
+        as_of=date.today().isoformat())
     assert 'error' not in result
     assert db.get_pending_event(result['events'][0]['event_id'])[
         'source_mailbox_user_id'] in (None, '')
 
 
-def test_run_oneshot_digest_pregraded_legacy_flow_keeps_partner_mailbox(
-        family, monkeypatch):
+@pytest.mark.parametrize('mailbox_kind', ['owner', 'partner'])
+def test_run_oneshot_digest_pregraded_legacy_flow_restores_proof_after_deepcopy(
+        family, monkeypatch, mailbox_kind):
+    import digest_sender
     import oneshot_digest
 
     db, owner, partner = family
+    mailbox = owner if mailbox_kind == 'owner' else partner
     monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    monkeypatch.setenv('SECRET_KEY', 'legacy-source-test-secret')
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '0')
+    stamped = oneshot_digest.attach_source_from_emails(
+        _parsed(), _emails(mailbox), require_subject_proof=True)
     result = oneshot_digest.run_oneshot_digest(
-        db, owner, emails=_emails(partner), persist=True, check=False,
-        as_of='2026-09-18', parsed=_parsed())
+        db, owner, emails=_emails(mailbox), persist=True, check=False,
+        as_of=date.today().isoformat(), parsed=stamped)
     assert 'error' not in result
     event = db.get_pending_event(result['events'][0]['event_id'])
     action = db.get_action_item(result['action_items'][0]['_action_id'])
-    assert event['source_mailbox_user_id'] == partner
-    assert action['source_mailbox_user_id'] == partner
+    assert event['source_mailbox_user_id'] == mailbox
+    assert action['source_mailbox_user_id'] == mailbox
+    sender = digest_sender.DigestSender(None, 'https://dailynest.io', db, owner)
+    event_html = sender._v2_render_event_row(dict(result['events'][0], **event))
+    action_html = sender._v2_render_action_row(dict(result['action_items'][0], **action))
+    assert '<a href="' in event_html and '>See email</a>' in event_html
+    assert '<a href="' in action_html and '>See email</a>' in action_html
 
 
-def test_run_oneshot_digest_ordinary_legacy_flow_keeps_partner_mailbox(
-        family, monkeypatch):
+@pytest.mark.parametrize('mailbox_kind', ['owner', 'partner'])
+def test_run_oneshot_digest_ordinary_legacy_flow_keeps_mailbox(
+        family, monkeypatch, mailbox_kind):
     import copy
+    import digest_sender
     import oneshot_digest
 
     db, owner, partner = family
+    mailbox = owner if mailbox_kind == 'owner' else partner
     monkeypatch.setenv('SOURCE_LINK_PROOF', '1')
+    monkeypatch.setenv('SECRET_KEY', 'legacy-source-test-secret')
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '0')
     graded = _parsed()
     monkeypatch.setattr(
         oneshot_digest, '_brief_daily',
         lambda *args, **kwargs: (copy.deepcopy(graded), None, {}, False))
     result = oneshot_digest.run_oneshot_digest(
-        db, owner, emails=_emails(partner), persist=True, check=False,
-        as_of='2026-09-18')
+        db, owner, emails=_emails(mailbox), persist=True, check=False,
+        as_of=date.today().isoformat())
     assert 'error' not in result
     event = db.get_pending_event(result['events'][0]['event_id'])
     action = db.get_action_item(result['action_items'][0]['_action_id'])
-    assert event['source_mailbox_user_id'] == partner
-    assert action['source_mailbox_user_id'] == partner
+    assert event['source_mailbox_user_id'] == mailbox
+    assert action['source_mailbox_user_id'] == mailbox
+    sender = digest_sender.DigestSender(None, 'https://dailynest.io', db, owner)
+    event_html = sender._v2_render_event_row(dict(result['events'][0], **event))
+    action_html = sender._v2_render_action_row(dict(result['action_items'][0], **action))
+    assert '<a href="' in event_html and '>See email</a>' in event_html
+    assert '<a href="' in action_html and '>See email</a>' in action_html
