@@ -15896,8 +15896,15 @@ def _bound_context_identity(value):
     return value if _BOUND_CONTEXT_IDENTITY_RE.fullmatch(value) else None
 
 
-def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
-    """Accept a complete server binding for a context-only letter only."""
+def _valid_bound_context_only_letter(db, user_id, parsed, today_iso,
+                                     require_all=False):
+    """Accept a server binding with at least one current context row.
+
+    Non-persisted renders may legitimately lose one bound row after a parent
+    Hide; the renderer filters that row and keeps any still-valid siblings.
+    Persistence revalidation passes ``require_all`` so a changed binding is
+    still rejected fail-closed before durable writes.
+    """
     if not isinstance(parsed, dict):
         return False
     rows = parsed.get('_memory_context_rows')
@@ -15958,17 +15965,20 @@ def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
             return False
         fact = fact_matches[0]
         status = str(fact.get('status', fact.get('lifecycle_status', ''))).strip().casefold()
-        if status != 'active' or any(
+        hidden = status != 'active' or any(
                 isinstance(decision, dict) and not decision.get('undone_at')
                 and str(decision.get('decision_action') or '').casefold() == 'hide'
-                for decision in fact.get('parent_decision') or []):
-            return False
+                for decision in fact.get('parent_decision') or [])
+        if hidden:
+            if require_all:
+                return False
+            continue
         if fact.get('revision') != row.get('revision'):
             return False
         if not _bound_context_row_has_content(row):
             return False
         eligible_rows += 1
-    return eligible_rows == len(rows) and eligible_rows > 0
+    return (eligible_rows == len(rows) if require_all else eligible_rows) > 0
 
 
 def _valid_memory_display_before_persist(db, user_id, parsed, today_iso):
@@ -15989,7 +15999,8 @@ def _valid_memory_display_before_persist(db, user_id, parsed, today_iso):
     for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring',
                 'coming_up'):
         probe[key] = []
-    return _valid_bound_context_only_letter(db, user_id, probe, today_iso)
+    return _valid_bound_context_only_letter(
+        db, user_id, probe, today_iso, require_all=True)
 
 
 def _bound_context_row_has_content(row):
