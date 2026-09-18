@@ -38666,6 +38666,12 @@ def _claim_and_release_held_digest(db, hold, recipients):
                     db=db, parsed=_saved.get('parsed') or {},
                     calendar_builder=_calendar_builder)
                 if _patch_stats.get('patched'):
+                    # Validate candidate bytes before making the durable
+                    # source freeze visible to the releaser.
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        _patched, owner_id=claimed.get('user_id'), db=db,
+                        base_url='https://dailynest.io')
                     state['source_control_freeze'] = {
                         'version': 1,
                         'sha256': _patch_stats['sha256'],
