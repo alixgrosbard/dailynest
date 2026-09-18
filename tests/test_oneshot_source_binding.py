@@ -152,6 +152,47 @@ def test_direct_date_range_accepts_a_day_inside_the_range():
     assert parsed['events'][0]['gmail_id'] == 'newsletter'
 
 
+@pytest.mark.parametrize('quote,row_date', [
+    ('2026-09-18', '2026-09-18'),
+    ('DTSTART:20260918', '2026-09-18'),
+    ('Friday, September 18', '2026-09-18'),
+])
+def test_full_quote_supported_dates_match_the_row(quote, row_date):
+    registry = sb.build_registry([{
+        'gmail_id': 'explicit-date', 'subject': 'School notice',
+        'sender': 'School', 'body': f'Picture Day is {quote}.',
+    }], 'user-1', mailbox_user_id='mailbox-user-1')
+    source = registry.entries[0]
+    parsed = {'events': [{
+        'title': 'Picture Day', 'date': row_date,
+        'source_kind': 'email', 'source_ref': source.source_ref,
+        'source_evidence': {'identity': 'Picture Day', 'date': quote},
+    }], 'action_items': []}
+
+    sb.bind_parsed_rows(parsed, registry)
+    assert parsed['events'][0]['gmail_id'] == 'explicit-date'
+
+
+@pytest.mark.parametrize('quote,row_date', [
+    ('2026-09-17', '2026-09-18'),
+    ('September 17, 2026', '2026-09-18'),
+])
+def test_full_quote_supported_dates_reject_explicit_mismatch(quote, row_date):
+    registry = sb.build_registry([{
+        'gmail_id': 'explicit-mismatch', 'subject': 'School notice',
+        'sender': 'School', 'body': f'Picture Day is {quote}.',
+    }], 'user-1', mailbox_user_id='mailbox-user-1')
+    source = registry.entries[0]
+    parsed = {'events': [{
+        'title': 'Picture Day', 'date': row_date,
+        'source_kind': 'email', 'source_ref': source.source_ref,
+        'source_evidence': {'identity': 'Picture Day', 'date': quote},
+    }], 'action_items': []}
+
+    with pytest.raises(sb.SourceBindingError, match='date evidence'):
+        sb.bind_parsed_rows(parsed, registry)
+
+
 def test_relative_date_without_a_trusted_reference_remains_unclassified():
     registry = sb.build_registry([{
         'gmail_id': 'relative', 'subject': 'School notice',
@@ -176,6 +217,9 @@ def test_relative_date_without_a_trusted_reference_remains_unclassified():
     ('2026-09-13 through 2026-09-15', '2026-09-14'),
     ('September 13, 2026 through September 15, 2026', '2026-09-14'),
     ('September 18 and 19, 2026', '2026-09-19'),
+    ('September 18,19,2026', '2026-09-19'),
+    ('September 18 & 19, 2026', '2026-09-19'),
+    ('9/13/2026 - 9/15/2026', '2026-09-14'),
 ])
 def test_unsupported_date_forms_do_not_become_false_contradictions(
         quote, row_date):

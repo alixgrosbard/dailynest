@@ -209,25 +209,33 @@ _MONTH_NUMBERS = {
 _MONTH_WORD = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|' \
               r'may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|' \
               r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
-_MONTH_RANGE_RE = re.compile(
-    rf'\b(?P<month>{_MONTH_WORD})\s+(?P<start>\d{{1,2}})'
-    rf'(?:st|nd|rd|th)?\s*(?:-|–|—|to|through|thru)\s*'
+_WEEKDAY = (r'(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|'
+            r'thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)')
+_DATE_PREFIX = rf'(?:{_WEEKDAY}\s*,?\s*)?'
+_MONTH_RANGE_FULL_RE = re.compile(
+    rf'^\s*{_DATE_PREFIX}(?P<month>{_MONTH_WORD})\s+'
+    rf'(?P<start>\d{{1,2}})(?:st|nd|rd|th)?\s*'
+    rf'(?:-|–|—|to|through|thru)\s*'
     rf'(?:(?P<end_month>{_MONTH_WORD})\s+)?'
     rf'(?P<end>\d{{1,2}})(?:st|nd|rd|th)?'
-    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\b', re.I)
-_MONTH_DATE_RE = re.compile(
-    rf'\b(?P<month>{_MONTH_WORD})\s+(?P<day>\d{{1,2}})'
-    rf'(?:st|nd|rd|th)?(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\b',
+    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\s*[.,;]?\s*$',
+    re.I)
+_MONTH_DATE_FULL_RE = re.compile(
+    rf'^\s*{_DATE_PREFIX}(?P<month>{_MONTH_WORD})\s+'
+    rf'(?P<day>\d{{1,2}})(?:st|nd|rd|th)?'
+    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\s*[.,;]?\s*$',
     re.I)
 _ISO_DATE_RE = re.compile(
-    r'(?<!\d)(?P<year>19\d{2}|20\d{2})[-/](?P<month>\d{1,2})'
-    r'[-/](?P<day>\d{1,2})(?!\d)')
+    rf'^\s*(?:DTSTART\s*:\s*)?{_DATE_PREFIX}'
+    r'(?P<year>19\d{2}|20\d{2})[-/](?P<month>\d{1,2})'
+    r'[-/](?P<day>\d{1,2})\s*[.,;]?\s*$', re.I)
 _COMPACT_DATE_RE = re.compile(
-    r'(?<!\d)(?P<year>19\d{2}|20\d{2})(?P<month>\d{2})'
-    r'(?P<day>\d{2})(?!\d)')
+    r'^\s*DTSTART\s*:\s*(?P<year>19\d{2}|20\d{2})'
+    r'(?P<month>\d{2})(?P<day>\d{2})\s*[.,;]?\s*$', re.I)
 _US_DATE_RE = re.compile(
-    r'(?<!\d)(?P<month>\d{1,2})/(?P<day>\d{1,2})/'
-    r'(?P<year>19\d{2}|20\d{2})(?!\d)')
+    rf'^\s*{_DATE_PREFIX}(?P<month>\d{{1,2}})/'
+    r'(?P<day>\d{1,2})/(?P<year>19\d{2}|20\d{2})'
+    r'\s*[.,;]?\s*$', re.I)
 
 
 def _row_day(dated):
@@ -249,55 +257,32 @@ def _safe_date(year, month, day):
 
 
 def _date_values_from_quote(quote, target_year):
-    """Parse the small set of explicit date forms already used by sources."""
+    """Parse a complete, unambiguous explicit date quote."""
     text = str(quote or '')
-    values = set()
-    spans = []
-
-    def add_range(match, start_month, end_month, start_day, end_day, year):
-        chosen_year = int(year or target_year)
-        first = _safe_date(chosen_year, start_month, start_day)
-        last = _safe_date(chosen_year, end_month, end_day)
-        if not first or not last or last < first:
-            return False
-        if (last - first).days > 370:
-            return False
-        values.update(first + _timedelta(days=offset)
-                      for offset in range((last - first).days + 1))
-        return True
-
-    for match in _MONTH_RANGE_RE.finditer(text):
+    match = _MONTH_RANGE_FULL_RE.fullmatch(text)
+    if match:
         start_month = _MONTH_NUMBERS[match.group('month').casefold()]
         end_month = _MONTH_NUMBERS[(match.group('end_month') or
                                     match.group('month')).casefold()]
-        if not add_range(match, start_month, end_month, match.group('start'),
-                         match.group('end'), match.group('year')):
-            return None
-        spans.append(match.span())
-
-    for pattern in (_ISO_DATE_RE, _COMPACT_DATE_RE, _US_DATE_RE):
-        for match in pattern.finditer(text):
-            if any(start <= match.start() < end for start, end in spans):
-                continue
-            year = int(match.group('year'))
-            day = _safe_date(year, match.group('month'), match.group('day'))
-            if not day:
-                return None
-            values.add(day)
-            spans.append(match.span())
-
-    for match in _MONTH_DATE_RE.finditer(text):
-        if any(start <= match.start() < end for start, end in spans):
-            continue
-        month = _MONTH_NUMBERS[match.group('month').casefold()]
         year = int(match.group('year') or target_year)
-        day = _safe_date(year, month, match.group('day'))
-        if not day:
+        first = _safe_date(year, start_month, match.group('start'))
+        last = _safe_date(year, end_month, match.group('end'))
+        if not first or not last or last < first or (last - first).days > 370:
             return None
-        values.add(day)
-        spans.append(match.span())
+        return {first + _timedelta(days=offset)
+                for offset in range((last - first).days + 1)}
 
-    return values or None
+    for pattern in (_ISO_DATE_RE, _COMPACT_DATE_RE, _US_DATE_RE,
+                    _MONTH_DATE_FULL_RE):
+        match = pattern.fullmatch(text)
+        if not match:
+            continue
+        year = int(match.group('year') or target_year)
+        month = match.group('month')
+        month = _MONTH_NUMBERS.get(month.casefold(), month)
+        day = _safe_date(year, month, match.group('day'))
+        return {day} if day else None
+    return None
 
 
 def _explicit_date_evidence_status(quote, dated):
@@ -313,19 +298,6 @@ def _explicit_date_evidence_status(quote, dated):
         return 'unsupported'
     quote_norm = _norm(quote)
     if not quote_norm:
-        return 'unsupported'
-    # Do not treat one recognized substring as proof for a larger list or
-    # range that this small parser cannot interpret as a whole.
-    month_ranges = list(_MONTH_RANGE_RE.finditer(str(quote or '')))
-    if re.search(r'\band\b', quote_norm, re.I):
-        return 'unsupported'
-    if re.search(r'\b(?:through|thru|to)\b', quote_norm, re.I):
-        if not month_ranges:
-            return 'unsupported'
-    explicit_numeric = (r'(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|'
-                        r'\d{1,2}/\d{1,2}/\d{4})')
-    if re.search(explicit_numeric + r'\s*(?:-|–|—)\s*' +
-                 explicit_numeric, quote_norm):
         return 'unsupported'
     values = _date_values_from_quote(quote, target.year)
     if not values:
