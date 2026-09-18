@@ -2,6 +2,7 @@ import io
 import json
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -301,7 +302,8 @@ def test_provider_limits_allow_bounded_production_profile_and_reject_overages():
 def test_comparison_terminal_timeout_is_one_shared_wire_attempt():
     from current_engine_memory_real_provider import run_real_grok_comparison
 
-    root = Path("/private/tmp") / f"dailynest-real-provider-timeout-{uuid.uuid4().hex}"
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-timeout-{uuid.uuid4().hex}")
     fixture = {
         "user": {"email": "offline-timeout@example.com",
                  "google_id": "timeout-google",
@@ -397,7 +399,8 @@ def test_linux_or_macos_task_root_policy_is_narrow():
 def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path):
     from current_engine_memory_real_provider import run_real_grok_comparison
 
-    root = Path("/private/tmp") / f"dailynest-real-provider-test-{uuid.uuid4().hex}"
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-test-{uuid.uuid4().hex}")
     fixture = {
         "user": {"email": "offline-replay@example.com",
                  "google_id": "real-replay-google",
