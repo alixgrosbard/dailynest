@@ -5009,6 +5009,47 @@ class DigestSender:
             print(f'[classroom-opening] render skipped: {exc}')
             return {'html': '', 'text': ''}
 
+    def _hold_source_contract_failure(self, to_emails, parsed_data,
+                                      email_count, html, text, subject, reason):
+        """Persist an invalid final envelope for human review, never send it."""
+        import json as _json
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        try:
+            import first_letter_freeze as _flf
+            if not self.db or not self.user_id:
+                raise RuntimeError('source contract hold has no owner context')
+            user = self.db.get_user(self.user_id) or {}
+            if not user.get('email'):
+                raise RuntimeError('source contract hold has no owner email')
+            # This is a manual review hold. The distant slot prevents the
+            # timed releaser from mailing unreviewed bytes; the existing
+            # freeze drawer can inspect and edit the exact snapshot.
+            release_at = (_dt.now(_tz.utc) + _td(days=365)).isoformat()
+            meta = {
+                'release_at': release_at,
+                'source_contract_hold': True,
+                'source_contract_reason': str(reason or '')[:240],
+                'email_count': int(email_count or 0),
+                'items_count': self._body_true_items_count(parsed_data),
+                'base_subject': (subject or '').strip() or None,
+            }
+            hold_id = self.db.replace_held_digest(
+                self.user_id, user.get('email') or '',
+                _flf.REASON_PREFIX + '|' + _json.dumps(meta),
+                html or '', subject=self._thread_unique_subject(
+                    subject, force=True), text_body=text,
+                recipients=_json.dumps(list(to_emails)),
+                replace_reason_prefixes=(_flf.REASON_PREFIX,))
+            if not hold_id:
+                raise RuntimeError('source contract hold was not stored')
+            self._source_contract_hold_id = hold_id
+            print(f'[source-contract] delivery held for review '
+                  f'(hold_id={hold_id}, user={self.user_id}, reason={str(reason or "")[:240]})')
+            return False
+        except Exception as hold_error:
+            raise RuntimeError(
+                'source controls unavailable: hold_store_failed') from hold_error
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -5445,6 +5486,23 @@ class DigestSender:
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
+                # Parked bytes are the exact future delivery envelope. Reject
+                # unsupported source controls before the hold CAS so a legacy
+                # or manually mutated raw Gmail link cannot be persisted.
+                try:
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        base_html, owner_id=self.user_id, db=self.db,
+                        base_url=self.base_url)
+                except Exception as _source_contract_error:
+                    from source_delivery_contract import SourceControlViolation
+                    if isinstance(_source_contract_error, SourceControlViolation):
+                        raise RuntimeError(
+                            'source controls invalid: '
+                            f'{_source_contract_error.reason}') from _source_contract_error
+                    raise RuntimeError(
+                        'source controls unavailable: validation_failed_closed') \
+                        from _source_contract_error
                 _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
@@ -5607,6 +5665,25 @@ class DigestSender:
                       f'(notice suppressed): {_bc_claim_err}')
         _briefing_frozen_html = base_html
         _briefing_frozen_text = base_text
+        # This is the final normal-send boundary. It intentionally sits after
+        # editor, contract, and change-notice mutations, immediately before
+        # the provider send loop. The older digest safety gate is advisory and
+        # fail-open, so this independent source contract is fail-closed.
+        try:
+            from source_delivery_contract import assert_source_controls
+            assert_source_controls(
+                _briefing_frozen_html, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url)
+        except Exception as _source_contract_error:
+            from source_delivery_contract import SourceControlViolation
+            if isinstance(_source_contract_error, SourceControlViolation):
+                return self._hold_source_contract_failure(
+                    to_emails, parsed_data, email_count,
+                    _briefing_frozen_html, _briefing_frozen_text,
+                    base_subject, _source_contract_error.reason)
+            raise RuntimeError(
+                'source controls unavailable: validation_failed_closed') \
+                from _source_contract_error
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -5634,6 +5711,43 @@ class DigestSender:
         _manifest_persisted = False
         _briefing_checkpoint = getattr(
             self, '_briefing_checkpoint_context', None)
+
+        # A previously persisted delivery envelope is authoritative on retry
+        # and can differ from the freshly rendered base bytes. Preflight every
+        # cached recipient envelope before the first provider call so one bad
+        # cached copy cannot follow an earlier recipient out the door.
+        if _briefing_checkpoint is not None:
+            try:
+                from source_delivery_contract import assert_source_controls
+                _preflight_day = self._v2_now_local().strftime('%Y-%m-%d')
+                _preflight_trigger = str(
+                    getattr(self, '_trigger_source', None) or 'scheduled')
+                for _preflight_recipient in to_emails:
+                    _preflight_inputs = {
+                        'version': 'delivery-envelope-v1',
+                        'user_id': str(self.user_id or ''),
+                        'recipient': (_preflight_recipient or '').strip().lower(),
+                        'trigger': _preflight_trigger,
+                        'day': _preflight_day,
+                    }
+                    _preflight_saved = _briefing_checkpoint.load(
+                        'delivery-envelope:' + _preflight_inputs['recipient'],
+                        _preflight_inputs)
+                    if isinstance(_preflight_saved, dict) and \
+                            _preflight_saved.get('html') is not None:
+                        assert_source_controls(
+                            _preflight_saved.get('html') or '',
+                            owner_id=self.user_id, db=self.db,
+                            base_url=self.base_url)
+            except Exception as _preflight_error:
+                from source_delivery_contract import SourceControlViolation
+                if isinstance(_preflight_error, SourceControlViolation):
+                    raise RuntimeError(
+                        'source controls invalid: '
+                        f'{_preflight_error.reason}') from _preflight_error
+                raise RuntimeError(
+                    'source controls unavailable: validation_failed_closed') \
+                    from _preflight_error
 
         def _record_sent_letter():
             nonlocal _digest_history_id, _manifest_persisted
@@ -5876,6 +5990,25 @@ class DigestSender:
                          'text': text_to_send,
                          'unsubscribe': _unsub_target,
                          'idempotency_key': idem_key})
+
+            # Final per-recipient check after replaying or creating the exact
+            # envelope and after footer/subject mutations, immediately before
+            # the provider call. The base check above is not enough because a
+            # cached envelope can replace these bytes at this point.
+            try:
+                from source_delivery_contract import assert_source_controls
+                assert_source_controls(
+                    html_to_send, owner_id=self.user_id, db=self.db,
+                    base_url=self.base_url)
+            except Exception as _final_source_error:
+                from source_delivery_contract import SourceControlViolation
+                if isinstance(_final_source_error, SourceControlViolation):
+                    raise RuntimeError(
+                        'source controls invalid: '
+                        f'{_final_source_error.reason}') from _final_source_error
+                raise RuntimeError(
+                    'source controls unavailable: validation_failed_closed') \
+                    from _final_source_error
 
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.
@@ -6759,9 +6892,15 @@ class DigestSender:
         # "you forwarded this" note. Cheap + self-contained; keyed off the id
         # prefix so no schema change is needed.
         is_forwarded = isinstance(gmail_id, str) and gmail_id.startswith('fwd-')
+        is_sms = (isinstance(gmail_id, str) and gmail_id.startswith('sms-')) or (
+            not gmail_id and str(item.get('source_kind') or '').strip().lower() == 'text')
         if is_forwarded:
             source_link = ('<span style="color: #AEAEB2; font-size: 11px;">'
                            'you forwarded this</span>')
+        elif is_sms:
+            # Text-origin items have no Gmail source. Do not manufacture a
+            # signed /email/sms-* route or a Gmail subject search.
+            source_link = ''
         elif gmail_id and self.user_id:
             # Mobile-safe: link to our own /email/<gmail_id> route with a
             # signed token. Renders the email content on dailynest.io
@@ -7020,8 +7159,10 @@ class DigestSender:
                 str(row.get('description') or '').strip()) if part))
             url = self._v2_source_url(
                 note.get('_source_gmail_id'), note.get('_source_subject'), item=row)
-            link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">See email</a>'
-                    if url else '')
+            source_label = self._v2_source_link_label(row)
+            link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">'
+                    f'{_esc(source_label)}</a>'
+                    if url and source_label else '')
             parts.append(f'<div style="padding:10px 0;border-top:1px solid #E8E1D8;">'
                          f'<table class="dn-title-row"><tr><td class="dn-title-cell"><div class="dn-row-title">{title}</div></td>'
                          f'<td class="dn-kid-cell">{pill}</td></tr></table>'
@@ -9503,10 +9644,16 @@ class DigestSender:
                     # Forward-in provenance: no Gmail message to link back to.
                     link = (f' &nbsp;<span style="color:{_c_link};font-size:11px;'
                             'letter-spacing:0.3px;">you forwarded this</span>')
-                elif gid and getattr(self, 'user_id', None):
-                    url = signed_email_url(self.base_url, self.user_id, gid)
-                    link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
-                            f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
+                elif (gid and getattr(self, 'user_id', None)
+                      and not str(gid).startswith('sms-')):
+                    source_label = self._v2_source_link_label(e)
+                    url = self._v2_source_url(gid, item=e)
+                    if source_label == 'See email' and not url:
+                        url = signed_email_url(self.base_url, self.user_id, gid)
+                    if url and source_label:
+                        link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
+                                f'text-decoration:underline;letter-spacing:0.3px;">'
+                                f'{_esc(source_label)}</a>')
                 # A carried-over row (has a real event_id -- it's a
                 # pending_events row, not a same-run parser dict) can resurface
                 # for up to 30 days with no way to act on it otherwise. Give it
@@ -15874,10 +16021,12 @@ class DigestSender:
             tracked_src = signed_track_url(
                 self.base_url, self.user_id, 'action', action_id,
                 'see_email', source_url, source='digest',
-            ) if action_id else source_url
+            ) if action_id and self._v2_source_link_label(action_dict) == \
+                'See email' else source_url
+            source_label = self._v2_source_link_label(action_dict)
             secondary_links.append(
                 f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
+                f'{_esc(source_label)}</a>'
             )
 
         sep = (
@@ -17476,11 +17625,12 @@ class DigestSender:
             reason = REASON_TEXT.get(reason_key, 'We adjusted this.')
             gmail_id = it.get('gmail_id') or it.get('source_email_id') or ''
             source_url = self._v2_source_url(gmail_id, item=it) if gmail_id else ''
+            source_label = self._v2_source_link_label(it)
             source_link = (
                 f' &middot; <a href="{source_url}" '
                 f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
-                f'See email</a>'
-            ) if source_url else ''
+                f'{_esc(source_label)}</a>'
+            ) if source_url and source_label else ''
             rows.append(
                 f'<tr><td style="padding:10px 0;border-bottom:1px solid #E4DCD0;">'
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'

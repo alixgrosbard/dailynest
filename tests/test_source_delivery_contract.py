@@ -1,0 +1,314 @@
+import html as html_lib
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+
+import pytest
+
+from digest_sender import signed_email_url, signed_track_url
+from source_email_links import signed_item_email_url
+from source_delivery_contract import (
+    SourceControlViolation,
+    validate_source_controls,
+)
+
+
+OWNER = "owner-1"
+MESSAGE = "1a0b0f4f0ebcdc2e"
+ITEM_ID = "event-1"
+BASE = "https://dailynest.io"
+
+
+@pytest.fixture(autouse=True)
+def _source_secret(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "contract-test-secret")
+
+
+def _codes(html, **kwargs):
+    return [v["code"] for v in validate_source_controls(html, **kwargs)]
+
+
+def test_nested_label_entities_and_case_are_source_controls():
+    raw = "<a href='https://mail.google.com/mail/u/0/#all/x'><span>See</span>&nbsp;<b>EMAIL</b></a>"
+    assert "raw_gmail_destination" in _codes(raw)
+
+
+def test_standalone_gray_email_controls_are_rejected_but_prose_is_not():
+    assert "inert_email_control" in _codes(
+        '<div><span style="color:#8a8a94"><b>See</b> email</span></div>')
+    assert _codes('<div>+2 more details · <span>See email</span></div>') == []
+    valid = signed_email_url(BASE, OWNER, MESSAGE)
+    assert _codes(f'<a href="{valid}"><span>See email</span></a>') == []
+
+
+@pytest.mark.parametrize("href", ["", "#", "javascript:void(0)", "mailto:x@example.com"])
+def test_empty_or_inert_email_anchor_is_rejected(href):
+    assert "missing_or_inert_destination" in _codes(
+        f'<a href="{href}">See email</a>')
+
+
+def test_non_dailynest_email_viewer_and_bad_signature_are_rejected():
+    assert "non_dailynest_viewer" in _codes(
+        '<a href="https://evil.example/email/x?u=owner-1&t=abc">See email</a>')
+    valid = signed_email_url(BASE, OWNER, MESSAGE)
+    parsed = urlsplit(valid)
+    query = parse_qs(parsed.query)
+    query["t"] = ["0" * 32]
+    bad = urlunsplit(parsed._replace(query=urlencode(query, doseq=True)))
+    assert "invalid_message_signature" in _codes(
+        f'<a href="{bad}">See email</a>')
+    assert "non_dailynest_viewer" in _codes(
+        f'<a href="{valid.replace("dailynest.io", "never-hosted.dailynest.io")}">'
+        'See email</a>')
+    assert "malformed_viewer_url" in _codes(
+        f'<a href="{valid.replace("https://dailynest.io", "https://dailynest.io:444")}">'
+        'See email</a>')
+    assert "malformed_viewer_url" in _codes(
+        f'<a href="https://owner:secret@dailynest.io{parsed.path}?{parsed.query}">'
+        'See email</a>')
+
+
+def test_duplicate_href_attributes_fail_closed_instead_of_picking_one():
+    good = signed_email_url(BASE, OWNER, MESSAGE)
+    assert "duplicate_href_attribute" in _codes(
+        f'<a href="https://mail.google.com/private" href="{good}">See email</a>')
+
+
+def test_valid_direct_item_and_companion_links_pass_shape_and_hmac():
+    direct = signed_email_url(BASE, OWNER, MESSAGE)
+    item = signed_item_email_url(BASE, OWNER, "event", ITEM_ID, MESSAGE)
+    companion = signed_email_url(BASE, "mailbox-1", MESSAGE)
+    html = "".join(
+        f'<a href="{url}">See <span>email</span></a>'
+        for url in (direct, item, companion)
+    )
+    assert validate_source_controls(html) == []
+
+
+def test_valid_item_uses_current_owned_row_without_requiring_old_source_match():
+    source = signed_item_email_url(BASE, OWNER, "event", ITEM_ID, MESSAGE)
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+        def get_pending_event(self, item_id):
+            return {"id": item_id, "user_id": OWNER,
+                    "source_email_id": "a-different-authorized-source",
+                    "source_mailbox_user_id": "mailbox-1"}
+
+        def fetch_household(self, household_id):
+            return {"primary_user_id": OWNER}
+
+    assert validate_source_controls(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=DB()) == []
+
+
+def test_track_wrapper_requires_valid_nested_source_link():
+    source = signed_email_url(BASE, OWNER, MESSAGE)
+    tracked = signed_track_url(BASE, OWNER, "event", ITEM_ID, "see_email", source)
+    assert validate_source_controls(f'<a href="{tracked}">See email</a>') == []
+    raw_gmail = signed_track_url(
+        BASE, OWNER, "event", ITEM_ID, "see_email",
+        "https://mail.google.com/mail/u/0/#all/unsafe")
+    assert "raw_gmail_destination" in _codes(
+        f'<a href="{html_lib.escape(raw_gmail)}">See email</a>')
+
+
+def test_current_owner_mailbox_is_required_when_context_is_supplied(monkeypatch):
+    source = signed_email_url(BASE, "mailbox-1", MESSAGE)
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+        def fetch_household(self, household_id):
+            return {"primary_user_id": OWNER}
+
+    assert validate_source_controls(
+        f'<a href="{source}">See email</a>',
+        owner_id=OWNER, db=DB()) == []
+    assert "owner_mailbox_lookup_failed" in _codes(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=None)
+
+
+def test_delivery_context_rejects_missing_signing_secret(monkeypatch):
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    source = signed_email_url(BASE, OWNER, MESSAGE)
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+    assert "delivery_secret_unavailable" in _codes(
+        f'<a href="{source}">See email</a>', owner_id=OWNER, db=DB(),
+        require_context=True)
+
+
+def test_item_wrong_owner_and_missing_row_are_fail_closed():
+    source = signed_item_email_url(BASE, "other", "event", ITEM_ID, MESSAGE)
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "is_active": 1, "household_id": "h"}
+
+        def get_pending_event(self, item_id):
+            return {"id": item_id, "user_id": "other", "source_email_id": MESSAGE}
+
+    codes = _codes(source and f'<a href="{source}">See email</a>',
+                   owner_id=OWNER, db=DB())
+    assert "item_owner_mismatch" in codes or "item_row_not_owned" in codes
+
+
+def test_invalid_one_of_many_blocks_without_exposing_url_or_token():
+    secret_url = signed_email_url(BASE, OWNER, MESSAGE)
+    bad_url = "https://mail.google.com/mail/u/0/#all/sensitive-id"
+    violation = SourceControlViolation(
+        validate_source_controls(
+            f'<a href="{secret_url}">See email</a>'
+            f'<a href="{bad_url}">See email</a>'))
+    assert violation.violations
+    assert "sensitive-id" not in str(violation)
+    assert "contract-test-secret" not in str(violation)
+
+
+def test_held_send_rejects_one_bad_control_before_any_provider_call(monkeypatch):
+    import email_service
+    import web_server
+
+    calls = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: calls.append(kwargs))
+
+    class DB:
+        def get_user_recipients(self, user_id):
+            return []
+
+    monkeypatch.setattr(web_server, "Database", lambda: DB())
+    good = signed_email_url(BASE, OWNER, MESSAGE)
+    sent, errors = web_server._send_held_digest_snapshot({
+        "id": "hold-1", "user_id": OWNER, "user_email": "owner@example.com",
+        "html": (f'<a href="{good}">See email</a>'
+                 '<a href="https://mail.google.com/mail/u/0/#all/private">'
+                 'See email</a>'),
+        "subject": "Digest",
+    }, ["owner@example.com"])
+    assert sent == []
+    assert errors and "raw_gmail_destination" in errors[0]["error"]
+    assert calls == []
+    assert "private" not in errors[0]["error"]
+
+
+def test_held_send_fails_closed_when_owner_lookup_is_unavailable(monkeypatch):
+    import email_service
+    import web_server
+
+    calls = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: calls.append(kwargs))
+
+    class BrokenDB:
+        def get_user(self, user_id):
+            raise RuntimeError("database unavailable")
+
+        def get_user_recipients(self, user_id):
+            return []
+
+    monkeypatch.setattr(web_server, "Database", lambda: BrokenDB())
+    good = signed_email_url(BASE, OWNER, MESSAGE)
+    sent, errors = web_server._send_held_digest_snapshot({
+        "id": "hold-2", "user_id": OWNER, "user_email": "owner@example.com",
+        "html": f'<a href="{good}">See email</a>',
+        "subject": "Digest",
+    }, ["owner@example.com"])
+    assert sent == []
+    assert errors == [{"to": "", "error":
+                       "source controls invalid: owner_mailbox_lookup_failed(1)"}]
+    assert calls == []
+
+
+def test_normal_source_failure_is_stored_as_reviewable_hold(monkeypatch):
+    from digest_sender import DigestSender
+
+    saved = {}
+
+    class DB:
+        def get_user(self, user_id):
+            return {"id": user_id, "email": "owner@example.com"}
+
+        def replace_held_digest(self, *args, **kwargs):
+            saved["args"] = args
+            saved["kwargs"] = kwargs
+            return "hold-source-1"
+
+    sender = object.__new__(DigestSender)
+    sender.db = DB()
+    sender.user_id = OWNER
+    monkeypatch.setattr(sender, "_thread_unique_subject",
+                        lambda subject, force=False: subject)
+    monkeypatch.setattr(sender, "_body_true_items_count",
+                        lambda parsed: 1)
+    assert sender._hold_source_contract_failure(
+        ["owner@example.com"], {"events": [{}]}, 1,
+        '<a href="https://mail.google.com/private">See email</a>',
+        "text", "Digest", "raw_gmail_destination(1)") is False
+    assert sender._source_contract_hold_id == "hold-source-1"
+    assert saved["args"][2].startswith("first_letter_freeze|")
+    assert saved["args"][3].startswith("<a href=")
+    assert saved["kwargs"]["recipients"] == '["owner@example.com"]'
+
+
+def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):
+    import web_server
+
+    class DB:
+        def __init__(self):
+            self.status = "held"
+            self.transitions = []
+
+        def transition_held_digest_status(self, hold_id, old, new):
+            self.transitions.append((old, new))
+            if self.status != old:
+                return False
+            self.status = new
+            return True
+
+        def get_held_digest(self, hold_id):
+            return {"id": hold_id, "status": self.status,
+                    "user_id": OWNER, "user_email": "owner@example.com",
+                    "html": '<a href="https://mail.google.com/private">'
+                            'See email</a>'}
+
+    db = DB()
+    result = web_server._claim_and_release_held_digest(
+        db, db.get_held_digest("hold-release-1"), ["owner@example.com"])
+    assert result["claimed"] is True
+    assert result["sent"] == []
+    assert result["errors"]
+    assert db.status == "held"
+    assert db.transitions == [("held", "releasing"), ("releasing", "held")]
+
+
+def test_held_edit_rejects_invalid_html_before_update(monkeypatch):
+    import web_server
+
+    monkeypatch.setenv("ADMIN_KEY", "admin-test-key")
+    calls = []
+
+    class DB:
+        def get_held_digest(self, hold_id):
+            return {"id": hold_id, "status": "held", "user_id": OWNER,
+                    "reasons": "first_letter_freeze|{}"}
+
+        def update_held_digest_content(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return True
+
+    monkeypatch.setattr(web_server, "Database", lambda: DB())
+    client = web_server.app.test_client()
+    response = client.post(
+        "/admin/freeze/edit?key=admin-test-key",
+        data={"id": "hold-edit-1",
+              "html": '<a href="https://mail.google.com/private">See email</a>',
+              "subject": "Digest"})
+    assert response.status_code == 409
+    assert response.get_json()["error"] == "source controls invalid"
+    assert calls == []

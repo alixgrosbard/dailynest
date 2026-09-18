@@ -37594,6 +37594,24 @@ def admin_freeze_edit():
     if (not hold or hold.get('status') != 'held'
             or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
         return {'error': 'not a reviewable frozen letter'}, 409
+    # The operator is editing the exact bytes the releaser will send. Validate
+    # those bytes before the CAS so a raw Gmail or malformed source control
+    # cannot be persisted into a reviewable hold.
+    try:
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=hold.get('user_id'), db=db,
+            base_url='https://dailynest.io')
+    except Exception as contract_error:
+        from source_delivery_contract import SourceControlViolation
+        if isinstance(contract_error, SourceControlViolation):
+            print(f"[freeze] hold_id={hold_id} source contract rejected: "
+                  f"{contract_error.reason}")
+            return {'error': 'source controls invalid',
+                    'reason': contract_error.reason}, 409
+        print(f"[freeze] hold_id={hold_id} source contract unavailable")
+        return {'error': 'source controls unavailable',
+                'reason': 'validation_failed_closed'}, 409
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -38319,17 +38337,33 @@ def _held_digest_recipients(hold):
     return out
 
 
-def _send_held_digest_snapshot(hold, recipients):
+def _send_held_digest_snapshot(hold, recipients, db=None):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
     class _SentRecipients(list):
         pass
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    # Defense in depth for callers that bypass the release state machine. This
+    # runs before recipient lookup or any provider call and contains only a
+    # bounded reason, never the signed URL or its token.
+    try:
+        assert_source_controls(
+            hold.get('html') or '', owner_id=hold.get('user_id'),
+            db=(db if db is not None else Database()),
+            base_url='https://dailynest.io')
+    except SourceControlViolation as contract_error:
+        return sent, [{'to': '', 'error': 'source controls invalid: '
+                       + contract_error.reason}]
+    except Exception:
+        return sent, [{'to': '', 'error': 'source controls unavailable: '
+                       'validation_failed_closed'}]
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -38529,6 +38563,28 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
+
+    def _source_contract_error(snapshot):
+        try:
+            assert_source_controls(
+                snapshot.get('html') or '', owner_id=snapshot.get('user_id'),
+                db=db, base_url='https://dailynest.io')
+        except SourceControlViolation as contract_error:
+            return 'source controls invalid: ' + contract_error.reason
+        except Exception:
+            return 'source controls unavailable: validation_failed_closed'
+        return None
+
+    # Validate the stored legacy bytes before reserving any release state. A
+    # failed check returns the row to `held`, keeping it reviewable and
+    # preventing an invalid snapshot from consuming an attempt.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
     state = _held_delivery_state(claimed, recipients)
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
@@ -38565,6 +38621,13 @@ def _claim_and_release_held_digest(db, hold, recipients):
             except Exception:
                 pass
             print(f'[briefing-changes] held reservation suppressed: {exc}')
+    # The notice reservation above can replace the HTML. Validate the final
+    # immutable envelope again immediately before the recipient loop.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
