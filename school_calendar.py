@@ -1973,6 +1973,35 @@ def _structure_titles_match(existing_title, new_title):
     return False
 
 
+_PUBLISHED_CLOSURE_RE = re.compile(
+    r'\b(?:no\s+school|school\s+closed|school\s+closure|closed\s+for)\b',
+    re.IGNORECASE,
+)
+
+
+def _published_closure_titles_match(existing_title, new_title, school_name=''):
+    """Strict title equivalence used only for published-source proof."""
+    existing = str(existing_title or '').strip()
+    new = str(new_title or '').strip()
+    if (not existing or not new
+            or not _PUBLISHED_CLOSURE_RE.search(existing)
+            or not _PUBLISHED_CLOSURE_RE.search(new)):
+        return False
+
+    def identity_tokens(value):
+        value = _PUBLISHED_CLOSURE_RE.sub(' ', value.lower())
+        known = str(school_name or '').strip().lower()
+        if known:
+            value = re.sub(r'\b' + re.escape(known) + r'\b', ' ', value)
+        return set(re.findall(r'[a-z0-9]+', value)) - {
+            'the', 'and', 'for', 'day', 'of', 'school', 'closed', 'closure',
+        }
+
+    left = identity_tokens(existing)
+    right = identity_tokens(new)
+    return bool(left) and left == right
+
+
 def _is_adult_service_not_school_day(title):
     """Synagogue service / tickets / yizkor — not a published school day."""
     t = title or ''
