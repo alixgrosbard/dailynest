@@ -6691,7 +6691,10 @@ class DigestSender:
         parts = []
         for kind, row, note in rows:
             title = _esc(str(row.get('title' if kind == 'event' else 'task') or ''))
-            pill = self._v2_kid_pill(str(row.get('child') or ''))
+            raw_child = str(row.get('child') or '').strip()
+            pill = (self._v2_kid_pill(raw_child)
+                    if raw_child.casefold() not in ('', 'unknown', 'none', '?')
+                    else '')
             start, end = str(row.get('time') or '').strip(), str(row.get('end_time') or '').strip()
             when = f'{start} to {end}' if start and end else (start or end)
             detail = _esc(' · '.join(part for part in (

@@ -239,3 +239,18 @@ def test_active_opening_keeps_normal_rows_and_plain_text_in_sync(monkeypatch):
     assert html.index('Today at a glance') < html.index('CLASSROOM FRAGMENT')
     assert text.index('TODAY AT A GLANCE.') < text.index('CLASSROOM FRAGMENT')
     assert sender._v2_rendered_op_row_count == 1
+
+
+def test_opening_does_not_relabel_unknown_child_as_family(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    row = {'title': 'Pickup change', 'date': '2026-09-18', 'child': 'Unknown',
+           'gmail_id': 'm', 'source_email_id': 'm', 'source_subject': 'School',
+           'day_highlight': {'category': 'temporary_change', 'as_of': '2026-09-18',
+                             'confidence': 'high', '_source_gmail_id': 'm',
+                             '_source_subject': 'School'}}
+    row['day_highlight']['_validated_row_signature'] = dh._row_signature(row, 'date')
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email, sender._v2_local_now_cache = FOUNDER, FRIDAY
+    html = sender._one_brain_day_highlights_html({'events': [row], 'action_items': []})
+    assert 'Pickup change' in html
+    assert 'Family' not in html
