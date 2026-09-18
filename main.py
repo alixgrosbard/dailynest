@@ -1107,6 +1107,17 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         # opening-letter deep review.
         source_kwargs = ({'live_source_loader': source_loader}
                          if source_loader is not None else {})
+        memory_normal_path = False
+        if not _use_letter_ledger:
+            try:
+                from briefing_memory_live import normal_path_enabled_for
+                memory_normal_path = (
+                    oneshot_digest.one_brain_two_layer_enabled_for(user_email)
+                    and normal_path_enabled_for(user_email))
+            except Exception as _memory_gate_error:
+                print(f'[memory-normal] gate check skipped: {_memory_gate_error}')
+        if memory_normal_path:
+            source_kwargs['memory_normal_path'] = True
         parsed = oneshot_digest.run_oneshot_digest(
             db, user_id, days=2, persist=True, base_url=base_url,
             caller_prefix='oneshot_digest',

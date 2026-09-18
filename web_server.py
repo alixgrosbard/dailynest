@@ -48045,6 +48045,12 @@ _KNOWN_FLAGS = (
     # widen deliberately, then retire when this is the only 2.0 path. The
     # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
+    # Current-engine memory normal path. Default OFF and founder-scoped;
+    # the account CSV may only narrow the hard-coded pilot. SUNSET: retire
+    # the switch after clean restart, parent-control and delivered-HTML proof.
+    ('BRIEFING_MEMORY_NORMAL_PATH_ENABLED', 'bool', None),
+    ('BRIEFING_MEMORY_NORMAL_PATH_ACCOUNTS', 'csv',
+     'BRIEFING_MEMORY_NORMAL_PATH_ENABLED'),
     # Source-proven teacher/class updates open the next Digest 2.0 once,
     # while every ask and date remains in the normal rows. Default OFF.
     # SUNSET: retire after two clean school weeks with no replay, wrong-child

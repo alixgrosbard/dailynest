@@ -1273,7 +1273,8 @@ def _apply_composition_step(store, context, user_id, chain, step_index, sources)
 
 
 def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
-                     writer_inputs, write_fn, *, acceptance_time):
+                     writer_inputs, write_fn, *, acceptance_time,
+                     context_only=False):
     """Freeze, write once, and resume private memory application without delivery."""
     owner, local_day, sources, settings, normalized_time = _validate_call(
         user_id, as_of, current_sources, writer_inputs, write_fn,
@@ -1291,6 +1292,24 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         db, checkpoint_context, owner, local_day, sources, settings,
         source_fingerprint, input_payload, write_fn, normalized_time,
         discovery)
+    if context_only:
+        raw_envelope = response_payload["parsed"].get("_memory_decisions")
+        if isinstance(raw_envelope, dict):
+            raw_decisions = (raw_envelope.get("mutations")
+                              if "mutations" in raw_envelope
+                              else raw_envelope.get("decisions") or [])
+        elif isinstance(raw_envelope, (list, tuple)):
+            raw_decisions = raw_envelope
+        else:
+            raw_decisions = []
+        unsupported = [
+            item for item in raw_decisions
+            if (not isinstance(item, dict)
+                or item.get("kind") in {"event", "action"}
+                and item.get("action") != "keep")
+        ]
+        if unsupported:
+            raise ValueError("unsupported typed event/action memory mutation")
     snapshot = copy.deepcopy(input_payload["snapshot"])
     application = response_payload["application"]
     applied, reused, rejected = [], [], list(application.get("rejected") or [])

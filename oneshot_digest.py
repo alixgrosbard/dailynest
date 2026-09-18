@@ -12839,7 +12839,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        may1_first=False, school_retry_emails=None,
                        school_retry_may1_emails=None, strict_shadow=False,
                        remember_override=None, checkpoint_context=None,
-                       live_source_loader=None, memory_snapshot=None):
+                       live_source_loader=None, memory_snapshot=None,
+                       memory_normal_path=False):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -13100,8 +13101,45 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     if remember_override is None else str(remember_override))
 
         model = _oneshot_model(model)
-        if (not emails and not open_actions and not open_events and
-                not (memory_snapshot and memory_snapshot.get('facts'))):
+        memory_stage_result = None
+        if memory_normal_path:
+            if not persist or not one_brain:
+                return {'error': 'memory normal path requires persisted one-brain build'}
+            if checkpoint_context is None:
+                return {'error': 'memory normal path requires checkpoint ownership'}
+            if client is None:
+                client = _oneshot_client(model)
+
+            def _memory_writer(snapshot, frozen_sources):
+                result = _brief_gathered(
+                    user, children, frozen_sources, today_iso, client, model,
+                    user_id, remember_block=remember,
+                    caller=f'{caller_prefix}.memory', one_brain=True,
+                    require_all=True, checkpoint_context=checkpoint_context,
+                    memory_snapshot=snapshot)
+                if not isinstance(result, dict):
+                    raise ValueError('memory normal path writer returned nothing')
+                return result
+
+            try:
+                from briefing_memory_restart import run_memory_stage
+                memory_stage_result = run_memory_stage(
+                    db, checkpoint_context, user_id, today_iso, emails or [],
+                    {"mode": "current_engine_memory", "model": model,
+                     "caller": caller_prefix, "one_brain": True},
+                    _memory_writer,
+                    acceptance_time=datetime.now(timezone.utc).strftime(
+                        '%Y-%m-%d %H:%M:%S'),
+                    context_only=True)
+            except Exception as exc:
+                return {'error': f'memory normal path failed: {exc}'}
+            parsed = memory_stage_result.get('parsed') or {}
+            parsed['_memory_stage'] = memory_stage_result.get('memory') or {}
+            if (memory_stage_result.get('memory') or {}).get('incomplete'):
+                return {'error': 'memory normal path accounting incomplete',
+                        '_memory_stage': parsed['_memory_stage']}
+        elif (not emails and not open_actions and not open_events and
+              not (memory_snapshot and memory_snapshot.get('facts'))):
             parsed = {
                 'summary': '', 'events': [], 'action_items': [],
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
@@ -13307,6 +13345,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
             if persist:
+                if memory_normal_path and not _valid_memory_display_before_persist(
+                        db, user_id, parsed, today_iso):
+                    return {'error': 'memory display binding changed before persistence',
+                            '_memory_stage': parsed.get('_memory_stage') or {}}
                 if checkpoint_context is not None:
                     checkpoint_context.save(
                         'writer-final',
@@ -15654,6 +15696,27 @@ def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
             continue
         eligible_rows += 1
     return eligible_rows > 0
+
+
+def _valid_memory_display_before_persist(db, user_id, parsed, today_iso):
+    """Recheck every server-bound context row against current parent state."""
+    if not isinstance(parsed, dict):
+        return False
+    rows = parsed.get('_memory_context_rows')
+    marker = parsed.get('_memory_context_binding')
+    if rows is None and marker is None:
+        return True
+    if not isinstance(rows, list) or not rows:
+        return False
+    # The strict context-only validator checks the same owner, item ID,
+    # memory ref, revision, lifecycle and active parent Hide contract.  It
+    # deliberately ignores operational rows, so it can be applied to a
+    # mixed letter without changing those rows.
+    probe = dict(parsed)
+    for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring',
+                'coming_up'):
+        probe[key] = []
+    return _valid_bound_context_only_letter(db, user_id, probe, today_iso)
 
 
 def _bound_context_row_has_content(row):
