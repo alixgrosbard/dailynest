@@ -19,7 +19,8 @@ MANIFEST = ROOT / 'tests/fixtures/founder_alert_sender_inventory.json'
 CALLEES = frozenset({
     'send_email', 'send_alert_email', '_send_admin_alert',
     'enqueue_account_alert', 'queue_signup_alert', 'queue_gmail_status_alert',
-    'queue_recovery_alert',
+    'queue_recovery_alert', 'queue_delivery_failure_alert',
+    'send_founder_alert', 'retry_founder_alert',
 })
 CATEGORIES = {'founder', 'customer', 'mixed', 'manual-test', 'transport'}
 
@@ -188,3 +189,21 @@ def test_named_email_send_sites_have_reviewed_classifications():
         'update tests/fixtures/founder_alert_sender_inventory.json. '
         f'Added/increased: {dict(actual - expected)}; '
         f'Removed/decreased: {dict(expected - actual)}')
+
+
+def test_owned_automatic_founder_paths_do_not_bypass_durable_queue():
+    manifest = json.loads(MANIFEST.read_text())
+    owned = {
+        'web_server.py', 'dress_rehearsal.py', 'drip_scheduler.py',
+        'first_letter_read.py', 'oneshot_qa.py', 'parked_letter_review.py',
+        'source_link_cleanup.py',
+    }
+    direct = {'send_email', 'send_alert_email'}
+    bypasses = [
+        (entry['module'], entry['qualname'], entry['callee'])
+        for entry in manifest['sites']
+        if entry['module'] in owned
+        and entry['callee'] in direct
+        and entry['classification'] == 'founder'
+    ]
+    assert bypasses == []

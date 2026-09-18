@@ -415,22 +415,24 @@ def test_new_recovery_receipt_freezes_uncertainty_and_retains_event_identity(tem
     assert len(calls) == 1
 
 
-def test_existing_frozen_recovery_receipt_is_not_rewritten_on_retry(temp_db):
+def test_existing_frozen_recovery_without_deadline_needs_attention(temp_db):
     user = _user(temp_db, google_id='pending:old-receipt')
     old = {'user_id': user['id'], 'kind': 'recovery', 'email': user['email'],
            'result': 'sent', '_subject': 'Historical frozen subject',
            '_html_body': '<p>Historical frozen HTML</p>',
-           '_text_body': 'Historical frozen text'}
+           '_text_body': 'Historical frozen text',
+           '_recipient': 'alixgrosbard@gmail.com'}
     assert temp_db.insert_lifecycle_send(
         id='old-frozen-receipt', user_id=user['id'],
         campaign=fn.ACCOUNT_ALERT_CAMPAIGN, step='recovery_signup_10_sent',
         trigger='customer_recovery_result', template_version='account-alerts-1',
         eligibility=json.dumps(old), send_status='failed', episode_id='signup')
     sender, calls = _sender()
-    assert fn.process_account_alert_retries(temp_db, sender=sender) == {'sent': 1}
-    assert calls[0]['subject'] == old['_subject']
-    assert calls[0]['html_body'] == old['_html_body']
-    assert calls[0]['text_body'] == old['_text_body']
+    assert fn.process_account_alert_retries(temp_db, sender=sender) == {'needs_attention': 1}
+    assert calls == []
+    assert temp_db.get_lifecycle_send(
+        user['id'], fn.ACCOUNT_ALERT_CAMPAIGN, 'recovery_signup_10_sent', 'signup'
+    )['send_status'] == 'needs_attention'
 
 
 def test_recovery_plan_reports_submission_with_delivery_unknown(temp_db):

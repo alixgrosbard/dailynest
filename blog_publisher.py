@@ -482,7 +482,6 @@ def _alert_token_missing(alerter=None) -> None:
     now = time.time()
     if now - _last_token_alert_at < _TOKEN_ALERT_COOLDOWN_SEC:
         return
-    _last_token_alert_at = now
     msg = (
         "A post is sitting in Publish this, but I cannot put it on the "
         "site. The GitHub token is missing on the web service. Add it in "
@@ -492,13 +491,19 @@ def _alert_token_missing(alerter=None) -> None:
     )
     if alerter:
         try:
-            alerter("Couldn't publish — GitHub token missing", msg)
+            result = alerter("Couldn't publish: GitHub token missing", msg)
+            if isinstance(result, dict) and result.get('durable'):
+                _last_token_alert_at = time.time()
             return
         except Exception as e:
             print(f"[blog_publisher] token-missing alerter failed: {e}")
     try:
         from notifications import send_alert_email
-        send_alert_email("Couldn't publish — GitHub token missing", msg)
+        result = send_alert_email(
+            "Couldn't publish: GitHub token missing", msg,
+            kind='blog_publish', incident_key='blog-publish:token-missing')
+        if isinstance(result, dict) and result.get('durable'):
+            _last_token_alert_at = time.time()
     except Exception as e:
         print(f"[blog_publisher] token-missing email failed: {e}")
 

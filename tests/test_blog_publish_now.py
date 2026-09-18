@@ -183,7 +183,7 @@ def test_missing_token_does_not_call_github(monkeypatch):
             row("16. Milo", "Approved", id="milo", column="Publish this"),
         ]),
         db=FakeDB(),
-        alerter=lambda s, b: alerts.append((s, b)),
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}),
         publisher=lambda *a, **k: {"status": "published"},
     )
     assert out["github_token_set"] is False
@@ -199,7 +199,7 @@ def test_missing_token_with_empty_board_does_not_invent_pending_post(monkeypatch
     published = []
     out = bp.publish_waiting_board_cards(
         notion=FakeNotion(blog=[]), db=FakeDB(),
-        alerter=lambda s, b: alerts.append((s, b)),
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}),
         publisher=lambda *a, **k: published.append((a, k)))
     assert out == {'status': 'idle'}
     assert alerts == []
@@ -215,7 +215,7 @@ def test_missing_token_with_only_scheduled_post_does_not_alert(monkeypatch):
         notion=FakeNotion(blog=[
             row("Scheduled", "Approved", id="scheduled",
                 column="Publish on schedule")]), db=FakeDB(),
-        alerter=lambda s, b: alerts.append((s, b)))
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}))
     assert out == {'status': 'idle'}
     assert alerts == []
 

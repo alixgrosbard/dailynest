@@ -237,13 +237,14 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
         assert self._claim(db, user, datetime.utcnow().isoformat()) is False
 
-    def test_stale_claim_is_retried_in_place(self, db):
-        """A send that crashed after claiming must not be silenced forever:
-        after 15 minutes the claim goes stale and the next tick retries."""
+    def test_stale_claim_is_closed_without_a_second_customer_send(self, db):
+        """An ambiguous stale customer claim is closed rather than resent."""
         user = _user(db, 'crashed@example.com')
         stale = (datetime.utcnow() - timedelta(minutes=20)).isoformat()
         assert self._claim(db, user, stale) is True
-        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is False
+        assert db.get_lifecycle_send(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1')['send_status'] == 'unknown'
 
     def test_sent_row_still_blocks_forever(self, db):
         user = _user(db, 'done@example.com')
@@ -349,8 +350,10 @@ class TestStaleReclaimIsAtomic:
         t1.start(); t2.start()
         t1.join(timeout=10); t2.join(timeout=10)
 
-        # Exactly one thread's UPDATE won the CAS — the old bug let both win.
-        assert sorted(results) == [False, True]
+        # Neither caller may resend an ambiguous stale customer attempt.
+        assert sorted(results) == [False, False]
+        assert db.get_lifecycle_send(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1')['send_status'] == 'unknown'
 
     def test_two_concurrent_failed_retries_only_one_wins(self, db, monkeypatch):
         user = _user(db, 'racefailed@example.com')
@@ -685,8 +688,20 @@ def test_failed_send_can_retry(db, flag_on):
     user = _pause(db, _user(db, 'retry@example.com'))
     t0 = MORNING_UTC
 
+    class Rejected(Exception):
+        status_code = 422
+
+        class _Response:
+            status_code = 422
+
+            @staticmethod
+            def json():
+                return {'name': 'invalid_request'}
+
+        response = _Response()
+
     def boom(**kwargs):
-        raise RuntimeError('resend down')
+        raise Rejected('provider rejected this request')
 
     lifecycle.process_reconnect_sequence(db, now=t0, sender=boom)
     episode = db.get_user(user['id'])['reconnect_episode_id']

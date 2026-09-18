@@ -150,6 +150,74 @@ def test_future_delivery_event_cannot_create_first_delivery():
     assert report["activation"]["first_deliveries"] == 0
 
 
+def test_alert_health_missing_ledger_is_explicitly_unavailable():
+    db = ReadDB()
+    report = collect_business_data(db, datetime(2026, 9, 18, 10, tzinfo=timezone.utc))
+    assert report["alert_health"] == {"status": "unavailable", "issues": []}
+
+
+def test_alert_health_healthy_ledger_has_no_noise():
+    db = ReadDB()
+    db.conn.execute("""
+        CREATE TABLE lifecycle_sends (
+            id TEXT, campaign TEXT, step TEXT, send_status TEXT,
+            eligibility TEXT, provider_message_id TEXT, episode_id TEXT,
+            created_at TEXT
+        )
+    """)
+    db.conn.commit()
+    report = collect_business_data(db, datetime(2026, 9, 18, 10, tzinfo=timezone.utc))
+    assert report["alert_health"] == {
+        "status": "complete", "issues": [], "truncated": False,
+    }
+
+
+def test_alert_health_reports_expired_unsent_row():
+    db = ReadDB()
+    db.conn.execute("""
+        CREATE TABLE lifecycle_sends (
+            id TEXT, campaign TEXT, step TEXT, send_status TEXT,
+            eligibility TEXT, provider_message_id TEXT, episode_id TEXT,
+            created_at TEXT
+        )
+    """)
+    db.conn.execute(
+        "INSERT INTO lifecycle_sends VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("a1", "founder_ops", "incident", "queued",
+         '{"retry_until":"2026-09-18T09:00:00+00:00"}',
+         None, "incident", "2026-09-18T08:00:00"),
+    )
+    db.conn.commit()
+    report = collect_business_data(db, datetime(2026, 9, 18, 10, tzinfo=timezone.utc))
+    assert report["alert_health"]["issues"] == [{
+        "campaign": "founder_ops", "step": "incident", "status": "expired",
+        "label": "incident",
+    }]
+
+
+def test_alert_health_includes_confirmed_founder_bounce_only():
+    db = ReadDB()
+    db.conn.execute("""
+        CREATE TABLE lifecycle_sends (
+            id TEXT, campaign TEXT, step TEXT, send_status TEXT,
+            eligibility TEXT, provider_message_id TEXT, episode_id TEXT,
+            created_at TEXT
+        )
+    """)
+    payload = ('{"_recipient":"founder@example.com","_subject":"Signup",'
+               '"retry_until":"2026-09-19T08:00:00+00:00"}')
+    db.conn.execute(
+        "INSERT INTO lifecycle_sends VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("a1", "founder_account_alert", "signup", "sent", payload,
+         "founder-provider", "signup", "2026-09-18T08:00:00"),
+    )
+    db.add_event(5, "founder-provider", "email.bounced", "founder@example.com",
+                 "2026-09-18T08:01:00Z")
+    db.conn.commit()
+    report = collect_business_data(db, datetime(2026, 9, 18, 10, tzinfo=timezone.utc))
+    assert report["alert_health"]["issues"][0]["status"] == "bounced"
+
+
 def test_dst_bounds_are_previous_new_york_calendar_day():
     start, end = previous_et_day_bounds(datetime(2026, 11, 2, 15, tzinfo=timezone.utc))
     assert (end - start).total_seconds() == 25 * 3600

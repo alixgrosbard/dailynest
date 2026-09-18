@@ -16248,8 +16248,9 @@ class Database:
                              f"Job {job_id} ({trigger_source}), the retry "
                              f"of {parent_job_id}, stayed running for more "
                              f"than {threshold} minutes.\n\nWhat to do: "
-                             "Open /admin/digest-jobs, confirm no briefing "
-                             "was sent, inspect the latest job, and rerun "
+                             "Open the DailyNest work record in Admin, "
+                             "confirm no briefing was sent, inspect the "
+                             "latest job, and rerun "
                              "only after fixing the failure."),
                         )
                     except Exception as e:
@@ -19007,7 +19008,10 @@ class Database:
                 if existing:
                     prior_status = (existing['send_status'] or '')
                     prior_created_at = (existing['created_at'] or '')
-                    if prior_status == 'sent':
+                    # Provider acceptance without a durable receipt is a
+                    # terminal uncertainty. Never blindly resend it. The
+                    # same applies to an explicit provider suppression.
+                    if prior_status in ('sent', 'unknown', 'suppressed'):
                         return False
                     if prior_status == 'claimed':
                         # Both writers of created_at use .isoformat()
@@ -19103,20 +19107,41 @@ class Database:
     def update_lifecycle_send_status(self, user_id: str, campaign: str,
                                      step: str, episode_id: str,
                                      send_status: str,
-                                     provider_message_id: str = None):
+                                     provider_message_id: str = None,
+                                     expected_created_at: str = None) -> bool:
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
+                sql = (
                     "UPDATE lifecycle_sends SET send_status = ?, "
                     "provider_message_id = COALESCE(?, provider_message_id) "
                     "WHERE user_id = ? AND campaign = ? AND step = ? "
-                    "AND episode_id = ?",
-                    (send_status, provider_message_id, user_id, campaign,
-                     step, episode_id or ''))
+                    "AND episode_id = ?")
+                params = [send_status, provider_message_id, user_id,
+                          campaign, step, episode_id or '']
+                if expected_created_at is not None:
+                    sql += " AND send_status = 'claimed' AND created_at = ?"
+                    params.append(expected_created_at)
+                cursor.execute(sql, tuple(params))
                 conn.commit()
+                if cursor.rowcount != 1:
+                    return False
+                cursor.execute(
+                    "SELECT send_status, provider_message_id, created_at "
+                    "FROM lifecycle_sends WHERE user_id = ? AND campaign = ? "
+                    "AND step = ? AND episode_id = ?",
+                    (user_id, campaign, step, episode_id or ''))
+                row = cursor.fetchone()
+                if not row:
+                    return False
+                return ((row[0] or '') == send_status and
+                        (not provider_message_id or
+                         (row[1] or '') == provider_message_id) and
+                        (expected_created_at is None or
+                         (row[2] or '') == expected_created_at))
         except Exception as e:
             print(f"[DB] update_lifecycle_send_status failed: {e}")
+            return False
 
     def get_lifecycle_send(self, user_id: str, campaign: str, step: str,
                            episode_id: str) -> Optional[Dict]:

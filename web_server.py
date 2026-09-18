@@ -84,6 +84,8 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 app.url_map.strict_slashes = False
 
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+FOUNDER_WORK_RECORD_URL = (
+    'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4')
 
 
 class _MimeBodyUnavailable(Exception):
@@ -634,24 +636,40 @@ def _notify_new_signup(user_id: str):
         print(f"[NewSignup] alert failed for user={user_id}: {e}")
 
 
-def _send_admin_alert(subject: str, details: str):
-    """Send an alert email to the admin when something breaks."""
+def _send_admin_alert(subject: str, details: str, *, db=None, sender=None,
+                      now=None):
+    """Queue a concise founder incident notice.
+
+    Technical detail belongs in the application log and durable ops record,
+    not in a founder's overnight inbox.  The recipient gets the impact, what
+    needs attention, and the shared work record.  The durable queue owns
+    retry/idempotency and keeps the current sender seam injectable in tests.
+    """
+    print(f"[Alert] {subject}: {details}")
+    safe_subject = str(subject or 'DailyNest needs attention').strip()
+    body = (
+        f"{safe_subject}\n\n"
+        "DailyNest could not complete this operation. It needs attention.\n\n"
+        f"Work record: {FOUNDER_WORK_RECORD_URL}\n")
+    html_body = (
+        '<div style="font-family:Arial,sans-serif;padding:20px">'
+        f'<h2>{html.escape(safe_subject)}</h2>'
+        '<p>DailyNest could not complete this operation. It needs attention.</p>'
+        f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'
+        '</div>')
     try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=f"[DailyNest Alert] {subject}",
-            html_body=f"""<div style="font-family: sans-serif; padding: 20px;">
-                <h2 style="color: #E8726A;">DailyNest Alert</h2>
-                <p><strong>{subject}</strong></p>
-                <pre style="background: #f5f5f5; padding: 12px; border-radius: 6px; white-space: pre-wrap;">{details}</pre>
-                <p style="color: #888; font-size: 12px;">Sent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
-            </div>""",
-            text_body=f"DailyNest Alert: {subject}\n\n{details}",
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            f"[DailyNest Alert] {safe_subject}", body,
+            recipient=ADMIN_ALERT_EMAIL, db=db, html_body=html_body,
+            kind='incident',
+            sender=sender, now=now,
         )
-        print(f"[Alert] Sent admin alert: {subject}")
+        print(f"[Alert] Queued admin alert: {safe_subject}: {result}")
+        return result
     except Exception as e:
-        print(f"[Alert] Failed to send admin alert: {e}")
+        print(f"[Alert] Failed to queue admin alert: {e}")
+        return {'status': 'error', 'error': str(e)[:200]}
 
 
 def _run_boot_lane_queues(label='boot'):
@@ -749,6 +767,26 @@ def _release_expired_review_holds():
             db.list_held_digests(status='released_partial', limit=200) or [])
         rows += [row for row in partial_rows
                  if row.get('status') == 'released_partial']
+        # Terminal release failures stay terminal so a customer snapshot is
+        # never reopened or sent again. Re-notify through the durable founder
+        # queue instead; its stable hold key makes this bounded and
+        # retryable when the first enqueue/provider attempt failed.
+        for terminal_status in ('release_failed_empty',
+                                'release_failed_delivery'):
+            try:
+                terminal_rows = db.list_held_digests(
+                    status=terminal_status, limit=200) or []
+                for terminal in terminal_rows:
+                    if not _terminal_hold_needs_alert(db, terminal, now=_dt.utcnow()):
+                        continue
+                    if terminal_status == 'release_failed_empty':
+                        _alert_founder_empty_hold(terminal, db=db)
+                    else:
+                        _alert_held_delivery_failure(
+                            terminal, 'The release remains unresolved.', db=db)
+            except Exception as _terminal_alert_err:  # noqa: BLE001
+                print(f"[send-hold] terminal failure re-notify skipped: "
+                      f"{_terminal_alert_err}")
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
@@ -841,11 +879,9 @@ def _release_expired_review_holds():
                         hold['id'], 'held', 'release_failed_empty'):
                     print(f"[freeze] hold_id={hold['id']} zero-row advance "
                           "snapshot blocked at release")
-                    _flf.alert_advance_failure(
-                        '[DailyNest Alert] zero-row advance snapshot blocked',
-                        f"Snapshot {hold['id']} for "
-                        f"{hold.get('user_email')} contained no rendered "
-                        "Digest row and was not sent.")
+                    _alert_held_delivery_failure(
+                        hold, 'The saved snapshot contained no rendered rows.',
+                        db=db)
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
@@ -855,7 +891,7 @@ def _release_expired_review_holds():
                         hold['id'], expected_status, 'release_failed_empty'):
                     print(f"[send-hold] hold_id={hold['id']} EMPTY "
                           "(no recipients or no html) - alerted, not sent")
-                    _alert_founder_empty_hold(hold)
+                    _alert_founder_empty_hold(hold, db=db)
                 continue
             release = _claim_and_release_held_digest(
                 db, hold, recipients)
@@ -1170,6 +1206,27 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Founder account-alert retry processor started (every 1 hour)")
+
+        # Founder operational alerts have their own durable queue.  Retry it
+        # independently of customer lifecycle flags and the slower account
+        # alert lane, so an incident does not wait an hour after a transient
+        # provider failure.
+        def _process_founder_ops_retries():
+            try:
+                from founder_ops import process_founder_ops_retries
+                result = process_founder_ops_retries(Database())
+                print(f"[Scheduler] Founder ops retries: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] Founder ops retry failed (non-fatal): {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_process_founder_ops_retries, 'founder_ops_retries'),
+            trigger=IntervalTrigger(minutes=5),
+            id='founder_ops_retry_processor',
+            name='Founder operational-alert retries',
+            replace_existing=True,
+        )
+        print("[Scheduler] Founder operational-alert retries started (every 5 min)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -26897,8 +26954,7 @@ def admin_regression_checks_run_and_alert():
 
     # At least one check is failing — send an alert email.
     notify_email = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip()
-    base_url = 'https://dailynest.io'
-    dashboard_url = f'{base_url}/admin/regression-checks?key={admin_key}'
+    dashboard_url = FOUNDER_WORK_RECORD_URL
 
     rows_html = []
     for c in checks:
@@ -26932,7 +26988,7 @@ def admin_regression_checks_run_and_alert():
     <tbody>{''.join(rows_html)}</tbody>
   </table>
   <p style="margin:20px 0 0;font-size:14px;">
-    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the full dashboard &rarr;</a>
+    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the work record &rarr;</a>
   </p>
 </div>
 </body></html>"""
@@ -26943,18 +26999,24 @@ def admin_regression_checks_run_and_alert():
             f"  - {c['title']}: {c['count'] if c['count'] is not None else '(error)'}"
             for c in checks if not c['healthy']
         )
-        + f"\n\nDashboard: {dashboard_url}\nRun at: {run_at}\n"
+        + f"\n\nWork record: {dashboard_url}\nRun at: {run_at}\n"
     )
 
     try:
-        from email_service import send_email
-        send_email(
-            to=notify_email,
-            subject=f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
-            html_body=html_body,
-            text_body=text_body,
-        )
+        import hashlib as _hashlib
+        failing_identity = '|'.join(sorted(
+            str(c.get('title') or '') for c in checks if not c['healthy']))
+        identity = _hashlib.sha256(failing_identity.encode('utf-8')).hexdigest()[:16]
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
+            text_body, recipient=notify_email, db=Database(),
+            html_body=html_body, kind='regression_failure',
+            incident_key='regression-checks:{}:{}'.format(
+                run_at[:10], identity))
         payload['alerted_to'] = notify_email
+        if isinstance(outcome, dict):
+            payload['alert_status'] = outcome.get('status')
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -27090,8 +27152,14 @@ def admin_qa_spot_check():
             return None
 
     def _send(subject, body):
-        from notifications import send_alert_email
-        send_alert_email(f"[DailyNest] {subject}", body)
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {subject}", body, db=Database(),
+            kind='qa_spot_check',
+            incident_key='qa-spot-check:' + today_iso)
+        if isinstance(outcome, dict) and outcome.get('status') == 'failed':
+            print(f"[admin/qa] founder report queue failed: {outcome}")
+        return outcome
 
     def _regression_summary():
         # Bundle the daily system self-checks into the SAME email, so the
@@ -27358,11 +27426,10 @@ def admin_oneshot_qa():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            from oneshot_qa import send_oneshot_qa_report
+            result = send_oneshot_qa_report(
+                Database(), explicit=True, sender=None)
+            return result, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
@@ -37531,7 +37598,7 @@ def admin_parked_review():
     db = Database()
     if request.args.get('send') == '1':
         try:
-            return jsonify(_plr.send_report(db)), 200
+            return jsonify(_plr.send_report(db, explicit=True)), 200
         except Exception as e:  # noqa: BLE001
             return jsonify({'sent': False, 'error': str(e)}), 500
     report = _plr.build_report(db)
@@ -37917,24 +37984,30 @@ def _write_history_for_released_hold(db, hold, delivery_state=None):
         return False
 
 
-def _alert_founder_empty_hold(hold):
+def _alert_founder_empty_hold(hold, *, db=None, sender=None, now=None):
     """Review fix 2026-08-14 (edge): a hold with no recipients or no HTML
     used to be marked released silently - a silent drop. Alert instead."""
     try:
-        import email_service
         notify = os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com'
-        email_service.send_email(
-            to=notify,
-            subject=f"[DailyNest Alert] send-hold {hold.get('id')} is empty",
-            html_body=(f"<p>Held digest {hold.get('id')} for "
-                       f"{hold.get('user_email')} has no recipients or no "
-                       f"HTML snapshot and could not be released. It is "
-                       f"marked release_failed_empty and needs a manual "
-                       f"look.</p>"),
-            text_body=None,
-        )
+        subject = f"[DailyNest Alert] held digest {hold.get('id')} is empty"
+        body = (f"Held digest {hold.get('id')} for {hold.get('user_email')} "
+                "could not be released because its saved recipients or HTML "
+                "snapshot is missing. It needs a manual look.\n\n"
+                f"Work record: {FOUNDER_WORK_RECORD_URL}")
+        html_body = (
+            f"<p>Held digest {html.escape(str(hold.get('id') or ''))} for "
+            f"{html.escape(str(hold.get('user_email') or ''))} could not be "
+            "released because its saved recipients or HTML snapshot is "
+            "missing. It needs a manual look.</p>"
+            f"<p><a href=\"{FOUNDER_WORK_RECORD_URL}\">Open work record</a></p>")
+        from founder_ops import send_founder_alert
+        return send_founder_alert(
+            subject, body, recipient=notify, db=db, html_body=html_body,
+            kind='incident', incident_key='empty-hold:' + str(hold.get('id')),
+            sender=sender, now=now)
     except Exception as e:  # noqa: BLE001
         print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
+        return False
 
 
 @app.route('/admin/send-hold')
@@ -37946,6 +38019,7 @@ def admin_send_hold_list():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
+    import digest_safety_gate as _digest_gate
     rows = db.list_held_digests(status='held', limit=200) or []
     out = []
     for r in rows:
@@ -37958,9 +38032,8 @@ def admin_send_hold_list():
             'created_at': str(r.get('created_at')),
             'first_digest': reason.split('|', 1)[0].endswith(':first'),
             'subject': r.get('subject'),
-            'release_url': (f"{request.url_root.rstrip('/')}"
-                            f"/admin/digest-gate/release?key=YOUR_KEY"
-                            f"&hold_id={r.get('id')}"),
+            'release_url': _digest_gate.signed_release_url(
+                request.url_root.rstrip('/'), r.get('id'), r.get('user_id')),
         })
     return jsonify({'held': out, 'count': len(out)})
 
@@ -38079,6 +38152,7 @@ def _send_held_digest_snapshot(hold, recipients):
 _HELD_RECIPIENT_RETRY_MINUTES = 5
 _HELD_RECIPIENT_MAX_ATTEMPTS = 5
 _HELD_PROVIDER_SAFE_RETRY_HOURS = 12
+_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS = 48
 
 
 def _delivery_time(value):
@@ -38091,6 +38165,88 @@ def _delivery_time(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=_tz.utc)
     return parsed.astimezone(_tz.utc)
+
+
+def _terminal_hold_needs_alert(db, hold, now=None):
+    """Bound re-notification to a live unresolved hold incident.
+
+    Terminal holds are retained for audit, so scanning every historical row
+    would replay old failures after a later digest succeeded. Keep the retry
+    window short and suppress a hold only after a later customer delivery is
+    proven by both its provider receipt and a matching recipient event. This
+    only controls founder re-notification; it never reopens or resends a
+    customer snapshot.
+    """
+    from datetime import timedelta as _td
+    created = _delivery_time(hold.get('created_at'))
+    current = _delivery_time(now) if now is not None else _delivery_time(
+        datetime.now().astimezone())
+    if created is None or current is None:
+        return False
+    age = current - created
+    if age < _td(0) or age > _td(hours=_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS):
+        return False
+    user_id = hold.get('user_id')
+    if not user_id:
+        return True
+
+    expected_recipient = str(hold.get('user_email') or '').strip().lower()
+    if not expected_recipient:
+        try:
+            raw_recipients = hold.get('recipients') or '[]'
+            recipients = (json.loads(raw_recipients)
+                          if isinstance(raw_recipients, str)
+                          else raw_recipients)
+            if isinstance(recipients, (list, tuple)) and recipients:
+                expected_recipient = str(recipients[0] or '').strip().lower()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            expected_recipient = ''
+
+    try:
+        for history in db.get_user_digest_history(user_id, limit=50) or []:
+            state = str(history.get('digest_state') or '').strip().lower()
+            if state in {'shadow', 'preview', 'no_send', 'no-send',
+                         'dry_run', 'dry-run', 'manual_preview'}:
+                continue
+            provider_id = str(history.get('resend_message_id') or '').strip()
+            if not provider_id or not expected_recipient:
+                continue
+
+            # A digest_history timestamp by itself can describe a preview,
+            # shadow, or a send that never reached a customer. Require the
+            # exact provider receipt and the matching delivered recipient
+            # event. If a webhook attached an event to another digest or user,
+            # it cannot supersede this hold.
+            with db._connection() as conn:
+                import sqlite3 as _sqlite3
+                conn.row_factory = _sqlite3.Row
+                events = conn.execute(
+                    """SELECT occurred_at, user_id, digest_history_id,
+                              recipient_email
+                         FROM email_events
+                        WHERE event_type = 'email.delivered'
+                          AND resend_message_id = ?
+                          AND LOWER(recipient_email) = ?
+                        ORDER BY occurred_at DESC, id DESC""",
+                    (provider_id, expected_recipient),
+                ).fetchall()
+            history_id = history.get('id')
+            sent = _delivery_time(history.get('sent_at'))
+            for event in events:
+                event_user = event['user_id']
+                if event_user and str(event_user) != str(user_id):
+                    continue
+                event_history_id = event['digest_history_id']
+                if (event_history_id is not None and history_id is not None
+                        and str(event_history_id) != str(history_id)):
+                    continue
+                delivered_at = (_delivery_time(event['occurred_at'])
+                                or sent)
+                if delivered_at is not None and delivered_at > created:
+                    return False
+    except Exception as exc:  # noqa: BLE001
+        print(f"[send-hold] later-digest check skipped: {exc}")
+    return True
 
 
 def _held_delivery_state(hold, recipients):
@@ -38146,23 +38302,28 @@ def _persist_held_delivery_state(db, hold_id, state, claim_status):
         raise RuntimeError('release owner lost while saving delivery progress')
 
 
-def _alert_held_delivery_failure(hold, detail):
+def _alert_held_delivery_failure(hold, detail, *, db=None, sender=None,
+                                 now=None):
     subject = (f"[DailyNest Alert] held digest {hold.get('id')} "
                "has an unresolved delivery")
+    # Keep the raw provider/exception detail in the server log and durable
+    # incident record, while the inbox copy stays readable and actionable.
+    print(f"[send-hold] unresolved delivery {hold.get('id')}: {detail}")
     body = (f"Snapshot {hold.get('id')} for {hold.get('user_email')} was not "
-            f"automatically retried because doing so could duplicate a "
-            f"delivery. {detail}")
+            "automatically retried because doing so could duplicate a "
+            "delivery. It needs a manual look.")
     try:
-        import first_letter_freeze as _flf
-        if str(hold.get('reasons') or '').startswith(
-                _flf.ADVANCE_SNAPSHOT_PREFIX):
-            return _flf.alert_advance_failure(subject, body)
-    except Exception:
-        pass
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return True
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body + f"\n\nWork record: {FOUNDER_WORK_RECORD_URL}",
+            recipient=(os.environ.get('NOTIFY_EMAIL')
+                       or 'alixgrosbard@gmail.com'),
+            db=db, html_body=(
+                '<p>' + html.escape(body) + '</p>'
+                f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'),
+            kind='incident', incident_key='held-delivery:' + str(hold.get('id')),
+            sender=sender, now=now)
+        return result
     except Exception as err:  # noqa: BLE001
         print(f"[send-hold] delivery alert failed (non-fatal): {err}")
         return False
@@ -38259,7 +38420,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                 db, hold_id, state, claim_status)
             _alert_held_delivery_failure(
                 claimed, f"Recipient {progress.get('address')} has an "
-                "uncertain provider outcome.")
+                "uncertain provider outcome.", db=db)
             continue
         if status == 'failed' and attempted:
             if attempts >= _HELD_RECIPIENT_MAX_ATTEMPTS:
@@ -38268,7 +38429,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                     db, hold_id, state, claim_status)
                 _alert_held_delivery_failure(
                     claimed, f"Recipient {progress.get('address')} exhausted "
-                    f"{attempts} duplicate-safe attempts.")
+                    f"{attempts} duplicate-safe attempts.", db=db)
                 continue
             if now - attempted < _td(
                     minutes=_HELD_RECIPIENT_RETRY_MINUTES):
@@ -39381,9 +39542,12 @@ def admin_notify():
     body = body[:8000]
 
     try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return {'status': 'sent'}
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body, recipient=ADMIN_ALERT_EMAIL, db=Database(),
+            kind='incident')
+        return {'status': (result or {}).get('status', 'queued'),
+                'result': result}
     except Exception as e:
         # Logged but not raised — caller (cron) shouldn't fail because
         # the alert path itself failed; Render UI will still show the

@@ -89,15 +89,24 @@ def send_schedule_nudge_email(titles: list, board_url: str) -> None:
                'Pick one to put on the site this week')
 
 
-def send_alert_email(subject: str, body: str, recipient: str = None) -> None:
-    """Generic founder-facing operations alert. Used by cron services
-    (via the /admin/notify endpoint) to surface failures that need
-    Alix's attention. Plain-text body, no marketing voice. The cron
-    that triggers this is responsible for building a useful subject
-    line and an actionable body (which failed and why)."""
-    to = (recipient or '').strip() or _recipient()
-    html_body = _plain_html(body)
-    send_email(to, subject, html_body, text_body=body)
+def send_alert_email(subject: str, body: str, recipient: str = None, *,
+                     db=None, html_body: str = None, kind: str = 'incident',
+                     incident_key: str = None, sender=None, now=None):
+    """Queue and submit one founder operations alert.
+
+    A durable outbox row is created before the provider call. A temporary
+    provider failure therefore returns a durable ``queued`` result; a failure
+    to create or read back that row raises so legacy callers cannot consume a
+    success marker while silently losing the alarm.
+    """
+    from founder_ops import send_founder_alert
+    result = send_founder_alert(
+        subject, body, recipient=recipient, db=db,
+        html_body=html_body if html_body is not None else _plain_html(body),
+        kind=kind, incident_key=incident_key, sender=sender, now=now)
+    if result.get('status') == 'failed' or not result.get('durable'):
+        raise RuntimeError(result.get('error') or 'founder alert outbox failed')
+    return result
 
 
 def _plain_html(text: str) -> str:

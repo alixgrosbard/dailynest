@@ -212,11 +212,12 @@ def test_report_sends_one_founder_email_with_flags_and_discard_links(db, monkeyp
                         lambda to, subject, html_body, text_body=None, **kw:
                         sends.append((to, subject, html_body, text_body)))
     result = plr.send_report(db, now=NOW)
-    assert result['sent'] is True and result['count'] == 3
+    assert result['sent'] is False and result['status'] == 'queued'
+    assert result['count'] == 3
     assert len(sends) == 1
     to, subject, html, text = sends[0]
     assert to == 'alixgrosbard@gmail.com'
-    assert '3 letters parked' in subject and '3 with a note' in subject
+    assert '[Action needed]' in subject and '3 parked letters' in subject
     for needle in ('felicia', 'meg', 'jordan', 'Wed Sep 2, 7:02 AM ET',
                    'Sign the media release form', 'same row as',
                    'their permission slip', '/freeze/discard/'):
@@ -298,7 +299,9 @@ def test_admin_parked_review_page_and_send(db, monkeypatch):
         assert b'their permission slip' in page.data
         assert sends == []
         sent = c.get('/admin/parked-review?key=k&send=1')
-        assert sent.status_code == 200 and sent.get_json()['sent'] is True
+        assert sent.status_code == 200
+        assert sent.get_json()['sent'] is False
+        assert sent.get_json()['status'] == 'queued'
         assert len(sends) == 1
 
 

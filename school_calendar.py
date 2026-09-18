@@ -3477,8 +3477,12 @@ def _calendar_has_events(db, cal):
 
 
 def _notify_calendar_found(notify, user_email, school, result):
-    """One plain note to the founder per stored year: the school, the
-    source, and every date, so a wrong page is caught the same morning."""
+    """Send an explicit preview of a stored calendar when requested.
+
+    The scheduled discovery is a successful background operation with no
+    founder action, so its default ``notify=None`` path stays quiet. Tests,
+    previews, and manual callers can still inject ``notify`` explicitly.
+    """
     try:
         winner = result.get('winner') or {}
         cal = result.get('calendar') or {}
@@ -3508,12 +3512,11 @@ def _notify_calendar_found(notify, user_email, school, result):
             lines.append('- ... and %s more' % (total - len(dates)))
         lines.append('')
         lines.append("These dates ride the family's letters as 'See calendar' rows. "
-                     'If the page was the wrong school, set the calendar again from '
-                     '/admin/school-calendar/set-dates.')
+                     'If the page was the wrong school, review the work record.')
         subject = 'School calendar found: %s (%s dates)' % (school, total)
         sender = notify
         if sender is None:
-            from notifications import send_alert_email as sender
+            return
         sender(subject, '\n'.join(lines))
     except Exception as e:
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)

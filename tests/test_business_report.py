@@ -66,6 +66,23 @@ def test_report_does_not_turn_unavailable_sections_into_zero_or_all_clear():
     assert 'href="https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d"' in html
 
 
+def test_report_surfaces_only_real_founder_alert_problems():
+    _, html, text = build_business_report(
+        object(),
+        data=_data(alert_health={"status": "complete", "issues": [
+            {"campaign": "founder_account_alert", "step": "recovery", "status": "unknown"},
+            {"campaign": "founder_ops", "step": "incident", "status": "expired"},
+        ]}),
+        quality={"status": "complete", "total": 3, "reviewed": 3,
+                 "needs_attention": 0, "findings": []},
+        decisions={"status": "needs_review", "items": []},
+    )
+    assert "Founder alerts" in text
+    assert "could not confirm whether a founder notice went out" in text
+    assert "passed its retry window" in text
+    assert "Founder alerts" in html
+
+
 class LifecycleDB:
     def __init__(self):
         self.rows = {}
@@ -88,10 +105,13 @@ class LifecycleDB:
         self.rows[key] = dict(kwargs)
         return True
 
-    def update_lifecycle_send_status(self, user_id, campaign, step, episode_id, send_status, provider_message_id=None):
+    def update_lifecycle_send_status(self, user_id, campaign, step, episode_id, send_status, provider_message_id=None, expected_created_at=None):
         row = self.rows[(user_id, campaign, step, episode_id)]
+        if expected_created_at is not None and row.get('created_at') != expected_created_at:
+            return False
         row["send_status"] = send_status
         row["provider_message_id"] = provider_message_id
+        return True
 
 
 def test_sender_freezes_payload_and_duplicate_guard():

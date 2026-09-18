@@ -18,6 +18,7 @@ from business_report_data import collect_business_data
 
 ET = ZoneInfo("America/New_York")
 BOARD_URL = "https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d"
+FOUNDER_WORK_RECORD_URL = "https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4"
 CAMPAIGN = "founder_business_report"
 STEP = "daily_report"
 FOUNDER_LEDGER_ID = "__founder_business_report__"
@@ -151,6 +152,7 @@ def _render(data, quality, decisions):
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
     activation = data.get("activation") or {}
+    alert_health = data.get("alert_health") or {}
     finances = data.get("finances") or {}
     sections = []
     text_sections = []
@@ -253,6 +255,39 @@ def _render(data, quality, decisions):
     sections.append(("Business changes", change_lines))
     text_sections.append(("Business changes", change_lines))
 
+    alert_lines = []
+    if alert_health.get("status") == "unavailable":
+        alert_lines = ["We couldn't check founder alerts."]
+    else:
+        alert_issues, omitted_alerts = _cap(alert_health.get("issues"))
+        if alert_health.get("truncated"):
+            alert_lines.append("Some older founder alerts were not checked.")
+        if alert_issues:
+            alert_lines.append(f"{len(alert_health.get('issues') or [])} founder alert(s) need attention.")
+            grouped = {}
+            for issue in alert_issues:
+                key = (issue.get("status"), issue.get("label") or "founder notice")
+                grouped[key] = grouped.get(key, 0) + 1
+            for (status, label), count in grouped.items():
+                status = str(status or "needs attention")
+                if status == "unknown":
+                    message = "We could not confirm whether a founder notice went out."
+                elif status == "suppressed":
+                    message = "The email service blocked a founder notice."
+                elif status == "expired":
+                    message = "A founder notice passed its retry window without being sent."
+                elif status == "bounced":
+                    message = "The email service reported that a founder notice did not reach its recipient."
+                else:
+                    message = "A founder notice needs attention before it can be sent."
+                alert_lines.append(f"{count} alert(s) for {_text(label)}: {message}")
+            if omitted_alerts:
+                alert_lines.append(f"{omitted_alerts} more founder alert(s) omitted here.")
+            alert_lines.append(f"Work record: {FOUNDER_WORK_RECORD_URL}")
+    if alert_lines:
+        sections.append(("Founder alerts", alert_lines))
+        text_sections.append(("Founder alerts", alert_lines))
+
     decision_lines = _decision_lines(decisions)
     sections.append(("Your decisions", decision_lines))
     text_sections.append(("Your decisions", decision_lines))
@@ -268,6 +303,10 @@ def _render(data, quality, decisions):
             if safe_board in safe_line:
                 safe_line = safe_line.replace(
                     safe_board, f'<a href="{safe_board}">Open the work list</a>')
+            safe_work = _safe(FOUNDER_WORK_RECORD_URL)
+            if safe_work in safe_line:
+                safe_line = safe_line.replace(
+                    safe_work, f'<a href="{safe_work}">Open the work record</a>')
             html_parts.append(f"<li>{safe_line}</li>")
         html_parts.append("</ul>")
     html_parts.append("</body></html>")

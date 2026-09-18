@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import json
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -25,6 +26,7 @@ ENGAGEMENT_DAYS = 14
 MIN_ENGAGEMENT_DELIVERIES = 5
 DECLINE_POINTS = 0.30
 LOW_OPEN_RATE = 0.20
+MAX_ALERT_HEALTH_ROWS = 500
 MAX_STRIPE_PAGES = 5
 STRIPE_HTTP_TIMEOUT_SECONDS = 8
 STRIPE_DEADLINE_SECONDS = 20
@@ -362,6 +364,84 @@ def _delivery(db, start: datetime, end: datetime, now: Any = None) -> Dict[str, 
             "_receipts": receipts, "_events": events, "_users": users, "_households": households}
 
 
+def _alert_health(db, now: Any = None) -> Dict[str, Any]:
+    """Read recent founder outbox rows that need attention.
+
+    Queued and actively claimed rows are ordinary retry work. They appear here
+    only after their frozen retry deadline has passed. The query is bounded so
+    a report cannot turn into a history scan, and a missing or unreadable
+    ledger stays explicitly unavailable.
+    """
+    observed = _now_utc(now).replace(tzinfo=None)
+    upper_bound = observed.isoformat(timespec="seconds")
+    lower_bound = (observed - timedelta(days=30)).isoformat(timespec="seconds")
+    try:
+        rows = _read_query(
+            db,
+            """SELECT id, campaign, step, send_status, eligibility,
+                      provider_message_id, episode_id, created_at
+               FROM lifecycle_sends
+               WHERE campaign IN ('founder_account_alert', 'founder_ops',
+                                  'founder_business_report')
+                 AND send_status IN ('failed', 'unknown', 'suppressed',
+                                     'needs_attention', 'queued', 'claimed', 'sent')
+                 AND datetime(created_at) >= datetime(?)
+                 AND datetime(created_at) < datetime(?)
+               ORDER BY CASE WHEN send_status IN
+                                      ('failed', 'unknown', 'suppressed', 'needs_attention')
+                                  THEN 0 ELSE 1 END,
+                        datetime(created_at) DESC
+               LIMIT ?""",
+            (lower_bound, upper_bound, MAX_ALERT_HEALTH_ROWS + 1),
+        )
+    except Exception:
+        return {"status": "unavailable", "issues": []}
+
+    truncated = len(rows) > MAX_ALERT_HEALTH_ROWS
+    rows = rows[:MAX_ALERT_HEALTH_ROWS]
+    issues = []
+    for row in rows:
+        ledger_status = str(row.get("send_status") or "").lower()
+        status = ledger_status
+        payload = {}
+        try:
+            value = json.loads(row.get("eligibility") or "{}")
+            if isinstance(value, dict):
+                payload = value
+        except Exception:
+            payload = {}
+        if status == "sent":
+            # A founder send is only a submission until an exact provider
+            # event confirms its outcome. Ordinary missing events stay quiet;
+            # confirmed bounce or suppression is a real alert-health problem.
+            try:
+                from recovery_delivery import reconcile_row
+                evidence = reconcile_row(db, row)
+            except Exception:
+                evidence = {"status": "unknown"}
+            if evidence.get("status") not in {"bounced", "suppressed", "failed"}:
+                continue
+            status = evidence["status"]
+        retry_until = _row_timestamp(payload, "retry_until")
+        if retry_until is not None and retry_until.tzinfo is not None:
+            retry_until = retry_until.astimezone(UTC).replace(tzinfo=None)
+        expired = status in {"queued", "claimed"} and retry_until and retry_until <= observed
+        failed_still_retryable = (ledger_status == "failed" and
+                                  retry_until and retry_until > observed)
+        if failed_still_retryable:
+            continue
+        if status not in {"failed", "bounced", "unknown", "suppressed", "needs_attention"} and not expired:
+            continue
+        issues.append({
+            "campaign": row.get("campaign"), "step": row.get("step"),
+            "status": "expired" if expired else status,
+            "label": payload.get("_subject") or payload.get("subject") or
+                     payload.get("email") or row.get("step"),
+        })
+    return {"status": "partial" if truncated else "complete",
+            "issues": issues, "truncated": truncated}
+
+
 def _engagement(db, now: Any = None) -> Dict[str, Any]:
     (current_start, current_end), (previous_start, previous_end) = engagement_window_bounds(now)
     users, households = _user_index(db)
@@ -687,6 +767,7 @@ def collect_business_data(db, now: Any = None, stripe_client: Any = None) -> Dic
     except Exception:
         activation = {"status": "unavailable", "new_households": None,
                       "first_deliveries": None, "stuck": [], "recovered": []}
+    alert_health = _alert_health(db, current_now)
     finances = _finances(report_start, report_end, stripe_client)
     return {
         "report_date": report_date,
@@ -695,6 +776,7 @@ def collect_business_data(db, now: Any = None, stripe_client: Any = None) -> Dic
         "delivery": delivery_public,
         "engagement": engagement,
         "activation": activation,
+        "alert_health": alert_health,
         "finances": finances,
     }
 

@@ -9,6 +9,7 @@ and the promise that a default run changes nothing.
 import os
 import sys
 import time
+import datetime
 
 import pytest
 
@@ -49,6 +50,16 @@ def _isolate(tmp_path, monkeypatch):
                  'SOURCE_LINK_CLEANUP_MAX_SECONDS',
                  'SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER'):
         monkeypatch.delenv(name, raising=False)
+    # Direct ``run_cleanup`` tests exercise selection and repair decisions,
+    # not the scheduler clock. Freeze its default budget inside the quiet
+    # overnight band; tests that assert the hard stop inject ``clock``
+    # explicitly and therefore keep the real boundary coverage.
+    real_budget = slc.Budget
+    class QuietBudget(real_budget):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault('clock', lambda: datetime.datetime(2026, 9, 5, 3))
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(slc, 'Budget', QuietBudget)
     yield
 
 
@@ -409,12 +420,19 @@ def test_completed_cleanup_still_emails_once(monkeypatch):
                             'examples': []}]}
     monkeypatch.setattr(slc, 'run_cleanup', lambda *a, **kw: result)
     sent = []
+    def fake_founder(subject, body, **kwargs):
+        sender = kwargs.get('sender')
+        if sender:
+            sender(subject=subject, text_body=body)
+        return {'status': 'submitted', 'durable': True}
+    monkeypatch.setattr('founder_ops.send_founder_alert', fake_founder)
 
     out = slc.send_cleanup_report(
         object(), lambda uid: None,
         send_fn=lambda subject, body: sent.append(subject))
 
     assert out['sent'] is True
+    assert out['status'] == 'submitted'
     assert len(sent) == 1
 
 

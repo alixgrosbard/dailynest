@@ -4,7 +4,7 @@
   "scope": "Git-tracked Python outside tests/ and eval/; includes root modules and scripts. Named direct helpers, import aliases, simple named-helper assignments and attribute calls only. Function/class qualname + canonical helper + count, no line-number snapshots.",
   "review_note": "Classified from current source recipient intent. This guard detects changed call sites, not working delivery, safe runtime policy, or completion of the alert audit. Parent review required before merge.",
   "limitations": [
-    "Does not trace arbitrary callbacks, higher-order factories, dynamic getattr, computed imports, arbitrary HTTP or SMTP, or new transport/helper names absent from the reviewed CALLEES set.",
+    "Does not trace arbitrary callbacks, higher-order factories, dynamic getattr, computed imports, arbitrary HTTP or SMTP, or transport/helper names absent from the reviewed CALLEES set.",
     "Conservative lexical matching is not control-flow or recipient analysis. A guarded definition may never run; classification notes describe intent, not deployed flags.",
     "Helper invocations with different recipient values but unchanged site count require code review; counts alone cannot detect changed behavior.",
     "Untracked local Python becomes covered when staged/tracked in Git. Removed or renamed sites also require manifest review."
@@ -13,19 +13,19 @@
   "sites": [
     {
       "module": "account_diagnostics.py",
-      "qualname": "process_queued_diagnostics",
-      "callee": "send_alert_email",
+      "qualname": "_queue_founder_report",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Queued account diagnostic; founder-only evidence report. Existing claim-before-send failure remains audit debt."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "account_diagnostics.py",
-      "qualname": "process_queued_render_probes",
-      "callee": "send_alert_email",
+      "qualname": "_retry_founder_report",
+      "callee": "retry_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Queued rendering probe; founder-only evidence report. Existing claim-before-send failure remains audit debt."
+      "policy": "Retries an existing durable founder operations envelope without rebuilding it."
     },
     {
       "module": "billing.py",
@@ -142,10 +142,10 @@
     {
       "module": "dress_rehearsal.py",
       "qualname": "send_dress_rehearsal",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Failed or actionable rehearsal report; clean practice outcomes stay quiet."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "drip_scheduler.py",
@@ -158,10 +158,10 @@
     {
       "module": "drip_scheduler.py",
       "qualname": "_alert_founder_about_stuck_signup",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Stuck-signup state or billing escalation; distinguish never-connected from disconnected Gmail."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "drip_scheduler.py",
@@ -364,20 +364,20 @@
       "policy": "Unsafe advance-build context; founder notice, no customer delivery."
     },
     {
-      "module": "first_letter_read.py",
-      "qualname": "_report",
-      "callee": "send_alert_email",
-      "count": 1,
-      "classification": "founder",
-      "policy": "First-letter second-read receipt; clean receipts currently send and are a pending daily-summary policy decision."
-    },
-    {
       "module": "founder_notify.py",
       "qualname": "_default_sender",
       "callee": "send_email",
       "count": 1,
       "classification": "transport",
       "policy": "Founder-account queue transport; exact recipient and rendered payload come from the frozen event."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "queue_delivery_failure_alert",
+      "callee": "queue_recovery_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Reviewed existing founder alert transport path."
     },
     {
       "module": "founder_notify.py",
@@ -402,6 +402,22 @@
       "count": 1,
       "classification": "founder",
       "policy": "Founder notification of actual new account creation; suppress returning and resumed signup duplicates."
+    },
+    {
+      "module": "founder_ops.py",
+      "qualname": "_default_sender",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
+    },
+    {
+      "module": "letter_outage_pager.py",
+      "qualname": "_notify_pending",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder outage alert transport for unresolved letter failures."
     },
     {
       "module": "letter_outage_pager.py",
@@ -470,10 +486,10 @@
     {
       "module": "notifications.py",
       "qualname": "send_alert_email",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
-      "classification": "transport",
-      "policy": "General operational-alert wrapper; not a shared incident policy or durable delivery guarantee."
+      "classification": "founder",
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "oneshot_digest.py",
@@ -502,18 +518,26 @@
     {
       "module": "oneshot_qa.py",
       "qualname": "send_oneshot_qa_report",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Daily founder scoreboard; all-clear sends currently remain a daily-summary policy decision."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "parked_letter_review.py",
       "qualname": "send_report",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Founder held-letter review; empty drawer quiet, nonempty repeated reports remain audit debt."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
+    },
+    {
+      "module": "recovery_delivery.py",
+      "qualname": "reconcile_customer_deliveries",
+      "callee": "queue_delivery_failure_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder-only durable account delivery failure queue; no customer recipient."
     },
     {
       "module": "rollout_announcement.py",
@@ -522,14 +546,6 @@
       "count": 1,
       "classification": "customer",
       "policy": "One-time product announcement to active customers, guarded by sent state."
-    },
-    {
-      "module": "school_calendar.py",
-      "qualname": "_notify_calendar_found",
-      "callee": "send_alert_email",
-      "count": 1,
-      "classification": "founder",
-      "policy": "Founder report of newly stored school-calendar source; existing lookup guards limit repetition."
     },
     {
       "module": "scripts/send_sms_beta_announcement.py",
@@ -581,27 +597,27 @@
     },
     {
       "module": "source_link_cleanup.py",
-      "qualname": "send_cleanup_report.send_fn",
-      "callee": "send_email",
+      "qualname": "send_cleanup_report",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Source-link sweep failure or final completion; intermediate successful runs remain quiet."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",
       "qualname": "_alert_founder_empty_hold",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Unusable held snapshot; notify founder without generating or sending a replacement customer letter."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",
       "qualname": "_alert_held_delivery_failure",
-      "callee": "send_alert_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Held-delivery failure or uncertain outcome; prevent blind duplicate customer sends."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",
@@ -622,10 +638,10 @@
     {
       "module": "web_server.py",
       "qualname": "_send_admin_alert",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
-      "classification": "transport",
-      "policy": "Raw admin-fault transport; call-site policy and dedup are separately reviewed."
+      "classification": "founder",
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",
@@ -670,18 +686,10 @@
     {
       "module": "web_server.py",
       "qualname": "admin_notify",
-      "callee": "send_alert_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Authenticated cron-relay operational alert; arbitrary technical message is not a business metric."
-    },
-    {
-      "module": "web_server.py",
-      "qualname": "admin_oneshot_qa",
-      "callee": "send_email",
-      "count": 1,
-      "classification": "manual-test",
-      "policy": "Explicit admin send=1 of founder QA scoreboard; separate from scheduled producer."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",
@@ -734,18 +742,18 @@
     {
       "module": "web_server.py",
       "qualname": "admin_qa_spot_check._send",
-      "callee": "send_alert_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Spot-check escalation; only confirmed priority findings email, other findings persist separately."
+      "policy": "Reviewed existing founder alert transport path."
     },
     {
       "module": "web_server.py",
       "qualname": "admin_regression_checks_run_and_alert",
-      "callee": "send_email",
+      "callee": "send_founder_alert",
       "count": 1,
       "classification": "founder",
-      "policy": "Regression check failure notice; preserve failures while incident dedup and safe links remain audit debt."
+      "policy": "Shared durable founder operations queue; preserves retry and idempotency."
     },
     {
       "module": "web_server.py",

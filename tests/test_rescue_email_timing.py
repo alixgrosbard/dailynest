@@ -182,7 +182,7 @@ class TestProcessorTimeGate:
         import drip_scheduler
         monkeypatch.setattr(
             drip_scheduler, '_alert_founder_about_stuck_signup',
-            lambda user, kind: sink.append((user.get('email'), kind)))
+            lambda user, kind, **kwargs: sink.append((user.get('email'), kind)))
 
     def test_abandoned_billing_held_outside_window(self, temp_db, monkeypatch):
         monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
@@ -198,6 +198,28 @@ class TestProcessorTimeGate:
         assert sent == []
         assert alerts == []  # never claim "the rescue email just went out"
         assert temp_db.get_user(uid)['abandoned_billing_email_sent_at'] is None
+
+    def test_founder_copy_is_escaped_and_truthful_when_customer_send_fails(
+            self, monkeypatch):
+        import drip_scheduler
+        captured = {}
+
+        def queue(subject, body, **kwargs):
+            captured.update(subject=subject, body=body,
+                            html=kwargs.get('html_body'))
+            return {'status': 'queued', 'durable': True}
+
+        monkeypatch.setattr('founder_ops.send_founder_alert', queue)
+        drip_scheduler._alert_founder_about_stuck_signup(
+            {'id': 'u-copy', 'email': 'a<b>@x.com',
+             'display_name': '<img src=x>', 'created_at': 'today'},
+            kind='abandoned_billing', db=object(),
+            customer_send_succeeded=False)
+        assert 'could not be sent' in captured['body']
+        assert 'sent automatically' not in captured['body']
+        assert 'Stripe Checkout' not in captured['body']
+        assert '<img' not in captured['html']
+        assert '&lt;img' in captured['html']
 
     def test_abandoned_billing_sent_inside_window(self, temp_db, monkeypatch):
         monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
@@ -325,7 +347,7 @@ class TestNoMailboxSkip:
         import email_service
         monkeypatch.setattr(
             drip_scheduler, '_alert_founder_about_stuck_signup',
-            lambda user, kind: alerts.append((user.get('email'), kind)))
+            lambda user, kind, **kwargs: alerts.append((user.get('email'), kind)))
         monkeypatch.setattr(email_service, 'send_abandoned_billing_email',
                             lambda to_email, user_name: sent.append(to_email))
 
