@@ -163,7 +163,7 @@ def test_recovery_alert_retry_sends_only_founder_notice_after_customer_success(
     monkeypatch.setattr(fn, "_default_sender", founder_sender)
 
     outcome = lifecycle.process_incomplete_signup(
-        temp_db, now=datetime(2026, 9, 16, 12, 0), sender=customer_sender)
+        temp_db, now=datetime(2026, 9, 16, 15, 0), sender=customer_sender)
     assert outcome["sent"] == 1
     assert len(customer_calls) == 1
     customer_row = temp_db.get_lifecycle_send(
@@ -176,8 +176,8 @@ def test_recovery_alert_retry_sends_only_founder_notice_after_customer_success(
     assert fn.process_account_alert_retries(temp_db) == {"sent": 1}
     assert len(customer_calls) == 1
     assert len(founder_calls) == 2
-    assert "sent" in founder_calls[1]["subject"].lower()
-    assert "sent" in founder_calls[1]["text_body"].lower()
+    assert "submitted" in founder_calls[1]["subject"].lower()
+    assert "delivery is unconfirmed" in founder_calls[1]["text_body"].lower()
     assert len(temp_db.list_lifecycle_sends(
         user["id"], fn.ACCOUNT_ALERT_CAMPAIGN,
         "recovery_signup_10_sent")) == 1
@@ -265,9 +265,9 @@ def test_recovery_receipts_distinguish_sent_failed_and_stopped_plan_is_truthful(
     assert fn.queue_recovery_alert(
         temp_db, pending, recovery_step="signup_11", subject="Set up Gmail again",
         result="failed", sender=sender, now=now) == "sent"
-    assert " sent " in f" {calls[0]['subject'].lower()} "
+    assert " submitted " in f" {calls[0]['subject'].lower()} "
     assert " failed " in f" {calls[1]['subject'].lower()} "
-    assert "customer recovery email" in calls[0]["text_body"].lower()
+    assert "requested the customer reminder" in calls[0]["text_body"].lower()
     assert "customer recovery email failed" in calls[1]["text_body"].lower()
 
     _record_send(temp_db, pending["id"], "signup", "signup_10", "signup")
@@ -290,7 +290,8 @@ def test_recovery_plan_reports_existing_reminder_for_paused_established_account(
 
     plan = fn.recovery_plan(
         temp_db, temp_db.get_user(user["id"]), "established_disconnected")
-    assert "reminder was sent" in plan.lower()
+    assert "reminder was submitted" in plan.lower()
+    assert "delivery is unconfirmed" in plan.lower()
     assert "no reminder has been sent" not in plan.lower()
 
     # Legacy rows can leave a pending identity paused in the reconnect
@@ -306,7 +307,8 @@ def test_recovery_plan_reports_existing_reminder_for_paused_established_account(
                  "legacy-reconnect-episode")
     pending_plan = fn.recovery_plan(
         temp_db, temp_db.get_user(pending["id"]), "pending_never_connected")
-    assert "reminder was sent" in pending_plan.lower()
+    assert "reminder was submitted" in pending_plan.lower()
+    assert "delivery is unconfirmed" in pending_plan.lower()
     assert "no reminder has been sent" not in pending_plan.lower()
 
 
@@ -320,7 +322,8 @@ def test_recovery_plan_legacy_sent_is_terminal(temp_db, monkeypatch):
 
     plan = fn.recovery_plan(
         temp_db, temp_db.get_user(user["id"]), "established_disconnected")
-    assert "reminder was sent" in plan.lower()
+    assert "reminder was submitted" in plan.lower()
+    assert "delivery is unconfirmed" in plan.lower()
     assert "stopped" in plan.lower()
     assert "second" not in plan.lower()
     assert "enabled" not in plan.lower()
@@ -368,3 +371,74 @@ def test_pending_signup_is_excluded_from_reauth_rescue_but_real_google_user_is_d
     assert founder_calls[0]["to"] != pending["email"]
     assert pending["email"] not in founder_calls[0]["text_body"]
     assert "disconnected" in founder_calls[0]["text_body"].lower()
+
+
+def test_recovery_renderer_distinguishes_provider_acceptance_from_delivery():
+    subject, html, text = fn.build_account_alert({
+        'kind': 'recovery', 'email': 'parent@example.com',
+        'recovery_step': 'Gmail setup reminder 1', 'result': 'sent',
+        'action': 'DailyNest sent the customer recovery email.',
+        'next_step': 'This setup reminder was sent. Follow up personally if needed.',
+    })
+    assert ' submitted ' in subject.lower()
+    assert ' sent ' not in subject.lower()
+    for body in (html, text):
+        assert 'requested the customer reminder' in body.lower()
+        assert 'provider' not in body.lower()
+        assert 'check the' not in body.lower()
+        assert 'does not establish that the customer needs a follow-up' in body.lower()
+        assert 'delivery is unconfirmed' in body.lower()
+        assert 'dailynest sent the customer recovery email' not in body.lower()
+        assert 'this setup reminder was sent' not in body.lower()
+
+
+def test_new_recovery_receipt_freezes_uncertainty_and_retains_event_identity(temp_db):
+    user = _user(temp_db, google_id='pending:submitted')
+    sender, calls = _sender()
+    assert fn.queue_recovery_alert(
+        temp_db, user, recovery_step='First Gmail setup reminder',
+        event_step='signup_10', subject='Connect Gmail', result='sent',
+        next_step='Nothing now. DailyNest will send the next reminder.',
+        sender=sender) == 'sent'
+    row = temp_db.get_lifecycle_send(user['id'], fn.ACCOUNT_ALERT_CAMPAIGN,
+                                      'recovery_signup_10_sent', 'signup')
+    assert row
+    frozen = json.loads(row['eligibility'])
+    assert frozen['result'] == 'sent'
+    for body in (frozen['_html_body'], frozen['_text_body']):
+        assert 'delivery is unconfirmed' in body.lower()
+        assert 'nothing now' not in body.lower()
+    assert fn.queue_recovery_alert(
+        temp_db, user, recovery_step='First Gmail setup reminder',
+        event_step='signup_10', subject='Connect Gmail', result='sent',
+        sender=sender) == 'duplicate'
+    assert len(calls) == 1
+
+
+def test_existing_frozen_recovery_without_deadline_needs_attention(temp_db):
+    user = _user(temp_db, google_id='pending:old-receipt')
+    old = {'user_id': user['id'], 'kind': 'recovery', 'email': user['email'],
+           'result': 'sent', '_subject': 'Historical frozen subject',
+           '_html_body': '<p>Historical frozen HTML</p>',
+           '_text_body': 'Historical frozen text',
+           '_recipient': 'alixgrosbard@gmail.com'}
+    assert temp_db.insert_lifecycle_send(
+        id='old-frozen-receipt', user_id=user['id'],
+        campaign=fn.ACCOUNT_ALERT_CAMPAIGN, step='recovery_signup_10_sent',
+        trigger='customer_recovery_result', template_version='account-alerts-1',
+        eligibility=json.dumps(old), send_status='failed', episode_id='signup')
+    sender, calls = _sender()
+    assert fn.process_account_alert_retries(temp_db, sender=sender) == {'needs_attention': 1}
+    assert calls == []
+    assert temp_db.get_lifecycle_send(
+        user['id'], fn.ACCOUNT_ALERT_CAMPAIGN, 'recovery_signup_10_sent', 'signup'
+    )['send_status'] == 'needs_attention'
+
+
+def test_recovery_plan_reports_submission_with_delivery_unknown(temp_db):
+    user = _user(temp_db, google_id='pending:plan-submitted')
+    _record_send(temp_db, user['id'], 'signup', 'signup_10', 'signup')
+    plan = fn.recovery_plan(temp_db, user, 'pending_never_connected')
+    assert 'submitted' in plan.lower()
+    assert 'delivery is unconfirmed' in plan.lower()
+    assert 'was sent' not in plan.lower()

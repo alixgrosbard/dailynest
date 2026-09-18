@@ -1045,7 +1045,8 @@ def _capture_emails(monkeypatch):
     class _FakeEmailService:
         @staticmethod
         def send_email(to, subject, html_body, **kw):
-            sent.append({'to': to, 'subject': subject, 'html': html_body})
+            sent.append({'to': to, 'subject': subject, 'html': html_body, **kw})
+            return {'id': 'recap-provider-id'}
 
     import sys
     monkeypatch.setitem(sys.modules, 'email_service', _FakeEmailService)
@@ -1063,9 +1064,11 @@ def test_morning_report_emails_founder_once(temp_db, monkeypatch):
     assert sent[0]['to'] == PILOT_EMAIL
     assert sent[0]['subject'] == 'Review 1 SMS draft before 8pm ET'
     assert 'Favorite Team Day' in sent[0]['html']
-    lock = temp_db.get_sms_moment(
-        uid, '2026-07-09', sms_moments.DAILY_RECAP_PURPOSE)
-    assert lock['status'] == 'sent'
+    lock = temp_db.get_lifecycle_send(
+        sms_moments.FOUNDER_RECAP_USER, sms_moments.DAILY_RECAP_CAMPAIGN,
+        sms_moments.DAILY_RECAP_PURPOSE, '2026-07-09')
+    assert lock['send_status'] == 'sent'
+    assert lock['provider_message_id'] == 'recap-provider-id'
 
 
 def test_morning_report_silent_night_does_not_email(temp_db, monkeypatch):
@@ -1075,6 +1078,154 @@ def test_morning_report_silent_night_does_not_email(temp_db, monkeypatch):
     assert sent == []
     assert result['emailed'] == []
     assert ('*', 'no_texts_to_review') in result['skipped']
+
+
+def test_morning_report_empty_scan_does_not_consume_day(temp_db, monkeypatch):
+    uid = _make_pilot_user(temp_db)
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert temp_db.get_sms_moment(uid, '2026-07-09', 'daily_recap') is None
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    later = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert later['emailed'] == [PILOT_EMAIL]
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize('failed_result', [False, None, {}, {'error': 'unavailable'}])
+def test_morning_report_unconfirmed_send_retries_frozen_payload(
+        temp_db, monkeypatch, failed_result):
+    import sys
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sent = _capture_emails(monkeypatch)
+    calls = []
+    sender = sys.modules['email_service'].send_email
+
+    def fail_once(*args, **kwargs):
+        calls.append((args, kwargs))
+        return failed_result if len(calls) == 1 else sender(*args, **kwargs)
+
+    monkeypatch.setattr(sys.modules['email_service'], 'send_email', fail_once)
+    first = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert first['emailed'] == []
+    assert ('*', 'email_failed') in first['skipped']
+    row = temp_db.get_lifecycle_send(
+        '__founder_sms_recap__', 'founder_sms_recap', 'daily_recap', '2026-07-09')
+    assert row['send_status'] == 'failed'
+    assert row['provider_message_id'] is None
+    # A later tick must use the original recipient and rendered report even
+    # when settings and current qualifying items have changed.
+    monkeypatch.setenv('NOTIFY_EMAIL', 'changed@example.com')
+    with temp_db._connection() as conn:
+        conn.execute('DELETE FROM pending_events WHERE user_id = ?', (uid,))
+    second = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert second['emailed'] == [PILOT_EMAIL]
+    assert len(sent) == 1
+    assert sent[0]['to'] == PILOT_EMAIL
+    assert 'Spirit Day' in sent[0]['html']
+    assert calls[0] == calls[1]
+    assert calls[0][1]['idempotency_key']
+    third = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert third['emailed'] == []
+    assert len(calls) == 2
+
+
+def test_morning_report_concurrent_ticks_send_once(temp_db, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sent = _capture_emails(monkeypatch)
+    sender = sys.modules['email_service'].send_email
+    entered, release = Event(), Event()
+
+    def blocked_sender(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return sender(*args, **kwargs)
+
+    monkeypatch.setattr(sys.modules['email_service'], 'send_email', blocked_sender)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(sms_moments.run_morning_report_tick, temp_db, MORNING)
+        assert entered.wait(5)
+        try:
+            second = sms_moments.run_morning_report_tick(temp_db, MORNING)
+            assert second['emailed'] == []
+        finally:
+            release.set()
+        assert first.result()['emailed'] == [PILOT_EMAIL]
+    assert len(sent) == 1
+    assert sent[0]['idempotency_key']
+
+
+def test_morning_report_crashed_claim_retries_same_provider_request(
+        temp_db, monkeypatch):
+    import sys
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    _capture_emails(monkeypatch)
+    accepted = {}
+    attempts = []
+
+    def uncertain_provider(**kwargs):
+        attempts.append(kwargs)
+        key = kwargs['idempotency_key']
+        if key not in accepted:
+            accepted[key] = kwargs
+            raise TimeoutError('response lost after provider acceptance')
+        assert accepted[key] == kwargs
+        return {'id': 'accepted-before-timeout'}
+
+    monkeypatch.setattr(sys.modules['email_service'], 'send_email', uncertain_provider)
+    assert sms_moments.run_morning_report_tick(temp_db, MORNING)['emailed'] == []
+    # Model a process crash while the send was in flight. Existing DB claim
+    # logic must reclaim it without changing the frozen provider request.
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE lifecycle_sends SET send_status='claimed', "
+                     "created_at='2020-01-01T00:00:00' "
+                     "WHERE campaign='founder_sms_recap'")
+    retry = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert retry['emailed'] == [PILOT_EMAIL]
+    assert len(attempts) == 2
+    assert len(accepted) == 1
+    row = temp_db.get_lifecycle_send(
+        '__founder_sms_recap__', 'founder_sms_recap', 'daily_recap', '2026-07-09')
+    assert row['provider_message_id'] == 'accepted-before-timeout'
+
+
+def test_morning_report_failed_queue_never_replays_after_window(
+        temp_db, monkeypatch):
+    import sys
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    _capture_emails(monkeypatch)
+    monkeypatch.setattr(sys.modules['email_service'], 'send_email', lambda **kw: False)
+    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 12, 0)))
+    sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 10, 8, 30)))
+    assert sent == []
+    row = temp_db.get_lifecycle_send(
+        '__founder_sms_recap__', 'founder_sms_recap', 'daily_recap', '2026-07-09')
+    assert row['send_status'] == 'failed'
+
+
+@pytest.mark.parametrize('status,reason', [
+    ('sent', 'already_sent_today'), ('claimed', 'legacy_recap_unconfirmed'),
+    ('failed', 'legacy_recap_unconfirmed')])
+def test_morning_report_respects_legacy_send_without_calling_unknown_sent(
+        temp_db, monkeypatch, status, reason):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    temp_db.claim_sms_moment(uid, '2026-07-09', 'daily_recap')
+    temp_db.stamp_sms_moment(uid, '2026-07-09', status, 'daily_recap')
+    sent = _capture_emails(monkeypatch)
+    result = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert sent == []
+    assert ('*', reason) in result['skipped']
 
 
 def test_morning_report_all_timezones_in_one_email(temp_db, monkeypatch):

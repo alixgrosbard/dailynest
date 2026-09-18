@@ -365,7 +365,7 @@ def sent_emails(monkeypatch):
         sends.append({'to': to, 'subject': subject, 'html': html_body})
         return {'id': 'fake-resend-id'}
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service, notifications
@@ -628,7 +628,7 @@ def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
     body = alerts[0]['body']
     assert f'{len(held_html.encode("utf-8")):,}' in body, (
         'reminder must include the held render byte count')
-    assert 'digest-bytes' in body
+    assert 'Latest safety-check reasons:' in body
     assert '120,013 bytes' in body, "reminder must include the last attempt's reasons"
 
 

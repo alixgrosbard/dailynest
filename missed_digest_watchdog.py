@@ -428,9 +428,10 @@ def _send_alert(db, missed: list, send_alert_fn=None):
         )
     lines += [
         "",
-        "What to do: Open /admin/digest-jobs and inspect the latest job for "
-        "each household. Rerun only after confirming no briefing was sent. "
-        "This alert is sent at most once per household per day.",
+        "What to do: review the work record and confirm whether each household "
+        "needs a safe rerun. This alert is sent at most once per household "
+        "per day.",
+        "Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

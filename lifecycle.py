@@ -39,6 +39,7 @@ recorded Stripe-dunning ownership decision.
 from __future__ import annotations
 
 import html
+import json
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -176,18 +177,37 @@ def _parse_dt(value) -> Optional[datetime]:
     if value is None or value == '':
         return None
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None) if value.tzinfo else value
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
     text = str(value).strip()
     if not text:
         return None
     try:
-        return datetime.fromisoformat(text.replace('Z', ''))
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
     except Exception:
         return None
 
 
 def _now() -> datetime:
     return datetime.utcnow()
+
+
+def _utc_naive(value: datetime = None) -> datetime:
+    """Normalize injected clocks for lifecycle delay arithmetic.
+
+    Database lifecycle timestamps are stored as UTC-naive strings. A caller
+    may provide either an aware UTC/local datetime or a naive UTC datetime;
+    normalize both before subtracting delays so a timezone marker cannot
+    accidentally bypass or crash a reminder.
+    """
+    current = value if value is not None else _now()
+    if current.tzinfo is not None:
+        return current.astimezone(timezone.utc).replace(tzinfo=None)
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +236,22 @@ def record_send(db, user: dict, campaign: str, step: str, *,
                 created_at: str = None) -> bool:
     """Insert one lifecycle_sends row. Returns False if the unique key
     already exists (duplicate job / retry) — caller must not send again."""
+    # A customer provider call which returned ambiguously must not be reclaimed
+    # after its short claim lease. A stale claim has no proof that the provider
+    # rejected it, so close it as unknown rather than sending twice.
+    if campaign in {'reconnect', 'signup'}:
+        existing = db.get_lifecycle_send(user['id'], campaign, step, episode_id or '')
+        if existing and (existing.get('send_status') or '') == 'claimed':
+            previous = _parse_dt(existing.get('created_at'))
+            current = _parse_dt(created_at)
+            if previous and current and current - previous >= timedelta(minutes=15):
+                try:
+                    db.update_lifecycle_send_status(
+                        user['id'], campaign, step, episode_id or '', 'unknown',
+                        expected_created_at=existing.get('created_at'))
+                except Exception:
+                    pass
+                return False
     return db.insert_lifecycle_send(
         id=str(uuid.uuid4()),
         user_id=user['id'],
@@ -240,10 +276,29 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                     now: datetime = None,
                     from_name: str = None) -> str:
     """Claim the unique row, send, stamp provider id. Duplicate claims skip."""
-    created = (now or _now()).isoformat()
+    routine_window_steps = {
+        'reconnect': {'reconnect_1', 'reconnect_2', 'reconnect_3'},
+        'signup': {'signup_10', 'signup_11', 'signup_12'},
+        'founder_checkin': {'checkin'},
+        'trial': {'trial_14_no_card'},
+        'payment_failure': {'payment_22'},
+    }
+    if step in routine_window_steps.get(campaign, set()):
+        window_now = _utc_naive(now)
+        if not _is_morning_send_hour(user.get('timezone'), window_now):
+            return 'outside_customer_window'
+        now = window_now
+    from recovery_delivery import (persist_send_status, provider_message_id,
+                                   send_exception_status, send_result_status)
+    created = _utc_naive(now).isoformat()
+    frozen_eligibility = json.dumps({
+        'eligibility': 'eligible',
+        'recipient_email': user.get('email') or '',
+        'subject': subject,
+    }, sort_keys=True, separators=(',', ':'))
     if not record_send(db, user, campaign, step, episode_id=episode_id,
                        trigger=trigger, send_status='claimed',
-                       eligibility='eligible', created_at=created):
+                       eligibility=frozen_eligibility, created_at=created):
         return 'duplicate'
     sender = sender or _resend_send
     from email_service import signed_unsubscribe_url
@@ -265,20 +320,35 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
         if from_name:
             send_kwargs['from_name'] = from_name
         result = sender(**send_kwargs)
-        provider_id = None
-        if isinstance(result, dict):
-            provider_id = result.get('id')
-        db.update_lifecycle_send_status(
-            user['id'], campaign, step, episode_id or '',
-            send_status='sent', provider_message_id=provider_id)
-        return 'sent'
+        provider_id = provider_message_id(result)
+        if send_result_status(result) == 'suppressed':
+            persist_send_status(
+                db, user_id=user['id'], campaign=campaign, step=step,
+                episode_id=episode_id or '', send_status='suppressed',
+                provider_message_id=provider_id,
+                expected_created_at=created)
+            return 'send_suppressed'
+        if not provider_id:
+            persist_send_status(
+                db, user_id=user['id'], campaign=campaign, step=step,
+                episode_id=episode_id or '', send_status='unknown',
+                expected_created_at=created)
+            return 'send_unknown'
+        persisted = persist_send_status(
+            db, user_id=user['id'], campaign=campaign, step=step,
+            episode_id=episode_id or '', send_status='sent',
+            provider_message_id=provider_id, expected_created_at=created)
+        return 'sent' if persisted else 'send_unknown'
     except Exception as e:
         print(f"[Lifecycle] send failed {campaign}/{step} "
               f"{user.get('email')}: {e}")
-        db.update_lifecycle_send_status(
-            user['id'], campaign, step, episode_id or '',
-            send_status='failed')
-        return 'send_failed'
+        status = send_exception_status(e)
+        persist_send_status(
+            db, user_id=user['id'], campaign=campaign, step=step,
+            episode_id=episode_id or '', send_status=status,
+            expected_created_at=created)
+        return {'failed': 'send_failed', 'suppressed': 'send_suppressed',
+                'unknown': 'send_unknown'}[status]
 
 
 def _resend_send(**kwargs):
@@ -639,6 +709,12 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_inactive'
     if not user.get('reauth_required_at'):
         return 'skip_not_paused'
+    # Routine reconnect reminders belong in the customer's 10:00–11:59
+    # local window. Return before episode creation, lifecycle claim, or
+    # founder receipt so the next hourly tick can try again cleanly.
+    now = _utc_naive(now)
+    if not _is_morning_send_hour(user.get('timezone'), now):
+        return 'outside_customer_window'
     episode = (user.get('reconnect_episode_id') or '').strip()
     if not episode:
         episode = db.ensure_reconnect_episode(user['id'])
@@ -663,7 +739,7 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         episode_id=episode, trigger='gmail_disconnected',
         subject=built['subject'], html_body=built['html_body'],
         text_body=built['text_body'], sender=sender, now=now)
-    if outcome in ('sent', 'send_failed'):
+    if outcome in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
         try:
             from founder_notify import queue_recovery_alert
             next_step = ({1: ('Nothing now. DailyNest will send the next reminder if Gmail is still '
@@ -680,10 +756,16 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
                                   step, 'Gmail reconnect reminder')
             if outcome == 'send_failed':
                 next_step = 'DailyNest will retry this reminder; check Admin if it keeps failing.'
+            elif outcome == 'send_unknown':
+                next_step = 'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+            elif outcome == 'send_suppressed':
+                next_step = 'The provider suppressed this reminder; DailyNest will not resend it automatically.'
             queue_recovery_alert(
                 db, user, recovery_step=recovery_step,
                 subject=built['subject'],
-                result='sent' if outcome == 'sent' else 'failed',
+                result={'sent': 'sent', 'send_failed': 'failed',
+                        'send_unknown': 'unknown',
+                        'send_suppressed': 'suppressed'}[outcome],
                 next_step=next_step, now=now, event_step=f'reconnect_{step}')
         except Exception as exc:
             print(f"[Lifecycle] founder recovery receipt failed for {user.get('email')}: {exc}")
@@ -1565,9 +1647,13 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
     the onboarding flag is on. Does not send the old abandoned-billing
     card-ask (that stays its own processor; card-free already no-ops it)."""
     counts = {}
-    now = now or _now()
+    now = _utc_naive(now)
     for user in db.get_active_users():
         if _grandfathered(user) or not user.get('email'):
+            continue
+        # All three incomplete-signup reminders share the same customer-local
+        # window. Deferring here happens before any claim or founder notice.
+        if not _is_morning_send_hour(user.get('timezone'), now):
             continue
         created = _parse_dt(user.get('created_at'))
         if created is None:
@@ -1586,15 +1672,21 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                     episode_id=SIGNUP_EPISODE, trigger='no_gmail_plus_2h',
                     subject=built['subject'], html_body=built['html_body'],
                     text_body=built['text_body'], sender=sender, now=now)
-                if out in ('sent', 'send_failed'):
+                if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
                     try:
                         from founder_notify import queue_recovery_alert
                         queue_recovery_alert(
                             db, user, recovery_step='Gmail setup reminder 1',
                             subject=built['subject'],
-                            result='sent' if out == 'sent' else 'failed',
+                            result={'sent': 'sent', 'send_failed': 'failed',
+                                    'send_unknown': 'unknown',
+                                    'send_suppressed': 'suppressed'}[out],
                             next_step=('Nothing now. DailyNest will send the second setup reminder if Gmail is still not connected.'
                                        if out == 'sent' else
+                                       'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                                       if out == 'send_unknown' else
+                                       'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                                       if out == 'send_suppressed' else
                                        'DailyNest will retry this reminder; check Admin if it keeps failing.'),
                             now=now, event_step='signup_10')
                     except Exception as exc:
@@ -1610,15 +1702,21 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                         episode_id=SIGNUP_EPISODE, trigger='no_gmail_next_morning',
                         subject=built['subject'], html_body=built['html_body'],
                         text_body=built['text_body'], sender=sender, now=now)
-                    if out in ('sent', 'send_failed'):
+                    if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
                         try:
                             from founder_notify import queue_recovery_alert
                             queue_recovery_alert(
                                 db, user, recovery_step='Gmail setup reminder 2',
                                 subject=built['subject'],
-                                result='sent' if out == 'sent' else 'failed',
+                                result={'sent': 'sent', 'send_failed': 'failed',
+                                        'send_unknown': 'unknown',
+                                        'send_suppressed': 'suppressed'}[out],
                                 next_step=('Automatic setup reminders have stopped. Follow up personally if needed.'
                                            if out == 'sent' else
+                                           'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                                           if out == 'send_unknown' else
+                                           'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                                           if out == 'send_suppressed' else
                                            'DailyNest will retry this reminder; check Admin if it keeps failing.'),
                                 now=now, event_step='signup_11')
                         except Exception as exc:
@@ -1637,15 +1735,21 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
             episode_id=SIGNUP_EPISODE, trigger='gmail_onboarding_unfinished',
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now)
-        if out in ('sent', 'send_failed'):
+        if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
             try:
                 from founder_notify import queue_recovery_alert
                 queue_recovery_alert(
                     db, user, recovery_step='onboarding reminder',
                     subject=built['subject'],
-                    result='sent' if out == 'sent' else 'failed',
-                    next_step=('This setup reminder was sent. Follow up personally if needed.'
+                    result={'sent': 'sent', 'send_failed': 'failed',
+                            'send_unknown': 'unknown',
+                            'send_suppressed': 'suppressed'}[out],
+                    next_step=('This setup reminder was submitted. Delivery is unconfirmed.'
                                if out == 'sent' else
+                               'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                               if out == 'send_unknown' else
+                               'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                               if out == 'send_suppressed' else
                                'DailyNest will retry this reminder; check Admin if it keeps failing.'),
                     now=now, event_step='signup_12')
             except Exception as exc:
@@ -2014,7 +2118,7 @@ def queue_next_7_days(db=None, now: datetime = None,
                 'what': f'new customer: {label}',
                 'subject': build_gmail_not_connected_email(
                     'there', 1 if step == 'signup_10' else 2)['subject'],
-                'sends_in_their_morning': 'hourly when due',
+                'sends_in_their_morning': '10am-noon, their own timezone',
                 'will_actually_send': onboarding_on,
                 'blocked_by': (None if onboarding_on else
                                'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),

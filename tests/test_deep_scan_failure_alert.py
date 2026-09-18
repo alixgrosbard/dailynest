@@ -43,7 +43,8 @@ def test_deep_scan_failure_alerts_and_logs_event(alerts):
     assert 'May-1 mail sweep failed' in alerts[0]['subject']
     assert 'u1' in alerts[0]['subject']  # falls back to user_id, never blank
     assert 'registered for in the spring' in alerts[0]['body']
-    assert '/admin/oneshot-deep-scan' in alerts[0]['body']
+    assert 'Review the work record for the next safe action' in alerts[0]['body']
+    assert 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in alerts[0]['body']
     db.log_quality_event.assert_called_once()
     kw = db.log_quality_event.call_args.kwargs
     assert kw['kind'] == 'deep_scan_failed'

@@ -20,6 +20,10 @@ from email_service import (build_trial_ending_email, trial_end_label,
                            trial_ending_email_enabled)
 
 
+DAYTIME_NOW = datetime.now().replace(
+    hour=10, minute=30, second=0, microsecond=0)
+
+
 # ---------------------------------------------------------------- helpers
 
 @pytest.fixture
@@ -45,10 +49,11 @@ class Recorder:
 
 def make_user(db, email='mom@example.com', days_to_trial_end=4.0,
               subscription=None, customer=None, grandfathered=False,
-              onboarding_complete=True, stopped=False, timezone=None):
+              onboarding_complete=True, stopped=False, timezone=None,
+              base_now=None):
     """Create a user positioned relative to her own trial end."""
     uid = db.create_user(email, f'g-{email}', 'Sarah Klein')
-    ends = datetime.now() + timedelta(days=days_to_trial_end)
+    ends = (base_now or DAYTIME_NOW) + timedelta(days=days_to_trial_end)
     db.update_user(uid, onboarding_complete=1 if onboarding_complete else 0,
                    grandfathered=1 if grandfathered else 0,
                    trial_ends_at=ends.isoformat(),
@@ -63,7 +68,7 @@ def make_user(db, email='mom@example.com', days_to_trial_end=4.0,
 
 def run(db, sender, now=None):
     return drip_scheduler.process_trial_ending_emails(
-        db=db, now=now or datetime.now(), sender=sender)
+        db=db, now=now or DAYTIME_NOW, sender=sender)
 
 
 # ------------------------------------------------- variant selection (core)
@@ -224,6 +229,19 @@ def test_failed_send_is_not_stamped_so_it_retries(temp_db, live):
     assert rec.variants == ['no_card']
 
 
+def test_overnight_deferral_keeps_trial_notice_unstamped(temp_db, live):
+    """The daytime floor defers legacy mail without consuming its one shot."""
+    make_user(temp_db, days_to_trial_end=3.5)
+    overnight = DAYTIME_NOW.replace(hour=7, minute=30)
+    rec = Recorder()
+    result = run(temp_db, rec, now=overnight)
+    assert result == {'deferred_time_window': 1}
+    assert rec.calls == []
+    user = temp_db.get_user_by_email('mom@example.com')
+    assert user['trial_ending_email_sent_at'] is None
+    assert user['trial_ending_final_email_sent_at'] is None
+
+
 def test_final_nudge_needs_the_first_notice_and_a_days_gap(temp_db, live):
     """A user who first becomes eligible with one day left gets the 4-day
     notice once, and never both emails in the same pass."""
@@ -240,7 +258,7 @@ def test_final_nudge_sends_a_day_out_after_the_first_notice(temp_db, live):
     assert rec.variants == ['no_card']
 
     # Three days later the same trial clock now ends in one day.
-    run(temp_db, rec, now=datetime.now() + timedelta(days=3))
+    run(temp_db, rec, now=DAYTIME_NOW + timedelta(days=3))
     assert rec.variants == ['no_card', 'no_card_final']
 
 
@@ -254,7 +272,7 @@ def test_card_added_between_the_two_sends_cancels_the_final_nudge(temp_db, live)
 
     temp_db.update_user_billing(uid, stripe_customer_id='cus_new',
                                 stripe_subscription_id='sub_new')
-    run(temp_db, rec, now=datetime.now() + timedelta(days=3))
+    run(temp_db, rec, now=DAYTIME_NOW + timedelta(days=3))
     assert rec.variants == ['no_card'], "she added a card and still got nagged"
 
 

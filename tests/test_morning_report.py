@@ -303,7 +303,7 @@ def test_endpoint_dry_returns_subject_and_text(client, monkeypatch):
     data = resp.get_json()
     assert data['status'] == 'ok'
     assert 'subject' in data and 'text' in data
-    assert 'FOUND LAST NIGHT' in data['text']
+    assert "Yesterday's Digests" in data['text']
     assert calls == []  # dry never sends
 
 
@@ -314,6 +314,7 @@ def test_endpoint_send_calls_send_email_once(client, monkeypatch):
 
     def _fake_send(to, subject, html_body, text_body=None, **kw):
         calls.append({'to': to, 'subject': subject})
+        return {'id': 'preview-provider-id'}
 
     monkeypatch.setattr(email_service, 'send_email', _fake_send)
     resp = client.get('/admin/qa/morning-report?key=test-admin-key-only&send=1')

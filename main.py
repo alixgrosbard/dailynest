@@ -1622,21 +1622,25 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
     return None
 
 
-def _maybe_send_reauth_email(db, user_id):
+def _maybe_send_reauth_email(db, user_id, now=None):
     """Send the reconnect email at most once per episode, only when
     REAUTH_RESCUE_ENABLED is on and the user is currently paused with no email
     yet sent. Fail-open.
 
-    When CRM_MONEY_PROTECTION_ENABLED is on, this is Email 7 of the approved
-    3-email sequence (immediate on disconnect) and does not require
-    REAUTH_RESCUE_ENABLED.
+    When CRM_MONEY_PROTECTION_ENABLED is on, this starts the approved
+    reconnect sequence. Routine customer reminders wait for the customer's
+    local 10am-noon window and do not require REAUTH_RESCUE_ENABLED.
     """
     try:
-        from lifecycle import money_protection_enabled, send_reconnect_for_user
+        from lifecycle import (money_protection_enabled, send_reconnect_for_user,
+                               _utc_naive)
+        # Resolve one clock for both the money-protection and legacy paths.
+        # This keeps injected test clocks and the customer-local gate aligned.
+        now = _utc_naive(now)
         if money_protection_enabled():
             user = db.get_user(user_id)
             if user:
-                send_reconnect_for_user(db, user)
+                send_reconnect_for_user(db, user, now=now)
             return
     except Exception as _le:
         print(f"[reauth-pause] money-protection reconnect failed "
@@ -1653,6 +1657,13 @@ def _maybe_send_reauth_email(db, user_id):
     if not user or not user.get('email'):
         return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    try:
+        from lifecycle import _is_morning_send_hour
+        if not _is_morning_send_hour(user.get('timezone'), now):
+            return
+    except Exception as _window_err:
+        print(f"[reauth-pause] reconnect send window check failed (non-fatal): {_window_err}")
         return
     # REAUTH_RESCUE_ACCOUNTS (2026-09-01): named accounts only when set.
     if not reauth_rescue_allows(user.get('email')):

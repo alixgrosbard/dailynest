@@ -117,7 +117,7 @@ def sent_emails(monkeypatch):
         sends.append({'args': a, 'kwargs': k})
         return True
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service

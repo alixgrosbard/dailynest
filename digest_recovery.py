@@ -681,9 +681,9 @@ def _alert_exhausted(db, rows, now, send_alert_fn=None):
         lines.append(f"- {r['email']}: {r['skip']}")
     lines += [
         "",
-        "What to do: Open /admin/digest-jobs, inspect the latest failure, "
-        "and rerun the briefing after fixing it. Check /deploy-safety before "
-        "any deploy.",
+        "What to do: review the work record, inspect the latest failure, and "
+        "rerun the briefing only after the cause is fixed.",
+        "Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

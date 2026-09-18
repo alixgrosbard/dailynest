@@ -6035,14 +6035,25 @@ def _actionable_failclosed_email(subject, body):
     account = match.group(1) if match else 'a customer'
     clear_subject = (
         f'Action needed: DailyNest could not prepare a briefing for {account}')
+    transient = _transient_failclosed_error(body)
+    cause = ("The error looks like a temporary provider failure. "
+             "Automatic recovery is not active for this attempt."
+             if transient else
+             "The error needs engineering investigation.")
+    next_step = (
+        "Engineering needs to check the provider and arrange a retry, "
+        "after confirming the family still has no briefing."
+        if transient else
+        "Engineering needs to inspect the latest failed job and rerun it "
+        "after fixing the reported problem and confirming no briefing was sent. "
+        "If a second family hits the same bug, the outage helper may start; "
+        "a separate notification confirms when it actually starts.")
     clear_body = (
-        f"What happened: DailyNest could not prepare {account}'s briefing, "
-        "and this does not look like a temporary provider outage. No briefing "
-        "was sent from this attempt.\n\n"
-        "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem. If a second family "
-        "hits the same bug, an agent should start itself before the next "
-        "send wave.\n\n"
+        f"What happened: DailyNest could not prepare {account}'s briefing. "
+        f"{cause} No briefing was sent from this attempt.\n\n"
+        f"What to do: {next_step}\n\n"
+        "Alert repair record: "
+        "https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\n\n"
         f"Technical detail:\n{body}"
     )
     return clear_subject, clear_body
@@ -6121,7 +6132,20 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
             subject, body = _helper_stuck_failclosed_email(decision, body)
         else:
             subject, body = _actionable_failclosed_email(subject, body)
-        send_alert_email(subject, body)
+        result = send_alert_email(
+            subject, body, kind='outage',
+            incident_key=decision.get('alert_key'))
+        if (not isinstance(result, dict) or not result.get('durable') or
+                result.get('status') not in ('queued', 'submitted')):
+            return False
+        try:
+            from letter_outage_pager import acknowledge_alert
+            if not acknowledge_alert(decision):
+                print('[oneshot] outage alert acknowledgement did not commit')
+                return False
+        except Exception as ack_error:
+            print(f'[oneshot] outage alert acknowledgement failed: {ack_error}')
+            return False
         return True
     except Exception as e:
         print(f'[oneshot] founder alert failed: {e}')
@@ -15651,9 +15675,8 @@ def _deep_scan_failure_alert(db, user_id, user_email, error):
             f'{who}.\n\nError: {error}\n\n'
             'Their daily letter still goes out, but it is missing '
             'anything the family registered for in the spring until this '
-            'is retried:\n'
-            f'https://dailynest.io/admin/oneshot-deep-scan?key=ADMIN_KEY'
-            f'&user={user_email or "EMAIL"}&execute=1&force=1\n')
+            'is retried. Review the work record for the next safe action:\n'
+            'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\n')
     except Exception as e:
         print(f'[oneshot] may1 failure alert skipped (non-fatal): {e}')
 

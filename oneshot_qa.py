@@ -515,14 +515,34 @@ def build_oneshot_qa_report(db, now=None, roster=None,
     return subject, html, text
 
 
-def send_oneshot_qa_report(db, now=None):
-    """Build + email NOTIFY_EMAIL. Returns the payload dict. Fail-open."""
+def send_oneshot_qa_report(db, now=None, *, explicit=False, sender=None):
+    """Build the legacy scoreboard and optionally send it.
+
+    The scheduled scoreboard is a routine receipt that is now represented in
+    the previous-day business report.  Keep the builder and explicit admin
+    hatch available, but require ``explicit=True`` before this helper sends.
+    ``sender`` remains injectable for manual and focused-test callers.
+    """
     subject, html, text = build_oneshot_qa_report(db, now=now)
-    from email_service import send_email
+    if not explicit:
+        return {'status': 'recorded', 'sent': False, 'subject': subject,
+                'reason': 'routine scoreboard folded into morning report'}
     to = (os.environ.get('NOTIFY_EMAIL')
           or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-    send_email(to, subject, html, text_body=text)
-    return {'status': 'sent', 'to': to, 'subject': subject}
+    try:
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, text, recipient=to, db=db, html_body=html,
+            kind='manual_scoreboard',
+            incident_key='manual-scoreboard:' + str(subject),
+            sender=sender, now=now)
+        return {**(result if isinstance(result, dict) else {}),
+                'to': to, 'subject': subject}
+    except Exception:
+        # The durable route is required in production.  Keep the exception
+        # visible to the explicit caller instead of silently falling back to
+        # an untracked founder send.
+        raise
 
 
 def _render_html(text):

@@ -46,6 +46,9 @@ from forward_in import (ingest_synthetic_email, _resolve_state_owner,
 # processed_emails marker we dedupe MessageSids + count the daily cap against.
 SMS_PREFIX = 'sms-'
 
+FOUNDER_WORK_RECORD_URL = (
+    'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4')
+
 # Per-user texts accepted per 24h. A parent snapping a stack of flyers is fine;
 # this is only a runaway guard. Same spirit as forward_in's MAX_FORWARDS_PER_DAY.
 MAX_TEXTS_PER_DAY = 30
@@ -820,8 +823,10 @@ def _alert_founder_frustration(user, body_text: str, log) -> None:
         notifications.send_alert_email(
             subject='DailyNest SMS: a user said something is wrong',
             body=(f"{who} texted:\n\n  {(body_text or '').strip()[:400]}\n\n"
-                  f"They got the acknowledgement reply. Check "
-                  f"/admin/sms/debug-last for the parse behind it."))
+                  "They got the acknowledgement reply.\n"
+                  "Next step: review this complaint and decide whether the "
+                  "customer needs personal help.\n"
+                  f"Work record: {FOUNDER_WORK_RECORD_URL}"))
     except Exception as e:                            # noqa: BLE001
         log(f"frustration alert failed (non-fatal): {type(e).__name__}: {e}")
 

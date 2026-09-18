@@ -154,7 +154,7 @@ def sent_emails(monkeypatch):
         sends.append({'to': to, 'subject': subject, 'html': html_body})
         return {'id': 'fake-resend-id'}
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service, notifications
