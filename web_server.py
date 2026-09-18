@@ -38675,7 +38675,11 @@ def _claim_and_release_held_digest(db, hold, recipients):
                         raise RuntimeError('source freeze owner lost')
                     claimed['html'] = _patched
         except Exception as _source_freeze_err:
-            print(f'[held-source-freeze] skipped: {_source_freeze_err}')
+            print(f'[held-source-freeze] aborted: {_source_freeze_err}')
+            db.transition_held_digest_status(hold_id, claim_status, 'held')
+            result['errors'].append({
+                'to': '', 'error': 'source freeze failed closed'})
+            return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
