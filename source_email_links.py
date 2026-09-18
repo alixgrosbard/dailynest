@@ -103,6 +103,34 @@ def verify_email_attachment_token(user_id, message_id, attachment_id, token):
                 and expected and hmac.compare_digest(expected, token))
 
 
+def _upload_token(user_id, kind, item_id, source):
+    secret = os.environ.get('SECRET_KEY', '').encode()
+    if not secret:
+        return ''
+    payload = json.dumps(['upload-source-v1', user_id, kind, item_id, source],
+                         separators=(',', ':'), ensure_ascii=True).encode()
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_item_upload_url(base_url, user_id, kind, item_id, source):
+    if not all((user_id, kind, item_id, source)) or not str(source).startswith('upload-'):
+        return ''
+    token = _upload_token(user_id, kind, item_id, source)
+    if not token:
+        return ''
+    params = urlencode({'u': user_id, 's': source, 't': token})
+    return (f'{base_url.rstrip("/")}/upload/source/{quote(kind, safe="")}/'
+            f'{quote(str(item_id), safe="")}?{params}')
+
+
+def verify_item_upload_token(user_id, kind, item_id, source, token):
+    expected = _upload_token(user_id, kind, item_id, source)
+    return bool(kind in ('event', 'action') and str(source).startswith('upload-')
+                and all((user_id, item_id, source, token))
+                and isinstance(token, str) and re.fullmatch(r'[0-9a-f]{32}', token)
+                and expected and hmac.compare_digest(expected, token))
+
+
 def owned_source_row(db, user_id, kind, item_id):
     """The row's immutable durable ID and exact owner are the authority."""
     if kind == 'event':

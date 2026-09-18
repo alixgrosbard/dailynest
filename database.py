@@ -1477,6 +1477,8 @@ class Database:
             ensure_submitted_source_schema(cursor)
             from native_sources import ensure_schema as ensure_native_source_schema
             ensure_native_source_schema(cursor)
+            from uploaded_sources import ensure_schema as ensure_uploaded_source_schema
+            ensure_uploaded_source_schema(cursor)
             for source_table in ('pending_events', 'action_items'):
                 source_columns = {r[1] for r in cursor.execute(
                     f'PRAGMA table_info({source_table})').fetchall()}
@@ -5447,6 +5449,7 @@ class Database:
         'processed_emails',
         'submitted_sources',
         'native_email_sources',
+        'uploaded_sources',
         'child_history',
         'scan_jobs',
         'content_categories',
@@ -5635,6 +5638,9 @@ class Database:
             if 'submitted_sources' in existing:
                 cursor.execute('DELETE FROM submitted_sources WHERE submitting_user_id = ?',
                                (user_id,))
+            if 'uploaded_sources' in existing:
+                cursor.execute('DELETE FROM uploaded_sources WHERE submitting_user_id = ?',
+                               (user_id,))
             if 'native_email_sources' in existing:
                 cursor.execute('DELETE FROM native_email_sources WHERE mailbox_user_id = ?',
                                (user_id,))
@@ -5799,6 +5805,8 @@ class Database:
                 'where': 'submitting_user_id NOT IN (SELECT id FROM users)',
                 'action': 'delete',
             })
+        if 'uploaded_sources' in existing:
+            specs.append({'table': 'uploaded_sources', 'where': 'user_id NOT IN (SELECT id FROM users)', 'action': 'delete'})
         if 'native_email_sources' in existing:
             specs.append({
                 'table': 'native_email_sources',
@@ -6435,6 +6443,16 @@ class Database:
     def get_submitted_source(self, user_id, source_id):
         from submitted_sources import get_submitted_source
         return get_submitted_source(self, user_id, source_id)
+
+    def save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                             filename, content_type, data):
+        from uploaded_sources import save_uploaded_source
+        return save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                                    filename, content_type, data)
+
+    def get_uploaded_source(self, user_id, source_id, requester_id=None):
+        from uploaded_sources import get_uploaded_source
+        return get_uploaded_source(self, user_id, source_id, requester_id)
 
     def save_native_source(self, user_id, source_id, mailbox_user_id, subject,
                            sender, body, raw_html='', truncated=False):

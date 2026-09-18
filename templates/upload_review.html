@@ -119,6 +119,7 @@
 </div>
 
 <form method="POST" action="{{ url_for('upload_calendar_confirm') }}">
+    <input type="hidden" name="job_id" value="{{ job_id | e }}">
     <input type="hidden" name="events_json" value='{{ events_json | e }}'>
     <input type="hidden" name="calendar_label" value="{{ calendar_label | e }}">
 
