@@ -12374,7 +12374,7 @@ def _archive_bound_native_source(db, user_id, item):
         raise _NativeSourceArchiveError('native source archive not confirmed')
 
 
-def persist_one_brain_letter(db, user_id, parsed, base_url):
+def persist_one_brain_letter(db, user_id, parsed, base_url, *, strict=False):
     """Persist affordance IDs without letting stored policy edit the letter.
 
     Database dedup or a write failure may affect durable state, but neither
@@ -12423,6 +12423,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     control_days[control_day_key(item, 'action')] == 1))
                 exact = (exact_store(user_id, 'action', control_item, proposed_id)
                          if callable(exact_store) else None)
+                if strict and callable(exact_store) and not isinstance(exact, dict):
+                    raise RuntimeError(
+                        'strict action persistence exact-store mismatch')
                 if isinstance(exact, dict):
                     action_id = exact['item_id']
                     item['_action_id'] = action_id
@@ -12475,12 +12478,17 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                             item[field] = stored.get(field)
                     _archive_bound_native_source(db, user_id, item)
                 elif action_id:
+                    if strict:
+                        raise RuntimeError(
+                            'strict action persistence exact-store mismatch')
                     print(f'[one-brain] action affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
                           f'task={task!r}')
             except _NativeSourceArchiveError:
                 raise
             except Exception as exc:
+                if strict:
+                    raise
                 print(f'[one-brain] persist-action failed but row kept '
                       f'uid={user_id} task={task!r}: {exc}')
         actions.append(item)
@@ -12503,6 +12511,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     control_days[control_day_key(item, 'event')] == 1))
                 exact = (exact_store(user_id, 'event', control_item, proposed_id)
                          if callable(exact_store) else None)
+                if strict and callable(exact_store) and not isinstance(exact, dict):
+                    raise RuntimeError(
+                        'strict event persistence exact-store mismatch')
                 if isinstance(exact, dict):
                     event_id = exact['event_id']
                     item['event_id'] = event_id
@@ -12574,6 +12585,8 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                                     item.get('gmail_id') or '', desired_end)
                                 stored = db.get_pending_event(event_id) or stored
                         except Exception as exc:
+                            if strict:
+                                raise
                             print('[briefing-state] ordinary end correction '
                                   f'skipped: {exc}')
                     item['event_id'] = event_id
@@ -12585,12 +12598,17 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                         item['dismissed_at'] = stored.get('dismissed_at')
                     _archive_bound_native_source(db, user_id, item)
                 elif event_id:
+                    if strict:
+                        raise RuntimeError(
+                            'strict event persistence exact-store mismatch')
                     print(f'[one-brain] event affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
                           f'title={title!r}')
             except _NativeSourceArchiveError:
                 raise
             except Exception as exc:
+                if strict:
+                    raise
                 print(f'[one-brain] persist-event failed but row kept '
                       f'uid={user_id} title={title!r}: {exc}')
         events.append(item)
@@ -12600,13 +12618,15 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     # `parent_life`, Hidden footer, one tap back) and its stored id is
     # handed to the footer entry so the undo link is real.
     try:
-        _persist_one_brain_hidden(db, user_id, parsed)
+        _persist_one_brain_hidden(db, user_id, parsed, strict=strict)
     except Exception as exc:
+        if strict:
+            raise
         print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
     return parsed
 
 
-def _persist_one_brain_hidden(db, user_id, parsed):
+def _persist_one_brain_hidden(db, user_id, parsed, *, strict=False):
     """Stamp its floor's reason on every stored copy of a floor-hidden
     row and give the Hidden-footer entry its undo id.
 
@@ -12639,10 +12659,19 @@ def _persist_one_brain_hidden(db, user_id, parsed):
                 continue
             try:
                 fn = getattr(db, marker, None)
-                if fn is not None:
-                    fn(user_id, row_id, cls)
+                if fn is None:
+                    if strict:
+                        raise RuntimeError(
+                            f'{marker} unavailable for strict persistence')
+                else:
+                    hidden_saved = fn(user_id, row_id, cls)
+                    if strict and hidden_saved is not True:
+                        raise RuntimeError(
+                            'strict hidden persistence mismatch')
                 hidden_ids.append((kind, row_id, title))
             except Exception as exc:
+                if strict:
+                    raise
                 print(f'[one-brain] {marker} failed (non-fatal): {exc}')
             entry = by_key.get((kind, title))
             if entry is not None and not entry.get('id'):
@@ -12651,7 +12680,7 @@ def _persist_one_brain_hidden(db, user_id, parsed):
 
 
 def apply_writer_state_updates(db, user_id, parsed, current_sources,
-                               apply_updates=True):
+                               apply_updates=True, *, strict=False):
     """Register new-row clocks, then accept source-proven writer updates."""
     from briefing_upgrades import enabled_for_user, changes_enabled_for_user
     parent_state_enabled = enabled_for_user(db, user_id)
@@ -12679,9 +12708,13 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                     source = dict(source)
                     source['_schedule_field_evidence'] = (
                         row.get('schedule_field_evidence') or {})
-                    db.register_briefing_item_source(
+                    baseline_saved = db.register_briefing_item_source(
                         user_id, kind, item_id, source)
+                    if strict and baseline_saved is not True:
+                        raise RuntimeError('strict source baseline mismatch')
                 except Exception as exc:
+                    if strict:
+                        raise
                     print(f'[briefing-state] source baseline skipped: {exc}')
     updates = parsed.get('_state_updates') or []
     if apply_updates and updates:
@@ -12724,10 +12757,15 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 key: [row for result in results for row in result.get(key, [])]
                 for key in ('accepted', 'skipped', 'conflicts')}
         except Exception as exc:
+            if strict:
+                raise
             print(f'[briefing-state] updates skipped (non-fatal): {exc}')
             parsed['_state_update_result'] = {
                 'accepted': [], 'skipped': [{'reason': 'state_store_error'}],
                 'conflicts': []}
+    if strict and any((parsed.get('_state_update_result') or {}).get(key)
+                      for key in ('skipped', 'conflicts')):
+        raise RuntimeError('strict state persistence rejected or conflicted')
     accepted = {(x.get('kind'), x.get('item_id')) for x in
                 (parsed.get('_state_update_result') or {}).get('accepted', [])}
     conflicts = {(x.get('kind'), x.get('item_id')) for x in
@@ -12747,6 +12785,8 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 for row in (parsed.get('events') or [])
                 if row.get('_state_item_id') in known_events}
         except Exception as exc:
+            if strict:
+                raise
             print(f'[briefing-state] canonical reconciliation skipped: {exc}')
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in parsed.get(key) or []:
@@ -12932,7 +12972,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
                     school_ctx=school_ctx,
-                    checkpoint_context=checkpoint_context)
+                    checkpoint_context=checkpoint_context,
+                    memory_normal_path=memory_normal_path)
                 if parsed.get('error'):
                     parsed['_email_count'] = int(
                         parsed.get('_email_count') or 0)
@@ -12943,11 +12984,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso=today_iso)
                 if persist:
                     parsed = apply_writer_state_updates(
-                        db, user_id, parsed, emails or [], apply_updates=True)
+                        db, user_id, parsed, emails or [], apply_updates=True,
+                        strict=memory_normal_path)
                     parsed = persist_one_brain_letter(
-                        db, user_id, parsed, base_url)
+                        db, user_id, parsed, base_url, strict=memory_normal_path)
                     parsed = apply_writer_state_updates(
-                        db, user_id, parsed, emails or [], apply_updates=False)
+                        db, user_id, parsed, emails or [], apply_updates=False,
+                        strict=memory_normal_path)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -13110,12 +13153,45 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if client is None:
                 client = _oneshot_client(model)
 
+            if gathered_via_may1:
+                memory_caller = f'{caller_prefix}.may1'
+                memory_chunk_size = None
+                memory_require_all = False
+                memory_remember_prefix = _LOOKBACK_REMEMBER
+            elif len(emails or []) > ONE_BRAIN_DAILY_CHUNK:
+                memory_caller = f'{caller_prefix}.brief_chunks'
+                memory_chunk_size = ONE_BRAIN_DAILY_CHUNK
+                memory_require_all = True
+                memory_remember_prefix = ''
+            else:
+                memory_caller = f'{caller_prefix}.brief_memory'
+                memory_chunk_size = None
+                memory_require_all = True
+                memory_remember_prefix = ''
+            memory_mode = {
+                'normal_path': True,
+                'gathered_via_may1': bool(gathered_via_may1),
+                'caller': memory_caller,
+                'chunk_size': memory_chunk_size,
+                'require_all': memory_require_all,
+                'remember_override': remember_override is not None,
+            }
+
             def _memory_writer(snapshot, frozen_sources):
+                memory_remember = (
+                    str(remember_override)
+                    if remember_override is not None else build_remember_block(
+                        db, user_id, user_email, today_iso,
+                        memory_snapshot=snapshot))
+                memory_remember = memory_remember_prefix + memory_remember
                 result = _brief_gathered(
                     user, children, frozen_sources, today_iso, client, model,
-                    user_id, remember_block=remember,
-                    caller=f'{caller_prefix}.memory', one_brain=True,
-                    require_all=True, checkpoint_context=checkpoint_context,
+                    user_id, remember_block=memory_remember,
+                    caller=memory_caller, one_brain=True,
+                    **({'chunk_size': memory_chunk_size}
+                       if memory_chunk_size is not None else {}),
+                    require_all=memory_require_all,
+                    checkpoint_context=checkpoint_context,
                     memory_snapshot=snapshot)
                 if not isinstance(result, dict):
                     raise ValueError('memory normal path writer returned nothing')
@@ -13126,7 +13202,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 memory_stage_result = run_memory_stage(
                     db, checkpoint_context, user_id, today_iso, emails or [],
                     {"mode": "current_engine_memory", "model": model,
-                     "caller": caller_prefix, "one_brain": True},
+                     "caller": caller_prefix, "one_brain": True,
+                     "memory_mode": memory_mode},
                     _memory_writer,
                     acceptance_time=datetime.now(timezone.utc).strftime(
                         '%Y-%m-%d %H:%M:%S'),
@@ -13135,7 +13212,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return {'error': f'memory normal path failed: {exc}'}
             parsed = memory_stage_result.get('parsed') or {}
             parsed['_memory_stage'] = memory_stage_result.get('memory') or {}
-            if (memory_stage_result.get('memory') or {}).get('incomplete'):
+            memory_accounting = memory_stage_result.get('memory') or {}
+            if (memory_accounting.get('incomplete') or
+                    memory_accounting.get('rejected') or
+                    memory_accounting.get('unaccounted') or
+                    memory_accounting.get('unresolved')):
                 return {'error': 'memory normal path accounting incomplete',
                         '_memory_stage': parsed['_memory_stage']}
         elif (not emails and not open_actions and not open_events and
@@ -13254,6 +13335,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     db, user_id, user_email, today_iso, persist=persist):
             run_lookback = False
             parsed['_school_lookback'] = 'skip_claimed'
+        if run_lookback and memory_normal_path:
+            return {'error': 'memory normal path requires no secondary school lookback',
+                    '_memory_stage': parsed.get('_memory_stage') or {}}
         if run_lookback:
             if gathered_via_may1:
                 parsed['_may1_first'] = True
@@ -13282,7 +13366,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 rescue_emails=school_retry_may1_emails,
                 open_actions=open_actions, open_events=open_events,
                 school_ctx=school_ctx,
-                checkpoint_context=checkpoint_context)
+                checkpoint_context=checkpoint_context,
+                memory_normal_path=memory_normal_path)
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
@@ -13357,11 +13442,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             True, extra={'kind': 'final', 'variant': 'one-brain'}),
                         {'parsed': parsed})
                 parsed = apply_writer_state_updates(
-                    db, user_id, parsed, emails or [], apply_updates=True)
+                    db, user_id, parsed, emails or [], apply_updates=True,
+                    strict=memory_normal_path)
                 parsed = persist_one_brain_letter(
-                    db, user_id, parsed, base_url)
+                    db, user_id, parsed, base_url, strict=memory_normal_path)
                 parsed = apply_writer_state_updates(
-                    db, user_id, parsed, emails or [], apply_updates=False)
+                    db, user_id, parsed, emails or [], apply_updates=False,
+                    strict=memory_normal_path)
                 persisted_ok = True
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
@@ -15566,7 +15653,7 @@ def ensure_one_brain_letter_has_row(
         db, user_id, user_email, parsed, emails, children, today_iso,
         client, model, user=None, emails_injected=False, rescue_emails=None,
         open_actions=None, open_events=None, school_ctx=None,
-        checkpoint_context=None):
+        checkpoint_context=None, memory_normal_path=False):
     """Search, recover stored truth, or fail before a zero-row letter ships."""
     parsed = parsed or {}
     emails = list(emails or [])
@@ -15578,7 +15665,7 @@ def ensure_one_brain_letter_has_row(
             parsed, db, user_id, 'https://dailynest.io').get('html'))
     except Exception:
         parsed['_classroom_opening_eligible'] = False
-    if (not letter_has_any_row(parsed)
+    if (not memory_normal_path and not letter_has_any_row(parsed)
             and not context_only_valid
             and not parsed.get('_classroom_opening_eligible')
             and not parsed.get('_empty_proven')
@@ -15593,6 +15680,8 @@ def ensure_one_brain_letter_has_row(
             client, model, user=user, injected=emails_injected,
             rescue_emails=rescue_emails, one_brain=True,
             checkpoint_context=checkpoint_context)
+    elif memory_normal_path and not letter_has_any_row(parsed):
+        parsed['_empty_rescue'] = 'disabled_normal_path'
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)
@@ -15682,20 +15771,20 @@ def _valid_bound_context_only_letter(db, user_id, parsed, today_iso):
                         if fact.get('item_id') == bound.get('item_id')
                         and fact.get('memory_ref') == bound.get('memory_ref')]
         if len(fact_matches) != 1:
-            continue
+            return False
         fact = fact_matches[0]
         status = str(fact.get('status', fact.get('lifecycle_status', ''))).strip().casefold()
         if status != 'active' or any(
                 isinstance(decision, dict) and not decision.get('undone_at')
                 and str(decision.get('decision_action') or '').casefold() == 'hide'
                 for decision in fact.get('parent_decision') or []):
-            continue
+            return False
         if fact.get('revision') != row.get('revision'):
-            continue
+            return False
         if not _bound_context_row_has_content(row):
-            continue
+            return False
         eligible_rows += 1
-    return eligible_rows > 0
+    return eligible_rows == len(rows) and eligible_rows > 0
 
 
 def _valid_memory_display_before_persist(db, user_id, parsed, today_iso):

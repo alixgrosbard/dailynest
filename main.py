@@ -62,6 +62,24 @@ def _user_local_as_of(tz_name, now=None):
         return None
 
 
+def _memory_normal_path_gate(user_email):
+    """Evaluate the opt-in memory route, failing closed when requested."""
+    enabled_requested = str(os.environ.get(
+        'BRIEFING_MEMORY_NORMAL_PATH_ENABLED') or '').strip().lower() in {
+            '1', 'true', 'yes', 'on'}
+    try:
+        import oneshot_digest
+        from briefing_memory_live import normal_path_enabled_for
+        return bool(oneshot_digest.one_brain_two_layer_enabled_for(user_email)
+                    and normal_path_enabled_for(user_email))
+    except Exception as exc:
+        if enabled_requested:
+            raise RuntimeError(
+                f'memory normal path gate failed: {exc}') from exc
+        print(f'[memory-normal] gate check skipped: {exc}')
+        return False
+
+
 # A3 — pre-send distribution sanity check thresholds.
 # Trigger only on enough volume to make distribution meaningful
 # (random fluctuation at low counts shouldn't cross into Family).
@@ -1109,13 +1127,7 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                          if source_loader is not None else {})
         memory_normal_path = False
         if not _use_letter_ledger:
-            try:
-                from briefing_memory_live import normal_path_enabled_for
-                memory_normal_path = (
-                    oneshot_digest.one_brain_two_layer_enabled_for(user_email)
-                    and normal_path_enabled_for(user_email))
-            except Exception as _memory_gate_error:
-                print(f'[memory-normal] gate check skipped: {_memory_gate_error}')
+            memory_normal_path = _memory_normal_path_gate(user_email)
         if memory_normal_path:
             source_kwargs['memory_normal_path'] = True
         parsed = oneshot_digest.run_oneshot_digest(
