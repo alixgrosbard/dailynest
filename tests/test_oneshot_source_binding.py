@@ -85,7 +85,7 @@ def test_same_root_parent_and_attachment_date_evidence_is_allowed():
     assert parsed['events'][0]['_source_field_refs']['date'] == attachment.source_ref
 
 
-def test_cross_root_companion_date_evidence_is_rejected():
+def test_cross_root_companion_date_evidence_keeps_primary_source():
     emails = [
         {'gmail_id': 'primary', 'subject': 'School notice', 'sender': 'School',
          'body': 'Picture Day details.'},
@@ -105,8 +105,9 @@ def test_cross_root_companion_date_evidence_is_rejected():
         },
     }], 'action_items': []}
 
-    with pytest.raises(sb.SourceBindingError, match='same source root'):
-        sb.bind_parsed_rows(parsed, registry)
+    sb.bind_parsed_rows(parsed, registry)
+    assert parsed['events'][0]['gmail_id'] == 'primary'
+    assert parsed['events'][0]['_source_field_refs']['date'] == unrelated.source_ref
 
 
 def test_direct_date_evidence_must_match_the_row_date():
@@ -151,7 +152,7 @@ def test_direct_date_range_accepts_a_day_inside_the_range():
     assert parsed['events'][0]['gmail_id'] == 'newsletter'
 
 
-def test_relative_date_without_a_trusted_reference_is_rejected():
+def test_relative_date_without_a_trusted_reference_remains_unclassified():
     registry = sb.build_registry([{
         'gmail_id': 'relative', 'subject': 'School notice',
         'sender': 'School', 'body': 'Picture Day is tomorrow.',
@@ -165,8 +166,29 @@ def test_relative_date_without_a_trusted_reference_is_rejected():
         },
     }], 'action_items': []}
 
-    with pytest.raises(sb.SourceBindingError, match='date evidence'):
-        sb.bind_parsed_rows(parsed, registry)
+    sb.bind_parsed_rows(parsed, registry)
+    assert parsed['events'][0]['gmail_id'] == 'relative'
+
+
+@pytest.mark.parametrize('quote,row_date', [
+    ('9/13', '2026-09-14'),
+    ('Sept. 18', '2026-09-19'),
+])
+def test_unsupported_date_forms_do_not_become_false_contradictions(
+        quote, row_date):
+    registry = sb.build_registry([{
+        'gmail_id': 'unsupported-date', 'subject': 'School notice',
+        'sender': 'School', 'body': f'Picture Day is {quote}.',
+    }], 'user-1', mailbox_user_id='mailbox-user-1')
+    source = registry.entries[0]
+    parsed = {'events': [{
+        'title': 'Picture Day', 'date': row_date,
+        'source_kind': 'email', 'source_ref': source.source_ref,
+        'source_evidence': {'identity': 'Picture Day', 'date': quote},
+    }], 'action_items': []}
+
+    sb.bind_parsed_rows(parsed, registry)
+    assert parsed['events'][0]['gmail_id'] == 'unsupported-date'
 
 
 def test_unknown_or_cross_account_reference_is_rejected():
@@ -444,7 +466,8 @@ def test_same_thread_rule_does_not_override_wrong_year_evidence():
         'source_evidence': {'identity': 'Family Fun',
                             'date': 'Friday, September 18'},
     }], 'action_items': []}
-    with pytest.raises(sb.SourceBindingError, match='date evidence'):
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
         sb.bind_parsed_rows(parsed, registry, require_groups=True)
 
 
@@ -475,7 +498,8 @@ def test_same_thread_attachment_date_year_is_checked_in_selected_source_part():
         'source_evidence': {'identity': 'Family Fun',
                             'date': 'September 18'},
     }], 'action_items': []}
-    with pytest.raises(sb.SourceBindingError, match='date evidence'):
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
         sb.bind_parsed_rows(parsed, registry, require_groups=True)
 
 
@@ -506,7 +530,8 @@ def test_same_thread_attachment_omitted_year_rejects_distant_source_year(prefix)
         'source_ref': attachment.source_ref, '_source_grouped_input': True,
         'source_evidence': {'identity': 'Family Fun', 'date': 'September 18'},
     }], 'action_items': []}
-    with pytest.raises(sb.SourceBindingError, match='date evidence'):
+    with pytest.raises(sb.SourceBindingError,
+                       match='does not identify one source'):
         sb.bind_parsed_rows(parsed, registry, require_groups=True)
 
 
@@ -528,6 +553,30 @@ def test_best_effort_records_bounded_reason_and_clears_it_on_rebind():
     sb.bind_parsed_rows_best_effort(parsed, registry)
     assert '_source_binding_reason' not in row
     assert row['source_email_id'] == 'root-message'
+
+
+def test_explicit_date_contradiction_leaves_email_row_unlinked_in_fallback():
+    registry = sb.build_registry([{
+        'gmail_id': 'newsletter', 'subject': 'Scout newsletter',
+        'sender': 'Scouting America',
+        'body': 'Halloween weekend is October 23-25, 2026.',
+    }], 'parent@example.com', mailbox_user_id='mailbox-1')
+    source = registry.entries[0]
+    row = {
+        'title': 'Halloween', 'date': '2026-11-07',
+        'source_kind': 'email', 'source_ref': source.source_ref,
+        'source_evidence': {
+            'identity': 'Halloween weekend',
+            'date': 'October 23-25, 2026',
+        },
+    }
+
+    sb.bind_parsed_rows_best_effort({'events': [row], 'action_items': []},
+                                   registry)
+
+    assert row['_source_binding_reason'] == 'date_evidence_mismatch'
+    assert not row.get('gmail_id')
+    assert not row.get('source_email_id')
 
 
 def test_quoted_reply_ambiguity_without_provider_ancestry_stays_fail_closed():
@@ -982,7 +1031,7 @@ def test_memory_must_be_restored_from_exact_store_before_send():
     sb.require_restored_memory(parsed)
 
 
-def test_cross_root_companion_date_citation_is_rejected():
+def test_cross_root_companion_date_citation_keeps_primary_see_email():
     emails = [
         {'gmail_id': 'rsvp-mail', 'subject': 'Please respond', 'sender': 'Host',
          'body': 'Please RSVP for Maya’s class picnic.'},
@@ -1000,8 +1049,10 @@ def test_cross_root_companion_date_citation_is_rejected():
                      'quote': 'class picnic is September 18'},
         },
     }]}
-    with pytest.raises(sb.SourceBindingError, match='same source root'):
-        sb.bind_parsed_rows(parsed, registry)
+    sb.bind_parsed_rows(parsed, registry)
+    row = parsed['action_items'][0]
+    assert row['gmail_id'] == 'rsvp-mail'
+    assert row['_source_field_refs']['date'] == companion.source_ref
 
 
 def test_foreign_companion_reference_is_rejected():

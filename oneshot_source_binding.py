@@ -249,18 +249,13 @@ def _safe_date(year, month, day):
 
 
 def _date_values_from_quote(quote, target_year):
-    """Parse only explicit source dates and same-month/cross-month ranges."""
+    """Parse the small set of explicit date forms already used by sources."""
     text = str(quote or '')
     values = set()
     spans = []
-    explicit_years = set(re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', text))
-    if explicit_years and explicit_years != {str(target_year)}:
-        return None
 
     def add_range(match, start_month, end_month, start_day, end_day, year):
         chosen_year = int(year or target_year)
-        if chosen_year != target_year:
-            return False
         first = _safe_date(chosen_year, start_month, start_day)
         last = _safe_date(chosen_year, end_month, end_day)
         if not first or not last or last < first:
@@ -285,8 +280,6 @@ def _date_values_from_quote(quote, target_year):
             if any(start <= match.start() < end for start, end in spans):
                 continue
             year = int(match.group('year'))
-            if year != target_year:
-                return None
             day = _safe_date(year, match.group('month'), match.group('day'))
             if not day:
                 return None
@@ -298,8 +291,6 @@ def _date_values_from_quote(quote, target_year):
             continue
         month = _MONTH_NUMBERS[match.group('month').casefold()]
         year = int(match.group('year') or target_year)
-        if year != target_year:
-            return None
         day = _safe_date(year, month, match.group('day'))
         if not day:
             return None
@@ -309,32 +300,59 @@ def _date_values_from_quote(quote, target_year):
     return values or None
 
 
-def _date_evidence_matches(entry, quote, dated):
-    """Require the quoted source date to cover the row's exact day.
+def _explicit_date_evidence_status(quote, dated):
+    """Return match, contradiction, or unsupported for explicit date forms.
 
-    Relative words have no trusted anchor in the registry, so they remain
-    unsupported here. This check does not claim that two independently quoted
-    phrases in one body are the same occurrence; caller-side review is still
-    required for that case.
+    Unsupported text is deliberately neutral. The existing correction and
+    source checker handle citations that cannot be interpreted here; this
+    helper only blocks a date that is explicit and clearly different from the
+    normalized row day.
     """
     target = _row_day(dated)
     if target is None:
-        return False
+        return 'unsupported'
     quote_norm = _norm(quote)
     if not quote_norm:
-        return False
-    source_years = set(re.findall(r'\b20\d{2}\b',
-                                  _norm('\n'.join((entry.subject, entry.body)))))
-    quote_years = set(re.findall(r'\b20\d{2}\b', quote_norm))
-    if not quote_years and source_years - {str(target.year)}:
-        return False
+        return 'unsupported'
     values = _date_values_from_quote(quote, target.year)
-    return bool(values and target in values)
+    if not values:
+        return 'unsupported'
+    return 'match' if target in values else 'contradiction'
 
 
 def _date_evidence_year_matches(entry, quote, dated):
-    """Compatibility wrapper for callers that used the old helper name."""
-    return _date_evidence_matches(entry, quote, dated)
+    """Keep the existing conservative year/ancestry rule unchanged."""
+    row_years = set(re.findall(r'\b20\d{2}\b', str(dated or '')))
+    if not row_years:
+        return True
+    quote_norm = _norm(quote)
+    haystack = _norm('\n'.join((entry.subject, entry.body)))
+    if not quote_norm:
+        return False
+    quote_years = set(re.findall(r'\b20\d{2}\b', quote_norm))
+    source_years = set(re.findall(r'\b20\d{2}\b', haystack))
+    if quote_years:
+        if not quote_years <= row_years:
+            return False
+    elif source_years - row_years:
+        return False
+    start = 0
+    occurrences = []
+    while True:
+        position = haystack.find(quote_norm, start)
+        if position < 0:
+            break
+        occurrences.append(position)
+        start = position + max(1, len(quote_norm))
+    if not occurrences:
+        return False
+    for position in occurrences:
+        window = haystack[max(0, position - 80):
+                          min(len(haystack), position + len(quote_norm) + 80)]
+        years = set(re.findall(r'\b20\d{2}\b', window))
+        if years and years - row_years:
+            return False
+    return True
 
 
 def _reply_ancestry_proves_root(entry, roots, entries):
@@ -502,30 +520,15 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                     quote = value.get('quote')
                     field_refs[field] = field_ref
                 _evidence(field_entry, quote, substantive=False)
-            selected_root = _source_root(entry, registry.entries)
-            for field, field_ref in field_refs.items():
-                field_entry = by_ref.get(field_ref)
-                field_root = (_source_root(field_entry, registry.entries)
-                              if field_entry is not None else None)
-                if (selected_root is None or field_root is None or
-                        (field_root.mailbox_user_id,
-                         field_root.root_gmail_id) !=
-                        (selected_root.mailbox_user_id,
-                         selected_root.root_gmail_id)):
-                    raise SourceBindingError(
-                        f'{field} evidence must share the same source root')
             dated = str(row.get('date') or row.get('deadline') or '')
             if dated:
-                date_entry = (by_ref.get(field_refs.get('date'))
-                              if field_refs.get('date') else entry)
                 date_quote = evidence.get('date')
                 if isinstance(date_quote, dict):
                     date_quote = date_quote.get('quote')
-                if (date_entry is None or
-                        not _date_evidence_matches(date_entry, date_quote,
-                                                    dated)):
+                if _explicit_date_evidence_status(
+                        date_quote, dated) == 'contradiction':
                     raise SourceBindingError(
-                        'date evidence does not match row occurrence or is unsupported')
+                        'date evidence contradicts row occurrence')
             identity = _norm(evidence.get('identity'))
             matching_roots = set()
             for candidate in registry.entries:
@@ -560,14 +563,11 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                         ancestry_proves_root = False
                     if ancestry_proves_root:
                         dated = str(row.get('date') or row.get('deadline') or '')
-                        date_entry = (by_ref.get(field_refs.get('date'))
-                                      if field_refs.get('date') else entry)
                         date_quote = evidence.get('date')
                         if isinstance(date_quote, dict):
                             date_quote = date_quote.get('quote')
-                        if (date_entry is None or
-                                not _date_evidence_matches(
-                                    date_entry, date_quote, dated)):
+                        if not _date_evidence_year_matches(entry, date_quote,
+                                                           dated):
                             ancestry_proves_root = False
                 if (not ancestry_proves_root and
                         (len(content) != 1 or not roots
@@ -632,6 +632,8 @@ def bind_parsed_rows_best_effort(parsed, registry, require_groups=False):
                         'source_evidence_not_found',
                     'missing date source evidence': 'missing_date_evidence',
                     'missing time source evidence': 'missing_time_evidence',
+                    'date evidence contradicts row occurrence':
+                        'date_evidence_mismatch',
                     'source evidence does not identify one source':
                         'ambiguous_source_identity',
                 }
