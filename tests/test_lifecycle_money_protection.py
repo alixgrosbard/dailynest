@@ -181,14 +181,16 @@ def test_three_reconnect_steps_have_distinct_founder_receipts_for_pending_user(
     assert len(customer.calls) == 3
     assert len(founder.calls) == 3
     assert [call['subject'] for call in founder.calls] == [
-        'DailyNest: First Gmail setup reminder sent for pending-receipts@example.com',
-        'DailyNest: Second Gmail setup reminder sent for pending-receipts@example.com',
-        'DailyNest: Final Gmail setup reminder sent for pending-receipts@example.com',
+        'DailyNest: First Gmail setup reminder submitted for pending-receipts@example.com',
+        'DailyNest: Second Gmail setup reminder submitted for pending-receipts@example.com',
+        'DailyNest: Final Gmail setup reminder submitted for pending-receipts@example.com',
     ]
     assert all('Gmail reconnect reminder' not in call['text_body']
                for call in founder.calls)
     assert all('Gmail setup reminder' in call['text_body']
                for call in founder.calls)
+    assert all('delivery is unconfirmed' in call[body].lower()
+               for call in founder.calls for body in ('html_body', 'text_body'))
     plan = founder_notify.recovery_plan(
         db, db.get_user(user['id']), 'pending_never_connected')
     assert 'stopped' in plan.lower()

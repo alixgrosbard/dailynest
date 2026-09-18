@@ -192,10 +192,11 @@ def test_process_reauth_rescue_backfills_and_alerts(db, monkeypatch):
     with _stub_admin_alert(alerts), _flag('1'):
         drip_scheduler.process_reauth_rescue(db)
     assert db.is_reauth_required(dead) is True   # backfilled + paused
-    assert len(alerts) == 2                       # status + sent receipt
-    assert len(sends) == 1                        # reconnect email sent (flag on)
+    assert len(alerts) == 2                       # status + submission receipt
+    assert len(sends) == 1                        # one customer send attempt (flag on)
     assert alerts[0][0] == 'Gmail disconnected: jsedlis@x.com'
-    assert alerts[1][0].startswith('DailyNest: Gmail reconnect reminder sent')
+    assert alerts[1][0].startswith('DailyNest: Gmail reconnect reminder submitted')
+    assert 'delivery is unconfirmed' in alerts[1][1].lower()
     assert 'What happened:' in alerts[0][1]
     assert 'What DailyNest did:' in alerts[0][1]
     assert 'What you need to do: Review Admin' in alerts[0][1]

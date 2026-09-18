@@ -5495,14 +5495,25 @@ def _actionable_failclosed_email(subject, body):
     account = match.group(1) if match else 'a customer'
     clear_subject = (
         f'Action needed: DailyNest could not prepare a briefing for {account}')
+    transient = _transient_failclosed_error(body)
+    cause = ("The error looks like a temporary provider failure. "
+             "Automatic recovery is not active for this attempt."
+             if transient else
+             "The error needs engineering investigation.")
+    next_step = (
+        "Engineering needs to check the provider and arrange a retry, "
+        "after confirming the family still has no briefing."
+        if transient else
+        "Engineering needs to inspect the latest failed job and rerun it "
+        "after fixing the reported problem and confirming no briefing was sent. "
+        "If a second family hits the same bug, the outage helper may start; "
+        "a separate notification confirms when it actually starts.")
     clear_body = (
-        f"What happened: DailyNest could not prepare {account}'s briefing, "
-        "and this does not look like a temporary provider outage. No briefing "
-        "was sent from this attempt.\n\n"
-        "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem. If a second family "
-        "hits the same bug, an agent should start itself before the next "
-        "send wave.\n\n"
+        f"What happened: DailyNest could not prepare {account}'s briefing. "
+        f"{cause} No briefing was sent from this attempt.\n\n"
+        f"What to do: {next_step}\n\n"
+        "Alert repair record: "
+        "https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\n\n"
         f"Technical detail:\n{body}"
     )
     return clear_subject, clear_body

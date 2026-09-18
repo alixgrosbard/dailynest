@@ -56,6 +56,12 @@ def with_why(body, reason):
 # unsubscribe footer, no customer flags, and no customer resend on retry.
 ACCOUNT_ALERT_CAMPAIGN = 'founder_account_alert'
 ADMIN_URL = 'https://dailynest.io/admin'
+# A lifecycle 'sent' result records provider acceptance, not delivery.
+_RECOVERY_SUBMITTED_ACTION = (
+    'DailyNest requested the customer reminder. Delivery is unconfirmed.')
+_RECOVERY_SUBMITTED_NEXT = (
+    'Delivery has not been confirmed. This notice does not establish '
+    'that the customer needs a follow-up.')
 from zoneinfo import ZoneInfo
 _ET = ZoneInfo('America/New_York')
 
@@ -149,10 +155,10 @@ def recovery_plan(db, user, status):
                 break
         sent = [_status(row) == 'sent' for _, row in rows]
         if history is None and sent[1]:
-            history = ('The first and second Gmail setup reminders were sent; '
+            history = ('The first and second Gmail setup reminders were submitted; '
                        'automatic setup reminders have stopped.')
         elif history is None and sent[0]:
-            history = 'The first Gmail setup reminder was sent.'
+            history = 'The first Gmail setup reminder was submitted.'
         if history:
             if enabled and sent[0] and not sent[1]:
                 history += ' The second reminder remains due if Gmail is still not connected.'
@@ -161,11 +167,13 @@ def recovery_plan(db, user, status):
             elif history.endswith('needs attention.'):
                 history += (' DailyNest will retry it.' if enabled else
                             ' Further Gmail setup reminders are disabled.')
+            if any(sent):
+                history += ' Delivery is unconfirmed for submitted reminders.'
             return history
         if enabled:
             return ('Gmail setup reminders are enabled. The first reminder is '
-                    'due after two hours; no reminder has been sent yet.')
-        return 'Gmail setup reminders are disabled. No recovery email has been sent.'
+                    'due after two hours; no reminder has been submitted yet.')
+        return 'Gmail setup reminders are disabled. No recovery email has been submitted.'
 
     def _reconnect_plan(setup=False):
         import lifecycle
@@ -197,7 +205,7 @@ def recovery_plan(db, user, status):
             policy = f'{automatic.capitalize()} reminders are enabled for this account.'
         history = None
         if not money_on and user.get('reauth_email_sent_at'):
-            history = f'A {label.lower()} reminder was sent.'
+            history = f'A {label.lower()} reminder was submitted.'
         for step, row in rows:
             state = _status(row)
             if history is None and state in ('failed', 'claimed', 'queued'):
@@ -210,11 +218,11 @@ def recovery_plan(db, user, status):
                 break
         sent = [_status(row) == 'sent' for _, row in rows]
         if history is None and sent[2]:
-            history = f'The first, second, and final {label.lower()} reminders were sent.'
+            history = f'The first, second, and final {label.lower()} reminders were submitted.'
         elif history is None and sent[1]:
-            history = f'The first and second {label.lower()} reminders were sent.'
+            history = f'The first and second {label.lower()} reminders were submitted.'
         elif history is None and sent[0]:
-            history = f'The first {label.lower()} reminder was sent.'
+            history = f'The first {label.lower()} reminder was submitted.'
         if history:
             terminal = sent[2] or (not money_on and user.get('reauth_email_sent_at'))
             if history.endswith('needs attention.'):
@@ -228,8 +236,10 @@ def recovery_plan(db, user, status):
                 history += f' The final {label.lower()} reminder will follow if Gmail is {still}.'
             elif not enabled:
                 history += f' Further {automatic} reminders are disabled.'
+            if any(sent) or (not money_on and user.get('reauth_email_sent_at')):
+                history += ' Delivery is unconfirmed for submitted reminders.'
             return history if terminal else history + ' ' + policy
-        return policy + f' No {label.lower()} reminder has been sent yet.'
+        return policy + f' No {label.lower()} reminder has been submitted yet.'
 
     if status == 'pending_never_connected':
         # A paused account keeps its reconnect episode, even if its original
@@ -295,12 +305,20 @@ def build_account_alert(payload):
     else:
         step = p.get('recovery_step') or 'recovery email'
         result = p.get('result') or 'unknown'
-        subject = f"DailyNest: {step} {'sent' if result == 'sent' else 'failed'} for {email}"
-        happened = f"The {step} for {email} was {result}."
+        # The lifecycle ledger calls provider acceptance 'sent'. Keep that
+        # storage contract and the existing dedup identity, but do not present
+        # it as delivery evidence to the founder. Frozen queued bodies remain
+        # unchanged in _deliver.
+        label = 'submitted' if result == 'sent' else 'failed'
+        subject = f"DailyNest: {step} {label} for {email}"
+        reported_result = 'submitted' if result == 'sent' else result
+        happened = f"The {step} for {email} was {reported_result}."
         if p.get('customer_subject'):
             happened += f" Customer subject: {p['customer_subject']}."
-        did = p.get('action') or 'DailyNest kept the customer recovery record unchanged.'
-        next_step = p.get('next_step') or 'Review the account in Admin.'
+        did = (_RECOVERY_SUBMITTED_ACTION if result == 'sent' else
+               p.get('action') or 'DailyNest kept the customer recovery record unchanged.')
+        next_step = (_RECOVERY_SUBMITTED_NEXT if result == 'sent' else
+                     p.get('next_step') or 'Review the account in Admin.')
         title = 'Gmail recovery'
         extra = [('Customer subject', p.get('customer_subject') or 'unknown')]
     lines = [
@@ -474,10 +492,10 @@ def queue_recovery_alert(db, user, *, recovery_step, subject, result='sent',
         'display_name': user.get('display_name') or '', 'gmail_status': status,
         'recovery_step': recovery_step, 'customer_subject': subject,
         'result': result,
-        'action': ('DailyNest sent the customer recovery email.' if result == 'sent'
+        'action': (_RECOVERY_SUBMITTED_ACTION if result == 'sent'
                    else 'The customer recovery email failed; it remains eligible for retry.'),
-        'next_step': next_step or ('Wait for the next recovery step.' if result == 'sent'
-                                   else 'Check the provider error and retry the customer send.'),
+        'next_step': (_RECOVERY_SUBMITTED_NEXT if result == 'sent' else
+                      next_step or 'Check the provider error and retry the customer send.'),
         'occurred_at_et': _et_stamp(now),
     }
     suffix = 'sent' if result == 'sent' else 'failed'

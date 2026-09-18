@@ -97,7 +97,8 @@ def test_maybe_alert_sends_clear_action_email_for_non_transient_failure(
         'jenna.p.wood@gmail.com')
     assert 'What happened:' in sent[0][1]
     assert 'What to do:' in sent[0][1]
-    assert '/admin/digest-jobs' in sent[0][1]
+    assert 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in sent[0][1]
+    assert '/admin/digest-jobs' not in sent[0][1]
     assert 'second family' in sent[0][1]
 
 
@@ -113,6 +114,24 @@ def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
     assert sent[0][0] == (
         'Action needed: DailyNest could not prepare a briefing for '
         'missed@example.com')
+    assert 'temporary provider' in sent[0][1]
+    assert 'does not look like a temporary provider outage' not in sent[0][1]
+    assert 'Automatic recovery is not active for this attempt' in sent[0][1]
+    assert 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in sent[0][1]
+
+
+def test_cloudflare_without_automatic_recovery_reports_provider_failure(monkeypatch):
+    sent = []
+    monkeypatch.setattr('notifications.send_alert_email',
+                        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for missed@example.com',
+        "Error code: 520 - {'cloudflare_error': True, 'retryable': True}",
+        automatic_recovery=False)
+    assert sent_ok is True
+    assert 'temporary provider' in sent[0][1]
+    assert 'does not look like a temporary provider outage' not in sent[0][1]
+    assert 'Automatic recovery is not active for this attempt' in sent[0][1]
 
 
 def test_cloudflare_origin_blip_stays_quiet_during_automatic_recovery(

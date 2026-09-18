@@ -1643,7 +1643,8 @@ def _start_scheduler():
                         return
                 elif not coverage_sweep.claim_today():
                     return
-                result = coverage_sweep.send_coverage_sweep(Database())
+                # Routine diagnostic checks do not need a founder email.
+                result = coverage_sweep.send_coverage_sweep(Database(), notify=False)
                 print(f"[Scheduler] coverage sweep: "
                       f"{(result or {}).get('subject')}")
             except Exception as _e:
@@ -27439,14 +27440,12 @@ def admin_dress_rehearsal():
 def admin_coverage_sweep():
     """Coverage sweep, on demand (see coverage_sweep.py).
 
-    Answers "is that provider's mail actually missing?" by searching the
-    family's own Gmail over a year, one family at a time.
+    Read-only search of matching activity mail, one family at a time.
+    Search results do not establish whether a delivered briefing missed it.
 
     Usage: /admin/coverage-sweep?key=...             (who would be swept)
-           /admin/coverage-sweep?key=...&run=1       (search, report, act
-                                                      only if the execute
-                                                      flag is on)
-           optional &execute=1  act on this run whatever the flag says
+           /admin/coverage-sweep?key=...&run=1       (search and email report)
+           optional &execute=1  accepted for compatibility; ignored
                     &days=N     inbox window (30-730, default 365)
                     &force=1    ignore the quiet-window refusal
     """
@@ -27476,13 +27475,15 @@ def admin_coverage_sweep():
             'days': days,
             'scheduled_run_gated_on': 'COVERAGE_SWEEP_ENABLED',
             'sweep_flag_on_now': coverage_sweep.coverage_sweep_enabled(),
-            'acts_gated_on': 'COVERAGE_SWEEP_EXECUTE',
+            'acts_gated_on': None,
+            'will_act': False,
+            'read_only': True,
             'execute_flag_on_now': coverage_sweep.execute_enabled(),
             'quiet_window_ok_now': allowed,
             'quiet_window_reason': reason,
             'note': ('add &run=1 to search those inboxes now and email the '
-                     'report. Without &execute=1 it reports what it would '
-                     'do and changes nothing. &force=1 ignores the '
+                     'report. This is read-only; execute requests and the legacy '
+                     'execute flag cannot enable changes. &force=1 ignores the '
                      'quiet-window refusal.'),
         }, 200
 
@@ -27499,8 +27500,10 @@ def admin_coverage_sweep():
     return {
         'status': 'started',
         'days': days,
-        'will_act': bool(execute) or coverage_sweep.execute_enabled(),
-        'note': 'the report will be emailed when it finishes',
+        'will_act': False,
+        'read_only': True,
+        'note': ('Read-only check started; a report will be emailed if there are '
+                 'results. Execute requests and the legacy execute flag are ignored.'),
     }, 200
 
 

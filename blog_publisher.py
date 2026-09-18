@@ -512,14 +512,6 @@ def publish_waiting_board_cards(notion=None, db=None, alerter=None,
     """
     if not publish_now_enabled():
         return {'status': 'skipped', 'reason': 'flag_off'}
-    if not github_token_configured():
-        _alert_token_missing(alerter)
-        return {
-            'status': 'error',
-            'error': 'GITHUB_TOKEN not set',
-            'github_token_set': False,
-        }
-
     from content_engine import (
         BLOG_POSTS_DATABASE_ID, board_publish_rows, pipeline_status,
         PUBLISHABLE_STATUSES, _sorted_by_number,
@@ -534,6 +526,13 @@ def publish_waiting_board_cards(notion=None, db=None, alerter=None,
     pubs = board_publish_rows(blog_rows)
     if not pubs:
         return {'status': 'idle'}
+    if not github_token_configured():
+        _alert_token_missing(alerter)
+        return {
+            'status': 'error',
+            'error': 'GITHUB_TOKEN not set',
+            'github_token_set': False,
+        }
 
     row = pubs[0]
     title = row.get('title') or '(untitled)'
