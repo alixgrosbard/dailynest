@@ -28,8 +28,9 @@ _VOID_TAGS = frozenset({
 class SourceControlViolation(ValueError):
     """A rendered source-email control cannot be safely delivered."""
 
-    def __init__(self, violations):
+    def __init__(self, violations, diagnostics=None):
         self.violations = list(violations or [])
+        self.diagnostics = list(diagnostics or [])
         counts = Counter(v.get("code", "invalid") for v in self.violations)
         self.reason = ", ".join(
             f"{code}({count})" for code, count in sorted(counts.items()))
@@ -361,10 +362,23 @@ def validate_source_controls(html, *, owner_id=None, db=None,
 
 def assert_source_controls(html, *, owner_id=None, db=None,
                            base_url="https://dailynest.io",
-                           require_context=True):
+                           require_context=True, diagnostics=None):
     violations = validate_source_controls(
         html, owner_id=owner_id, db=db, base_url=base_url,
         require_context=require_context)
-    if violations:
-        raise SourceControlViolation(violations)
+    inert = [violation for violation in violations
+             if violation.get("code") == "inert_email_control"]
+    if diagnostics is not None:
+        diagnostics.extend(inert)
+    actionable = [violation for violation in violations
+                  if violation.get("code") != "inert_email_control"]
+    if actionable:
+        raise SourceControlViolation(actionable, diagnostics=inert)
     return True
+
+
+def source_control_diagnostic_counts(diagnostics, limit=100):
+    """Return bounded non-blocking diagnostics for boundary logging."""
+    counts = Counter(item.get("code", "unknown") for item in diagnostics or [])
+    return {code: min(int(count), int(limit))
+            for code, count in sorted(counts.items())}

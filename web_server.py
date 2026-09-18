@@ -37597,12 +37597,17 @@ def admin_freeze_edit():
     # The operator is editing the exact bytes the releaser will send. Validate
     # those bytes before the CAS so a raw Gmail or malformed source control
     # cannot be persisted into a reviewable hold.
+    _source_diagnostics = []
     try:
         from source_delivery_contract import assert_source_controls
         assert_source_controls(
             html, owner_id=hold.get('user_id'), db=db,
-            base_url='https://dailynest.io')
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
     except Exception as contract_error:
+        if _source_diagnostics:
+            from source_delivery_contract import source_control_diagnostic_counts
+            print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+                  f"{source_control_diagnostic_counts(_source_diagnostics)}")
         from source_delivery_contract import SourceControlViolation
         if isinstance(contract_error, SourceControlViolation):
             print(f"[freeze] hold_id={hold_id} source contract rejected: "
@@ -37612,6 +37617,10 @@ def admin_freeze_edit():
         print(f"[freeze] hold_id={hold_id} source contract unavailable")
         return {'error': 'source controls unavailable',
                 'reason': 'validation_failed_closed'}, 409
+    if _source_diagnostics:
+        from source_delivery_contract import source_control_diagnostic_counts
+        print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+              f"{source_control_diagnostic_counts(_source_diagnostics)}")
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -38337,6 +38346,14 @@ def _held_digest_recipients(hold):
     return out
 
 
+def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print(f"{prefix} nonblocking diagnostics="
+          f"{source_control_diagnostic_counts(diagnostics)}")
+
+
 def _send_held_digest_snapshot(hold, recipients, db=None):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
@@ -38353,17 +38370,21 @@ def _send_held_digest_snapshot(hold, recipients, db=None):
     # Defense in depth for callers that bypass the release state machine. This
     # runs before recipient lookup or any provider call and contains only a
     # bounded reason, never the signed URL or its token.
+    _source_diagnostics = []
     try:
         assert_source_controls(
             hold.get('html') or '', owner_id=hold.get('user_id'),
             db=(db if db is not None else Database()),
-            base_url='https://dailynest.io')
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
     except SourceControlViolation as contract_error:
+        _log_source_contract_diagnostics(_source_diagnostics)
         return sent, [{'to': '', 'error': 'source controls invalid: '
                        + contract_error.reason}]
     except Exception:
+        _log_source_contract_diagnostics(_source_diagnostics)
         return sent, [{'to': '', 'error': 'source controls unavailable: '
                        'validation_failed_closed'}]
+    _log_source_contract_diagnostics(_source_diagnostics)
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -38567,14 +38588,22 @@ def _claim_and_release_held_digest(db, hold, recipients):
         SourceControlViolation, assert_source_controls)
 
     def _source_contract_error(snapshot):
+        _source_diagnostics = []
         try:
             assert_source_controls(
                 snapshot.get('html') or '', owner_id=snapshot.get('user_id'),
-                db=db, base_url='https://dailynest.io')
+                db=db, base_url='https://dailynest.io',
+                diagnostics=_source_diagnostics)
         except SourceControlViolation as contract_error:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
             return 'source controls invalid: ' + contract_error.reason
         except Exception:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
             return 'source controls unavailable: validation_failed_closed'
+        _log_source_contract_diagnostics(_source_diagnostics,
+                                         prefix='[held-release]')
         return None
 
     # Validate the stored legacy bytes before reserving any release state. A

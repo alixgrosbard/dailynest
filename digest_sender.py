@@ -44,6 +44,15 @@ def _strip_salutation(text: str) -> str:
     return _SALUTATION_RE.sub('', text, count=1).lstrip()
 
 
+def _log_source_contract_diagnostics(diagnostics):
+    """Log only bounded structural diagnostics, never source contents."""
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print('[source-contract] nonblocking diagnostics='
+          f'{source_control_diagnostic_counts(diagnostics)}')
+
+
 # A subtitle that LEADS with "<Name>'s [Nth] birthday/party/..." is describing
 # a specific person's party. The AI batch parser (10 emails/call) occasionally
 # cross-wires one email's party description onto a different event in the same
@@ -5489,12 +5498,16 @@ class DigestSender:
                 # Parked bytes are the exact future delivery envelope. Reject
                 # unsupported source controls before the hold CAS so a legacy
                 # or manually mutated raw Gmail link cannot be persisted.
+                _source_contract_diagnostics = []
                 try:
                     from source_delivery_contract import assert_source_controls
                     assert_source_controls(
                         base_html, owner_id=self.user_id, db=self.db,
-                        base_url=self.base_url)
+                        base_url=self.base_url,
+                        diagnostics=_source_contract_diagnostics)
                 except Exception as _source_contract_error:
+                    _log_source_contract_diagnostics(
+                        _source_contract_diagnostics)
                     from source_delivery_contract import SourceControlViolation
                     if isinstance(_source_contract_error, SourceControlViolation):
                         return self._hold_source_contract_failure(
@@ -5504,6 +5517,7 @@ class DigestSender:
                     raise RuntimeError(
                         'source controls unavailable: validation_failed_closed') \
                         from _source_contract_error
+                _log_source_contract_diagnostics(_source_contract_diagnostics)
                 _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
@@ -5670,12 +5684,15 @@ class DigestSender:
         # editor, contract, and change-notice mutations, immediately before
         # the provider send loop. The older digest safety gate is advisory and
         # fail-open, so this independent source contract is fail-closed.
+        _source_contract_diagnostics = []
         try:
             from source_delivery_contract import assert_source_controls
             assert_source_controls(
                 _briefing_frozen_html, owner_id=self.user_id, db=self.db,
-                base_url=self.base_url)
+                base_url=self.base_url,
+                diagnostics=_source_contract_diagnostics)
         except Exception as _source_contract_error:
+            _log_source_contract_diagnostics(_source_contract_diagnostics)
             from source_delivery_contract import SourceControlViolation
             if isinstance(_source_contract_error, SourceControlViolation):
                 return self._hold_source_contract_failure(
@@ -5685,6 +5702,7 @@ class DigestSender:
             raise RuntimeError(
                 'source controls unavailable: validation_failed_closed') \
                 from _source_contract_error
+        _log_source_contract_diagnostics(_source_contract_diagnostics)
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -5719,6 +5737,7 @@ class DigestSender:
         # cached copy cannot follow an earlier recipient out the door.
         if _briefing_checkpoint is not None:
             _preflight_saved = None
+            _preflight_diagnostics = []
             try:
                 from source_delivery_contract import assert_source_controls
                 _preflight_day = self._v2_now_local().strftime('%Y-%m-%d')
@@ -5737,11 +5756,16 @@ class DigestSender:
                         _preflight_inputs)
                     if isinstance(_preflight_saved, dict) and \
                             _preflight_saved.get('html') is not None:
+                        _preflight_diagnostics = []
                         assert_source_controls(
                             _preflight_saved.get('html') or '',
                             owner_id=self.user_id, db=self.db,
-                            base_url=self.base_url)
+                            base_url=self.base_url,
+                            diagnostics=_preflight_diagnostics)
+                        _log_source_contract_diagnostics(
+                            _preflight_diagnostics)
             except Exception as _preflight_error:
+                _log_source_contract_diagnostics(_preflight_diagnostics)
                 from source_delivery_contract import SourceControlViolation
                 if isinstance(_preflight_error, SourceControlViolation):
                     _preflight_reason = _preflight_error.reason
@@ -6010,12 +6034,15 @@ class DigestSender:
             # envelope and after footer/subject mutations, immediately before
             # the provider call. The base check above is not enough because a
             # cached envelope can replace these bytes at this point.
+            _final_source_diagnostics = []
             try:
                 from source_delivery_contract import assert_source_controls
                 assert_source_controls(
                     html_to_send, owner_id=self.user_id, db=self.db,
-                    base_url=self.base_url)
+                    base_url=self.base_url,
+                    diagnostics=_final_source_diagnostics)
             except Exception as _final_source_error:
+                _log_source_contract_diagnostics(_final_source_diagnostics)
                 from source_delivery_contract import SourceControlViolation
                 if isinstance(_final_source_error, SourceControlViolation):
                     _final_source_reason = _final_source_error.reason
@@ -6025,6 +6052,7 @@ class DigestSender:
                     to_emails, parsed_data, email_count,
                     html_to_send, text_to_send,
                     subject_to_send, _final_source_reason)
+            _log_source_contract_diagnostics(_final_source_diagnostics)
 
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.

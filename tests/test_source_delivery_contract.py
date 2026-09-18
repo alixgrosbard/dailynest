@@ -315,6 +315,7 @@ def test_held_send_rejects_one_bad_control_before_any_provider_call(monkeypatch)
     sent, errors = web_server._send_held_digest_snapshot({
         "id": "hold-1", "user_id": OWNER, "user_email": "owner@example.com",
         "html": (f'<a href="{good}">See email</a>'
+                 '<span aria-disabled="true">See email</span>'
                  '<a href="https://mail.google.com/mail/u/0/#all/private">'
                  'See email</a>'),
         "subject": "Digest",
@@ -323,6 +324,30 @@ def test_held_send_rejects_one_bad_control_before_any_provider_call(monkeypatch)
     assert errors and "raw_gmail_destination" in errors[0]["error"]
     assert calls == []
     assert "private" not in errors[0]["error"]
+
+
+def test_gray_legacy_control_is_diagnostic_only_for_held_send(monkeypatch):
+    import email_service
+    import web_server
+
+    calls = []
+    monkeypatch.setattr(email_service, "send_email",
+                        lambda **kwargs: calls.append(kwargs) or {"id": "gray-1"})
+
+    class DB:
+        def get_user_recipients(self, user_id):
+            return []
+
+    monkeypatch.setattr(web_server, "Database", lambda: DB())
+    sent, errors = web_server._send_held_digest_snapshot({
+        "id": "gray-hold", "user_id": OWNER,
+        "user_email": "owner@example.com",
+        "html": '<div><span aria-disabled="true">See email</span></div>',
+        "subject": "Digest",
+    }, ["owner@example.com"])
+    assert sent == ["owner@example.com"]
+    assert errors == []
+    assert len(calls) == 1
 
 
 def test_held_send_fails_closed_when_owner_lookup_is_unavailable(monkeypatch):
@@ -455,6 +480,45 @@ def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):
     assert result["errors"]
     assert db.status == "held"
     assert db.transitions == [("held", "releasing"), ("releasing", "held")]
+
+
+def test_gray_legacy_hold_releases_with_nonblocking_diagnostic(monkeypatch):
+    import web_server
+
+    class Sent(list):
+        receipts = {}
+
+    class DB:
+        def __init__(self):
+            self.status = "held"
+            self.transitions = []
+
+        def transition_held_digest_status(self, hold_id, old, new):
+            self.transitions.append((old, new))
+            if self.status != old:
+                return False
+            self.status = new
+            return True
+
+        def get_held_digest(self, hold_id):
+            return {"id": hold_id, "status": self.status,
+                    "user_id": OWNER, "user_email": "owner@example.com",
+                    "html": '<div><span title="Original email unavailable">'
+                            'See email</span></div>'}
+
+        def update_held_digest_delivery_state(self, *args, **kwargs):
+            return True
+
+    db = DB()
+    monkeypatch.setattr(web_server, "_send_held_digest_snapshot",
+                        lambda hold, recipients: (Sent(recipients), []))
+    monkeypatch.setattr(web_server, "_write_history_for_released_hold",
+                        lambda *args, **kwargs: True)
+    result = web_server._claim_and_release_held_digest(
+        db, db.get_held_digest("gray-release-1"), ["owner@example.com"])
+    assert result["primary_delivered"] is True
+    assert result["released"] is True
+    assert db.status == "released"
 
 
 def test_held_edit_rejects_invalid_html_before_update(monkeypatch):
