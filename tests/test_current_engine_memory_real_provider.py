@@ -576,9 +576,11 @@ def test_comparison_deadline_can_stop_second_arm_with_local_budget_remaining():
     memory = RelayMessagesClient(
         transport=transport, limits=limits, clock=clock, arm="memory",
         comparison=comparison)
-    baseline.messages.create(**_request())
-    with pytest.raises(ProviderBudgetError, match="memory.*comparison"):
+    with pytest.raises(TimeoutError, match="deadline"):
+        baseline.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="memory.*global transport"):
         memory.messages.create(**_request())
+    assert baseline.budget.wire_attempts == 1
     assert memory.budget.wire_attempts == 0
     assert memory.budget.requested_output_tokens == 0
     assert memory.budget.remaining_output_tokens == 8
@@ -685,3 +687,151 @@ def test_comparison_result_exposes_arm_and_aggregate_accounting_without_bodies()
     encoded = json.dumps(result)
     assert "Maya soccer practice" not in encoded
     assert "xai-secret" not in encoded
+
+
+def test_persisted_evidence_contains_arm_and_aggregate_budget_snapshots():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-evidence-{uuid.uuid4().hex}")
+    fixture = {
+        "user": {"email": "offline-evidence@example.com",
+                 "google_id": "evidence-google", "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-evidence", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z", "subject": "School update",
+            "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    try:
+        result = run_real_grok_comparison(
+            fixture, task_root=root, transport=lambda request: _ok_response(),
+            limits=GrokProviderLimits(max_output_tokens_total=32,
+                                      max_output_tokens_per_attempt=32))
+        for arm, arm_result in result["arms"].items():
+            evidence_path = Path(arm_result["task_root"]) / "artifacts" / (
+                "2026-09-15-evidence.json")
+            evidence = json.loads(evidence_path.read_text())
+            status = evidence["provider_status"]
+            assert status["arm"]["arm"] == arm
+            assert status["aggregate"]["wire_attempts"] >= status[
+                "arm"]["wire_attempts"]
+            for snapshot in (status["arm"], status["aggregate"]):
+                assert {"wire_attempts", "requested_output_tokens", "input_chars",
+                        "elapsed_budget_state", "incomplete_reasons",
+                        "configured_ceilings"} <= set(snapshot)
+            assert "Maya soccer practice" not in json.dumps(status)
+            assert "api_key" not in json.dumps(status).casefold()
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+
+
+def test_arm_input_character_exhaustion_is_identified_without_wire_attempt():
+    clock = _FakeClock()
+    request = _request()
+    input_chars = real_provider._input_chars(request)
+    limits = GrokProviderLimits(
+        max_wire_attempts=3, max_output_tokens_total=16,
+        max_output_tokens_per_attempt=16, max_input_chars_total=input_chars,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    attempts = []
+    client = RelayMessagesClient(
+        transport=lambda value: attempts.append(value) or _ok_response(),
+        limits=limits, clock=clock, arm="baseline", comparison=comparison)
+    client.messages.create(**request)
+    with pytest.raises(ProviderBudgetError, match="baseline.*input character"):
+        client.messages.create(**request)
+    assert len(attempts) == 1
+    assert client.budget.wire_attempts == 1
+    assert client.budget.incomplete_reasons == ["input_character_budget"]
+    assert comparison.input_chars == input_chars
+
+
+def test_arm_wire_attempt_exhaustion_is_identified_without_wire_attempt():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=1, max_output_tokens_total=16,
+        max_output_tokens_per_attempt=16, max_input_chars_total=1000,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    attempts = []
+    client = RelayMessagesClient(
+        transport=lambda value: attempts.append(value) or _ok_response(),
+        limits=limits, clock=clock, arm="memory", comparison=comparison)
+    client.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="memory.*wire attempt"):
+        client.messages.create(**_request())
+    assert len(attempts) == 1
+    assert client.budget.wire_attempts == 1
+    assert client.budget.incomplete_reasons == ["wire_attempt_budget"]
+    assert comparison.wire_attempts == 1
+
+
+def test_transport_returning_after_deadline_is_terminal_and_incomplete():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=16,
+        max_output_tokens_per_attempt=16, max_input_chars_total=1000,
+        overall_deadline_seconds=5)
+    comparison = real_provider.ComparisonBudget(
+        limits, clock=clock, comparison_deadline_seconds=5)
+    comparison.start()
+
+    def late_transport(request):
+        clock.advance(6)
+        return _ok_response()
+
+    client = RelayMessagesClient(
+        transport=late_transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison)
+    with pytest.raises(TimeoutError, match="deadline"):
+        client.messages.create(**_request())
+    assert client.calls[0]["outcome"] == "timeout"
+    assert client.budget.wire_attempts == 1
+    assert comparison.wire_attempts == 1
+    assert "transport_unavailable" in client.budget.incomplete_reasons
+    assert "comparison_deadline" in comparison.incomplete_reasons
+    with pytest.raises(ProviderBudgetError, match="global transport"):
+        client.messages.create(**_request())
+
+
+def test_terminal_relay_cleanup_is_called_once_with_fake_process(monkeypatch):
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-cleanup-{uuid.uuid4().hex}")
+    fixture = {
+        "user": {"email": "offline-cleanup@example.com",
+                 "google_id": "cleanup-google", "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-cleanup", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z", "subject": "School update",
+            "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    process = object()
+    cleanup_calls = []
+
+    def fake_start(**_kwargs):
+        def transport(request):
+            raise TimeoutError("relay pipe read timed out")
+        return process, transport
+
+    monkeypatch.setattr(real_provider, "start_grok_relay", fake_start)
+    monkeypatch.setattr(
+        real_provider, "close_grok_relay",
+        lambda value: cleanup_calls.append(value) or {
+            "exited": True, "terminated": True})
+    try:
+        result = run_real_grok_comparison(fixture, task_root=root)
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    assert result["provider"]["incomplete_reasons"]
+    assert cleanup_calls == [process]

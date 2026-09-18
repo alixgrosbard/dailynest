@@ -117,3 +117,55 @@ seconds, and the per-request output ceiling remains 8,192 tokens.
 - A terminal relay failure is represented as global transport unavailability;
   the later arm remains incomplete but is not counted as an independent
   provider rejection or provider call.
+
+## Review round 1: RED/GREEN evidence
+
+The review regressions were written before the round-1 production changes.
+
+RED command:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py -k 'persisted_evidence_contains or arm_input_character_exhaustion or arm_wire_attempt_exhaustion or transport_returning_after_deadline or terminal_relay_cleanup'
+```
+
+Captured RED: `2 failed, 3 passed, 27 deselected, 1 warning`. The persisted
+evidence assertion failed because `provider_status` had no nested arm and
+aggregate snapshots. The late-response assertion failed because a fake
+transport returning after the deadline was accepted instead of being marked
+timeout/terminal. The input exhaustion, attempt exhaustion, and cleanup
+tests were already green against the prior implementation.
+
+Review-round GREEN command:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py -k 'persisted_evidence_contains or arm_input_character_exhaustion or arm_wire_attempt_exhaustion or transport_returning_after_deadline or terminal_relay_cleanup'
+5 passed, 27 deselected, 1 warning
+```
+
+The full real-provider module then passed `32 passed, 1 warning`. The
+comparison deadline regression now removes the positive timeout floor, checks
+remaining arm and comparison time before the wire, rechecks after transport,
+marks late responses as timeout and globally terminal, and records no extra
+reservation after terminality. Persisted day evidence keeps the historical
+top-level arm counters and now also contains `provider_status.arm` and
+`provider_status.aggregate`, each with counters, configured ceilings, elapsed
+state, and incomplete reasons.
+
+Round-1 required verification after the fixes:
+
+```text
+python3 -m pytest -q tests/test_current_engine_memory_real_provider.py tests/test_current_engine_memory_rehearsal.py tests/test_current_engine_memory_replay.py tests/test_current_engine_memory_replay_review.py tests/test_digest_safety_gate.py tests/test_digests_archive.py
+210 passed, 2 xfailed, 1 warning
+
+python3 -m ruff check current_engine_memory_real_provider.py current_engine_memory_replay.py tests/test_current_engine_memory_real_provider.py
+All checks passed!
+
+python3 -m compileall -q current_engine_memory_real_provider.py current_engine_memory_replay.py tests/test_current_engine_memory_real_provider.py
+passed
+
+git diff --check
+passed
+```
+
+The warning remains the existing urllib3 LibreSSL warning. Round 1 used only
+fake transports, fake clocks, fake relay processes, and monkeypatched cleanup.

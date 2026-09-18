@@ -919,13 +919,22 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 budget = getattr(client, "budget", None)
                 if budget is not None:
                     snapshot = getattr(budget, "snapshot", None)
-                    evidence["provider_status"] = (
-                        snapshot() if callable(snapshot) else {
-                            "wire_attempts": budget.wire_attempts,
-                            "requested_output_tokens": budget.requested_output_tokens,
-                            "input_chars": budget.input_chars,
-                            "incomplete_reasons": list(budget.incomplete_reasons),
-                        })
+                    arm_status = (snapshot() if callable(snapshot) else {
+                        "wire_attempts": budget.wire_attempts,
+                        "requested_output_tokens": budget.requested_output_tokens,
+                        "input_chars": budget.input_chars,
+                        "incomplete_reasons": list(budget.incomplete_reasons),
+                    })
+                    comparison = getattr(client, "comparison", None)
+                    aggregate_snapshot = getattr(comparison, "snapshot", None)
+                    aggregate_status = (aggregate_snapshot()
+                                        if callable(aggregate_snapshot) else None)
+                    # Keep the arm counters at the historical top level for
+                    # readers while persisting both scopes explicitly.
+                    evidence["provider_status"] = dict(arm_status)
+                    evidence["provider_status"]["arm"] = arm_status
+                    if aggregate_status is not None:
+                        evidence["provider_status"]["aggregate"] = aggregate_status
                 evidence["source_coverage"] = _source_coverage(
                     parsed, sources, trusted_source_receipts)
                 # Persist each evidence item independently. If a renderer or

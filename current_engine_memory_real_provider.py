@@ -168,6 +168,17 @@ class ComparisonBudget:
         self.requested_output_tokens += requested_output_tokens
         self.input_chars += input_chars
 
+    def release(self, *, requested_output_tokens, input_chars):
+        """Undo a reservation that expired before the wire was reached."""
+        self.wire_attempts -= 1
+        self.requested_output_tokens -= requested_output_tokens
+        self.input_chars -= input_chars
+
+    def mark_deadline_expired(self):
+        if self.elapsed >= self.comparison_deadline_seconds:
+            if "comparison_deadline" not in self.incomplete_reasons:
+                self.incomplete_reasons.append("comparison_deadline")
+
     def mark_transport_unavailable(self, reason):
         self.transport_unavailable = True
         if reason not in self.incomplete_reasons:
@@ -221,6 +232,19 @@ class _Budget:
     def elapsed(self):
         return 0.0 if self.started_at is None else self.clock() - self.started_at
 
+    def deadline_reasons(self):
+        reasons = []
+        if self.elapsed >= self.limits.overall_deadline_seconds:
+            reasons.append("arm_deadline")
+        if self.comparison.elapsed >= self.comparison.comparison_deadline_seconds:
+            reasons.append("comparison_deadline")
+        return reasons
+
+    def mark_deadline_expired(self):
+        for reason in self.deadline_reasons():
+            if reason not in self.incomplete_reasons:
+                self.incomplete_reasons.append(reason)
+
     @property
     def remaining_output_tokens(self):
         return max(0, self.limits.max_output_tokens_total -
@@ -253,6 +277,15 @@ class _Budget:
             self._fail("output_token_budget", "cumulative output token budget exhausted")
         if requested > remaining:
             requested = remaining
+        remaining_arm = self.limits.overall_deadline_seconds - self.elapsed
+        remaining_comparison = (
+            self.comparison.comparison_deadline_seconds -
+            self.comparison.elapsed)
+        if remaining_arm <= 0:
+            self._fail("arm_deadline", "arm-local provider deadline exhausted")
+        if remaining_comparison <= 0:
+            self.comparison.mark_deadline_expired()
+            self._fail("comparison_deadline", "comparison-wide deadline exhausted")
         try:
             self.comparison.reserve(
                 arm=self.arm, requested_output_tokens=requested,
@@ -262,11 +295,20 @@ class _Budget:
                 if reason not in self.incomplete_reasons:
                     self.incomplete_reasons.append(reason)
             raise
-        timeout = min(
-            float(self.limits.request_timeout_seconds),
-            max(0.001, self.limits.overall_deadline_seconds - self.elapsed),
-            max(0.001, self.comparison.comparison_deadline_seconds -
-                self.comparison.elapsed))
+        remaining_arm = self.limits.overall_deadline_seconds - self.elapsed
+        remaining_comparison = (
+            self.comparison.comparison_deadline_seconds -
+            self.comparison.elapsed)
+        if remaining_arm <= 0 or remaining_comparison <= 0:
+            self.comparison.release(
+                requested_output_tokens=requested, input_chars=input_chars)
+            self.mark_deadline_expired()
+            self.comparison.mark_deadline_expired()
+            if remaining_arm <= 0:
+                self._fail("arm_deadline", "arm-local provider deadline exhausted")
+            self._fail("comparison_deadline", "comparison-wide deadline exhausted")
+        timeout = min(float(self.limits.request_timeout_seconds),
+                      remaining_arm, remaining_comparison)
         outgoing = dict(request)
         outgoing["max_tokens"] = requested
         outgoing["_timeout_seconds"] = timeout
@@ -486,6 +528,13 @@ class RelayMessagesClient:
                 self._mark_transport_unavailable("transport_error")
                 call_meta["outcome"] = "transport_error"
                 raise
+            if self.budget.deadline_reasons():
+                self.budget.mark_deadline_expired()
+                self.comparison.mark_deadline_expired()
+                self._mark_transport_unavailable("timeout")
+                call_meta["outcome"] = "timeout"
+                raise TimeoutError(
+                    f"{self.arm}: provider response arrived after deadline")
             try:
                 response = _json_response(raw, (self._api_key,))
             except MalformedProviderResponse:
@@ -992,7 +1041,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "DEFAULT_MODEL", "GrokProviderLimits", "MalformedProviderResponse",
+    "ComparisonBudget", "DEFAULT_MODEL", "GrokProviderLimits", "MalformedProviderResponse",
     "ProviderBudgetError", "RelayHTTPError", "RelayMessagesClient",
     "XAI_ENDPOINT", "close_grok_relay", "start_grok_relay",
     "load_captured_source_records", "run_real_grok_comparison",
