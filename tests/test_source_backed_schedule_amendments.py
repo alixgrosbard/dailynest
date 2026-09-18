@@ -16,6 +16,67 @@ CROSS_EVENT_AMENDMENT = (
     'Tuesday September 22. Activities start at 4:30pm.'
 )
 
+ALIAS_AMENDMENT = (
+    'Youth Soccer Families - due to weather tomorrows Harbor Girls Varsity '
+    'Soccer Youth Appreciation Night vs Bayside game has an amended kick off '
+    'time of 5pm - not 7pm as originally scheduled. Support HHS Girls Varsity '
+    'Soccer Team vs Bayside at 5pm on 9/18. Activities start at 4:30pm.'
+)
+
+ALIAS_ORIGINAL = {
+    'gmail_id': 'alias-original', 'source_mailbox_user_id': 'mailbox-1',
+    'date': '2026-09-14 08:00:00',
+    'subject': 'HHS Girls Soccer - Youth Appreciation Night - Friday September 18th',
+    'body': ('Harbor Girls High School players are welcome.\n\n'
+             'The Harbor Cardinals will host Bayside Tigers at 7pm at Harbor '
+             'Stadium on Friday September 18th for their annual Youth '
+             'Appreciation Night event.'),
+}
+
+
+def _alias_parsed():
+    return {
+        'events': [
+            {'title': 'HHS Girls Soccer: Youth Appreciation Night',
+             'date': '2026-09-18 19:00:00', 'time': '', 'child': 'Unknown',
+             'gmail_id': 'alias-original', 'source_kind': 'memory',
+             '_state_item_id': 'alias-game'},
+            {'title': 'HHS Girls Varsity Soccer: Youth Appreciation Night vs Bayside',
+             'date': '2026-09-18', 'time': '5 PM', 'child': 'Unknown',
+             'description': ''},
+        ], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+        'coming_up': [],
+    }
+
+
+def _alias_stored(*, unrelated=False):
+    rows = [{
+        'event_id': 'alias-game',
+        'title': 'HHS Girls Soccer: Youth Appreciation Night',
+        'start_time': '2026-09-18 19:00:00', 'child_name': 'Unknown',
+        'source_email_id': 'alias-original', 'source_mailbox_user_id': 'mailbox-1',
+        'created_at': '2026-09-14 08:00:00',
+    }]
+    if unrelated:
+        rows.append({
+            'event_id': 'unrelated-later-row', 'title': 'Harbor concert',
+            'start_time': '2026-09-18 19:00:00', 'child_name': 'Unknown',
+            'source_email_id': 'unrelated-original',
+            'source_mailbox_user_id': 'mailbox-1', 'created_at': '2026-09-14 08:00:00',
+        })
+    return rows
+
+
+def _alias_sources(original=ALIAS_ORIGINAL, *, truncated=False):
+    current = {
+        'gmail_id': 'alias-correction', 'source_mailbox_user_id': 'mailbox-1',
+        'date': '2026-09-17 08:00:00', 'subject': 'Soccer update',
+        'sender': 'athletics@example.test', 'body': ALIAS_AMENDMENT,
+    }
+    if truncated:
+        current['body_truncated'] = 'true'
+    return [current] + ([original] if original is not None else [])
+
 
 def _parsed():
     return {
@@ -367,6 +428,12 @@ def test_state_store_error_restores_or_drops_projected_amendment(temp_db, monkey
      'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
     ('Springfield varsity football game: Riverdale varsity soccer game '
      'amended kickoff to 5 PM - instead of 6 PM on September 22.'),
+    ('Pregame dinner for Springfield varsity football game amended start to '
+     '5 PM - instead of 6 PM on September 22.'),
+    ('Transport for Springfield varsity football game amended start to 5 PM '
+     '- instead of 6 PM on September 22.'),
+    ('Check-in for Springfield varsity football game amended start to 5 PM '
+     '- instead of 6 PM on September 22.'),
 ])
 def test_other_event_amendment_cannot_project_or_write_target_schedule(
         temp_db, source_body):
@@ -427,3 +494,167 @@ def test_other_event_amendment_cannot_project_or_write_target_schedule(
     assert result['skipped'][0]['reason'] == 'unproven_self_contained_amendment'
     assert temp_db.get_pending_event('football')['start_time'] == \
         '2026-09-22 18:00:00'
+
+
+def test_bound_alias_context_survives_multi_row_projection_and_durable_replay(
+        temp_db, monkeypatch):
+    """The selected target keeps its own bound context, not the last row's."""
+    import oneshot_digest
+
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', 'alias@example.test')
+    projected = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _alias_parsed(), _alias_stored(unrelated=True), _alias_sources(),
+        '2026-09-17')
+    assert len(projected['events']) == 1
+    projected_row = projected['events'][0]
+    assert projected_row['_state_item_id'] == 'alias-game'
+    assert 'Activities start at 4:30pm.' in projected_row['description']
+    assert projected['_state_updates'][0]['_source_backed_amendment'][
+        'amendment_identity_origin']['source_email_id'] == 'alias-original'
+
+    uid = temp_db.create_user('alias@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'alias-game', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='alias-original', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='alias-game'")
+        conn.commit()
+    accepted = oneshot_digest.apply_writer_state_updates(
+        temp_db, uid, projected, _alias_sources(), apply_updates=True)
+    assert accepted['_state_update_result']['accepted'][0]['item_id'] == 'alias-game'
+    stored = temp_db.get_pending_event('alias-game')
+    assert stored['start_time'] == '2026-09-18 17:00:00'
+    assert 'Activities start at 4:30pm.' in stored['description']
+    state = {row['item_id']: row for row in temp_db.get_briefing_remember_state(uid)}
+    assert state['alias-game']['amendment_identity_origin'][
+        'source_email_id'] == 'alias-original'
+
+    replay = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        _alias_parsed(), [stored], _alias_sources(), '2026-09-17',
+        state_by_event_id=state)
+    assert len(replay['events']) == 1
+    assert replay['events'][0]['_state_item_id'] == 'alias-game'
+
+
+@pytest.mark.parametrize('original', [
+    None,
+    {**ALIAS_ORIGINAL, 'body': ALIAS_ORIGINAL['body'].replace('Harbor', 'Riverside')},
+])
+def test_alias_context_missing_or_wrong_original_cannot_project_or_write(
+        temp_db, original):
+    """Neither a process-local marker nor the model may stand in for origin mail."""
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    sources = _alias_sources(original)
+    projected = reconcile_source_backed_schedule_amendments(
+        _alias_parsed(), _alias_stored(), sources, '2026-09-17')
+    assert len(projected['events']) == 2
+    assert not projected.get('_source_backed_schedule_updates')
+
+    uid = temp_db.create_user('alias-guard@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'alias-game', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='alias-original', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='alias-game'")
+        conn.commit()
+    forged = {
+        'kind': 'event', 'item_id': 'alias-game', 'confirmed': True,
+        'values': {'start_time': '2026-09-18 17:00:00'},
+        'field_quotes': {'start_time': ALIAS_AMENDMENT},
+        'evidence_quote': ALIAS_AMENDMENT,
+        'source_email_ids': ['alias-correction'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-18 19:00:00',
+            'new_value': '2026-09-18 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [forged], sources, schedule_only=True)
+    assert not result['accepted']
+    assert temp_db.get_pending_event('alias-game')['start_time'] == \
+        '2026-09-18 19:00:00'
+
+
+def test_valid_original_cannot_authorize_a_different_current_school_subject(temp_db):
+    """The current amendment must name the school proved by the original."""
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    sources = _alias_sources()
+    sources[0]['body'] = ALIAS_AMENDMENT.replace(
+        'Harbor Girls Varsity Soccer', 'Riverdale Girls Varsity Soccer')
+    projected = reconcile_source_backed_schedule_amendments(
+        _alias_parsed(), _alias_stored(), sources, '2026-09-17')
+    assert len(projected['events']) == 2
+    assert not projected.get('_source_backed_schedule_updates')
+
+    uid = temp_db.create_user('alias-current@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'alias-game', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='alias-original', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='alias-game'")
+        conn.commit()
+    forged = {
+        'kind': 'event', 'item_id': 'alias-game', 'confirmed': True,
+        'values': {'start_time': '2026-09-18 17:00:00'},
+        'field_quotes': {'start_time': sources[0]['body']},
+        'evidence_quote': sources[0]['body'],
+        'source_email_ids': ['alias-correction'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-18 19:00:00',
+            'new_value': '2026-09-18 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [forged], sources, schedule_only=True)
+    assert not result['accepted']
+    assert temp_db.get_pending_event('alias-game')['start_time'] == \
+        '2026-09-18 19:00:00'
+
+
+def test_truncated_current_amendment_cannot_project_or_write_alias_target(temp_db):
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    sources = _alias_sources(truncated=True)
+    projected = reconcile_source_backed_schedule_amendments(
+        _alias_parsed(), _alias_stored(), sources, '2026-09-17')
+    assert len(projected['events']) == 2
+    assert not projected.get('_source_backed_schedule_updates')
+
+    uid = temp_db.create_user('alias-truncated@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'alias-game', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='alias-original', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='alias-game'")
+        conn.commit()
+    forged = {
+        'kind': 'event', 'item_id': 'alias-game', 'confirmed': True,
+        'values': {'start_time': '2026-09-18 17:00:00'},
+        'field_quotes': {'start_time': ALIAS_AMENDMENT},
+        'evidence_quote': ALIAS_AMENDMENT,
+        'source_email_ids': ['alias-correction'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-18 19:00:00',
+            'new_value': '2026-09-18 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [forged], sources, schedule_only=True)
+    assert not result['accepted']

@@ -194,6 +194,12 @@ _SUBJECT_AMBIGUITY = re.compile(
     r'\b(?:unlike|compared\s+(?:with|to)|rather\s+than)\b|[\[\]()\/]', re.I)
 _SUBJECT_BETWEEN = _NOISE | {'varsity'}
 _SUBJECT_CARRIER = {'game', 'team', 'has', 'an', 'a', 'the'}
+_SUBJECT_REASON_PREAMBLE = re.compile(
+    r'^\s*[a-z][a-z\s]*\b(?:families|parents)\s*[-:]\s*'
+    r'(?:due\s+to|because\s+of)\s+.*?\b'
+    r'(?:the|today[\'’]?s|tomorrow[\'’]?s)\s+', re.I)
+_SUBJECT_OPTIONAL_INTRO = re.compile(
+    r'^\s*(?:the|today[\'’]?s|tomorrow[\'’]?s)\s+', re.I)
 
 
 def _amendment_subject(proposition):
@@ -218,36 +224,41 @@ def _subject_tail_is_allowed(tail):
         token in _SUBJECT_CARRIER for token in tail[carrier_index:])
 
 
+def _anchored_subject_tokens(subject):
+    """Read title words only from a bounded grammatical subject position."""
+    text = str(subject or '')
+    if not text or _SUBJECT_AMBIGUITY.search(text):
+        return []
+    preamble = _SUBJECT_REASON_PREAMBLE.match(text)
+    if preamble:
+        text = text[preamble.end():]
+    else:
+        text = _SUBJECT_OPTIONAL_INTRO.sub('', text, count=1)
+    return re.findall(r'[a-z0-9]+', text.casefold())
+
+
 def _ordered_amendment_subject_matches(title, proposition, *, omit_token=''):
     """Prove a title is the amendment subject with no unknown trailing prose."""
     subject = _amendment_subject(proposition)
-    if not subject or _SUBJECT_AMBIGUITY.search(subject):
-        return False
     title_tokens = _identity_tokens(title)
     if omit_token:
         title_tokens = [token for token in title_tokens
                         if token != omit_token]
     if len(title_tokens) < 3:
         return False
-    subject_tokens = re.findall(r'[a-z0-9]+', subject.casefold())
-    for start, token in enumerate(subject_tokens):
-        if token != title_tokens[0]:
-            continue
-        position = start + 1
-        matched = True
-        for expected in title_tokens[1:]:
-            while position < len(subject_tokens) and \
-                    subject_tokens[position] in _SUBJECT_BETWEEN and \
-                    subject_tokens[position] != expected:
-                position += 1
-            if position >= len(subject_tokens) or \
-                    subject_tokens[position] != expected:
-                matched = False
-                break
+    subject_tokens = _anchored_subject_tokens(subject)
+    if not subject_tokens or subject_tokens[0] != title_tokens[0]:
+        return False
+    position = 1
+    for expected in title_tokens[1:]:
+        while position < len(subject_tokens) and \
+                subject_tokens[position] in _SUBJECT_BETWEEN and \
+                subject_tokens[position] != expected:
             position += 1
-        if matched and _subject_tail_is_allowed(subject_tokens[position:]):
-            return True
-    return False
+        if position >= len(subject_tokens) or subject_tokens[position] != expected:
+            return False
+        position += 1
+    return _subject_tail_is_allowed(subject_tokens[position:])
 
 
 def _ordered_title_prefix_in_bridge(title, clause, acronym_token):
@@ -418,12 +429,15 @@ def _bounded_clauses(statement):
         flags=re.I) if part.strip()]
 
 
-def _current_acronym_bridge(title, body, proposition, day, new_clock):
-    """Return a second, current same-game statement for one acronym bridge."""
-    raw_acronyms = [word for word in re.findall(r'\b[A-Z]{2,}\b', str(title or ''))]
-    if len(raw_acronyms) != 1:
+def _current_acronym_bridge(title, body, proposition, day, new_clock,
+                            bound_context=None):
+    """Return detail from a current acronym line after source proof exists."""
+    if not isinstance(bound_context, dict):
         return ''
-    acronym = raw_acronyms[0]
+    acronym = str(bound_context.get('acronym') or '').strip()
+    raw_acronyms = [word for word in re.findall(r'\b[A-Z]{2,}\b', str(title or ''))]
+    if len(raw_acronyms) != 1 or raw_acronyms[0] != acronym:
+        return ''
     tokens = _identity_tokens(title)
     acronym_token = acronym.casefold()
     subject = _amendment_subject(proposition)
@@ -433,9 +447,6 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock):
         # If the stored acronym is already in the amendment subject, direct
         # matching must carry it.  A different explicit acronym is an unsafe
         # competing organization, not an alias we can infer.
-        return ''
-    if not _ordered_amendment_subject_matches(
-            title, proposition, omit_token=acronym_token):
         return ''
     amendment_opponent = _opponent_tokens(proposition)
     if not amendment_opponent:
@@ -483,7 +494,22 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock):
     return bridge
 
 
-def amendment_identity_context(title, body, day, new_clock):
+def _expand_title_for_bound_context(title, bound_context):
+    """Expand only this title's proved leading acronym, preserving its facts."""
+    if not isinstance(bound_context, dict):
+        return ''
+    acronym = str(bound_context.get('acronym') or '').strip()
+    organization = str(bound_context.get('organization_name') or '').strip()
+    raw = str(title or '').strip()
+    if not acronym or not organization:
+        return ''
+    match = re.match(r'^(?P<acronym>[A-Z]{2,})(?P<tail>\b.*)$', raw)
+    if not match or match.group('acronym') != acronym:
+        return ''
+    return organization + match.group('tail')
+
+
+def amendment_identity_context(title, body, day, new_clock, bound_context=None):
     """Return only source prose that safely belongs to this amendment target."""
     amended = explicit_old_to_new(body)
     if not amended or amended[1] != new_clock:
@@ -498,10 +524,29 @@ def amendment_identity_context(title, body, day, new_clock):
             body, day, new_clock)
         return (proposition + '\n' + following_activity
                 if following_activity else proposition)
-    bridge = _current_acronym_bridge(title, body, proposition, day, new_clock)
-    return (proposition + '\n' + bridge) if bridge else ''
+    # A stored acronym can only differ from a spelled-out organization when a
+    # separately re-derived original-source context proves that relationship.
+    # The current amendment still has to name that expanded organization as
+    # its anchored grammatical subject.  The optional acronym line is then
+    # detail only, never the identity proof.
+    expanded_title = _expand_title_for_bound_context(title, bound_context)
+    if (not expanded_title or
+            not _ordered_amendment_subject_matches(expanded_title, proposition)):
+        return ''
+    amendment_opponent = _opponent_tokens(proposition)
+    original_opponent = set(bound_context.get('opponent_tokens') or []) \
+        if isinstance(bound_context, dict) else set()
+    if (not amendment_opponent or not original_opponent or
+            not amendment_opponent <= original_opponent):
+        return ''
+    bridge = _current_acronym_bridge(
+        title, body, proposition, day, new_clock, bound_context)
+    if not _direct_day_is_associated(body, proposition, day, new_clock) and not bridge:
+        return ''
+    return (proposition + '\n' + bridge) if bridge else proposition
 
 
-def amendment_identity_matches(title, body, day, new_clock):
+def amendment_identity_matches(title, body, day, new_clock, bound_context=None):
     """Prove that this title, not another event in the email, was amended."""
-    return bool(amendment_identity_context(title, body, day, new_clock))
+    return bool(amendment_identity_context(
+        title, body, day, new_clock, bound_context))

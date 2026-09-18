@@ -6,6 +6,12 @@ AMENDMENT = (
     'The game is on 9/18.'
 )
 
+BOUND_HARBOR_CONTEXT = {
+    'acronym': 'HHS',
+    'organization_name': 'Harbor',
+    'opponent_tokens': ['bayside'],
+}
+
 
 @pytest.mark.parametrize('body', [
     'Harbor Girls Soccer might have an amended kick off time of 5pm - not 7pm. '
@@ -133,6 +139,20 @@ def test_ambiguous_pre_amendment_subject_cannot_retime_named_target(body):
         'Springfield varsity football game', body, '2026-09-22', '17:00')
 
 
+@pytest.mark.parametrize('companion', [
+    'Pregame dinner for',
+    'Transport for',
+    'Check-in for',
+])
+def test_companion_subject_cannot_retime_its_named_event(companion):
+    from source_backed_amendments import amendment_identity_matches
+
+    body = (companion + ' Springfield varsity football game amended start to '
+            '5pm - instead of 6pm on September 22.')
+    assert not amendment_identity_matches(
+        'Springfield varsity football game', body, '2026-09-22', '17:00')
+
+
 @pytest.mark.parametrize('body', [
     ('Springfield varsity football game remains at 6 PM; Riverdale varsity '
      'soccer game amended kickoff to 5pm - instead of 6pm. Tuesday September 22.'),
@@ -161,12 +181,15 @@ def test_acronym_bridge_requires_current_statement_with_new_clock_and_day():
         'amended kickoff to 5pm - instead of 7pm. '
         'HHS Girls Varsity Soccer Team vs Bayside United plays at 5pm on 9/18.'
     )
-    assert amendment_identity_matches(
+    assert not amendment_identity_matches(
         'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
+    assert amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00',
+        BOUND_HARBOR_CONTEXT)
     old_clock_only = body.replace('plays at 5pm', 'was scheduled for 7pm')
     assert not amendment_identity_matches(
         'HHS Girls Soccer Youth Appreciation Night', old_clock_only,
-        '2026-09-18', '17:00')
+        '2026-09-18', '17:00', BOUND_HARBOR_CONTEXT)
 
 
 def test_acronym_bridge_requires_ordered_non_acronym_title_prefix():
@@ -212,13 +235,15 @@ def test_acronym_bridge_keeps_immediately_linked_activity_context():
     from source_backed_amendments import amendment_identity_context
 
     body = (
-        'Youth Soccer Families: Harbor Girls Varsity Soccer Youth Appreciation '
+        'Youth Soccer Families - due to weather tomorrows Harbor Girls Varsity '
+        'Soccer Youth Appreciation '
         'Night vs Bayside game has an amended kickoff time of 5pm - not 7pm. '
         'Support HHS Girls Varsity Soccer Team vs FCIAC powerhouse Bayside Tigers '
         'at 5pm on 9/18. Activities start at 4:30pm.'
     )
     context = amendment_identity_context(
-        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
+        'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00',
+        BOUND_HARBOR_CONTEXT)
     assert 'Activities start at 4:30pm.' in context
 
 
