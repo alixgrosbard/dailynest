@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 
 import day_highlights as dh
 import oneshot_digest
@@ -288,6 +289,201 @@ def test_json_roundtrip_and_description_repair_invalidate_tag():
     assert dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
     roundtrip['events'][0]['description'] = 'Changed location'
     assert not dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
+
+
+def test_preview_diagnostics_counts_validated_and_dropped_tags_without_row_data():
+    source = {'gmail_id': 'mail-1', 'source_mailbox_user_id': 'box-a',
+              'subject': 'Friday plans',
+              'body': 'Friday Play Club 3:30 PM at Central Park.'}
+
+    def row(binding='bound'):
+        return {'title': 'Friday Play Club', 'date': '2026-09-18',
+                'time': '3:30 PM', 'child': 'Alex',
+                'source_subject': 'Friday plans', 'source_email_id': 'mail-1',
+                'source_mailbox_user_id': 'box-a',
+                '_source_binding_ref': binding,
+                'day_highlight': {'category': 'one_time_event',
+                                  'as_of': '2026-09-18', 'confidence': 'high',
+                                  'evidence_quote': 'Friday Play Club 3:30 PM'}}
+
+    valid = {'events': [row()], 'action_items': []}
+    dropped = {'events': [row(binding='')], 'action_items': []}
+    with dh.preview_diagnostics() as collector:
+        for parsed in (valid, dropped):
+            dh.record_writer_raw(parsed)
+            dh.record_normalized(parsed)
+            dh.record_bound(parsed)
+            dh.validate_parsed_highlights(parsed, [source], '2026-09-18',
+                                          mailbox_user_id='box-a')
+            oneshot_digest.finalize_one_brain_letter(
+                parsed, [{'name': 'Alex'}], '2026-09-18')
+        dh.collect_highlights(valid, lambda _row: True, '2026-09-18')
+        dh.collect_highlights(dropped, lambda _row: True, '2026-09-18')
+        dh.record_rendered_html('<!--dn-day-highlights-->')
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert payload['stages']['writer_raw_initial'] == {'tags': 2, 'invocations': 2}
+    assert payload['stages']['writer_normalized_initial'] == {
+        'tags': 2, 'invocations': 2}
+    assert payload['stages']['post_binding_initial'] == {
+        'tags': 2, 'invocations': 2}
+    assert payload['stages']['post_validation'] == {'tags': 1, 'invocations': 2}
+    assert payload['stages']['post_finalize'] == {'tags': 1, 'invocations': 2}
+    assert payload['stages']['rendered_output'] == {'selected': 1, 'marker': 1}
+    assert payload['rejections']['source_binding'] == 1
+    serialized = json.dumps(payload, sort_keys=True)
+    assert 'Friday Play Club' not in serialized
+    assert 'mail-1' not in serialized
+    assert 'box-a' not in serialized
+    assert 'Central Park' not in serialized
+    assert set(payload) == {'version', 'stages', 'rejections'}
+    assert all(isinstance(value, int)
+               for values in payload['stages'].values()
+               for value in values.values())
+    assert all(isinstance(value, int) for value in payload['rejections'].values())
+
+
+def test_preview_diagnostics_are_context_local_and_inactive_by_default():
+    before = {'events': [{'day_highlight': {'category': 'bad'}}],
+              'action_items': []}
+    # No collector means an ordinary scheduled path receives no diagnostic state.
+    dh.record_writer_raw(before)
+    assert dh._PREVIEW_DIAGNOSTICS.get() is None
+
+    payloads = []
+
+    def collect(tag_count):
+        raw = {'events': [{'day_highlight': {}} for _ in range(tag_count)],
+               'action_items': []}
+        with dh.preview_diagnostics() as collector:
+            dh.record_writer_raw(raw)
+            payloads.append(dh.preview_diagnostics_payload(collector))
+
+    threads = [threading.Thread(target=collect, args=(count,))
+               for count in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(p['stages']['writer_raw_initial']['tags'] for p in payloads) == [1, 2]
+    assert dh._PREVIEW_DIAGNOSTICS.get() is None
+
+
+def test_preview_diagnostics_observe_raw_writer_tags_before_normalization(monkeypatch):
+    """An unsupported writer tag is visible before normalization drops it."""
+    import digest_controls_config
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    raw = {'events': [{'title': 'Friday Play Club', 'date': '2026-09-18',
+                       'day_highlight': {'category': 'unsupported'}}],
+           'action_items': []}
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert parsed['events'][0].get('day_highlight') is None
+    assert payload['stages']['writer_raw_initial'] == {'tags': 1, 'invocations': 1}
+    assert payload['stages']['writer_normalized_initial'] == {
+        'tags': 0, 'invocations': 1}
+    assert payload['stages']['post_binding_initial'] == {}
+
+
+def test_preview_diagnostics_are_a_true_noop_without_a_collector(monkeypatch):
+    """Scheduled work never traverses diagnostic input or gains output fields."""
+    class Explodes(dict):
+        def get(self, *_args, **_kwargs):
+            raise AssertionError('scheduled path must not inspect diagnostics')
+
+    malformed = Explodes()
+    dh.record_writer_raw(malformed)
+    dh.record_normalized(malformed)
+    dh.record_bound(malformed)
+    dh.record_finalized(malformed)
+
+    import digest_controls_config
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    raw = {'events': [{'title': 'Friday Play Club', 'date': '2026-09-18'}],
+           'action_items': []}
+    ordinary, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+        raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+        None, 'model', 'prompt', None, 'test', True)
+    with dh.preview_diagnostics() as collector:
+        preview, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert json.dumps(preview, sort_keys=True) == json.dumps(ordinary, sort_keys=True)
+    assert payload['stages']['writer_raw_initial']['invocations'] == 1
+
+
+def test_preview_diagnostics_follow_real_binding_then_quote_rejection(monkeypatch):
+    """The binding checkpoint precedes the validator's source-quote drop."""
+    import digest_controls_config
+    from oneshot_source_binding import build_registry
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: True)
+    source = {'gmail_id': 'mail-1', 'source_mailbox_user_id': 'box-a',
+              'sender': 'school@example.org', 'subject': 'Friday plans',
+              'body': 'Friday Play Club Friday September 18 at 3:30 PM.'}
+    entry = build_registry([source], FOUNDER, 'box-a').entries[0]
+    raw = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': entry.source_ref,
+        'events': [{'title': 'Friday Play Club', 'date': '2026-09-18',
+                    'time': '3:30 PM', 'child': 'Alex',
+                    'source_evidence': {'identity': 'Friday Play Club',
+                                        'date': 'Friday September 18',
+                                        'time': '3:30 PM'},
+                    'day_highlight': {
+                        'category': 'one_time_event', 'as_of': '2026-09-18',
+                        'confidence': 'high', 'evidence_quote': 'not in source'}}],
+        'action_items': []}]}
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [source], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        assert parsed['events'][0].get('_source_binding_ref')
+        dh.validate_parsed_highlights(parsed, [source], '2026-09-18',
+                                      mailbox_user_id='box-a')
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert 'day_highlight' not in parsed['events'][0]
+    assert payload['stages']['post_binding_initial'] == {
+        'tags': 1, 'invocations': 1}
+    assert payload['stages']['post_validation'] == {'invocations': 1}
+    assert payload['rejections']['source_quote'] == 1
+
+
+def test_preview_diagnostics_marks_source_correction_semantic_change(monkeypatch):
+    import digest_controls_config
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: True)
+    original = {'events': [{'title': 'Original row', 'date': '2026-09-18',
+                            'child': 'Alex', 'day_highlight': {
+                                'category': 'one_time_event', 'as_of': '2026-09-18',
+                                'confidence': 'high', 'evidence_quote': 'source'}}],
+                'action_items': []}
+    changed = {'events': [{'title': 'Changed row', 'date': '2026-09-18',
+                           'child': 'Alex', 'day_highlight': {
+                               'category': 'one_time_event', 'as_of': '2026-09-18',
+                               'confidence': 'high', 'evidence_quote': 'source'}}],
+               'action_items': []}
+    monkeypatch.setattr(oneshot_digest, '_messages_create', lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(oneshot_digest, '_response_text', lambda *_args: '{}')
+    monkeypatch.setattr(oneshot_digest, '_extract_json', lambda *_args: changed)
+    monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            original, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            object(), 'model', 'prompt', object(), 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert parsed['events'][0]['title'] == 'Original row'
+    assert payload['stages']['writer_raw_initial'] == {'tags': 1, 'invocations': 1}
+    assert payload['stages']['writer_raw_correction'] == {'tags': 1, 'invocations': 1}
+    assert payload['rejections']['source_correction_semantic_change'] == 1
 
 
 def test_writer_prompt_requests_row_metadata_only_for_the_target_founder_day(monkeypatch):
