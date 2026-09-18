@@ -4,6 +4,7 @@ import ssl
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -15,7 +16,8 @@ from current_engine_memory_rehearsal import isolated_rehearsal
 
 
 def task_paths():
-    root = Path('/private/tmp') / f'dailynest-rehearsal-{uuid.uuid4().hex}'
+    root = (Path(tempfile.gettempdir()).resolve() /
+            f'dailynest-rehearsal-{uuid.uuid4().hex}')
     return root, root / 'run.db', root / 'artifacts'
 
 

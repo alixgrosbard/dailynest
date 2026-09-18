@@ -2,6 +2,7 @@ import json
 import copy
 import re
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -17,6 +18,12 @@ from current_engine_memory_replay import (
     run_offline_replay,
 )
 from oneshot_digest import _persisted_writer_row_if_exact
+
+
+def _task_root():
+    """Use the host's system temp base while retaining task-root validation."""
+    return (Path(tempfile.gettempdir()).resolve() /
+            f"dailynest-5a-test-{uuid.uuid4().hex}")
 
 
 def _semantic_operational(snapshot):
@@ -108,10 +115,11 @@ class _Client:
 
 
 def test_two_arm_offline_replay_persists_operational_state_and_artifacts():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     fixture = _fixture()
     try:
-        result = run_offline_replay(fixture, task_root=root, model="test-model")
+        result = run_offline_replay(
+            fixture, task_root=root, model="test-model", _portable_root=True)
         assert result["mode"] == "offline_provider_double"
         assert result["quality_grade"] == "not_measured"
         assert result["integration"]["context_only"] == "accepted_4g3c"
@@ -166,10 +174,11 @@ def test_typed_event_update_is_rejected_before_operational_persistence(monkeypat
 
     monkeypatch.setattr(briefing_memory_restart, "apply_memory_decisions",
                         observed_apply)
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     fixture = _fixture(writer_payloads={"memory": {"2026-09-15": _payload(typed_event=True)}})
     try:
-        result = run_offline_replay(fixture, task_root=root, model="test-model")
+        result = run_offline_replay(
+            fixture, task_root=root, model="test-model", _portable_root=True)
         day = result["arms"]["memory"]["days"]["2026-09-15"]
         assert day["persistence"]["attempted"] is False
         assert day["memory"]["incomplete"] is True
@@ -366,7 +375,7 @@ def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
 
 
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     db_path = root / "run.db"
     output = root / "artifacts"
     try:
@@ -387,7 +396,7 @@ def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
 
 
 def test_rejected_source_loader_records_blocked_attempt():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     db_path = root / "run.db"
     output = root / "artifacts"
     try:
@@ -425,11 +434,11 @@ def test_fixture_rejects_unapplied_initial_state_fields():
 
 
 def test_fixture_timezone_and_effective_initial_state_are_recorded():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     fixture = _fixture()
     fixture["user"]["timezone"] = "America/Los_Angeles"
     try:
-        result = run_offline_replay(fixture, task_root=root)
+        result = run_offline_replay(fixture, task_root=root, _portable_root=True)
         for arm in result["arms"].values():
             assert arm["initial_state"]["user"]["timezone"] == "America/Los_Angeles"
             assert len(arm["initial_state_hash"]) == 64
@@ -445,7 +454,7 @@ def test_fixture_timezone_and_effective_initial_state_are_recorded():
 
 
 def test_injected_provider_factory_selects_public_json_from_actual_prompt():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     fixture = _fixture()
     fixture["days"][0]["sources"][0]["body"] = (
         "Maya soccer practice is Tuesday at 4 PM. Pickup policy: Aunt Maya "
@@ -525,7 +534,8 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
 
     try:
         result = run_offline_replay(
-            fixture, task_root=root, provider_factory=provider_factory)
+            fixture, task_root=root, provider_factory=provider_factory,
+            _portable_root=True)
         memory_calls = [item for item in calls if item["arm"] == "memory"]
         assert memory_calls
         day2 = [item for item in memory_calls if item["day"] == "2026-09-16"]
@@ -549,9 +559,10 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
 
 
 def test_replay_has_aggregate_incomplete_verdict_for_missing_day_coverage():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     try:
-        result = run_offline_replay(_fixture(), task_root=root)
+        result = run_offline_replay(
+            _fixture(), task_root=root, _portable_root=True)
         assert result["complete"] is False
         assert result["arms"]["baseline"]["complete"] is False
         assert result["incomplete_reasons"]
@@ -572,9 +583,10 @@ def test_fail_soft_missing_operational_row_is_not_reported_complete(monkeypatch)
     if original_control is not None:
         monkeypatch.setattr(database.Database, "persist_digest_control_row",
                              lambda *_args, **_kwargs: None)
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     try:
-        result = run_offline_replay(_fixture(), task_root=root)
+        result = run_offline_replay(
+            _fixture(), task_root=root, _portable_root=True)
         day = result["arms"]["baseline"]["days"]["2026-09-15"]
         assert day["persistence"]["completed"] is False
         assert day["persistence"]["missing_rows"]
@@ -588,7 +600,7 @@ def test_fail_soft_missing_operational_row_is_not_reported_complete(monkeypatch)
 
 
 def test_day_two_memory_prompt_carries_a_valid_remembered_context():
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     fixture = _fixture()
     fixture["days"][0]["sources"][0]["body"] = (
         "Pickup policy: Aunt Maya may pick up Maya at the side door.")
@@ -608,7 +620,8 @@ def test_day_two_memory_prompt_carries_a_valid_remembered_context():
     fixture["writer_payloads"] = {"memory": {"2026-09-15": day1,
                                                "2026-09-16": _payload("2026-09-16")}}
     try:
-        result = run_offline_replay(fixture, task_root=root)
+        result = run_offline_replay(
+            fixture, task_root=root, _portable_root=True)
         memory = result["arms"]["memory"]
         day1_memory = memory["days"]["2026-09-15"]["memory"]
         assert any(item["action"] == "create" for item in day1_memory["applied"])
@@ -629,9 +642,10 @@ def test_persistence_failure_keeps_evidence_artifacts_and_marks_incomplete(monke
         raise RuntimeError("injected local persistence failure")
 
     monkeypatch.setattr(oneshot_digest, "persist_one_brain_letter", fail_persist)
-    root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    root = _task_root()
     try:
-        result = run_offline_replay(_fixture(), task_root=root)
+        result = run_offline_replay(
+            _fixture(), task_root=root, _portable_root=True)
         day = result["arms"]["baseline"]["days"]["2026-09-15"]
         assert day["persistence"]["attempted"] is True
         assert day["persistence"]["completed"] is False
@@ -646,12 +660,14 @@ def test_persistence_failure_keeps_evidence_artifacts_and_marks_incomplete(monke
 
 
 def test_replaying_same_frozen_fixture_in_fresh_arms_is_deterministic():
-    first_root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
-    second_root = Path("/private/tmp") / f"dailynest-5a-test-{uuid.uuid4().hex}"
+    first_root = _task_root()
+    second_root = _task_root()
     fixture = _fixture()
     try:
-        first = run_offline_replay(fixture, task_root=first_root)
-        second = run_offline_replay(fixture, task_root=second_root)
+        first = run_offline_replay(
+            fixture, task_root=first_root, _portable_root=True)
+        second = run_offline_replay(
+            fixture, task_root=second_root, _portable_root=True)
         for arm_name in ("baseline", "memory"):
             first_arm = first["arms"][arm_name]
             second_arm = second["arms"][arm_name]

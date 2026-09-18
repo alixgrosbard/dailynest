@@ -1,5 +1,6 @@
 import json
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -73,6 +74,11 @@ def _cleanup_replay(root):
     for suffix in ("-baseline", "-memory"):
         shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
+
+
+def _task_root(prefix):
+    return (Path(tempfile.gettempdir()).resolve() /
+            f"{prefix}-{uuid.uuid4().hex}")
 
 
 def test_normalized_memory_event_update_is_rejected_before_coordinator_write(
@@ -291,11 +297,11 @@ def test_replay_marks_html_text_accounting_mismatch_incomplete(
         return artifact
 
     monkeypatch.setattr(oneshot_digest, "render_oneshot_artifact", broken_render)
-    root = (Path("/private/tmp") /
-            f"dailynest-replay-review-accounting-{uuid.uuid4().hex}")
+    root = _task_root("dailynest-replay-review-accounting")
     try:
         result = run_offline_replay(
-            _fixture(_event_payload()), task_root=root, model="test-model")
+            _fixture(_event_payload()), task_root=root, model="test-model",
+            _portable_root=True)
 
         day = result["arms"]["baseline"]["days"]["2026-09-15"]
         assert day["complete"] is False
@@ -316,11 +322,11 @@ def test_failed_normal_route_does_not_persist_operational_rows(
         return original_run(*args, **kwargs)
 
     monkeypatch.setattr(oneshot_digest, "run_oneshot_digest", fail_memory_normal)
-    root = (Path("/private/tmp") /
-            f"dailynest-replay-review-normal-failure-{uuid.uuid4().hex}")
+    root = _task_root("dailynest-replay-review-normal-failure")
     try:
         result = run_offline_replay(
-            _fixture(_event_payload()), task_root=root, model="test-model")
+            _fixture(_event_payload()), task_root=root, model="test-model",
+            _portable_root=True)
 
         day = result["arms"]["memory"]["days"]["2026-09-15"]
         assert day["evidence"]["normal_route"]["status"] == "failed"

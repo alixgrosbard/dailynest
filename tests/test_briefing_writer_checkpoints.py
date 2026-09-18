@@ -27,7 +27,8 @@ def test_completed_writer_chunk_is_reused(tmp_path, monkeypatch):
                         lambda *a, **k: ({'summary': 'saved', 'events': [],
                                           'action_items': []}, a[3]))
     monkeypatch.setattr(oneshot_digest, '_normalize_parsed',
-                        lambda data, children, one_brain=None: dict(data))
+                        lambda data, children, one_brain=None,
+                        memory_snapshot=None: dict(data))
     monkeypatch.setattr(oneshot_digest, 'attach_source_from_emails',
                         lambda parsed, emails, **kwargs: parsed)
     monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *a, **k: None)
@@ -50,7 +51,8 @@ def test_writer_input_change_invalidates_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(oneshot_digest, '_extract_json_or_nudge',
                         lambda *a, **k: ({'summary': 'ok'}, a[3]))
     monkeypatch.setattr(oneshot_digest, '_normalize_parsed',
-                        lambda data, children, one_brain=None: dict(data))
+                        lambda data, children, one_brain=None,
+                        memory_snapshot=None: dict(data))
     monkeypatch.setattr(oneshot_digest, 'attach_source_from_emails',
                         lambda parsed, emails, **kwargs: parsed)
     monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *a, **k: None)
