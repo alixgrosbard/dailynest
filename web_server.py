@@ -38684,7 +38684,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
             return result
     # Preflight all personalized envelopes before any recipient attempt.
     _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
-        claimed, recipients, db=db, preflight_only=True)
+        claimed, recipients, preflight_only=True)
     if _preflight_errors:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
         result['errors'].extend(_preflight_errors)
