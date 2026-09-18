@@ -34,6 +34,8 @@ from typing import Any, Callable
 
 XAI_ENDPOINT = "https://api.x.ai/v1/messages"
 DEFAULT_MODEL = "grok-4.6"
+MAX_RELAY_REQUEST_TIMEOUT_SECONDS = 600.0
+MAX_OVERALL_DEADLINE_SECONDS = 1800.0
 MAX_PIPE_BYTES = 8 * 1024 * 1024
 _ALLOWED_PROVIDER_KEYS = frozenset({
     "model", "max_tokens", "messages", "system", "thinking", "metadata",
@@ -82,8 +84,17 @@ class GrokProviderLimits:
             raise ValueError("max_output_tokens_total must be positive")
         if self.max_input_chars_total <= 0:
             raise ValueError("max_input_chars_total must be positive")
-        if self.request_timeout_seconds <= 0 or self.overall_deadline_seconds <= 0:
-            raise ValueError("provider deadlines must be positive")
+        for label, value, maximum in (
+                ("request timeout", self.request_timeout_seconds,
+                 MAX_RELAY_REQUEST_TIMEOUT_SECONDS),
+                ("overall deadline", self.overall_deadline_seconds,
+                 MAX_OVERALL_DEADLINE_SECONDS)):
+            if (isinstance(value, bool) or
+                    not isinstance(value, (int, float)) or
+                    not math.isfinite(float(value)) or value <= 0):
+                raise ValueError(f"{label} must be finite and positive")
+            if value > maximum:
+                raise ValueError(f"{label} exceeds bounded ceiling")
 
 
 class _Budget:
@@ -162,7 +173,9 @@ def _relay_timeout(value):
         raise RelayHTTPError("relay timeout is invalid") from exc
     if not math.isfinite(timeout) or timeout <= 0:
         raise RelayHTTPError("relay timeout is invalid")
-    return min(timeout, 90.0)
+    if timeout > MAX_RELAY_REQUEST_TIMEOUT_SECONDS:
+        raise RelayHTTPError("relay timeout exceeds bounded ceiling")
+    return timeout
 
 
 def _validate_effective_payload(request, approved_model=None,
@@ -261,10 +274,15 @@ class RelayMessagesClient:
         self.calls = []
         self.raw_responses = []
         self._lock = threading.Lock()
+        self._transport_unavailable = False
 
     def create(self, **kwargs):
         with self._lock:
             request = dict(kwargs)
+            if self._transport_unavailable:
+                if "transport_unavailable" not in self.budget.incomplete_reasons:
+                    self.budget.incomplete_reasons.append("transport_unavailable")
+                raise ProviderBudgetError("relay transport unavailable")
             validate_xai_endpoint(request.pop("base_url", XAI_ENDPOINT))
             if "redirect" in request or "url" in request:
                 raise RelayHTTPError("arbitrary relay destinations are not allowed")
@@ -287,10 +305,14 @@ class RelayMessagesClient:
                                            timeout_seconds=timeout))
             except TimeoutError:
                 self.budget.incomplete_reasons.append("timeout")
+                self._transport_unavailable = True
+                self.budget.incomplete_reasons.append("transport_unavailable")
                 call_meta["outcome"] = "timeout"
                 raise
             except RelayHTTPError:
                 self.budget.incomplete_reasons.append("transport_error")
+                self._transport_unavailable = True
+                self.budget.incomplete_reasons.append("transport_unavailable")
                 call_meta["outcome"] = "transport_error"
                 raise
             except Exception:
@@ -590,7 +612,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "max_input_chars_total": limits.max_input_chars_total,
         "budget_actor": "parent",
         "relay_wire_output_ceiling": 8192,
-        "relay_wire_timeout_ceiling_seconds": 90.0,
+        "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "credentials_in_parent_artifacts": False,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
@@ -632,7 +654,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "credentials_in_parent_artifacts": False,
         "budget_actor": "parent",
         "relay_wire_output_ceiling": 8192,
-        "relay_wire_timeout_ceiling_seconds": 90.0,
+        "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
         "provider_attempted": bool(budget.wire_attempts and not transport_test),

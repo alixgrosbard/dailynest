@@ -84,6 +84,25 @@ def test_wire_attempts_share_cumulative_budget():
     assert client.budget.wire_attempts == 2
 
 
+def test_terminal_timeout_marks_shared_transport_unavailable_before_next_reservation():
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        raise TimeoutError("relay pipe read timed out")
+
+    client = RelayMessagesClient(transport=transport)
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        client.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="transport unavailable"):
+        client.messages.create(**_request())
+
+    assert len(attempts) == 1
+    assert client.budget.wire_attempts == 1
+    assert "transport_unavailable" in client.budget.incomplete_reasons
+
+
 def test_requested_token_and_input_limits_are_tightened_before_transport():
     calls = []
     client = RelayMessagesClient(
@@ -209,6 +228,93 @@ def test_actual_relay_loop_uses_nested_request_timeout(monkeypatch):
 
     assert seen["timeout"] == pytest.approx(0.1)
     assert json.loads(output.getvalue())["ok"] is True
+
+
+def test_actual_relay_loop_preserves_selected_six_hundred_second_timeout(monkeypatch):
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps({"content": [{"type": "text", "text": "ok"}]}).encode()
+
+    class Opener:
+        def open(self, _request, timeout):
+            seen["timeout"] = timeout
+            return Response()
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("XAI_ENDPOINT", "https://api.x.ai/v1/messages")
+    monkeypatch.setenv("XAI_MODEL", "grok-4.6")
+    monkeypatch.setattr(real_provider.urllib.request, "build_opener",
+                        lambda _handler: Opener())
+    request = dict(_request(), endpoint=real_provider.XAI_ENDPOINT,
+                   timeout_seconds=600)
+    monkeypatch.setattr(real_provider.sys, "stdin",
+                        io.StringIO(json.dumps({"request": request}) + "\n"))
+    output = io.StringIO()
+    monkeypatch.setattr(real_provider.sys, "stdout", output)
+
+    real_provider._relay_http_main()
+
+    assert seen["timeout"] == pytest.approx(600)
+    assert json.loads(output.getvalue())["ok"] is True
+
+
+def test_provider_limits_allow_bounded_production_profile_and_reject_overages():
+    limits = GrokProviderLimits(
+        request_timeout_seconds=600, overall_deadline_seconds=1800)
+    assert limits.request_timeout_seconds == 600
+    assert limits.overall_deadline_seconds == 1800
+    with pytest.raises(ValueError, match="request timeout"):
+        GrokProviderLimits(request_timeout_seconds=600.1)
+    with pytest.raises(ValueError, match="overall deadline"):
+        GrokProviderLimits(overall_deadline_seconds=1800.1)
+    with pytest.raises(RelayHTTPError, match="bounded ceiling"):
+        real_provider._relay_timeout(600.1)
+
+
+def test_comparison_terminal_timeout_is_one_shared_wire_attempt():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path("/private/tmp") / f"dailynest-real-provider-timeout-{uuid.uuid4().hex}"
+    fixture = {
+        "user": {"email": "offline-timeout@example.com",
+                 "google_id": "timeout-google",
+                 "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-timeout", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z",
+            "subject": "School update", "sender": "school@example.com",
+            "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        raise TimeoutError("relay pipe read timed out")
+
+    try:
+        result = run_real_grok_comparison(fixture, task_root=root,
+                                          transport=transport)
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+
+    assert len(attempts) == 1
+    assert result["provider"]["wire_attempts"] == 1
+    assert len(result["arms"]["baseline"]["provider_calls"]) == 1
+    assert result["arms"]["memory"]["provider_calls"] == []
+    assert all(not arm["complete"] for arm in result["arms"].values())
+    assert any("transport unavailable" in error
+               for error in result["arms"]["memory"]["days"]["2026-09-15"]["errors"])
 
 
 def test_actual_relay_loop_returns_sanitized_http_diagnostic(monkeypatch):
