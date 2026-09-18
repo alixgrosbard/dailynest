@@ -6690,6 +6690,25 @@ class DigestSender:
             print(f'[day-highlights] skipped (non-fatal): {e}')
             return []
 
+    def _one_brain_day_highlights_heading(self) -> str:
+        """Use the recipient's scheduled local slot, not an advance build clock."""
+        hour = None
+        try:
+            user = self.db.get_user(self.user_id) if self.db and self.user_id else None
+            slots = [value.strip() for value in str(
+                (user or {}).get('digest_time') or '').split(',') if value.strip()]
+            if len(slots) == 1:
+                parsed = datetime.strptime(slots[0], '%H:%M')
+                hour = parsed.hour
+        except Exception:
+            hour = None
+        if hour is None:
+            try:
+                hour = self._v2_now_local().hour
+            except Exception:
+                hour = 7
+        return 'Before you head out' if hour < 12 else 'For the rest of your day'
+
     def _one_brain_day_highlights_html(self, parsed_data: Dict) -> str:
         rows = self._one_brain_day_highlights(parsed_data)
         if not rows:
@@ -6714,17 +6733,18 @@ class DigestSender:
                          f'<table class="dn-title-row"><tr><td class="dn-title-cell"><div class="dn-row-title">{title}</div></td>'
                          f'<td class="dn-kid-cell">{pill}</td></tr></table>'
                          f'<div class="dn-row-detail">{detail}{link}</div></div>')
+        heading = _esc(self._one_brain_day_highlights_heading())
         return ('<!--dn-day-highlights--><div class="dn-section-heading" '
                 'style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
                 'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
                 'text-transform:uppercase;margin:26px 0 10px 0;">'
-                'Today at a glance</div>' + ''.join(parts))
+                + heading + '</div>' + ''.join(parts))
 
     def _one_brain_day_highlights_text(self, parsed_data: Dict) -> list:
         rows = self._one_brain_day_highlights(parsed_data)
         if not rows:
             return []
-        lines = ['TODAY AT A GLANCE.', '']
+        lines = [self._one_brain_day_highlights_heading().upper() + '.', '']
         for kind, row, _note in rows:
             title = str(row.get('title' if kind == 'event' else 'task') or '').strip()
             start, end = str(row.get('time') or '').strip(), str(row.get('end_time') or '').strip()
