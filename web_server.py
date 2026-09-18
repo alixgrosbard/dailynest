@@ -5,6 +5,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import base64
 import binascii
+import hashlib
 import html
 import json
 import os
@@ -726,6 +727,18 @@ def _run_boot_lane_queues(label='boot'):
     print(f"[boot-lane] queue run COMPLETE (lane={label}, lanes_run={ran})")
 
 
+def _ensure_horizon_empty_proof(db, marker, intended_slot):
+    """Create one success proof for one owned no-send marker and slot."""
+    hold_id = marker.get('id')
+    user_id = marker.get('user_id')
+    if not hold_id or not user_id or not intended_slot:
+        raise RuntimeError('horizon-empty proof is missing marker ownership')
+    return db.record_horizon_empty_proof(
+        user_id, proof_key=f'hold-{hold_id}',
+        intended_slot=intended_slot,
+        parent_job_id=f'held_digest:{hold_id}')
+
+
 # Start the multi-user digest scheduler in the background
 # Defined ABOVE _start_scheduler on purpose (P0 lesson, 2026-08-14):
 # _start_scheduler runs at boot and references this name directly in
@@ -815,6 +828,50 @@ def _release_expired_review_holds():
                             'superseded'):
                         print(f"[freeze] founder TEST hold_id={row['id']} "
                               "retired at its slot, not mailed")
+                continue
+            if (_is_freeze
+                    and _flf.automatic_snapshot_is_no_send(reason)):
+                _marker_user = db.get_user(row.get('user_id')) or {}
+                _marker_state, _marker_slot = \
+                    _flf.horizon_empty_marker_state(
+                        reason, _marker_user, now=now)
+                if _marker_state == 'pending':
+                    continue
+                if _marker_state in ('stale', 'invalid'):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held', 'expired'):
+                        print(f"[freeze] horizon-empty marker "
+                              f"hold_id={row['id']} {_marker_state}; "
+                              "expired without service proof")
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] invalid horizon-empty marker',
+                            f"Marker {row['id']} for "
+                            f"{row.get('user_email')} was {_marker_state} "
+                            "and did not create a service proof.")
+                    continue
+                # Own the marker before writing the proof. A concurrent
+                # releaser that loses this CAS cannot suppress recovery.
+                if not db.transition_held_digest_status(
+                        row['id'], row.get('status') or 'held', 'releasing'):
+                    continue
+                try:
+                    _ensure_horizon_empty_proof(
+                        db, row, intended_slot=_marker_slot)
+                except Exception as proof_error:  # noqa: BLE001
+                    # Return ownership for an immediate next-minute retry.
+                    # A process crash instead relies on the existing stale
+                    # releasing-claim requeue at the top of this sweep.
+                    db.transition_held_digest_status(
+                        row['id'], 'releasing', 'held')
+                    print(f"[freeze] horizon-empty service proof failed; "
+                          f"marker remains held: {proof_error}")
+                    continue
+                retired = db.transition_held_digest_status(
+                    row['id'], 'releasing', 'superseded')
+                if retired:
+                    print(f"[freeze] horizon-empty marker "
+                          f"hold_id={row['id']} retired at its slot; "
+                          "no email was due")
                 continue
             if _is_freeze:
                 if (not _is_partial
@@ -13719,7 +13776,8 @@ def _email_unavailable(reason, status=503, sign_in=False):
 def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
     """Resolve only the signed user's exact saved item, never a subject match."""
     from source_email_links import (authorized_mailbox, native_gmail_id,
-                                    owned_source_row, signed_item_email_url)
+                                    owned_source_row, signed_item_email_url,
+                                    signed_item_upload_url)
     from digest_sender import signed_email_url
     try:
         db = Database()
@@ -13728,6 +13786,9 @@ def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
             return ''
         source = str(row.get('source_email_id') or '').strip()
         mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if source.startswith('upload-'):
+            return signed_item_upload_url(request.host_url.rstrip('/'), user_id,
+                                          kind, item_id, source)
         if source.startswith('fwd-'):
             # Forward submissions belong to the state owner, not a Gmail
             # mailbox. The viewer checks the exact retained source record.
@@ -13783,13 +13844,217 @@ def view_item_email(kind, item_id):
             # Only this verified item capability may supply a different state
             # owner from the mailbox. Neither value is accepted from query data.
             return view_email(current, _archive_owner_id=user_id,
-                              _archive_mailbox_id=mailbox)
+                              _archive_mailbox_id=mailbox,
+                              _archive_kind=kind, _archive_item_id=item_id,
+                              _archive_source_id=current)
     except Exception:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     destination = _current_item_email_destination(user_id, kind, item_id)
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
+
+
+@app.route('/upload/source/<kind>/<item_id>')
+def download_uploaded_source(kind, item_id):
+    """Download an owner- and item-bound uploaded calendar artifact."""
+    from source_email_links import (verify_item_upload_token,
+                                    owned_source_row)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_upload_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This source link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This source is unavailable.', 404)
+        payload = db.get_uploaded_source(user_id, source)
+        if not payload or not isinstance(payload.get('data'), bytes):
+            return _email_unavailable('This source is unavailable.', 404)
+        filename = str(payload.get('filename') or 'uploaded-calendar')
+        filename = re.sub(r'[\x00-\x1f\x7f\r\n"\\/]+', '_', filename)
+        filename = filename.strip(' .')[:160] or 'uploaded-calendar'
+        response = Response(payload['data'], mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{filename}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception:
+        return _email_unavailable('This source is temporarily unavailable.', 503)
+
+
+MAX_SOURCE_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_SOURCE_MIME_DEPTH = 32
+MAX_SOURCE_MIME_PARTS = 1000
+
+
+def _gmail_attachment_parts(part, *, _depth=0, _state=None):
+    """Yield downloadable MIME parts, rejecting pathological MIME trees."""
+    if _state is None:
+        _state = {'parts': 0, 'attachment_ids': set()}
+    if _depth > MAX_SOURCE_MIME_DEPTH:
+        raise ValueError('MIME tree is too deeply nested')
+    if not isinstance(part, dict):
+        raise ValueError('MIME part is malformed')
+    _state['parts'] += 1
+    if _state['parts'] > MAX_SOURCE_MIME_PARTS:
+        raise ValueError('MIME tree contains too many parts')
+    if _mime_attachment(part):
+        attachment_id = str((part.get('body') or {}).get('attachmentId') or '').strip()
+        if attachment_id:
+            if attachment_id in _state['attachment_ids']:
+                raise ValueError('MIME tree contains duplicate attachment IDs')
+            _state['attachment_ids'].add(attachment_id)
+            yield part
+    children = part.get('parts') or []
+    if not isinstance(children, list):
+        raise ValueError('MIME children are malformed')
+    for child in children:
+        yield from _gmail_attachment_parts(child, _depth=_depth + 1,
+                                            _state=_state)
+
+
+def _attachment_filename(part, attachment_id):
+    raw = str(part.get('filename') or '').replace('\\', '/').split('/')[-1]
+    raw = re.sub(r'[\x00-\x1f\x7f\r\n"]+', '_', raw).strip(' .')
+    raw = raw.encode('ascii', errors='ignore').decode('ascii')
+    return raw[:180] or 'attachment.bin'
+
+
+def _gmail_attachment_part_for_download(message, attachment_id):
+    """Find and size-check one attachment before downloading its bytes."""
+    attachment_parts = list(_gmail_attachment_parts(message.get('payload') or {}))
+    matching_parts = [candidate for candidate in attachment_parts
+                      if str((candidate.get('body') or {}).get(
+                          'attachmentId') or '') == attachment_id]
+    if len(matching_parts) != 1:
+        raise ValueError('attachment is not uniquely present in message')
+    part = matching_parts[0]
+    declared_size = int((part.get('body') or {}).get('size') or 0)
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _validate_gmail_attachment(message, attachment_id, decoded):
+    """Validate one already-fetched attachment against its source MIME tree."""
+    part = _gmail_attachment_part_for_download(message, attachment_id)
+    if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part, decoded
+
+
+@app.route('/email/item/<kind>/<item_id>/attachment/<attachment_id>')
+def download_item_email_attachment(kind, item_id, attachment_id):
+    """Download one attachment from the exact authorized source message."""
+    from source_email_links import (verify_item_attachment_token,
+                                    owned_source_row, authorized_mailbox,
+                                    native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if query_attachment != attachment_id or not verify_item_attachment_token(
+            user_id, kind, item_id, source, attachment_id, token):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This attachment is unavailable.', 404)
+        mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if (not native_gmail_id(source) or not mailbox
+                or not authorized_mailbox(db, user_id, mailbox)):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(mailbox, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, source, attachment_id,
+                preflight=_gmail_attachment_part_for_download,
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
+
+
+@app.route('/email/<message_id>/attachment/<attachment_id>')
+def download_email_attachment(message_id, attachment_id):
+    """Download an attachment from a directly authorized source message."""
+    from source_email_links import (verify_email_attachment_token,
+                                    authorized_mailbox, native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if (query_attachment != attachment_id
+            or not verify_email_attachment_token(
+                user_id, message_id, attachment_id, token)):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        if not native_gmail_id(message_id) or not authorized_mailbox(
+                db, user_id, user_id):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(user_id, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, message_id, attachment_id,
+                preflight=_gmail_attachment_part_for_download,
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
 
 
 def _saved_native_source_page(owner_id, mailbox_id, message_id):
@@ -13983,7 +14248,9 @@ def _render_mime_part(part, body_loader=None):
 
 
 @app.route('/email/<message_id>')
-def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
+               _archive_kind=None, _archive_item_id=None,
+               _archive_source_id=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14051,52 +14318,118 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     if not native_gmail_id(message_id):
         return _email_unavailable('The original email for this item is unavailable.', 404)
 
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        fetch_message_with_inline_attachments, run_provider_phase,
+    )
     if resolved_user_id:
         try:
-            creds = get_user_credentials(resolved_user_id)
-            if not creds:
-                saved_page = _saved_native_source_page(
-                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
-                if saved_page is not None:
-                    return saved_page
-                return _email_unavailable(
-                    "Your inbox connection is unavailable. Open DailyNest to "
-                    "reconnect your inbox, then try this email again.")
-            if creds:
-                from googleapiclient.discovery import build as gbuild
-                service = gbuild('gmail', 'v1', credentials=creds)
-                msg = service.users().messages().get(userId='me', id=message_id, format='full').execute()
+            def render_provider_body(message, load_inline_body):
+                def body_loader(part):
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    try:
+                        return load_inline_body(attachment_id)
+                    except Exception as exc:
+                        raise _MimeBodyUnavailable from exc
+                return _render_mime_part(
+                    message.get('payload', {}), body_loader=body_loader)
 
-                # Extract headers
-                headers = msg.get('payload', {}).get('headers', [])
-                subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
-                sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
-                date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
+            def provider_phase():
+                return fetch_message_with_inline_attachments(
+                    lambda mailbox_id: get_user_credentials(
+                        mailbox_id, refresh_timeout_seconds=3),
+                    resolved_user_id,
+                    message_id,
+                    lambda message: (),
+                    max_inline=2,
+                    render_message=render_provider_body,
+                )
 
-                # Extract the body using the MIME tree. A multipart/mixed
-                # message may have a real plain body followed by an HTML
-                # signature; flattening all descendants into one html/plain
-                # slot loses the real body.
-                payload = msg.get('payload', {})
+            msg, _inline_data, rendered_body = run_provider_phase(provider_phase)
 
-                def load_inline_body(part):
-                    attachment_id = (part.get('body') or {}).get('attachmentId')
-                    attachment = service.users().messages().attachments().get(
-                        userId='me', messageId=message_id, id=attachment_id
-                    ).execute()
-                    return (attachment or {}).get('data', '')
+            # Extract headers
+            headers = msg.get('payload', {}).get('headers', [])
+            subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
+            sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
+            date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
 
-                body_content, body_kind = _render_mime_part(
-                    payload, body_loader=load_inline_body)
-                body_html = body_kind == 'html'
-                body_text = body_content if not body_html else ''
-                # Make every link in the email body open in a new tab
-                # instead of trying to navigate the iframe itself. Combined
-                # with sandbox="allow-popups", this is what makes "click
-                # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + body_content if body_html else ''
+            # Extract the body using the MIME tree. A multipart/mixed
+            # message may have a real plain body followed by an HTML
+            # signature; flattening all descendants into one html/plain
+            # slot loses the real body.
+            payload = msg.get('payload', {})
+            attachments = []
+            attachment_issues = []
+            direct_attachment_user_id = None
+            if not (_archive_owner_id and _archive_kind and _archive_item_id):
+                try:
+                    from source_email_links import authorized_mailbox
+                    if authorized_mailbox(Database(), resolved_user_id,
+                                          resolved_user_id):
+                        direct_attachment_user_id = resolved_user_id
+                except Exception:
+                    direct_attachment_user_id = None
+            if ((_archive_owner_id and _archive_kind and _archive_item_id)
+                    or direct_attachment_user_id):
+                from source_email_links import (signed_email_attachment_url,
+                                                signed_item_attachment_url)
+                try:
+                    attachment_parts = list(_gmail_attachment_parts(payload))
+                except ValueError:
+                    attachment_parts = []
+                    attachment_issues.append(
+                        'Attachments are unavailable for this email.')
+                for part in attachment_parts:
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    if not attachment_id:
+                        continue
+                    try:
+                        declared_size = int((part.get('body') or {}).get('size') or 0)
+                    except (TypeError, ValueError):
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size < 0:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Too large to download.',
+                        })
+                        continue
+                    if direct_attachment_user_id:
+                        attachment_url = signed_email_attachment_url(
+                            request.host_url.rstrip('/'),
+                            direct_attachment_user_id, message_id,
+                            attachment_id)
+                    else:
+                        attachment_url = signed_item_attachment_url(
+                            request.host_url.rstrip('/'), _archive_owner_id,
+                            _archive_kind, _archive_item_id,
+                            _archive_source_id or message_id, attachment_id)
+                    attachments.append({
+                        'filename': _attachment_filename(part, attachment_id),
+                        'url': attachment_url,
+                    })
 
-                return render_template_string("""
+            body_content, body_kind = rendered_body
+            body_html = body_kind == 'html'
+            body_text = body_content if not body_html else ''
+            # Make every link in the email body open in a new tab
+            # instead of trying to navigate the iframe itself. Combined
+            # with sandbox="allow-popups", this is what makes "click
+            # HERE to sign up" actually work for the user.
+            content = '<base target="_blank">' + body_content if body_html else ''
+
+            return render_template_string("""
 <!DOCTYPE html>
 <html>
 <head>
@@ -14152,16 +14485,37 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
     {% endif %}
+    {% if attachments or attachment_issues %}
+    <div style="padding: 0 20px 20px;">
+      <strong>Attachments</strong>
+      <ul>{% for attachment in attachments %}
+        <li>{% if attachment.url %}<a href="{{ attachment.url }}" download>{{ attachment.filename }}</a>{% else %}{{ attachment.filename }} ({{ attachment.reason }}){% endif %}</li>
+      {% endfor %}</ul>
+      {% for issue in attachment_issues %}<p>{{ issue }}</p>{% endfor %}
+    </div>
+    {% endif %}
 </body>
 </html>""", subject=subject, sender=sender, date=date,
-                    message_id=message_id,
-                    has_html=bool(body_html),
-                    content_escaped=html.escape(content) if body_html else '',
-                    content_raw=body_text)
+                message_id=message_id,
+                has_html=bool(body_html),
+                content_escaped=html.escape(content) if body_html else '',
+                content_raw=body_text, attachments=attachments,
+                attachment_issues=attachment_issues)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
             status = getattr(getattr(e, 'resp', None), 'status', None)
-            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+            if isinstance(e, ProviderCredentialsMissing):
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
+                return _email_unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
+            if (status in (401, 403, 404)
+                    or type(e).__name__ == 'RefreshError'
+                    or isinstance(e, (ProviderBusy, ProviderCredentialsMissing,
+                                      ProviderTimedOut))):
                 saved_page = _saved_native_source_page(
                     _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
                 if saved_page is not None:
@@ -43221,6 +43575,10 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
+    # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
+    # remove after two clean pilot weeks and an explicit rollout decision.
+    ('DAY_HIGHLIGHTS_ENABLED', 'bool', None),
     #   SUNDAY_PLANNING (2026-09-11, unset = ON for Digest 2.0) — adds a
     #     source-backed planning panel above unchanged regular rows on the
     #     family's Sunday. SUNDAY_PLANNING_ACCOUNTS may narrow the fleet.
@@ -44178,6 +44536,16 @@ def upload_calendar():
         )
 
     import upload_jobs
+    # Multipart framing and the small form fields add bounded overhead. This
+    # early check avoids touching request.files for obviously oversized bodies;
+    # requests without Content-Length still receive the bounded read below.
+    multipart_overhead = 256 * 1024
+    if (request.content_length
+            and request.content_length > upload_jobs.MAX_UPLOAD_BYTES + multipart_overhead):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That file is over 10 MB. Try a smaller photo or splitting the PDF.",
+        )
     f = request.files.get('file') or request.files.get('pdf')
     if f is None:
         return render_template('upload.html', user=user, children=children,
@@ -44188,7 +44556,7 @@ def upload_calendar():
         return render_template('upload.html', user=user, children=children,
                                error="No file selected. Pick a PDF or a photo and try again.")
 
-    file_bytes = f.read()
+    file_bytes = f.read(upload_jobs.MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
                                error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
@@ -44247,11 +44615,11 @@ def upload_working(job_id):
             ),
         )
     events = list(job.get('events') or [])
-    events.sort(key=lambda e: (e.get('date') or ''))
     return render_template(
         'upload_review.html',
         user=user,
         children=children,
+        job_id=job_id,
         events=events,
         events_json=_json.dumps(events),
         calendar_label=job.get('calendar_label') or job.get('filename') or '',
@@ -44265,18 +44633,23 @@ def upload_working(job_id):
 def upload_calendar_confirm():
     """User submitted the review form — write selected events to
     pending_events and redirect to dashboard with a success flash."""
-    import json as _json
-    import uuid as _uuid
-
     db = Database()
-    user_id = session['user_id']
+    submitter_id = session['user_id']
+    state_owner_id = _resolve_state_owner_uid(
+        db, db.get_user(submitter_id)) or submitter_id
 
-    events_json = request.form.get('events_json') or '[]'
-    try:
-        all_events = _json.loads(events_json)
-    except Exception:
-        flash("Something went wrong reading your selections — try uploading again.", "error")
+    import upload_jobs
+    job_id = (request.form.get('job_id') or '').strip()
+    job = upload_jobs.get_job(job_id, submitter_id, include_bytes=True)
+    if not job or job.get('status') != 'done' or not isinstance(job.get('events'), list):
+        flash("That upload expired. Try dropping the file in again.", "error")
         return redirect(url_for('upload_calendar'))
+    all_events = list(job.get('events') or [])
+    file_bytes = job.get('file_bytes')
+    if not isinstance(file_bytes, (bytes, bytearray)):
+        flash("That upload is no longer available. Try dropping the file in again.", "error")
+        return redirect(url_for('upload_calendar'))
+    source_id = 'upload-' + job_id
 
     # Selected indices come in as a list under "keep" (one entry per
     # checked checkbox). Plus per-event title/date overrides.
@@ -44290,6 +44663,16 @@ def upload_calendar_confirm():
     if not keep_indices:
         flash("No events selected — nothing was added.", "info")
         return redirect(url_for('dashboard'))
+
+    try:
+        db.save_uploaded_source(
+            state_owner_id, submitter_id, source_id,
+            job.get('filename') or 'uploaded-calendar',
+            job.get('content_type') or '', file_bytes)
+    except Exception as e:
+        print(f"[upload] source retention failed closed: {type(e).__name__}: {e}")
+        flash("We couldn't safely retain that upload. Try uploading it again.", "error")
+        return redirect(url_for('upload_calendar'))
 
     today_str = datetime.now().strftime('%Y-%m-%d')
     saved = 0
@@ -44323,19 +44706,30 @@ def upload_calendar_confirm():
             except ValueError:
                 pass
         kid = ev.get('child') or 'Family'
+        # The server-owned source and parsed index form a stable per-event
+        # identity. A retry after a partial save skips only the exact event
+        # already written, leaving other selected events eligible.
+        event_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, f'{state_owner_id}:{source_id}:{idx}'))
+        existing = db.get_pending_event(event_id)
+        if existing:
+            if str(existing.get('user_id') or '') != state_owner_id:
+                print(f"[upload] refusing colliding event identity {event_id}")
+                continue
+            continue
         try:
             db.add_pending_event(
-                event_id=str(_uuid.uuid4()),
+                event_id=event_id,
                 title=title,
                 start_time=start_time,
                 end_time=end_date,
                 description=ev.get('description') or '',
                 all_day=all_day,
                 child_name=kid,
-                source_email_id='',           # no source email for uploads
-                source_subject=f"Uploaded calendar — {request.form.get('calendar_label', '')}",
+                source_email_id=source_id,
+                source_subject=f"Uploaded calendar — {job.get('calendar_label') or job.get('filename') or ''}",
                 source_sender='upload@dailynest.io',
-                user_id=user_id,
+                user_id=state_owner_id,
                 memory_type='durable',
             )
             saved += 1

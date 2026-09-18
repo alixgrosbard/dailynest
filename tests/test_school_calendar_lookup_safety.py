@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from datetime import timedelta
 
 import pytest
 
@@ -271,7 +272,7 @@ def test_city_name_is_not_public_district_enrollment():
     assert sc.preset_for_school('Lake Harriet Elementary Minneapolis Public Schools', ctx) is sc.PRESETS['mps-2026-27']
 
 
-def test_persisted_calendar_row_never_becomes_a_gmail_subject_search(tmp_path):
+def test_persisted_calendar_row_uses_its_exact_published_source(tmp_path, monkeypatch):
     import oneshot_digest as od
     from digest_sender import DigestSender
     db = Database(db_path=str(tmp_path / 'source-roundtrip.db'))
@@ -288,7 +289,9 @@ def test_persisted_calendar_row_never_becomes_a_gmail_subject_search(tmp_path):
     sender = DigestSender(gmail_client=None, database=db, user_id=uid,
                           base_url='https://dailynest.example')
     assert sender._v2_source_url(row.get('source_email_id') or '',
-                                 row['source_subject'], item=row) == ''
+                                 row['source_subject'], item=row) == \
+        'https://north.example/calendar'
+    assert sender._v2_source_link_label(row) == 'See source'
 
     # The pending-event table does not retain source_url; normal recovery
     # restores it from the matching school's current calendar.
@@ -298,4 +301,413 @@ def test_persisted_calendar_row_never_becomes_a_gmail_subject_search(tmp_path):
     assert len(recovered['events']) == 1
     restored = recovered['events'][0]
     assert sender._v2_source_url(restored.get('source_email_id') or '',
-                                 restored['source_subject'], item=restored) == ''
+                                 restored['source_subject'], item=restored) == \
+        'https://north.example/calendar'
+    html = sender._v2_one_brain_row(restored, 'event')
+    assert '>See source</a>' in html
+    assert html.index('+Calendar') < html.index('See source') < html.index('Hide')
+    from bs4 import BeautifulSoup
+    from datetime import datetime
+    monkeypatch.setattr(sender, '_v2_now_local', lambda: datetime(2026, 9, 20))
+    for variant in ('prod', 'new'):
+        sender._render_variant = variant
+        for rendered in (
+                sender._v2_render_event_row(restored),
+                sender._v2_render_schedule_changes_block([restored])):
+            links = BeautifulSoup(rendered, 'html.parser').find_all(
+                'a', string='See source')
+            assert len(links) == 1
+            assert links[0]['href'] == 'https://north.example/calendar'
+
+
+def test_verified_ecfs_preset_resolves_real_prefixed_family_row(tmp_path):
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'ecfs-source.db'))
+    uid = db.create_user('ecfs-source@example.com', 'ecfs-source', 'Parent')
+    db.add_child(uid, 'Casey', school='Ethical Culture Fieldston School')
+    db.add_child(uid, 'Morgan', school='Ethical Culture Fieldston School')
+    sc.apply_dates(
+        db, 'ecfs.org', 'Ethical Culture Fieldston School',
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    row = {
+        'title': 'Ethical Culture Fieldston School: Yom Kippur — school closed',
+        'date': '2026-09-21', 'child': 'Family',
+        'location': 'Ethical Culture Fieldston School',
+        'source': 'school_calendar', '_school_calendar': True,
+        '_school_calendar_key': 'ethical-culture-fieldston',
+        '_school_calendar_children': ['Casey', 'Morgan'],
+        'source_subject': 'published school calendar',
+    }
+
+    assert sender._v2_source_url('', row['source_subject'], item=row) == \
+        'https://www.ecfs.org/ecfs-short-calendar/'
+
+    wrong_audience = dict(row, _school_calendar_children=['Casey'])
+    assert sender._v2_source_url('', row['source_subject'], item=wrong_audience) == ''
+    wrong_title = dict(row, title='Ethical Culture Fieldston School: Soccer practice')
+    assert sender._v2_source_url('', row['source_subject'], item=wrong_title) == ''
+
+
+@pytest.mark.parametrize(('preset_key', 'child_school', 'expected_url'), [
+    (
+        'mps-2026-27',
+        'Keewaydin Elementary',
+        'https://resources.finalsite.net/images/v1773169079/mplsk12mnus/'
+        'ge5clwh0shgydwvthwbs/SYCalendar-English-2026-27.pdf',
+    ),
+    (
+        'cobb-harrison-high-2026-27',
+        'Harrison High School',
+        'https://media.cobbk12.org/media/WWWCobb/medialib/'
+        '2026-27-year-at-a-glance.59da33112275.pdf',
+    ),
+    (
+        'cobb-lost-mountain-middle-2026-27',
+        'Lost Mountain Middle School',
+        'https://media.cobbk12.org/media/WWWCobb/medialib/'
+        '2026-27-year-at-a-glance.59da33112275.pdf',
+    ),
+    (
+        'fwisd-waverly-park-2026-27',
+        'Waverly Park',
+        'https://resources.finalsite.net/images/v1789593116/fwisdorg/'
+        'jucfh8l7efkl4n1nio8g/Calendar-2026-2027_Traditional-English.pdf',
+    ),
+    (
+        'hopkins-eisenhower-2026-27',
+        'Eisenhower Elementary Hopkins',
+        'https://www.hopkinsschools.org/fs/resource-manager/view/'
+        'b207b195-c695-41e7-869b-0cd2d6158af3',
+    ),
+])
+def test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href(
+        tmp_path, preset_key, child_school, expected_url):
+    from bs4 import BeautifulSoup
+    from digest_sender import DigestSender
+
+    preset = sc.PRESETS[preset_key]
+    db = Database(db_path=str(tmp_path / f'{preset_key}.db'))
+    uid = db.create_user(f'{preset_key}@example.com', preset_key, 'Parent')
+    db.update_user(uid, timezone=preset['timezone'])
+    db.add_child(uid, 'Casey', school=child_school)
+    sc.apply_dates(
+        db,
+        preset['school_key'],
+        preset['school_name'],
+        list(preset['dates']),
+        source='preset',
+    )
+    stored_calendar = db.get_school_calendar_by_key(preset['school_key'])
+    assert all(
+        sc.published_source_url(stored_calendar, published) == expected_url
+        for published in preset['dates']
+    )
+    published = preset['dates'][0]
+    item = {
+        'title': f"{preset['school_name']}: {published['title']}",
+        'date': published['date'],
+        'end_date': published.get('end_date'),
+        'child': 'Casey',
+        'location': preset['school_name'],
+        'source': 'school_calendar',
+        '_school_calendar': True,
+        '_school_calendar_key': preset['school_key'],
+        '_school_calendar_children': ['Casey'],
+        'source_subject': 'published school calendar',
+    }
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+
+    assert sender._v2_source_url('', item['source_subject'], item=item) == expected_url
+    rendered = sender._v2_one_brain_row(item, 'event')
+    links = BeautifulSoup(rendered, 'html.parser').find_all('a', string='See source')
+    assert len(links) == 1
+    assert links[0]['href'] == expected_url
+
+
+def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_path):
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'range-source.db'))
+    uid = db.create_user('range-source@example.com', 'range-source', 'Parent')
+    db.add_child(uid, 'Sam', school='North Academy')
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    span_start = sender._v2_now_local().date() + timedelta(days=60)
+    span_end = span_start + timedelta(days=4)
+    contained_day = span_start + timedelta(days=1)
+    sc.apply_dates(db, 'North Academy', 'North Academy', [{
+        'date': span_start.isoformat(), 'end_date': span_end.isoformat(),
+        'title': 'Winter break, no school', 'kind': 'no_school',
+    }], source='web', feed_url='https://north.example/calendar?view=family&term=fall')
+    row = {
+        'title': 'North Academy: Winter break, school closed',
+        'date': contained_day.isoformat(), 'child': 'Sam',
+        'location': 'North Academy',
+        'source': 'school_calendar', '_school_calendar': True,
+        '_school_calendar_key': 'north-academy',
+        '_school_calendar_children': ['Sam'],
+        'source_subject': 'published school calendar',
+        'end_time': '3:00 PM',
+    }
+    expected = 'https://north.example/calendar?view=family&term=fall'
+    assert sender._v2_source_url('', row['source_subject'], item=row) == expected
+    one_brain = sender._v2_one_brain_row(row, 'event')
+    assert 'See source' in one_brain
+    assert 'calendar?view=family&amp;term=fall' in one_brain
+    plain = sender._generate_text_one_brain({
+        'events': [row], 'action_items': [], '_one_brain_two_layer': True})
+    assert 'See source: ' + expected in plain
+    sender._render_variant = 'new'
+    fallback = sender._v2_render_event_row(row)
+    assert 'See source' in fallback
+    assert 'calendar?view=family&amp;term=fall' in fallback
+
+    extended = dict(
+        row,
+        date=(span_start - timedelta(days=1)).isoformat(),
+        end_date=(span_end + timedelta(days=1)).isoformat(),
+    )
+    assert sender._v2_source_url('', row['source_subject'], item=extended) == ''
+
+
+def test_raw_url_is_never_enough_and_texted_rows_have_no_source_control(tmp_path):
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'unbound-source.db'))
+    uid = db.create_user('unbound-source@example.com', 'unbound-source', 'Parent')
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    unbound = {
+        'title': 'School closed', 'date': '2026-09-21',
+        'source': 'school_calendar', '_school_calendar': True,
+        'source_subject': 'published school calendar',
+        'source_url': 'https://attacker.example/not-proof',
+    }
+    assert sender._v2_source_url('', unbound['source_subject'], item=unbound) == ''
+
+    texted = {
+        'title': 'Bring soccer cleats', 'date': '2026-09-22',
+        'source_email_id': 'sms-SM123', 'source_kind': 'text',
+    }
+    one_brain = sender._v2_one_brain_row(texted, 'event')
+    sender._render_variant = 'new'
+    fallback = sender._v2_render_event_row(texted)
+    plain = sender._generate_text_one_brain({
+        'events': [texted], 'action_items': [], '_one_brain_two_layer': True})
+    for rendered in (one_brain, fallback, plain):
+        assert 'See email' not in rendered
+        assert 'See source' not in rendered
+
+
+def test_same_day_title_does_not_cross_school_or_audience(tmp_path):
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'cross-school-source.db'))
+    uid = db.create_user('cross-school@example.com', 'cross-school', 'Parent')
+    db.add_child(uid, 'Casey', school='North Academy')
+    db.add_child(uid, 'Morgan', school='South Academy')
+    published = [{'date': '2026-09-21', 'title': 'School closed',
+                  'kind': 'no_school'}]
+    sc.apply_dates(db, 'North Academy', 'North Academy', published,
+                   source='web', feed_url='https://north.example/calendar')
+    sc.apply_dates(db, 'South Academy', 'South Academy', published,
+                   source='web', feed_url='https://south.example/calendar')
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    north = {
+        'title': 'North Academy: School closed', 'date': '2026-09-21',
+        'child': 'Casey', 'location': 'North Academy',
+        'source': 'school_calendar', '_school_calendar': True,
+        '_school_calendar_key': 'north-academy',
+        '_school_calendar_children': ['Casey'],
+        'source_subject': 'published school calendar',
+    }
+    assert sender._v2_source_url('', north['source_subject'], item=north) == \
+        'https://north.example/calendar'
+    crossed = dict(north, location='South Academy',
+                   _school_calendar_key='south-academy')
+    assert sender._v2_source_url('', north['source_subject'], item=crossed) == ''
+
+
+@pytest.mark.parametrize('unsafe', [
+    'javascript:alert(1)',
+    'https://user:password@north.example/calendar',
+    'http://127.0.0.1/calendar',
+    'http://[fd00::1]/calendar',
+    'https://north.example/"calendar"',
+])
+def test_unsafe_stored_calendar_url_never_renders(tmp_path, unsafe):
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'unsafe-source.db'))
+    uid = db.create_user('unsafe-source@example.com', 'unsafe-source', 'Parent')
+    db.add_child(uid, 'Casey', school='North Academy')
+    sc.apply_dates(db, 'North Academy', 'North Academy', [{
+        'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school',
+    }], source='web', feed_url=unsafe)
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    row = {
+        'title': 'North Academy: School closed', 'date': '2026-09-21',
+        'child': 'Casey', 'location': 'North Academy',
+        'source': 'school_calendar', '_school_calendar': True,
+        '_school_calendar_key': 'north-academy',
+        '_school_calendar_children': ['Casey'],
+        'source_subject': 'published school calendar',
+    }
+    assert sender._v2_source_url('', row['source_subject'], item=row) == ''
+
+
+def test_verified_source_url_renders_when_refresh_feed_is_blank(tmp_path):
+    from bs4 import BeautifulSoup
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / 'independent-source.db'))
+    uid = db.create_user('source-url@example.com', 'source-url', 'Parent')
+    db.add_child(uid, 'Casey', school='Walnut Acres Elementary')
+    sc.apply_dates(
+        db, 'walnut-acres', 'Walnut Acres Elementary', [{
+            'date': '2026-11-11', 'title': 'Veterans Day', 'kind': 'no_school',
+        }], source='web', feed_url='')
+    source_url = 'https://www.mdusd.org/fs/resource-manager/view/calendar.pdf'
+    db.upsert_school_calendar(
+        'walnut-acres', 'Walnut Acres Elementary', source='web',
+        source_url=source_url)
+
+    calendar = db.get_school_calendar_by_key('walnut-acres')
+    row = {
+        'title': 'Walnut Acres Elementary: Veterans Day',
+        'date': '2026-11-11', 'child': 'Casey',
+        'location': 'Walnut Acres Elementary',
+        'source': 'school_calendar', '_school_calendar': True,
+        '_school_calendar_key': 'walnut-acres',
+        '_school_calendar_children': ['Casey'],
+        'source_subject': 'published school calendar',
+    }
+    assert calendar['feed_url'] == ''
+    assert calendar['source_url'] == source_url
+    assert sc.published_source_url(calendar, {
+        'date': '2026-11-11', 'title': 'Veterans Day',
+    }) == source_url
+    sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
+    assert sender._v2_source_url('', row['source_subject'], item=row) == source_url
+    rendered = sender._v2_one_brain_row(row, 'event')
+    links = BeautifulSoup(rendered, 'html.parser').find_all(
+        'a', string='See source')
+    assert len(links) == 1
+    assert links[0]['href'] == source_url
+    wrong_date = dict(row, date='2026-11-12')
+    assert sender._v2_source_url('', row['source_subject'], item=wrong_date) == ''
+    wrong_school = dict(row, _school_calendar_key='other-school')
+    assert sender._v2_source_url('', row['source_subject'], item=wrong_school) == ''
+
+
+@pytest.mark.parametrize('unsafe', [
+    'javascript:alert(1)',
+    'https://user:password@example.com/calendar',
+    'http://127.0.0.1/calendar',
+    'https://example.com/"calendar"',
+])
+def test_unsafe_source_url_is_rejected_at_calendar_write(tmp_path, unsafe):
+    db = Database(db_path=str(tmp_path / 'unsafe-source-url.db'))
+    db.upsert_school_calendar(
+        'untrusted-school', 'Untrusted School', source='web',
+        source_url=unsafe)
+    calendar = db.get_school_calendar_by_key('untrusted-school')
+    assert calendar['source_url'] == ''
+
+
+def test_blank_feed_source_url_does_not_trigger_refresh(tmp_path):
+    db = Database(db_path=str(tmp_path / 'refresh-source-url.db'))
+    uid = db.create_user('refresh-source-url@example.com', 'refresh-source-url', 'Parent')
+    db.add_child(uid, 'Casey', school='North Academy')
+    sc.apply_dates(
+        db, 'North Academy', 'North Academy', [{
+            'date': '2026-11-11', 'title': 'School closed', 'kind': 'no_school',
+        }], source='web', feed_url='')
+    db.upsert_school_calendar(
+        'north-academy', 'North Academy',
+        source='web',
+        source_url='https://north.example/calendar.pdf')
+    calls = []
+
+    def fake_get(url):
+        calls.append(url)
+        return ICS, 'text/calendar', ''
+
+    result = sc.refresh_for_user(db, uid, http_get=fake_get,
+                                as_of='2026-11-11')
+    assert result == {'refreshed': 0, 'skipped': 1, 'errors': 0}
+    assert calls == []
+
+
+def test_source_url_migration_preserves_existing_calendar_events(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / 'legacy-calendar.db'
+    conn = sqlite3.connect(db_path)
+    conn.executescript('''
+      CREATE TABLE school_calendars (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_key TEXT NOT NULL UNIQUE,
+        school_name TEXT,
+        feed_url TEXT,
+        source TEXT,
+        status TEXT,
+        last_fetched_at TIMESTAMP,
+        last_error TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE school_calendar_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL,
+        date TEXT NOT NULL,
+        end_date TEXT,
+        title TEXT NOT NULL,
+        kind TEXT,
+        raw_uid TEXT,
+        UNIQUE(calendar_id, date, title)
+      );
+    ''')
+    conn.execute(
+        "INSERT INTO school_calendars "
+        "(school_key, school_name, feed_url, source, status) "
+        "VALUES ('legacy-school', 'Legacy School', '', 'web', 'active')")
+    conn.execute(
+        "INSERT INTO school_calendar_events "
+        "(calendar_id, date, title, kind) VALUES (1, '2026-11-11', 'Closure', 'no_school')")
+    conn.commit()
+    conn.close()
+
+    db = Database(db_path=str(db_path))
+    with db._connection() as check:
+        columns = {row[1] for row in check.execute(
+            'PRAGMA table_info(school_calendars)')}
+        event = check.execute(
+            'SELECT date, title, kind FROM school_calendar_events '
+            'WHERE calendar_id = 1').fetchone()
+    assert 'source_url' in columns
+    assert tuple(event) == ('2026-11-11', 'Closure', 'no_school')
+
+
+def test_feed_change_clears_stale_source_url(tmp_path):
+    db = Database(db_path=str(tmp_path / 'source-url-invalidation.db'))
+    db.upsert_school_calendar(
+        'north-academy', 'North Academy', source='web',
+        feed_url='https://north.example/old.ics',
+        source_url='https://north.example/old-calendar.pdf')
+    db.upsert_school_calendar(
+        'north-academy', 'North Academy', source='web',
+        feed_url='https://north.example/new.ics')
+    calendar = db.get_school_calendar_by_key('north-academy')
+    assert calendar['feed_url'] == 'https://north.example/new.ics'
+    assert calendar['source_url'] == ''
+
+
+def test_same_feed_preserves_source_url_and_invalid_new_url_does_not_replace_it(
+        tmp_path):
+    db = Database(db_path=str(tmp_path / 'source-url-preserve.db'))
+    feed = 'https://north.example/calendar.ics'
+    source = 'https://north.example/calendar.pdf'
+    db.upsert_school_calendar(
+        'north-academy', 'North Academy', source='web', feed_url=feed,
+        source_url=source)
+    db.upsert_school_calendar(
+        'north-academy', 'North Academy', source='web', feed_url=feed,
+        source_url='javascript:alert(1)')
+    calendar = db.get_school_calendar_by_key('north-academy')
+    assert calendar['feed_url'] == feed
+    assert calendar['source_url'] == source

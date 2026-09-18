@@ -328,6 +328,14 @@ def slot_window_start_utc(user, now, upcoming=False):
     return start.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
 
 
+def slot_identity_utc(user, now, upcoming=False):
+    """Canonical UTC ISO identity of the slot whose window is in scope."""
+    start = slot_window_start_utc(user, now, upcoming=upcoming)
+    opened = datetime.strptime(start, '%Y-%m-%d %H:%M:%S').replace(
+        tzinfo=timezone.utc)
+    return (opened + timedelta(minutes=SLOT_GRACE_MINUTES)).isoformat()
+
+
 def _parse_stamp(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -376,7 +384,7 @@ def _parse_stamp(value):
 # for a brand-new account a successful signup scan is good reason NOT to
 # alarm on signup day. So the watchdog keeps counting every job kind, and
 # only the build-her-a-letter callers pass this list.
-NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build')
+NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build', 'horizon_empty')
 
 
 def history_has_letter_today(db, user, now, upcoming=False):
@@ -400,13 +408,15 @@ def history_has_letter_today(db, user, now, upcoming=False):
 
 
 def has_letter_today(db, user, now, upcoming=False):
-    """Authoritative same-day stop. True when a letter really went out.
+    """Authoritative same-slot stop. True when the slot was served.
 
     Reads digest_history first (a row there means Resend was called) and
-    falls back to a success/duplicate_blocked digest_jobs row. Fails
-    CLOSED — an unreadable answer counts as "already sent", because the
-    cost of a wrong False here is a second letter in her inbox and the
-    cost of a wrong True is one more quiet sweep.
+    falls back to a success/duplicate_blocked digest_jobs row. A
+    ``horizon_empty`` success is an explicit served-without-email result:
+    every known row starts beyond the 90-day maximum, so recovery must not
+    retry the same intentional no-send. Fails CLOSED — an unreadable answer
+    counts as served, because the cost of a wrong False is a duplicate or
+    retry loop and the cost of a wrong True is one more quiet sweep.
 
     Both reads use the same slot window (slot_window_start_utc), so a
     letter that landed after midnight for LAST NIGHT's slot never blocks
@@ -421,6 +431,14 @@ def has_letter_today(db, user, now, upcoming=False):
               f"{user.get('email')}, treating as sent: {e}")
         return True
     try:
+        exact_no_send = db.has_horizon_empty_proof_for_slot(
+            user['id'], slot_identity_utc(user, now, upcoming=upcoming))
+        if exact_no_send is None:
+            print(f"[digest-recovery] exact no-send proof read failed for "
+                  f"{user.get('email')}, treating as served")
+            return True
+        if exact_no_send:
+            return True
         sent = db.has_digest_job_since(
             user['id'], since, exclude_triggers=NON_SENDING_TRIGGERS)
         if sent is None:

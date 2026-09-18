@@ -76,8 +76,9 @@ def _now():
 
 # ------------------------------------------------------------- the list itself
 
-def test_the_two_non_sending_triggers_are_named():
-    assert set(dr.NON_SENDING_TRIGGERS) == {'initial_scan', 'freeze_build'}
+def test_the_non_sending_triggers_are_named():
+    assert set(dr.NON_SENDING_TRIGGERS) == {
+        'initial_scan', 'freeze_build', 'horizon_empty'}
 
 
 def test_sending_triggers_are_not_in_the_list():
@@ -116,7 +117,8 @@ def test_the_watchdog_question_is_left_alone():
 
     import missed_digest_watchdog as mdw
     src = inspect.getsource(mdw)
-    assert 'exclude_triggers' not in src
+    assert "exclude_triggers=('horizon_empty',)" in src
+    assert "exclude_triggers=('initial_scan'" not in src
 
 
 # --------------------------------------------------- Patricia's exact morning

@@ -99,6 +99,17 @@ def morning_release_at(user, now=None) -> str:
     return release.astimezone(timezone.utc).isoformat()
 
 
+def intended_slot_at(user, now=None) -> str:
+    """Scheduled slot owned by this late automatic run, as UTC ISO."""
+    import digest_recovery
+    now = now or datetime.now(timezone.utc)
+    start = digest_recovery.slot_window_start_utc(user, now)
+    opened = datetime.strptime(start, '%Y-%m-%d %H:%M:%S').replace(
+        tzinfo=timezone.utc)
+    slot = opened + timedelta(minutes=digest_recovery.SLOT_GRACE_MINUTES)
+    return slot.isoformat()
+
+
 MORNING_SLOT_WINDOW_HOURS = 4   # a slot inside 06:00-09:59 is "soon"
 
 
@@ -233,6 +244,8 @@ def maybe_park(sender, db, user, job_id=None, trigger_source=None,
             return False
         release_at = morning_release_at(user, now=now)
         sender._freeze_park = {
+            'slot_at': intended_slot_at(user, now=now),
+            'render_at': release_at,
             'release_at': release_at,
             'user_email': (user or {}).get('email') or '',
             'overnight_hold': True,

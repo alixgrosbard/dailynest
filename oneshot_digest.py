@@ -1711,13 +1711,26 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"source_email_nums": [int]')
     series_fields = ''
     sunday_planning_fields = ''
+    day_highlight_fields = ''
     sunday_planning_on = False
+    day_highlights_on = False
     if one_brain:
         try:
             from sunday_planning import writer_enabled_for
             sunday_planning_on = writer_enabled_for(email, today_iso)
         except Exception:
             sunday_planning_on = False
+        try:
+            from day_highlights import writer_enabled_for
+            day_highlights_on = writer_enabled_for(email, today_iso)
+        except Exception:
+            day_highlights_on = False
+    if day_highlights_on:
+        day_highlight_fields = (
+            ', "day_highlight": {"category": '
+            '"one_time_event|temporary_change|deadline", "as_of": '
+            '"YYYY-MM-DD", "confidence": "high", '
+            '"evidence_quote": "exact source words"} or null')
     if sunday_planning_on:
         sunday_planning_fields = (
             ', "sunday_planning": {"category": '
@@ -1817,11 +1830,11 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
        "child": str, "location": str, "description": str,
        "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}",
-         "time": "exact words or companion {source_ref, quote}"}}],
+         "time": "exact words or companion {source_ref, quote}"}{day_highlight_fields}}],
      "action_items": [{"task": str, "deadline": "YYYY-MM-DD or null",
        "child": str, "urgency": "low|medium|high", "description": str,
        "source_evidence": {"identity": "exact identifying source words",
-         "date": "exact words or companion {source_ref, quote}", "time": ""}}]}
+         "date": "exact words or companion {source_ref, quote}", "time": ""}{day_highlight_fields}}]}
   ]'''
     source_identity_rule = (
         ' For a MEMORY row, copy its SOURCE item_id, source_email_id, '
@@ -1842,6 +1855,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         'remains the row origin. For MEMORY set source_kind=memory and '
         'leave source_ref/source_evidence empty. Never label inbox evidence as '
         'text.' if one_brain and controls_v2 else '')
+    schema_rest = schema_rest.replace('{day_highlight_fields}',
+                                      day_highlight_fields)
 
     try:
         from classroom_opening import enabled as _classroom_opening_enabled
@@ -1902,12 +1917,12 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
+      "source_quote": str, "description": "one short context bullet or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
@@ -1918,7 +1933,7 @@ Rules:{classroom_rule}
    form, pay, schedule, watch-for). Skip "if interested", optional,
    donate, photos. Keep "if you have not already" registration when
    that email names a registered kid. RSVP with no due date uses the
-   matching event's date. Never nest a to-do under an event. Dated
+   matching event's date. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
    already on the
    calendar. A signup that opens in six weeks with nothing to do today
@@ -2104,6 +2119,29 @@ its body -- it proves the link; never paraphrase.
             'stays.',
             'cross-day continuity')
 
+        if day_highlights_on:
+            out += '''
+
+TODAY AT A GLANCE: Optionally attach day_highlight metadata to an existing
+event or action that is dated exactly today. This is metadata only: never
+write a new title, summary, instruction, or parent advice. Set as_of to
+today's date and confidence=high. evidence_quote must copy exact source words
+that prove the exceptional context and the right fact. Use one_time_event for
+a dated special or one-off event, including an optional gathering when the
+source says so; temporary_change for a source-explicit change to today's normal
+schedule; deadline for something explicitly due today. Never use this for a
+daily routine, ordinary recurring school or enrolled-class baseline, sunscreen,
+folder, water, shoes, ordinary pickup instructions, or any fact supported only
+by the date. Do not infer attendance, childcare, urgency, or a special status.
+one_time_event means a distinct gathering, appointment, or special activity;
+it never means a dated school-session baseline or transition schedule. A
+phase-in timetable, early dismissal, or temporary school hours is always
+temporary_change, even when it occurs only once. Use the source's meaning,
+never title keywords.
+Omit it unless the source itself proves the exceptional context. At most three
+rows total. When several qualify, prefer one_time_event before
+temporary_change before deadline.\n'''
+
         if sunday_planning_on:
             out = _required_one_brain_prompt_replace(
                 out,
@@ -2179,21 +2217,178 @@ success cannot survive.'''
 # JSON extraction (same approach as digest_spotcheck._extract_json)
 # --------------------------------------------------------------------------
 
-def _extract_json(text):
-    """Pull the JSON object out of a model reply, tolerating ```json fences
-    and leading/trailing prose. Raises on no parseable object. Mirrors
-    digest_spotcheck._extract_json (kept local so this module imports light)."""
+def _strip_json_fences(text):
+    """Drop a ```json ... ``` wrapper if the reply has one."""
     t = (text or '').strip()
     if t.startswith('```'):
         t = re.sub(r'^```[a-zA-Z]*\n?', '', t)
         t = re.sub(r'\n?```$', '', t).strip()
+    return t
+
+
+def _insert_missing_comma(text, pos):
+    """`err.pos` on 'Expecting \',\' delimiter' points at the NEXT token,
+    not where the comma belongs (Meg Murphy, 2026-09-18: a pretty-printed
+    events array with `}\\n    {` between two rows failed exactly there —
+    inserting AT pos with no backtrack gives the still-invalid
+    `}\\n    ,{`; backing up over whitespace gives `},\\n    {`).
+    Insert right after the last real character. No-op if there isn't a
+    finished JSON value to attach the comma to, so the caller can stop."""
+    if pos is None or pos < 0:
+        return text
+    i = min(int(pos), len(text))
+    while i > 0 and text[i - 1] in ' \t\r\n':
+        i -= 1
+    if i <= 0:
+        return text
+    prev = text[i - 1]
+    # A comma belongs after a finished value: string, object, array,
+    # number, true/false, null. Never after `{`, `[`, `,`, or `:`.
+    if prev not in '}"le' and not prev.isdigit():
+        return text
+    return text[:i] + ',' + text[i:]
+
+
+def _drop_incomplete_tail_property(result):
+    """The tail is either a complete value, a bare `"key"` with no colon
+    yet, or `"key":` with no value at all. Only the last two are ours to
+    drop — never invent the missing value. Leaves a complete value
+    (including a string we just re-closed) untouched."""
+    stripped = result.rstrip()
+    # "key":  (colon written, value never arrived)
+    m = re.search(r'"(?:[^"\\]|\\.)*"\s*:\s*$', stripped)
+    if m:
+        head = stripped[:m.start()].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    # bare "key" with no colon after it at all (cut before the colon)
+    m = re.search(r'(?:^|[{,])\s*("(?:[^"\\]|\\.)*")\s*$', stripped)
+    if m:
+        head = stripped[:m.start(1)].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    return stripped
+
+
+def _close_truncated_json(text):
+    """Best-effort close of a reply cut off mid-token (max_tokens). Closes
+    a dangling string, strips a trailing comma, drops an incomplete
+    trailing property, then closes every open bracket/brace in order.
+    Returns None when the text is already balanced (nothing to close) —
+    a truncated last row is fine to end up short; no letter is not."""
+    stack = []
+    in_string = False
+    escape = False
+    for ch in text:
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in '{[':
+                stack.append(ch)
+            elif ch in '}]':
+                if stack:
+                    stack.pop()
+    if not stack and not in_string:
+        return None
+
+    result = text
+    if in_string:
+        if escape:
+            result = result[:-1]  # dangling backslash right before EOF
+        result += '"'
+
+    result = result.rstrip()
+    if result.endswith(','):
+        result = result[:-1].rstrip()
+
+    if stack and stack[-1] == '{':
+        result = _drop_incomplete_tail_property(result)
+
+    while stack:
+        opener = stack.pop()
+        result += '}' if opener == '{' else ']'
+    return result
+
+
+def _salvage_json(text):
+    """Repair a near-miss writer reply instead of fail-closing the whole
+    build. Two classes, in order: (A) a missing comma between pretty-
+    printed rows — reapplied up to 8 times, a long letter can miss
+    several; (B) a reply cut off mid-token at max_tokens. Never invents
+    row content, only closes/drops what the model already started.
+    Raises the underlying JSONDecodeError when nothing parses."""
+    candidate = text
+    last_err = None
+    fixed_comma = False
+    for _ in range(8):
+        try:
+            data = json.loads(candidate)
+            if fixed_comma:
+                print('[oneshot] salvaged writer JSON (comma)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+            if "Expecting ',' delimiter" not in err.msg:
+                break
+            patched = _insert_missing_comma(candidate, err.pos)
+            if patched == candidate:
+                break
+            candidate = patched
+            fixed_comma = True
+
+    closed = _close_truncated_json(candidate)
+    if closed is not None:
+        try:
+            data = json.loads(closed)
+            print('[oneshot] salvaged writer JSON (truncated)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+
+    raise last_err
+
+
+def _extract_json(text):
+    """Pull the JSON object out of a model reply, tolerating ```json fences,
+    leading/trailing prose, a missing comma between pretty-printed rows,
+    and a reply cut off mid-token (max_tokens). Raises on no parseable
+    object — never returns None. Mirrors digest_spotcheck._extract_json
+    (kept local so this module imports light)."""
+    t = _strip_json_fences(text)
     try:
         return json.loads(t)
-    except Exception:
+    except Exception as err:
+        try:
+            return _salvage_json(t)
+        except Exception:
+            pass
         m = re.search(r'\{.*\}', t, re.DOTALL)
-        if not m:
-            raise
-        return json.loads(m.group(0))
+        if m:
+            slice_ = m.group(0)
+            try:
+                return json.loads(slice_)
+            except Exception:
+                try:
+                    return _salvage_json(slice_)
+                except Exception:
+                    pass
+        else:
+            first_brace = t.find('{')
+            if first_brace != -1:
+                try:
+                    return _salvage_json(t[first_brace:])
+                except Exception:
+                    pass
+        raise err
 
 
 def _json_nudge_retry_enabled():
@@ -2214,7 +2409,10 @@ _JSON_NUDGE_INSTRUCTION = (
 
 
 def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
-    """Parse the model reply; on non-JSON prose, re-ask ONCE with a nudge.
+    """Parse the model reply; on TRUE prose with no JSON object anywhere,
+    re-ask ONCE with a nudge. Malformed-but-almost-JSON is not prose — it
+    goes back to the caller so `_brief_gathered`'s existing chunk split
+    can retry a smaller window, without spending a nudge call on it.
 
     Grok sometimes answers a briefing window with a one-sentence refusal
     (~25 output tokens, no JSON anywhere — Allison R, 2026-08-24: nine
@@ -2229,6 +2427,12 @@ def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
     try:
         return _extract_json(text), resp
     except Exception:
+        # Meg Sawyer, 2026-09-18: a reply starting `{ "summary": ...`
+        # that _extract_json's salvage still couldn't parse is almost-
+        # JSON, not prose. Nudging it wastes a full writer retry on a
+        # reply that was never going to become "no, here's the object."
+        if '{' in _strip_json_fences(text):
+            raise
         if not _json_nudge_retry_enabled():
             raise
         snippet = ' '.join((text or '').split())[:300]
@@ -3531,6 +3735,13 @@ def _normalize_parsed(data, children, one_brain=False):
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
             try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(e.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
+            try:
                 from sunday_planning import normalize_note
                 note = normalize_note(e.get('sunday_planning'))
                 if note:
@@ -3587,6 +3798,26 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            # Relationship fields are display claims only.  A model never
+            # supplies a trusted event id; the renderer can later match this
+            # exact title/date to one visible event or leave the task alone.
+            related_title = str(a.get('related_event_title') or '').strip()
+            raw_related_date = str(a.get('related_event_date') or '').strip()
+            related_date = _normalize_date(raw_related_date)
+            # Preserve a malformed explicit date as a claim rather than
+            # silently loosening it into title-only matching.  The display
+            # matcher rejects that claim and leaves the task standalone.
+            if related_title:
+                row['related_event_title'] = related_title
+            if raw_related_date:
+                row['related_event_date'] = related_date or raw_related_date
+            try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(a.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
             try:
                 from sunday_planning import normalize_note
                 note = normalize_note(a.get('sunday_planning'))
@@ -4004,6 +4235,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, writer_source, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -4068,6 +4302,9 @@ def _window_email_from_details(mid, details):
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'message_id': details.get('message_id', ''),
+        'in_reply_to': details.get('in_reply_to', ''),
+        'references': details.get('references', ''),
         'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
@@ -4208,7 +4445,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # Gmail list metadata (history/version in fakes and any fields the
             # provider adds) fences reuse when a source revision changes.
             'source_version': {k: v for k, v in message.items() if k != 'id'},
-            'details_version': 1,
+            # Source entries now carry Gmail thread and RFC ancestry headers.
+            # Completed pre-change details cannot prove reply ancestry.
+            'details_version': 2,
         }
         details = (checkpoint_context.load(
             f'gmail-source:{mid}', source_inputs, schema_version=1)
@@ -10877,6 +11116,22 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             if school and school not in org_names:
                 org_names.append(school)
         folded_total = 0
+
+        def _fold_rows_without_crossing_game_guards(candidate_rows):
+            """Keep rejected game rows out of fuzzy cross-occurrence folds."""
+            guarded = {}
+            for candidate in candidate_rows:
+                marker = candidate.get('_one_brain_game_fold_guard')
+                guard_key = ('game', marker) if marker else ('ordinary',)
+                guarded.setdefault(guard_key, []).append(candidate)
+            survivors, twins = [], []
+            for guarded_rows in guarded.values():
+                group_survivors, group_twins = _rh.fold_duplicates(
+                    guarded_rows, kind, kid_names, org_names)
+                survivors.extend(group_survivors)
+                twins.extend(group_twins)
+            return survivors, twins
+
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
             if kind == 'event':
@@ -10927,15 +11182,20 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                             for calendar_row in matching_calendar_rows):
                         continue
                     extras.append(row)
-                survivors, twins = _rh.fold_duplicates(
-                    list(scoped_rows) + extras, kind, kid_names, org_names)
+                survivors, twins = _fold_rows_without_crossing_game_guards(
+                    list(scoped_rows) + extras)
                 used_unscoped.update(id(row) for row in extras)
                 kept.extend(survivors)
                 folded.extend(twins)
             leftover = [row for row in unscoped if id(row) not in used_unscoped]
             if leftover:
-                survivors, twins = _rh.fold_duplicates(
-                    leftover, kind, kid_names, org_names)
+                # A team game can have several related notes, but rows that
+                # failed the conservative game-occurrence check must never be
+                # put back together by fuzzy paraphrase matching.  The guard
+                # is set only for event-shaped team-game rows immediately
+                # before this pass; ordinary rows retain their exact existing
+                # fold behavior.
+                survivors, twins = _fold_rows_without_crossing_game_guards(leftover)
                 kept.extend(survivors)
                 folded.extend(twins)
             if len(scopes) > 1:
@@ -10952,6 +11212,12 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         ev_kept, cross = [], []
         actions = parsed.get('action_items') or []
         for event in parsed.get('events') or []:
+            # An event-shaped game update and an independently due action
+            # must remain separate.  The action's deadline is its own parent
+            # commitment, not a detail of the game card.
+            if event.get('_one_brain_game_fold_guard'):
+                ev_kept.append(event)
+                continue
             scope = _one_brain_calendar_scope(event)
             scoped_actions = [a for a in actions
                               if _one_brain_calendar_scope(a) == scope]
@@ -10978,6 +11244,256 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             print(f"[one-brain] paraphrase fold: {folded_total} row(s) folded")
     except Exception as e:  # noqa: BLE001
         print(f"[one-brain] paraphrase fold skipped (non-fatal): {e}")
+    return parsed
+
+
+_ONE_BRAIN_GAME_MATCHUP_RE = re.compile(
+    r'\bteam\s+(?P<team>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,3})'
+    r'\s+(?:vs\.?|versus)\s+(?P<opponent>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,4})\b',
+    re.I)
+_ONE_BRAIN_GAME_TEAM_RE = re.compile(
+    r'\bteam\s+(?P<team>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,3})'
+    r'(?=\s+(?:vs\.?|versus|game\b|practice\b|post[- ]game\b|warm[- ]?up\b|'
+    r'coach\b|snack\b|treat\b|dessert\b|gear\b|uniform\b|arriv\w*\b|'
+    r'carpool\b|register\w*\b|registration\b|rsvp\b|banquet\b)|\s*[:.,;]|$)',
+    re.I)
+_ONE_BRAIN_GAME_DUTY_RE = re.compile(
+    r'\b(?:bring|pack|post[- ]game|warm[- ]?up|coach|snack|treat|dessert|'
+    r'gear|uniform|arriv\w*|carpool|volunteer|duty)\b', re.I)
+_ONE_BRAIN_GAME_DUTY_OCCURRENCE_RE = re.compile(
+    r'\b(?:post[- ]game|game[- ]day|for (?:the )?game|warm[- ]?ups?)\b', re.I)
+_ONE_BRAIN_GAME_DUTY_LOGISTICS_RE = re.compile(
+    r'\b(?:bring|pack|snack|treat|dessert|gear|uniform|arriv\w*|carpool|'
+    r'volunteer|duty|warm[- ]?up)\b', re.I)
+_ONE_BRAIN_GAME_EXCLUDED_RE = re.compile(
+    r'\b(?:practice|registration|register|sign\s*up|rsvp|tryout|form|payment|banquet)\b',
+    re.I)
+
+
+def _one_brain_game_text_key(value):
+    return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').casefold()))
+
+
+def _one_brain_game_named_team(row):
+    """Return the explicit team name printed in an event title, if any."""
+    title = str((row or {}).get('title') or '')
+    matchup = _ONE_BRAIN_GAME_MATCHUP_RE.search(title)
+    if matchup:
+        return _one_brain_game_text_key(matchup.group('team'))
+    named = _ONE_BRAIN_GAME_TEAM_RE.search(title)
+    if not named:
+        return ''
+    words = _one_brain_game_text_key(named.group('team')).split()
+    # The permissive title matcher deliberately accepts multi-word club
+    # names.  At a game/duty keyword it must stop, though: in a short title
+    # such as "Bring Team Harbor post-game treats", "post game treats" is
+    # the duty, never part of the team name.
+    stop = {'game', 'practice', 'post', 'warmup', 'warm', 'coach', 'snack',
+            'treat', 'treats', 'dessert', 'desserts', 'gear', 'uniform',
+            'arrive', 'arrival', 'carpool', 'register', 'registration',
+            'rsvp', 'banquet'}
+    for index, word in enumerate(words):
+        if word in stop:
+            words = words[:index]
+            break
+    return ' '.join(words)
+
+
+def _one_brain_game_matchup(row):
+    """Return a printed ``(team, opponent)`` matchup, never inferred."""
+    found = _ONE_BRAIN_GAME_MATCHUP_RE.search(str((row or {}).get('title') or ''))
+    if not found:
+        return None
+    return (_one_brain_game_text_key(found.group('team')),
+            _one_brain_game_text_key(found.group('opponent')))
+
+
+def _one_brain_game_row_kind(row):
+    """Classify only the narrow event shapes safe to join to one game."""
+    title = str((row or {}).get('title') or '')
+    if not _one_brain_game_named_team(row) or _ONE_BRAIN_GAME_EXCLUDED_RE.search(title):
+        return ''
+    if _one_brain_game_matchup(row):
+        return 'matchup'
+    if (_ONE_BRAIN_GAME_DUTY_RE.search(title)
+            and _ONE_BRAIN_GAME_DUTY_OCCURRENCE_RE.search(title)
+            and _ONE_BRAIN_GAME_DUTY_LOGISTICS_RE.search(title)):
+        return 'duty'
+    if (re.match(r'^\s*team\b', title, re.I)
+            and re.search(r'\bgame\b', title, re.I)
+            and not re.search(r'\bpost[- ]game\b', title, re.I)):
+        return 'generic'
+    return ''
+
+
+def _one_brain_game_row_protected(row):
+    """Rows with parent or curated state never change grouping ownership."""
+    if not isinstance(row, dict):
+        return True
+    if (row.get('_check_hidden') or row.get('_parent_done')
+            or row.get('_parent_dismissed') or row.get('_parent_hidden')
+            or row.get('done') is True or row.get('done_at')
+            or row.get('dismissed_at')):
+        return True
+    if str(row.get('_state_status') or row.get('status') or '').casefold() in (
+            'canceled', 'cancelled', 'completed', 'done', 'dismissed', 'hidden'):
+        return True
+    try:
+        import row_hygiene as _rh
+        if _rh.is_curated(row):
+            return True
+    except Exception:
+        if row.get('is_curated') or row.get('_curated'):
+            return True
+    return bool(row.get('is_curated') or row.get('_curated'))
+
+
+def _one_brain_game_occurrence_key(row):
+    team = _one_brain_game_named_team(row)
+    child = _norm_twin_field((row or {}).get('child'))
+    day = _norm_twin_field((row or {}).get('date'))[:10]
+    if not team or not day or not child or child in _ONE_BRAIN_GENERIC_CHILD:
+        return None
+    return team, child, day
+
+
+def _one_brain_game_schedule_conflicts(anchor, support):
+    """Only merge facts that do not contradict the anchor's schedule/state."""
+    for field in ('time', 'location', 'end_time', 'end_date', 'status', '_state_status'):
+        left = _one_brain_game_text_key(anchor.get(field))
+        right = _one_brain_game_text_key(support.get(field))
+        if left and right and left != right:
+            return True
+    return False
+
+
+def _one_brain_add_game_detail(parts, value):
+    """Append a source fact once, preserving its original visible wording."""
+    value = str(value or '').strip()
+    if not value:
+        return
+    key = _one_brain_game_text_key(value)
+    if key and not any(_one_brain_game_text_key(old) == key for old in parts):
+        parts.append(value)
+
+
+def _one_brain_group_game_occurrences(parsed):
+    """Group one provable team-game occurrence before paraphrase folding.
+
+    An explicit matchup wins.  Without one, a single generic game row can
+    anchor matching duty-shaped notes.  Every input row needs the same named
+    child, date and team; competing opponents or generic games make the whole
+    context ambiguous and leave it unchanged.
+    """
+    rows = [row for row in (parsed.get('events') or []) if isinstance(row, dict)]
+    contexts = {}
+    for index, row in enumerate(rows):
+        if _one_brain_game_row_protected(row):
+            continue
+        kind = _one_brain_game_row_kind(row)
+        occurrence = _one_brain_game_occurrence_key(row)
+        if kind and occurrence:
+            contexts.setdefault(occurrence, []).append((index, row, kind))
+
+    remove = set()
+    for occurrence, members in contexts.items():
+        matchups = [member for member in members if member[2] == 'matchup']
+        generic = [member for member in members if member[2] == 'generic']
+        opponents = {(_one_brain_game_matchup(row) or ('', ''))[1]
+                     for _index, row, _kind in matchups}
+        if len(opponents) > 1:
+            continue
+        if matchups:
+            # More than one matchup row could be a corrected schedule or a
+            # second occurrence.  Let the existing exact fact fold handle
+            # true twins later; never attach a duty while that is unresolved.
+            if len(matchups) != 1 or len(generic) > 1:
+                continue
+            anchor_index, anchor, _kind = matchups[0]
+        elif len(generic) == 1:
+            anchor_index, anchor, _kind = generic[0]
+        else:
+            continue
+        supports = []
+        for index, row, kind in members:
+            if index == anchor_index or kind not in ('generic', 'duty'):
+                continue
+            if not _one_brain_game_schedule_conflicts(anchor, row):
+                supports.append((index, row, kind))
+        if not supports:
+            continue
+
+        # A blank anchor can inherit a schedule field only when every
+        # attached note agrees.  Conflicting support clocks/locations/end
+        # values leave this whole occurrence untouched rather than selecting
+        # a winner.  These are visible event fields, never source bindings.
+        schedule_values = {}
+        for field in ('time', 'location', 'end_time', 'end_date'):
+            values = [( _one_brain_game_text_key(row.get(field)), row.get(field))
+                      for _index, row in ([(anchor_index, anchor)]
+                                          + [(index, row)
+                                             for index, row, _kind in supports])
+                      if _one_brain_game_text_key(row.get(field))]
+            if len({key for key, _value in values}) > 1:
+                supports = []
+                break
+            if values and not anchor.get(field):
+                schedule_values[field] = sorted(
+                    values, key=lambda item: (item[0], str(item[1])))[0][1]
+        if not supports:
+            continue
+
+        details = []
+        _one_brain_add_game_detail(details, anchor.get('description'))
+        context_titles = list(anchor.get('_context_event_titles') or [])
+        source_refs = list(anchor.get('_game_source_refs') or [])
+        source_members = list(anchor.get('_game_source_members') or [])
+        for index, row, kind in sorted(
+                supports,
+                key=lambda item: (_one_brain_game_text_key(item[1].get('title')),
+                                  _one_brain_game_text_key(item[1].get('description')),
+                                  str(item[1].get('source_ref') or ''))):
+            _one_brain_add_game_detail(details, row.get('title'))
+            _one_brain_add_game_detail(details, row.get('description'))
+            if kind == 'generic':
+                title = str(row.get('title') or '').strip()
+                if title and title not in context_titles:
+                    context_titles.append(title)
+            source_ref = str(row.get('source_ref') or '').strip()
+            if source_ref and source_ref not in source_refs:
+                source_refs.append(source_ref)
+            source_member = {key: row.get(key) for key in (
+                'source_ref', 'gmail_id', 'source_email_id',
+                'source_subject', 'source_url') if row.get(key)}
+            if source_member and source_member not in source_members:
+                source_members.append(source_member)
+            remove.add(index)
+        anchor['description'] = '\n'.join(details)
+        anchor.update(schedule_values)
+        if source_refs:
+            anchor['_game_source_refs'] = source_refs
+        if source_members:
+            anchor['_game_source_members'] = source_members
+        if context_titles:
+            anchor['_context_event_titles'] = context_titles
+        print('[one-brain] grouped team game: %s (%d details)' % (
+            str(anchor.get('title') or '')[:80], len(supports)))
+
+    if remove:
+        rows = [row for index, row in enumerate(rows) if index not in remove]
+        parsed['events'] = rows
+
+    # Game-shaped rows that remain after the strict pass must retain their
+    # separation through the later paraphrase fold.  The marker is temporary
+    # and removed by the caller before the final parsed payload leaves here.
+    for row in parsed.get('events') or []:
+        kind = _one_brain_game_row_kind(row)
+        occurrence = _one_brain_game_occurrence_key(row)
+        if kind and occurrence:
+            row['_one_brain_game_fold_guard'] = (
+                occurrence, kind, _one_brain_game_text_key(row.get('title')),
+                _one_brain_game_text_key(row.get('time')),
+                _one_brain_game_text_key(row.get('location')))
     return parsed
 
 
@@ -11066,7 +11582,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             kept.append(row)
         parsed[key] = kept
 
+    _one_brain_group_game_occurrences(parsed)
     _one_brain_fold_paraphrase_twins(parsed, children)
+    for row in parsed.get('events') or []:
+        if isinstance(row, dict):
+            row.pop('_one_brain_game_fold_guard', None)
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -13975,6 +14495,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, emails, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, emails, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,

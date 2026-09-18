@@ -111,10 +111,13 @@ class TokenManager:
         'openid'
     ]
 
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, refresh_timeout_seconds=None):
         self.db = db
         self._client_id = os.environ.get('GOOGLE_CLIENT_ID')
         self._client_secret = os.environ.get('GOOGLE_CLIENT_SECRET')
+        self._refresh_timeout_seconds = (
+            TOKEN_REFRESH_TIMEOUT_SECONDS if refresh_timeout_seconds is None
+            else float(refresh_timeout_seconds))
 
     def store_tokens(self, user_id: str, credentials: Credentials):
         """Store OAuth tokens for a user (encrypted).
@@ -162,13 +165,12 @@ class TokenManager:
         return self._credentials_from_snapshot(user_id, token_data,
                                                allow_reread=True)
 
-    @staticmethod
-    def _refresh_request():
+    def _refresh_request(self):
         """Keep google-auth's retries while bounding each HTTP attempt."""
         transport = Request()
 
         def request(*args, **kwargs):
-            kwargs.setdefault('timeout', TOKEN_REFRESH_TIMEOUT_SECONDS)
+            kwargs.setdefault('timeout', self._refresh_timeout_seconds)
             return transport(*args, **kwargs)
 
         return request
