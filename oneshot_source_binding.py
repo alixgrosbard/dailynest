@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from collections import OrderedDict
+from datetime import date as _date
+from datetime import timedelta as _timedelta
 import hashlib
 import json
 import re
@@ -196,54 +198,143 @@ def _evidence(entry, value, substantive=True):
         raise SourceBindingError('source evidence not found in cited source')
 
 
-def _date_evidence_year_matches(entry, quote, dated):
-    """Keep an explicit row year tied to the cited occurrence.
+_MONTH_NUMBERS = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2,
+    'mar': 3, 'march': 3, 'apr': 4, 'april': 4,
+    'may': 5, 'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+    'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11,
+    'dec': 12, 'december': 12,
+}
+_MONTH_WORD = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|' \
+              r'may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|' \
+              r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
+_MONTH_RANGE_RE = re.compile(
+    rf'\b(?P<month>{_MONTH_WORD})\s+(?P<start>\d{{1,2}})'
+    rf'(?:st|nd|rd|th)?\s*(?:-|–|—|to|through|thru)\s*'
+    rf'(?:(?P<end_month>{_MONTH_WORD})\s+)?'
+    rf'(?P<end>\d{{1,2}})(?:st|nd|rd|th)?'
+    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\b', re.I)
+_MONTH_DATE_RE = re.compile(
+    rf'\b(?P<month>{_MONTH_WORD})\s+(?P<day>\d{{1,2}})'
+    rf'(?:st|nd|rd|th)?(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\b',
+    re.I)
+_ISO_DATE_RE = re.compile(
+    r'(?<!\d)(?P<year>19\d{2}|20\d{2})[-/](?P<month>\d{1,2})'
+    r'[-/](?P<day>\d{1,2})(?!\d)')
+_COMPACT_DATE_RE = re.compile(
+    r'(?<!\d)(?P<year>19\d{2}|20\d{2})(?P<month>\d{2})'
+    r'(?P<day>\d{2})(?!\d)')
+_US_DATE_RE = re.compile(
+    r'(?<!\d)(?P<month>\d{1,2})/(?P<day>\d{1,2})/'
+    r'(?P<year>19\d{2}|20\d{2})(?!\d)')
 
-    A source may contain unrelated years in a footer, heading, or disclaimer.
-    When the citation omits a year, any conflicting year anywhere in the
-    evidence-bearing entry makes the ancestry exception unsafe. An explicit
-    cited year must agree with the row, and its local occurrence is checked
-    for conflicting years as well.
-    """
-    row_years = set(re.findall(r'\b20\d{2}\b', str(dated or '')))
-    if not row_years:
+
+def _row_day(dated):
+    match = re.match(r'\s*(?P<value>\d{4}-\d{2}-\d{2})',
+                     str(dated or ''))
+    if not match:
+        return None
+    try:
+        return _date.fromisoformat(match.group('value'))
+    except ValueError:
+        return None
+
+
+def _safe_date(year, month, day):
+    try:
+        return _date(int(year), int(month), int(day))
+    except (TypeError, ValueError):
+        return None
+
+
+def _date_values_from_quote(quote, target_year):
+    """Parse only explicit source dates and same-month/cross-month ranges."""
+    text = str(quote or '')
+    values = set()
+    spans = []
+    explicit_years = set(re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', text))
+    if explicit_years and explicit_years != {str(target_year)}:
+        return None
+
+    def add_range(match, start_month, end_month, start_day, end_day, year):
+        chosen_year = int(year or target_year)
+        if chosen_year != target_year:
+            return False
+        first = _safe_date(chosen_year, start_month, start_day)
+        last = _safe_date(chosen_year, end_month, end_day)
+        if not first or not last or last < first:
+            return False
+        if (last - first).days > 370:
+            return False
+        values.update(first + _timedelta(days=offset)
+                      for offset in range((last - first).days + 1))
         return True
+
+    for match in _MONTH_RANGE_RE.finditer(text):
+        start_month = _MONTH_NUMBERS[match.group('month').casefold()]
+        end_month = _MONTH_NUMBERS[(match.group('end_month') or
+                                    match.group('month')).casefold()]
+        if not add_range(match, start_month, end_month, match.group('start'),
+                         match.group('end'), match.group('year')):
+            return None
+        spans.append(match.span())
+
+    for pattern in (_ISO_DATE_RE, _COMPACT_DATE_RE, _US_DATE_RE):
+        for match in pattern.finditer(text):
+            if any(start <= match.start() < end for start, end in spans):
+                continue
+            year = int(match.group('year'))
+            if year != target_year:
+                return None
+            day = _safe_date(year, match.group('month'), match.group('day'))
+            if not day:
+                return None
+            values.add(day)
+            spans.append(match.span())
+
+    for match in _MONTH_DATE_RE.finditer(text):
+        if any(start <= match.start() < end for start, end in spans):
+            continue
+        month = _MONTH_NUMBERS[match.group('month').casefold()]
+        year = int(match.group('year') or target_year)
+        if year != target_year:
+            return None
+        day = _safe_date(year, month, match.group('day'))
+        if not day:
+            return None
+        values.add(day)
+        spans.append(match.span())
+
+    return values or None
+
+
+def _date_evidence_matches(entry, quote, dated):
+    """Require the quoted source date to cover the row's exact day.
+
+    Relative words have no trusted anchor in the registry, so they remain
+    unsupported here. This check does not claim that two independently quoted
+    phrases in one body are the same occurrence; caller-side review is still
+    required for that case.
+    """
+    target = _row_day(dated)
+    if target is None:
+        return False
     quote_norm = _norm(quote)
-    haystack = _norm('\n'.join((entry.subject, entry.body)))
     if not quote_norm:
         return False
+    source_years = set(re.findall(r'\b20\d{2}\b',
+                                  _norm('\n'.join((entry.subject, entry.body)))))
     quote_years = set(re.findall(r'\b20\d{2}\b', quote_norm))
-    source_years = set(re.findall(r'\b20\d{2}\b', haystack))
-    if quote_years:
-        # An explicit year in the writer's citation must agree with the row;
-        # the occurrence-level check below still rejects nearby conflicts.
-        if not quote_years <= row_years:
-            return False
-    elif source_years - row_years:
-        # With an omitted year, a distant heading or calendar-year label is
-        # still evidence that this ancestry exception is unsafe. Stay
-        # conservative rather than treating the unqualified date as proof.
+    if not quote_years and source_years - {str(target.year)}:
         return False
-    start = 0
-    occurrences = []
-    while True:
-        position = haystack.find(quote_norm, start)
-        if position < 0:
-            break
-        occurrences.append(position)
-        start = position + max(1, len(quote_norm))
-    if not occurrences:
-        return False
-    for position in occurrences:
-        window = haystack[max(0, position - 80):
-                          min(len(haystack), position + len(quote_norm) + 80)]
-        years = set(re.findall(r'\b20\d{2}\b', window))
-        # Any conflicting year in the cited occurrence's window makes this
-        # exception unsafe, even if an unrelated same-window footer happens
-        # to contain the row year too.
-        if years and years - row_years:
-            return False
-    return True
+    values = _date_values_from_quote(quote, target.year)
+    return bool(values and target in values)
+
+
+def _date_evidence_year_matches(entry, quote, dated):
+    """Compatibility wrapper for callers that used the old helper name."""
+    return _date_evidence_matches(entry, quote, dated)
 
 
 def _reply_ancestry_proves_root(entry, roots, entries):
@@ -411,6 +502,30 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                     quote = value.get('quote')
                     field_refs[field] = field_ref
                 _evidence(field_entry, quote, substantive=False)
+            selected_root = _source_root(entry, registry.entries)
+            for field, field_ref in field_refs.items():
+                field_entry = by_ref.get(field_ref)
+                field_root = (_source_root(field_entry, registry.entries)
+                              if field_entry is not None else None)
+                if (selected_root is None or field_root is None or
+                        (field_root.mailbox_user_id,
+                         field_root.root_gmail_id) !=
+                        (selected_root.mailbox_user_id,
+                         selected_root.root_gmail_id)):
+                    raise SourceBindingError(
+                        f'{field} evidence must share the same source root')
+            dated = str(row.get('date') or row.get('deadline') or '')
+            if dated:
+                date_entry = (by_ref.get(field_refs.get('date'))
+                              if field_refs.get('date') else entry)
+                date_quote = evidence.get('date')
+                if isinstance(date_quote, dict):
+                    date_quote = date_quote.get('quote')
+                if (date_entry is None or
+                        not _date_evidence_matches(date_entry, date_quote,
+                                                    dated)):
+                    raise SourceBindingError(
+                        'date evidence does not match row occurrence or is unsupported')
             identity = _norm(evidence.get('identity'))
             matching_roots = set()
             for candidate in registry.entries:
@@ -451,7 +566,7 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                         if isinstance(date_quote, dict):
                             date_quote = date_quote.get('quote')
                         if (date_entry is None or
-                                not _date_evidence_year_matches(
+                                not _date_evidence_matches(
                                     date_entry, date_quote, dated)):
                             ancestry_proves_root = False
                 if (not ancestry_proves_root and
