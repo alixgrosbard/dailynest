@@ -6697,7 +6697,8 @@ class DigestSender:
             detail = _esc(' · '.join(part for part in (
                 when, str(row.get('location') or '').strip(),
                 str(row.get('description') or '').strip()) if part))
-            url = self._v2_source_url(note.get('_source_gmail_id'), note.get('_source_subject'))
+            url = self._v2_source_url(
+                note.get('_source_gmail_id'), note.get('_source_subject'), item=row)
             link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">See email</a>'
                     if url else '')
             parts.append(f'<div style="padding:10px 0;border-top:1px solid #E8E1D8;">'

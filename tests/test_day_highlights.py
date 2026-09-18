@@ -185,6 +185,28 @@ def test_attachment_metadata_survives_real_source_binding_and_mailbox_scope():
     assert parsed['events'][0]['day_highlight']['_source_gmail_id'] == 'mail-1'
 
 
+def test_binder_default_mailbox_validates_blank_source_but_rejects_wrong_one():
+    email = {'gmail_id': 'mail-1', 'subject': 'Friday timetable',
+             'body': 'Dismissal: 1:00 PM'}
+    from oneshot_source_binding import build_registry, bind_parsed_rows
+    registry = build_registry([email], FOUNDER, 'box-a')
+    entry = registry.entries[0]
+    parsed = {'events': [{'title': 'Pickup change', 'date': '2026-09-18',
+        'child': 'Alex', 'source_kind': 'email', 'source_ref': entry.source_ref,
+        '_source_grouped_input': True, 'source_evidence': {
+            'identity': 'Dismissal 1:00 PM', 'date': 'Dismissal 1:00 PM'},
+        'day_highlight': {'category': 'temporary_change', 'as_of': '2026-09-18',
+        'confidence': 'high', 'evidence_quote': 'Dismissal: 1:00 PM'}}], 'action_items': []}
+    bind_parsed_rows(parsed, registry, require_groups=True)
+    dh.validate_parsed_highlights(parsed, [email], '2026-09-18', mailbox_user_id='box-a')
+    assert 'day_highlight' in parsed['events'][0]
+    parsed['events'][0]['day_highlight'] = {'category': 'temporary_change',
+        'as_of': '2026-09-18', 'confidence': 'high', 'evidence_quote': 'Dismissal: 1:00 PM'}
+    parsed['events'][0]['source_mailbox_user_id'] = 'wrong-box'
+    dh.validate_parsed_highlights(parsed, [email], '2026-09-18', mailbox_user_id='box-a')
+    assert 'day_highlight' not in parsed['events'][0]
+
+
 def test_active_opening_keeps_normal_rows_and_plain_text_in_sync(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     row = {'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM', 'end_time': '5:00 PM', 'description': 'Central Park green space',

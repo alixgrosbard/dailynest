@@ -68,7 +68,7 @@ def normalize_highlight(raw):
             'evidence_quote': quote}
 
 
-def _source_for(row, note, emails):
+def _source_for(row, note, emails, mailbox_user_id=''):
     """Resolve exactly one source whose subject and body prove the tag."""
     want_subject = _norm(row.get('source_subject'))
     if not want_subject:
@@ -77,7 +77,7 @@ def _source_for(row, note, emails):
                   if isinstance(source, dict)
                   and _norm(source.get('subject')) == want_subject
                   and (not _clean(row.get('source_mailbox_user_id'))
-                       or _clean(source.get('source_mailbox_user_id'))
+                       or _clean(source.get('source_mailbox_user_id') or mailbox_user_id)
                        == _clean(row.get('source_mailbox_user_id')))]
     quote = _norm(note.get('evidence_quote'))
     supported = []
@@ -100,7 +100,7 @@ def _source_for(row, note, emails):
     return source
 
 
-def validate_parsed_highlights(parsed, emails, today_iso):
+def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
     """Drop only invalid tags; all normal Digest rows remain untouched."""
     parsed = parsed or {}
     try:
@@ -117,7 +117,7 @@ def validate_parsed_highlights(parsed, emails, today_iso):
                     str(row.get(day_field) or '')[:10], '%Y-%m-%d').date()
             except (TypeError, ValueError):
                 row_day = None
-            source = (_source_for(row, note, emails)
+            source = (_source_for(row, note, emails, mailbox_user_id=mailbox_user_id)
                       if note and target_day and row_day == target_day
                       and note.get('as_of') == target_day.isoformat() else None)
             source_id = _clean((source or {}).get('gmail_id')

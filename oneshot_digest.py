@@ -4052,7 +4052,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
-            parsed = validate_parsed_highlights(parsed, writer_source, today_iso)
+            parsed = validate_parsed_highlights(
+                parsed, writer_source, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -14001,7 +14002,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                 parsed, emails, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
-            parsed = validate_parsed_highlights(parsed, emails, today_iso)
+            parsed = validate_parsed_highlights(
+                parsed, emails, today_iso, mailbox_user_id=user_id)
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,
