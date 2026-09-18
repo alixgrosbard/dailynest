@@ -2,19 +2,55 @@
 
 from datetime import datetime, timedelta
 from html import escape
+import os
 import re
 from typing import Any, Dict
 from urllib.parse import urlsplit
+from importlib import import_module
+
+from source_email_links import native_gmail_id
 
 DUE_HORIZON_DAYS = 60
 EMPTY_DIAGNOSTIC = "No display items in this window; source completeness unverified"
 SAFE_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 
 
-def _fact_links(fact):
+def _signed_email_url(base_url, user_id, gmail_id):
+    """Use the production signer only when the live secret is configured."""
+    if not os.environ.get("SECRET_KEY") or not user_id or not gmail_id:
+        return ""
+    signer = import_module("digest_sender").signed_email_url
+    return signer(base_url, user_id, gmail_id)
+
+
+def _fact_links(fact, base_url):
     links = []
     for link in fact.get("source_links") or []:
         url = str(link.get("url") or "").strip()
+        kind = str(link.get("kind") or "").strip().casefold()
+        owner = str(link.get("account_user_id") or "").strip()
+        gmail_id = str(link.get("gmail_id") or "").strip()
+        try:
+            parsed_url = urlsplit(url)
+        except ValueError:
+            parsed_url = None
+        hostname = (parsed_url.hostname.casefold()
+                    if parsed_url and parsed_url.hostname else "")
+        is_raw_gmail = hostname == "mail.google.com"
+        is_gmail_lookalike = hostname.startswith("mail.google.com.")
+        if is_gmail_lookalike:
+            # A provider-looking URL on another host is never retained or
+            # upgraded based on a stale envelope field.
+            continue
+        if kind == "gmail" or is_raw_gmail:
+            # Never carry a provider URL into a customer-facing letter. A
+            # Gmail envelope is linkable only when intake retained both the
+            # direct message ID and the server-bound mailbox owner.
+            if not (native_gmail_id(gmail_id) and owner):
+                continue
+            url = _signed_email_url(base_url, owner, gmail_id)
+            if not url:
+                continue
         try:
             scheme = urlsplit(url).scheme.casefold()
         except ValueError:
@@ -55,7 +91,7 @@ def _normal_text(value):
 
 
 def _render_fact(html_parts, text_parts, fact, occurrence=None, *, nested=False,
-                 deadline=False):
+                 deadline=False, base_url="https://dailynest.io"):
     title = str(fact.get("title") or "Untitled")
     details = []
     if occurrence:
@@ -78,7 +114,7 @@ def _render_fact(html_parts, text_parts, fact, occurrence=None, *, nested=False,
     for line in fields:
         if _normal_text(line) != _normal_text(title):
             html_parts.append(f'<div style="color:#554D48">{escape(line)}</div>')
-    links = _fact_links(fact)
+    links = _fact_links(fact, base_url)
     if links:
         html_parts.append(f'<div style="font-size:13px">{links}</div>')
     html_parts.append('</div>')
@@ -98,7 +134,8 @@ def _node_sort(node, occurrences, facts):
 
 
 def render_journal_letter(graph: Dict[str, Any], as_of: str,
-                          horizon_days: int = DUE_HORIZON_DAYS):
+                          horizon_days: int = DUE_HORIZON_DAYS,
+                          base_url: str = "https://dailynest.io"):
     """Render the approved graph without reading other stores or mutating it."""
     facts = {item["fact_id"]: dict(item) for item in graph.get("facts") or []}
     all_occurrences = [dict(item) for item in graph.get("occurrences") or []]
@@ -185,7 +222,7 @@ def render_journal_letter(graph: Dict[str, Any], as_of: str,
         occurrence = render_occurrences.get(node)
         fact_id = (occurrence or {}).get("fact_id") or virtual_nodes[node]
         _render_fact(html_parts, text_parts, visible_facts[fact_id], occurrence,
-                     nested=nested)
+                     nested=nested, base_url=base_url)
         if not occurrence:
             emitted_virtual_facts.add(fact_id)
         else:
@@ -224,7 +261,7 @@ def render_journal_letter(graph: Dict[str, Any], as_of: str,
         text_parts.append("To-do")
         for fact, occurrence in sorted(todos, key=lambda item: item[0].get("title") or ""):
             _render_fact(html_parts, text_parts, fact, occurrence,
-                         deadline=occurrence is not None)
+                         deadline=occurrence is not None, base_url=base_url)
 
     undated = []
     for fact_id, fact in visible_facts.items():
@@ -242,7 +279,8 @@ def render_journal_letter(graph: Dict[str, Any], as_of: str,
         for fact, occurrence in sorted(
                 undated, key=lambda item: (item[0].get("title") or "",
                                            (item[1] or {}).get("time") or "")):
-            _render_fact(html_parts, text_parts, fact, occurrence)
+            _render_fact(html_parts, text_parts, fact, occurrence,
+                         base_url=base_url)
 
     if len(text_parts) == 1:
         html_parts.append(f'<p data-shadow-status="incomplete">{EMPTY_DIAGNOSTIC}</p>')
