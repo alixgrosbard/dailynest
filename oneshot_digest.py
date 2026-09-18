@@ -4039,6 +4039,7 @@ _SOURCE_TRANSFER_FIELDS = frozenset({
     '_source_binding_ref', '_source_archive_token', '_source_field_refs',
     '_source_quote_proof', '_source_quote_proof_source',
     '_source_mailbox_proof', '_source_binding_reason',
+    '_source_email_id_claim', '_source_mailbox_user_id_claim',
 })
 
 
@@ -4230,14 +4231,15 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     record_normalized(parsed)
     original_parsed = deepcopy(parsed)
 
-    def _trusted(result, correction=False):
+    def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
         _resolve_state_updates(result)
         _stamp_bound_source_proof(result)
         # This is the source-binding boundary. Highlight validation runs in
         # the caller after this function returns.
-        record_bound(result, correction=correction)
+        if record:
+            record_bound(result, correction=correction)
         return result
 
     def _resolve_state_updates(result):
@@ -4304,7 +4306,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             record_writer_raw_attempt(retry_data, correction=True)
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
-            return (_fallback(original_parsed, expand_error),
+            return (_fallback(original_parsed, expand_error, correction=True),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
         record_normalized(retry_parsed, correction=True)
@@ -4322,10 +4324,11 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed editorial rows')),
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
                     resp, data)
         try:
-            retry_bound = _trusted(retry_parsed)
+            retry_bound = _trusted(retry_parsed, record=False)
         except SourceBindingError as retry_error:
             bind_parsed_rows_best_effort(
                 retry_parsed, registry, require_groups=True)
@@ -4339,16 +4342,19 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         try:
             _resolve_state_updates(original_parsed)
         except SourceBindingError as state_error:
-            return (_fallback(original_parsed, state_error), resp, data)
+            return (_fallback(original_parsed, state_error, correction=True),
+                    resp, data)
         if not _transfer_retry_sources(original_parsed, retry_bound):
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed editorial rows')),
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
                     resp, data)
         # Keep the original normalized editorial rows and state updates. The
         # correction response contributes only independently validated source
         # metadata, so a reorder or a model rewrite cannot alter the letter.
+        record_bound(original_parsed, correction=True)
         return original_parsed, retry, data
 
 

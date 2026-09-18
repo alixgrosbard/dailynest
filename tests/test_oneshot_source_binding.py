@@ -817,7 +817,66 @@ def test_source_correction_reorders_only_proven_metadata(monkeypatch):
         'gmail-picture', 'gmail-field']
 
 
+@pytest.mark.parametrize('claims', [
+    {'source_email_id': 'abcdef1234567890'},
+    {'source_mailbox_user_id': 'untrusted-mailbox'},
+    {'source_email_id': 'abcdef1234567890',
+     'source_mailbox_user_id': 'untrusted-mailbox'},
+])
+def test_correction_replaces_source_claims_without_rewriting_facts(
+        monkeypatch, claims):
+    import day_highlights as dh
+
+    emails = [{'gmail_id': 'gmail-picture', 'subject': 'Picture notice',
+               'sender': 'School', 'body': 'Picture Day is 2026-09-18.'}]
+    entry = sb.build_registry(emails, 'parent@example.com').entries[0]
+    facts = {'title': 'Picture Day', 'date': '2026-09-18', 'child': 'Alex',
+             'description': 'Bring the form', 'location': 'School hall',
+             'item_id': 'original-item',
+             'day_highlight': {'category': 'one_time_event',
+                               'as_of': '2026-09-18', 'confidence': 'high',
+                               'evidence_quote': 'Picture Day'}}
+    original = {'events': [{**facts, 'source_kind': 'email', **claims}],
+                'action_items': [],
+                'state_updates': [{'kind': 'event', 'item_id': 'original-item',
+                                   'source_refs': [entry.source_ref]}]}
+    corrected = {'source_groups': [{'source_ref': entry.source_ref,
+                                    'events': [{**facts, 'source_evidence': {
+                                        'identity': 'Picture Day',
+                                        'date': '2026-09-18'}}]}],
+                 'action_items': [], 'state_updates': []}
+    first = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(original))])
+    retry = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(corrected))])
+    monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: retry)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
+    with dh.preview_diagnostics() as collector:
+        parsed, _, data = od._normalize_and_bind_sources(
+            original, [{'name': 'Alex'}], emails,
+            {'email': 'parent@example.com'}, 'mailbox-1', object(),
+            'model', 'prompt', first, 'test', True)
+        diagnostics = dh.preview_diagnostics_payload(collector)
+    row = parsed['events'][0]
+    assert row['title'] == 'Picture Day' and row['date'] == '2026-09-18'
+    assert row['child'] == 'Alex' and row['description'] == 'Bring the form'
+    assert row['location'] == 'School hall'
+    assert row['_state_item_id'] == 'original-item'
+    assert row['day_highlight'] == facts['day_highlight']
+    assert row['source_email_id'] == 'gmail-picture'
+    assert row['source_mailbox_user_id'] == 'mailbox-1'
+    assert not row['_source_email_id_claim']
+    assert not row['_source_mailbox_user_id_claim']
+    assert od.verified_source_update(row)
+    assert parsed['_state_updates'][0]['source_email_ids'] == ['gmail-picture']
+    assert parsed['_state_updates'][0]['item_id'] == 'original-item'
+    assert data == original
+    assert diagnostics['stages']['post_binding_initial'] == {}
+    assert diagnostics['stages']['post_binding_correction'] == {
+        'tags': 1, 'invocations': 1}
+
+
 def test_correction_preserves_originally_valid_sibling(monkeypatch):
+    import day_highlights as dh
+
     emails = [
         {'gmail_id': 'gmail-a', 'subject': 'A notice', 'sender': 'School',
          'body': 'Picture Day is 2026-09-18.'},
@@ -855,9 +914,11 @@ def test_correction_preserves_originally_valid_sibling(monkeypatch):
     corrected = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(retry))])
     monkeypatch.setattr(od, '_messages_create', lambda *_a, **_k: corrected)
     monkeypatch.setattr(od, '_log_oneshot_call', lambda *_a, **_k: None)
-    parsed, _, used_data = od._normalize_and_bind_sources(
-        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
-        object(), 'model', 'prompt', first, 'test', True)
+    with dh.preview_diagnostics() as collector:
+        parsed, _, used_data = od._normalize_and_bind_sources(
+            original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+            object(), 'model', 'prompt', first, 'test', True)
+        diagnostics = dh.preview_diagnostics_payload(collector)
     rows = {row['title']: row for row in parsed['events']}
     assert rows['Picture Day']['source_email_id'] == 'gmail-a'
     assert rows['Field Day']['source_email_id'] == 'gmail-b'
@@ -865,6 +926,9 @@ def test_correction_preserves_originally_valid_sibling(monkeypatch):
     assert parsed['_state_updates'][0]['source_mailbox_user_ids'] == [
         'mailbox-1']
     assert used_data['source_groups'][0]['source_ref'] == registry.entries[1].source_ref
+    assert diagnostics['stages']['post_binding_initial'] == {}
+    assert diagnostics['stages']['post_binding_correction'] == {
+        'tags': 0, 'invocations': 1}
 
 
 def test_correction_duplicate_editorial_rows_rejects_source_transfer(monkeypatch):
