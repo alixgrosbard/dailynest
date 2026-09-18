@@ -10,6 +10,12 @@ AMENDMENT = (
     'Activities start at 4:30pm.'
 )
 
+CROSS_EVENT_AMENDMENT = (
+    'Springfield varsity football game remains at 6 PM. '
+    'Riverdale varsity soccer game amended kickoff to 5pm - instead of 6pm. '
+    'Tuesday September 22. Activities start at 4:30pm.'
+)
+
 
 def _parsed():
     return {
@@ -349,3 +355,63 @@ def test_state_store_error_restores_or_drops_projected_amendment(temp_db, monkey
     dropped = oneshot_digest.apply_writer_state_updates(
         temp_db, uid, projected, _emails(), apply_updates=True)
     assert not [row for row in dropped['events'] if 'Soccer' in row['title']]
+
+
+def test_other_event_amendment_cannot_project_or_write_target_schedule(temp_db):
+    """Whole-email token overlap cannot retime a different same-day event."""
+    from oneshot_digest import reconcile_source_backed_schedule_amendments
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    parsed = {
+        'events': [
+            {'title': 'Springfield varsity football game',
+             'date': '2026-09-22 18:00:00', 'time': '', 'child': 'Unknown',
+             '_state_item_id': 'football'},
+            {'title': 'Springfield varsity football game',
+             'date': '2026-09-22', 'time': '5 PM', 'child': 'Unknown'},
+        ], 'action_items': [],
+    }
+    stored = [{
+        'event_id': 'football', 'title': 'Springfield varsity football game',
+        'start_time': '2026-09-22 18:00:00', 'child_name': 'Unknown',
+        'source_email_id': 'old-source', 'source_mailbox_user_id': 'mailbox-1',
+        'created_at': '2026-09-18 08:00:00',
+    }]
+    sources = [{
+        'gmail_id': 'new-source', 'source_mailbox_user_id': 'mailbox-1',
+        'subject': 'Schedule update', 'sender': 'athletics@example.test',
+        'date': '2026-09-21 08:00:00', 'body': CROSS_EVENT_AMENDMENT,
+    }]
+    projected = reconcile_source_backed_schedule_amendments(
+        parsed, stored, sources, '2026-09-21')
+    assert len(projected['events']) == 2
+    assert not projected.get('_source_backed_schedule_updates')
+    assert not projected['events'][1].get('description')
+
+    uid = temp_db.create_user('springfield@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'football', 'Springfield varsity football game',
+        '2026-09-22 18:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='old-source', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-18 08:00:00' "
+                     "WHERE event_id='football'")
+        conn.commit()
+    forged_current_process_update = {
+        'kind': 'event', 'item_id': 'football', 'confirmed': True,
+        'values': {'start_time': '2026-09-22 17:00:00'},
+        'field_quotes': {'start_time': CROSS_EVENT_AMENDMENT},
+        'evidence_quote': CROSS_EVENT_AMENDMENT,
+        'source_email_ids': ['new-source'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-22 18:00:00',
+            'new_value': '2026-09-22 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [forged_current_process_update], sources, schedule_only=True)
+    assert not result['accepted']
+    assert result['skipped'][0]['reason'] == 'unproven_self_contained_amendment'
+    assert temp_db.get_pending_event('football')['start_time'] == \
+        '2026-09-22 18:00:00'

@@ -19,7 +19,7 @@ _AMENDMENT = re.compile(
     + r'\s*(?:[-–—]|but|instead of)\s*(?:not|instead of|was)\s*'
     + _TIME % 'old' + r'\b', re.I)
 _NOISE = {
-    'a', 'an', 'and', 'at', 'for', 'game', 'in', 'of', 'the', 'vs',
+    'a', 'an', 'and', 'at', 'for', 'game', 'in', 'of', 'the', 'vs', 'team',
 }
 _UNCERTAIN_AMENDMENT = re.compile(
     r'\b(?:might|may|maybe|proposed|tentative|could|would)\b', re.I)
@@ -37,6 +37,11 @@ def strip_quoted_tail(body):
     except Exception:
         pass
     text = re.sub(r'<br\s*/?>', '\n', text, flags=re.I)
+    # Paragraph/list boundaries are semantic sentence boundaries once HTML is
+    # flattened.  Retaining them prevents one block's identity from proving
+    # an amendment stated only in the next block.
+    text = re.sub(r'</?(?:p|li|div|tr|h[1-6])\b[^>]*>', '\n', text,
+                  flags=re.I)
     text = re.sub(r'<[^>]+>', ' ', text)
     kept = []
     for line in text.replace('\xa0', ' ').splitlines():
@@ -79,6 +84,15 @@ def explicit_old_to_new(body):
         return None
     sentence = _amendment_sentence(body, matches[0])
     if '?' in sentence or _UNCERTAIN_AMENDMENT.search(sentence):
+        return None
+    sentence_start = body.find(sentence)
+    prefix = sentence[:max(0, matches[0].start() - sentence_start)]
+    # These words qualify the amendment verb itself.  They deliberately do
+    # not inspect the old-clock half of the pair, where "not 7pm" is the
+    # affirmative correction syntax we require.
+    if (re.search(r"\b(?:not|never)(?:\s+\w+){0,2}\s*$", prefix, re.I) or
+            re.search(r"\b\w+n['’]t\s*$", prefix, re.I) or
+            re.search(r"\b(?:if|unless|whether)\b", prefix, re.I)):
         return None
     new, old = clock(matches[0].group('new')), clock(matches[0].group('old'))
     if not new or not old or new == old:
@@ -138,3 +152,244 @@ def has_all_identity_tokens(title, body):
               if token not in _NOISE]
     hay = set(re.findall(r"[a-z0-9]+", str(body or '').casefold()))
     return len(tokens) >= 3 and all(token in hay for token in tokens)
+
+
+def _identity_tokens(title):
+    return [token for token in re.findall(r'[a-z0-9]+', str(title or '').casefold())
+            if token not in _NOISE]
+
+
+def _amendment_proposition(body):
+    """Return the one local clause that states the old-to-new amendment."""
+    text = strip_quoted_tail(body)
+    matches = list(_AMENDMENT.finditer(text))
+    if len(matches) != 1:
+        return ''
+    match = matches[0]
+    sentence = _amendment_sentence(text, match)
+    sentence_start = text.find(sentence)
+    if sentence_start < 0:
+        return ''
+    left = sentence[:max(0, match.start() - sentence_start)]
+    right = sentence[max(0, match.end() - sentence_start):]
+    # A competing event may share a sentence.  Only retain the clause that
+    # actually contains the explicit amendment, never a sibling before a
+    # semicolon, comma-conjunction, or coordinating conjunction.
+    separator = re.compile(
+        r';|,|'
+        r'\b(?:but|while|whereas|however|and)\b', re.I)
+    left_matches = list(separator.finditer(left))
+    if left_matches:
+        left = left[left_matches[-1].end():]
+    right_match = separator.search(right)
+    if right_match:
+        right = right[:right_match.start()]
+    return ' '.join((left + sentence[max(0, match.start() - sentence_start):
+                                        max(0, match.end() - sentence_start)] +
+                     right).split())
+
+
+def _opponent_tokens(text):
+    """Extract distinctive opponent words from a plainly stated vs clause."""
+    match = re.search(
+        r'\b(?:vs\.?|versus)\s+(.+?)(?=\b(?:game|has|amended|changed|'
+        r'moved|plays?|at|kick\s*-?\s*off|kickoff)\b|[.,;!]|$)',
+        str(text or ''), re.I)
+    if not match:
+        return set()
+    return set(_identity_tokens(match.group(1)))
+
+
+def _following_activity_after_amendment(body, day, new_clock):
+    """Keep one labelled activity immediately after the amendment sentence."""
+    text = strip_quoted_tail(body)
+    matches = list(_AMENDMENT.finditer(text))
+    if len(matches) != 1:
+        return ''
+    sentence = _amendment_sentence(text, matches[0])
+    sentence_start = text.find(sentence)
+    if sentence_start < 0:
+        return ''
+    tail = text[sentence_start + len(sentence):].lstrip()
+    following = re.split(r'(?<=[.!?])\s+|\n+', tail)
+    if following and _simple_activity_sentence(following[0]):
+        return following[0]
+    # A single neutral venue reminder can sit between the amendment and a
+    # labelled activity.  It must repeat this occurrence's day and new clock
+    # and cannot name a team, players, game, or sport of its own.
+    if len(following) >= 2:
+        neutral = following[0]
+        clocks = {clock(value) for value in re.findall(
+            r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', neutral, re.I)}
+        named_event = re.search(
+            r'\b(?:game|team|players?|soccer|football|baseball|basketball|'
+            r'varsity|junior varsity)\b', neutral, re.I)
+        venue_cue = re.search(
+            r'\b(?:see|join|arrive|venue|stadium|field|support)\b', neutral,
+            re.I)
+        if (clocks == {new_clock} and names_day(neutral, day) and venue_cue and
+                not named_event and re.search(
+                    r'^\s*(?:events?|activities?)\s+start\s+at\s+'
+                    r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\.?\s*$',
+                    following[1], re.I)):
+            return following[1]
+    return ''
+
+
+def _simple_activity_sentence(text):
+    """Only a standalone labelled activity can become event context."""
+    return bool(re.match(
+        r'^\s*(?:events?|activities?)\s+start\s+at\s+'
+        r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\.?\s*$',
+        str(text or ''), re.I))
+
+
+def _amendment_following_statements(body):
+    """Return the immediate statements after the one amendment sentence."""
+    text = strip_quoted_tail(body)
+    matches = list(_AMENDMENT.finditer(text))
+    if len(matches) != 1:
+        return []
+    sentence = _amendment_sentence(text, matches[0])
+    sentence_start = text.find(sentence)
+    if sentence_start < 0:
+        return []
+    return [part.strip() for part in re.split(
+        r'(?<=[.!?])\s+|\n+', text[sentence_start + len(sentence):])
+        if part.strip()]
+
+
+def _direct_day_is_associated(body, proposition, day, new_clock):
+    """Keep day evidence beside its amendment, never in another event's line."""
+    if names_day(proposition, day):
+        return True
+    following = _amendment_following_statements(body)
+    if not following or not names_day(following[0], day):
+        return False
+    context = following[0]
+    try:
+        target_day = datetime.strptime(str(day)[:10], '%Y-%m-%d')
+    except ValueError:
+        return False
+    month_forms = (target_day.strftime('%B') + r'\s+' + str(target_day.day) +
+                   r'(?:st|nd|rd|th)?|' + target_day.strftime('%b') +
+                   r'\.?\s+' + str(target_day.day) + r'(?:st|nd|rd|th)?|' +
+                   str(target_day.month) + r'/' + str(target_day.day) +
+                   r'(?:/' + str(target_day.year) + r')?|' +
+                   target_day.strftime('%Y-%m-%d'))
+    weekday = (r'(?:' + target_day.strftime('%A') + r',?\s+)?')
+    date_only = weekday + r'(?:' + month_forms + r')'
+    # Only a standalone date or a plainly generic continuation can establish
+    # the occurrence day.  Treat every other named prose line as another
+    # possible event, even if it happens to name the same day.
+    if re.match(r'^\s*' + date_only + r'\.?\s*$', context, re.I):
+        return True
+    if re.match(r'^\s*(?:the|this)\s+(?:game|event)\s+(?:is\s+)?'
+                r'(?:on\s+)?' + date_only + r'\.?\s*$', context, re.I):
+        return True
+    clocks = {clock(value) for value in re.findall(
+        r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', context, re.I)}
+    named_event = re.search(
+        r'\b(?:game|team|players?|soccer|football|baseball|basketball|'
+        r'varsity|junior varsity)\b', context, re.I)
+    # A reminder may establish the day only when it begins with a generic
+    # audience cue followed immediately by this event's corrected clock.
+    # That prevents "See everyone at Springfield football game at 5pm" from
+    # lending another event's day to this amendment.
+    neutral_reminder = re.match(
+        r'^\s*(?:see\s+(?:everyone|you|us)|join\s+us|arrive|support|'
+        r'come\s+along)\s+at\s+(?P<reminder_clock>\d{1,2}(?::\d{2})?\s*'
+        r'(?:a\.?m\.?|p\.?m\.?)\b)', context, re.I)
+    return bool(
+        clocks == {new_clock} and not named_event and neutral_reminder and
+        clock(neutral_reminder.group('reminder_clock')) == new_clock)
+
+
+def _bounded_clauses(statement):
+    """Split one source sentence so a sibling clause cannot lend its clock."""
+    return [part.strip() for part in re.split(
+        r';|,|\b(?:but|while|whereas|however|and)\b', str(statement or ''),
+        flags=re.I) if part.strip()]
+
+
+def _current_acronym_bridge(title, body, proposition, day, new_clock):
+    """Return a second, current same-game statement for one acronym bridge."""
+    raw_acronyms = [word for word in re.findall(r'\b[A-Z]{2,}\b', str(title or ''))]
+    if len(raw_acronyms) != 1:
+        return ''
+    acronym = raw_acronyms[0]
+    tokens = _identity_tokens(title)
+    acronym_token = acronym.casefold()
+    proposition_tokens = set(re.findall(r'[a-z0-9]+', proposition.casefold()))
+    missing = set(tokens) - proposition_tokens
+    if missing != {acronym_token} or not has_identity_phrase(title, proposition):
+        return ''
+    amendment_opponent = _opponent_tokens(proposition)
+    if not amendment_opponent:
+        return ''
+    statements = re.split(r'(?<=[.!?])\s+|\n+', strip_quoted_tail(body))
+    candidates = []
+    for index, statement in enumerate(statements):
+        for clause_index, clause in enumerate(_bounded_clauses(statement)):
+            if not re.search(r'(?<!\w)' + re.escape(acronym) + r'(?!\w)', clause):
+                continue
+            statement_tokens = set(re.findall(r'[a-z0-9]+', clause.casefold()))
+            if len((set(tokens) - {acronym_token}) & statement_tokens) < 2:
+                continue
+            statement_clocks = {clock(value) for value in re.findall(
+                r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', clause, re.I)}
+            if (statement_clocks != {new_clock} or not names_day(clause, day)):
+                continue
+            bridge_opponent = _opponent_tokens(clause)
+            if amendment_opponent <= bridge_opponent:
+                candidates.append((index, clause_index, clause))
+    if len(candidates) != 1:
+        return ''
+    bridge_index, bridge_clause_index, bridge = candidates[0]
+    core_tokens = set(tokens) - {acronym_token}
+    for index, statement in enumerate(statements):
+        for clause_index, clause in enumerate(_bounded_clauses(statement)):
+            if (index, clause_index) == (bridge_index, bridge_clause_index):
+                continue
+            statement_tokens = set(re.findall(r'[a-z0-9]+', clause.casefold()))
+            statement_clocks = {clock(value) for value in re.findall(
+                r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', clause, re.I)}
+            if (statement_clocks == {new_clock} and names_day(clause, day) and
+                    amendment_opponent <= _opponent_tokens(clause) and
+                    len(core_tokens & statement_tokens) >= 2):
+                # A second same-day/time/opponent context can be another team's
+                # occurrence.  Without a real acronym expansion, that ambiguity
+                # is unsafe to resolve automatically.
+                return ''
+    # A labelled activity in the immediately following statement is part of
+    # this source-backed occurrence.  Do not pull activity wording from other
+    # paragraphs or event statements.
+    follow = statements[bridge_index + 1] if bridge_index + 1 < len(statements) else ''
+    if _simple_activity_sentence(follow):
+        return bridge + '\n' + follow
+    return bridge
+
+
+def amendment_identity_context(title, body, day, new_clock):
+    """Return only source prose that safely belongs to this amendment target."""
+    amended = explicit_old_to_new(body)
+    if not amended or amended[1] != new_clock:
+        return ''
+    proposition = _amendment_proposition(body)
+    if not proposition:
+        return ''
+    if (has_all_identity_tokens(title, proposition) and
+            has_identity_phrase(title, proposition)):
+        if not _direct_day_is_associated(body, proposition, day, new_clock):
+            return ''
+        following_activity = _following_activity_after_amendment(
+            body, day, new_clock)
+        return (proposition + '\n' + following_activity
+                if following_activity else proposition)
+    bridge = _current_acronym_bridge(title, body, proposition, day, new_clock)
+    return (proposition + '\n' + bridge) if bridge else ''
+
+
+def amendment_identity_matches(title, body, day, new_clock):
+    """Prove that this title, not another event in the email, was amended."""
+    return bool(amendment_identity_context(title, body, day, new_clock))

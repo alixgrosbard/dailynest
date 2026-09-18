@@ -151,7 +151,7 @@ def _self_contained_amendment_ok(update, target, source, source_timestamp,
     try:
         from source_backed_amendments import (
             SOURCE_BACKED_AMENDMENT_PROOF, explicit_old_to_new,
-            has_all_identity_tokens, has_identity_phrase, names_day)
+            amendment_identity_matches, names_day)
         claim = update.get('_source_backed_amendment') or {}
         if claim.get('proof') is not SOURCE_BACKED_AMENDMENT_PROOF:
             return False
@@ -178,8 +178,9 @@ def _self_contained_amendment_ok(update, target, source, source_timestamp,
                 claim.get('new_value') != new_value or
                 old_value[11:16] != old_clock or new_value[11:16] != new_clock or
                 not names_day(body, old_value[:10]) or
-                not has_all_identity_tokens(target['title'], body) or
-                not has_identity_phrase(target['title'], body)):
+                not amendment_identity_matches(
+                    target['title'], source.get('body'), old_value[:10],
+                    new_clock)):
             return False
         prior = _clock_value(source_timestamp)
         old_timestamp = _clock_value(
@@ -194,21 +195,21 @@ def _self_contained_amendment_ok(update, target, source, source_timestamp,
         return False
 
 
-def _source_backed_activity_detail(body):
+def _source_backed_activity_detail(title, body, day, new_clock):
     """Return one explicitly labelled companion activity, if unambiguous.
 
     An amendment can mention a separately timed pre-event activity.  Keep it
     as context, never as a second schedule change or inferred event clock.
     """
     try:
-        from source_backed_amendments import explicit_old_to_new
-        amended = explicit_old_to_new(body)
-        if not amended:
+        from source_backed_amendments import amendment_identity_context
+        context = amendment_identity_context(title, body, day, new_clock)
+        if not context:
             return ''
         matches = list(re.finditer(
             r'\b(?:events?|activities?)\s+start\s+at\s+'
             r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
-            amended[2], re.I))
+            context, re.I))
         return matches[0].group(0).strip() if len(matches) == 1 else ''
     except (AttributeError, TypeError, ValueError):
         return ''
@@ -573,7 +574,9 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                         'source_subject': sources[source_id]['subject'],
                         'source_sender': sources[source_id]['sender'],
                     })
-                    activity_detail = _source_backed_activity_detail(source_body)
+                    activity_detail = _source_backed_activity_detail(
+                        target['title'], source_body, new_value[:10],
+                        new_value[11:16])
                     prior_description = str(target['description'] or '').strip()
                     if (activity_detail and activity_detail.casefold() not in
                             prior_description.casefold()):

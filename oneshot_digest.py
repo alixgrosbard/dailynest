@@ -10349,7 +10349,7 @@ def reconcile_source_backed_schedule_amendments(
     from briefing_state import _clock_value, _source_clock
     from source_backed_amendments import (
         SOURCE_BACKED_AMENDMENT_PROOF, clock, explicit_old_to_new,
-        has_all_identity_tokens, has_identity_phrase, names_day)
+        amendment_identity_context, amendment_identity_matches, names_day)
 
     parsed = parsed or {}
     events = [row for row in (parsed.get('events') or [])
@@ -10407,8 +10407,8 @@ def reconcile_source_backed_schedule_amendments(
             amended = explicit_old_to_new(body)
             if (not amended or amended[1] != stated_new or
                     not names_day(amended[2], day) or
-                    not has_all_identity_tokens(row.get('title'), amended[2]) or
-                    not has_identity_phrase(row.get('title'), amended[2])):
+                    not amendment_identity_matches(
+                        row.get('title'), body, day, amended[1])):
                 continue
             source_matches.append((source, amended))
         if len(source_matches) != 1:
@@ -10455,8 +10455,9 @@ def reconcile_source_backed_schedule_amendments(
                     state.get('canceled') or invalid_range or
                     not _same_audience(row.get('child'), stored.get('child_name')) or
                     _day(stored) != day or stored_mailbox != source_mailbox or
-                    not has_all_identity_tokens(stored.get('title'), body) or
-                    not has_identity_phrase(stored.get('title'), body) or
+                    not amendment_identity_matches(
+                        stored.get('title'), str(source.get('body') or ''),
+                        day, new_clock) or
                     (stored_clock != old_clock and not already_accepted) or
                     (not already_accepted and not _fresh(source, stored, state))):
                 continue
@@ -10493,9 +10494,11 @@ def reconcile_source_backed_schedule_amendments(
             aliases.append(old_title)
         if aliases:
             row['_context_event_titles'] = aliases
+        identity_context = amendment_identity_context(
+            stored.get('title'), str(source.get('body') or ''), day, new_clock)
         detail = re.search(r'\b(?:events?|activities?)\s+start\s+at\s+'
                            r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
-                           body, re.I)
+                           identity_context, re.I)
         if detail:
             activity_detail = detail.group(0).strip()
             existing_description = str(row.get('description') or '').strip()
