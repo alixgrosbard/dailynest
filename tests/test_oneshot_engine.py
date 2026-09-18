@@ -1306,6 +1306,61 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeyp
     assert captured['html'] in saved[0].read_text(encoding='utf-8')
 
 
+def test_send_shadow_blocks_raw_gmail_source_before_provider_call(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    provider_calls = []
+
+    def _fake_send(*args, **kwargs):
+        provider_calls.append((args, kwargs))
+        return {'id': 'unexpected'}
+
+    invalid_html = (
+        '<a href="https://mail.google.com/mail/u/0/#all/'
+        'abcdef0123456789">See email</a>')
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=(invalid_html, 'brief', 'Subject')), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'beckykatzdavis@gmail.com',
+            client=client, emails=EMAILS)
+
+    assert not provider_calls
+    assert 'raw_gmail_destination' in result['error']
+
+
+def test_send_shadow_delivers_valid_canonical_source_unchanged(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    captured = {}
+    from digest_sender import signed_email_url
+    message_id = 'abcdef0123456789abcdef0123456789'
+    canonical = signed_email_url('https://dailynest.io', 'u1', message_id)
+    valid_html = f'<a href="{canonical}">See email</a>'
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured.update(to=to, subject=subject, html=html, text_body=text_body)
+        return {'id': 're_test'}
+
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=(valid_html, 'brief', 'Subject')), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'beckykatzdavis@gmail.com',
+            client=client, emails=EMAILS)
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert captured['html'].endswith(valid_html)
+    assert captured['html'].startswith('<div style=')
+
+
 def test_resolve_oneshot_model_allowlist():
     assert oneshot_digest.resolve_oneshot_model('') is None
     assert oneshot_digest.resolve_oneshot_model(None) is None
