@@ -459,3 +459,229 @@ def test_runner_rejects_non_task_owned_database_root_before_application_work():
         run_real_grok_comparison({"user": {}, "children": [], "days": []},
                                  task_root=Path("/tmp/not-dailynest"),
                                  transport=lambda request: {})
+
+
+class _FakeClock:
+    def __init__(self):
+        self.value = 0.0
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+def _ok_response():
+    return {
+        "content": [{"type": "text", "text": "ok"}],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+def test_comparison_arm_budgets_are_independent_when_baseline_is_full():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=8,
+        max_output_tokens_per_attempt=8, max_input_chars_total=100,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    transport = lambda request: _ok_response()
+    baseline = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="baseline",
+        comparison=comparison)
+    memory = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison)
+
+    baseline.messages.create(**dict(_request(), max_tokens=8))
+    with pytest.raises(ProviderBudgetError, match="baseline"):
+        baseline.messages.create(**dict(_request(), max_tokens=1))
+    memory.messages.create(**dict(_request(), max_tokens=8))
+
+    assert baseline.budget.requested_output_tokens == 8
+    assert memory.budget.requested_output_tokens == 8
+    assert comparison.requested_output_tokens == 16
+    assert comparison.wire_attempts == 2
+
+
+def test_comparison_memory_budget_does_not_change_baseline_accounting():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=8,
+        max_output_tokens_per_attempt=8, max_input_chars_total=100,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    transport = lambda request: _ok_response()
+    baseline = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="baseline",
+        comparison=comparison)
+    memory = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison)
+
+    memory.messages.create(**dict(_request(), max_tokens=8))
+    assert baseline.budget.wire_attempts == 0
+    assert baseline.budget.requested_output_tokens == 0
+    baseline.messages.create(**dict(_request(), max_tokens=8))
+    assert baseline.budget.wire_attempts == 1
+    assert baseline.budget.requested_output_tokens == 8
+
+
+def test_comparison_aggregate_accounting_is_exact_sum_and_bounded():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=3, max_output_tokens_total=8,
+        max_output_tokens_per_attempt=8, max_input_chars_total=200,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    transport = lambda request: _ok_response()
+    clients = [RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm=arm,
+        comparison=comparison) for arm in ("baseline", "memory")]
+    for client in clients:
+        client.messages.create(**dict(_request(), max_tokens=3))
+        client.messages.create(**dict(_request(), max_tokens=2))
+
+    snapshot = comparison.snapshot()
+    assert snapshot["wire_attempts"] == sum(c.budget.wire_attempts for c in clients)
+    assert snapshot["requested_output_tokens"] == sum(
+        c.budget.requested_output_tokens for c in clients)
+    assert snapshot["input_chars"] == sum(c.budget.input_chars for c in clients)
+    assert snapshot["wire_attempts"] <= comparison.limits.max_wire_attempts
+    assert snapshot["requested_output_tokens"] <= comparison.limits.max_output_tokens_total
+    assert snapshot["input_chars"] <= comparison.limits.max_input_chars_total
+
+
+def test_comparison_deadline_can_stop_second_arm_with_local_budget_remaining():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=8,
+        max_output_tokens_per_attempt=8, max_input_chars_total=100,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(
+        limits, clock=clock, comparison_deadline_seconds=2)
+    comparison.start()
+
+    def transport(request):
+        clock.advance(3)
+        return _ok_response()
+
+    baseline = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="baseline",
+        comparison=comparison)
+    memory = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison)
+    baseline.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="memory.*comparison"):
+        memory.messages.create(**_request())
+    assert memory.budget.wire_attempts == 0
+    assert memory.budget.requested_output_tokens == 0
+    assert memory.budget.remaining_output_tokens == 8
+
+
+def test_arm_deadline_starts_lazily_after_earlier_arm_runs():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=8,
+        max_output_tokens_per_attempt=8, max_input_chars_total=100,
+        overall_deadline_seconds=5)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock,
+                                                comparison_deadline_seconds=200)
+    comparison.start()
+    transport = lambda request: _ok_response()
+    baseline = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="baseline",
+        comparison=comparison)
+    memory = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison)
+    clock.advance(100)
+    baseline.messages.create(**_request())
+    assert baseline.budget.started_at == 100
+    clock.advance(4)
+    memory.messages.create(**_request())
+    assert memory.budget.started_at == 104
+
+
+def test_arm_budget_exhaustion_identifies_arm_without_fake_wire_attempt():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(
+        max_wire_attempts=2, max_output_tokens_total=4,
+        max_output_tokens_per_attempt=4, max_input_chars_total=1000,
+        overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    attempts = []
+    client = RelayMessagesClient(
+        transport=lambda request: attempts.append(request) or _ok_response(),
+        limits=limits, clock=clock, arm="memory", comparison=comparison)
+    client.messages.create(**dict(_request(), max_tokens=4))
+    with pytest.raises(ProviderBudgetError, match="memory.*output token"):
+        client.messages.create(**dict(_request(), max_tokens=1))
+    assert len(attempts) == 1
+    assert client.budget.wire_attempts == 1
+    assert client.budget.incomplete_reasons == ["output_token_budget"]
+
+
+def test_terminal_transport_failure_is_global_and_not_a_second_arm_call():
+    clock = _FakeClock()
+    limits = GrokProviderLimits(overall_deadline_seconds=10)
+    comparison = real_provider.ComparisonBudget(limits, clock=clock)
+    comparison.start()
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        raise TimeoutError("relay pipe read timed out")
+
+    transport_state = real_provider._TransportState()
+    baseline = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="baseline",
+        comparison=comparison, transport_state=transport_state)
+    memory = RelayMessagesClient(
+        transport=transport, limits=limits, clock=clock, arm="memory",
+        comparison=comparison, transport_state=transport_state)
+    with pytest.raises(TimeoutError):
+        baseline.messages.create(**_request())
+    with pytest.raises(ProviderBudgetError, match="global transport"):
+        memory.messages.create(**_request())
+    assert len(attempts) == 1
+    assert memory.calls == []
+    assert comparison.transport_unavailable is True
+
+
+def test_comparison_result_exposes_arm_and_aggregate_accounting_without_bodies():
+    from current_engine_memory_real_provider import run_real_grok_comparison
+
+    root = Path(tempfile.gettempdir()) / (
+        f"dailynest-real-provider-budget-{uuid.uuid4().hex}")
+    fixture = {
+        "user": {"email": "offline-budget@example.com",
+                 "google_id": "budget-google", "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-budget", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z", "subject": "School update",
+            "sender": "school@example.com", "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+    try:
+        result = run_real_grok_comparison(
+            fixture, task_root=root, transport=lambda request: _ok_response(),
+            limits=GrokProviderLimits(max_output_tokens_total=32,
+                                      max_output_tokens_per_attempt=32))
+    finally:
+        for suffix in ("-baseline", "-memory"):
+            shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+    assert set(result["provider"]["arms"]) == {"baseline", "memory"}
+    assert result["provider"]["aggregate"]["wire_attempts"] == sum(
+        result["provider"]["arms"][arm]["wire_attempts"]
+        for arm in ("baseline", "memory"))
+    encoded = json.dumps(result)
+    assert "Maya soccer practice" not in encoded
+    assert "xai-secret" not in encoded

@@ -97,11 +97,121 @@ class GrokProviderLimits:
                 raise ValueError(f"{label} exceeds bounded ceiling")
 
 
-class _Budget:
-    def __init__(self, limits: GrokProviderLimits, clock: Callable[[], float] = time.monotonic):
-        self.limits = limits
+class ComparisonBudget:
+    """One hard budget shared by the two independently metered arms."""
+
+    def __init__(self, arm_limits: GrokProviderLimits, *,
+                 clock: Callable[[], float] = time.monotonic,
+                 comparison_deadline_seconds=None):
+        self.arm_limits = arm_limits
         self.clock = clock
-        self.started_at = clock()
+        self.max_wire_attempts = arm_limits.max_wire_attempts * 2
+        self.max_output_tokens_total = arm_limits.max_output_tokens_total * 2
+        self.max_input_chars_total = arm_limits.max_input_chars_total * 2
+        deadline = (arm_limits.overall_deadline_seconds
+                    if comparison_deadline_seconds is None
+                    else comparison_deadline_seconds)
+        if (isinstance(deadline, bool) or
+                not isinstance(deadline, (int, float)) or
+                not math.isfinite(float(deadline)) or deadline <= 0 or
+                deadline > MAX_OVERALL_DEADLINE_SECONDS):
+            raise ValueError("comparison deadline exceeds bounded ceiling")
+        self.comparison_deadline_seconds = float(deadline)
+        self.limits = SimpleNamespace(
+            max_wire_attempts=self.max_wire_attempts,
+            max_output_tokens_total=self.max_output_tokens_total,
+            max_input_chars_total=self.max_input_chars_total,
+            overall_deadline_seconds=self.comparison_deadline_seconds)
+        self.started_at = None
+        self.wire_attempts = 0
+        self.requested_output_tokens = 0
+        self.input_chars = 0
+        self.incomplete_reasons: list[str] = []
+        self.transport_unavailable = False
+
+    @property
+    def elapsed(self):
+        return 0.0 if self.started_at is None else self.clock() - self.started_at
+
+    def start(self):
+        if self.started_at is None:
+            self.started_at = self.clock()
+
+    def reserve(self, *, arm, requested_output_tokens, input_chars):
+        self.start()
+        if self.elapsed >= self.comparison_deadline_seconds:
+            reason = "comparison_deadline"
+            if reason not in self.incomplete_reasons:
+                self.incomplete_reasons.append(reason)
+            raise ProviderBudgetError(
+                f"{arm}: comparison-wide deadline exhausted")
+        if self.wire_attempts >= self.max_wire_attempts:
+            reason = "comparison_wire_attempt_budget"
+            if reason not in self.incomplete_reasons:
+                self.incomplete_reasons.append(reason)
+            raise ProviderBudgetError(
+                f"{arm}: comparison-wide wire attempt budget exhausted")
+        if self.input_chars + input_chars > self.max_input_chars_total:
+            reason = "comparison_input_character_budget"
+            if reason not in self.incomplete_reasons:
+                self.incomplete_reasons.append(reason)
+            raise ProviderBudgetError(
+                f"{arm}: comparison-wide input character budget exhausted")
+        if (self.requested_output_tokens + requested_output_tokens
+                > self.max_output_tokens_total):
+            reason = "comparison_output_token_budget"
+            if reason not in self.incomplete_reasons:
+                self.incomplete_reasons.append(reason)
+            raise ProviderBudgetError(
+                f"{arm}: comparison-wide output token budget exhausted")
+        self.wire_attempts += 1
+        self.requested_output_tokens += requested_output_tokens
+        self.input_chars += input_chars
+
+    def mark_transport_unavailable(self, reason):
+        self.transport_unavailable = True
+        if reason not in self.incomplete_reasons:
+            self.incomplete_reasons.append(reason)
+        if "transport_unavailable" not in self.incomplete_reasons:
+            self.incomplete_reasons.append("transport_unavailable")
+
+    def snapshot(self):
+        return {
+            "wire_attempts": self.wire_attempts,
+            "requested_output_tokens": self.requested_output_tokens,
+            "input_chars": self.input_chars,
+            "configured_ceilings": {
+                "max_wire_attempts": self.max_wire_attempts,
+                "max_output_tokens_total": self.max_output_tokens_total,
+                "max_input_chars_total": self.max_input_chars_total,
+                "comparison_deadline_seconds": self.comparison_deadline_seconds,
+            },
+            "elapsed_budget_state": {
+                "started": self.started_at is not None,
+                "elapsed_seconds": self.elapsed,
+                "deadline_seconds": self.comparison_deadline_seconds,
+                "deadline_exhausted": self.elapsed >= self.comparison_deadline_seconds,
+            },
+            "incomplete_reasons": list(self.incomplete_reasons),
+            "transport_unavailable": self.transport_unavailable,
+        }
+
+
+class _TransportState:
+    def __init__(self):
+        self.unavailable = False
+        self.reason = None
+
+
+class _Budget:
+    def __init__(self, limits: GrokProviderLimits, *, arm,
+                 comparison: ComparisonBudget,
+                 clock: Callable[[], float] = time.monotonic):
+        self.limits = limits
+        self.arm = arm
+        self.comparison = comparison
+        self.clock = clock
+        self.started_at = None
         self.wire_attempts = 0
         self.requested_output_tokens = 0
         self.input_chars = 0
@@ -109,31 +219,54 @@ class _Budget:
 
     @property
     def elapsed(self):
-        return self.clock() - self.started_at
+        return 0.0 if self.started_at is None else self.clock() - self.started_at
+
+    @property
+    def remaining_output_tokens(self):
+        return max(0, self.limits.max_output_tokens_total -
+                   self.requested_output_tokens)
+
+    def _fail(self, reason, message):
+        if reason not in self.incomplete_reasons:
+            self.incomplete_reasons.append(reason)
+        raise ProviderBudgetError(f"{self.arm}: {message}")
 
     def reserve(self, request: dict) -> dict:
+        if self.started_at is None:
+            self.started_at = self.clock()
         if self.elapsed >= self.limits.overall_deadline_seconds:
-            self.incomplete_reasons.append("overall_deadline")
-            raise ProviderBudgetError("overall provider deadline exhausted")
+            self._fail("arm_deadline", "arm-local provider deadline exhausted")
         if self.wire_attempts >= self.limits.max_wire_attempts:
-            self.incomplete_reasons.append("wire_attempt_budget")
-            raise ProviderBudgetError("wire attempt budget exhausted")
-        requested = _safe_int(request.get("max_tokens"), "max_tokens")
+            self._fail("wire_attempt_budget", "wire attempt budget exhausted")
+        try:
+            requested = _safe_int(request.get("max_tokens"), "max_tokens")
+        except ProviderBudgetError as exc:
+            raise ProviderBudgetError(f"{self.arm}: {exc}") from exc
         if requested <= 0:
-            raise ProviderBudgetError("max_tokens must be positive")
+            self._fail("invalid_max_tokens", "max_tokens must be positive")
         requested = min(requested, self.limits.max_output_tokens_per_attempt)
         input_chars = _input_chars(request)
         if self.input_chars + input_chars > self.limits.max_input_chars_total:
-            self.incomplete_reasons.append("input_character_budget")
-            raise ProviderBudgetError("input character budget exhausted")
+            self._fail("input_character_budget", "input character budget exhausted")
         remaining = self.limits.max_output_tokens_total - self.requested_output_tokens
         if remaining <= 0:
-            self.incomplete_reasons.append("output_token_budget")
-            raise ProviderBudgetError("cumulative output token budget exhausted")
+            self._fail("output_token_budget", "cumulative output token budget exhausted")
         if requested > remaining:
             requested = remaining
-        timeout = min(float(self.limits.request_timeout_seconds),
-                      max(0.001, self.limits.overall_deadline_seconds - self.elapsed))
+        try:
+            self.comparison.reserve(
+                arm=self.arm, requested_output_tokens=requested,
+                input_chars=input_chars)
+        except ProviderBudgetError:
+            for reason in self.comparison.incomplete_reasons:
+                if reason not in self.incomplete_reasons:
+                    self.incomplete_reasons.append(reason)
+            raise
+        timeout = min(
+            float(self.limits.request_timeout_seconds),
+            max(0.001, self.limits.overall_deadline_seconds - self.elapsed),
+            max(0.001, self.comparison.comparison_deadline_seconds -
+                self.comparison.elapsed))
         outgoing = dict(request)
         outgoing["max_tokens"] = requested
         outgoing["_timeout_seconds"] = timeout
@@ -143,6 +276,29 @@ class _Budget:
         self.requested_output_tokens += requested
         self.input_chars += input_chars
         return outgoing
+
+    def snapshot(self):
+        return {
+            "arm": self.arm,
+            "wire_attempts": self.wire_attempts,
+            "requested_output_tokens": self.requested_output_tokens,
+            "input_chars": self.input_chars,
+            "configured_ceilings": {
+                "max_wire_attempts": self.limits.max_wire_attempts,
+                "max_output_tokens_per_attempt": self.limits.max_output_tokens_per_attempt,
+                "max_output_tokens_total": self.limits.max_output_tokens_total,
+                "max_input_chars_total": self.limits.max_input_chars_total,
+                "request_timeout_seconds": self.limits.request_timeout_seconds,
+                "overall_deadline_seconds": self.limits.overall_deadline_seconds,
+            },
+            "elapsed_budget_state": {
+                "started": self.started_at is not None,
+                "elapsed_seconds": self.elapsed,
+                "deadline_seconds": self.limits.overall_deadline_seconds,
+                "deadline_exhausted": self.elapsed >= self.limits.overall_deadline_seconds,
+            },
+            "incomplete_reasons": list(self.incomplete_reasons),
+        }
 
 
 def _input_chars(value) -> int:
@@ -262,22 +418,28 @@ class RelayMessagesClient:
     """Small Anthropic-shaped client backed by a callable wire transport."""
 
     def __init__(self, *, transport: Callable[[dict], dict], limits=None,
-                 api_key=None, clock=time.monotonic, model=None):
+                 api_key=None, clock=time.monotonic, model=None,
+                 arm="unassigned", comparison=None, transport_state=None):
         if not callable(transport):
             raise TypeError("transport must be callable")
         self._transport = transport
         self.messages = self
         self.limits = limits or GrokProviderLimits()
-        self.budget = _Budget(self.limits, clock=clock)
+        self.arm = arm
+        self.comparison = comparison or ComparisonBudget(self.limits, clock=clock)
+        self.budget = _Budget(self.limits, arm=arm, comparison=self.comparison,
+                              clock=clock)
         self._api_key = api_key or ""
         self._approved_model = model
         self.calls = []
         self.raw_responses = []
         self._lock = threading.Lock()
-        self._transport_unavailable = False
+        self._transport_state = transport_state or _TransportState()
 
     def _mark_transport_unavailable(self, reason):
-        self._transport_unavailable = True
+        self._transport_state.unavailable = True
+        self._transport_state.reason = reason
+        self.comparison.mark_transport_unavailable(reason)
         if reason not in self.budget.incomplete_reasons:
             self.budget.incomplete_reasons.append(reason)
         if "transport_unavailable" not in self.budget.incomplete_reasons:
@@ -286,10 +448,12 @@ class RelayMessagesClient:
     def create(self, **kwargs):
         with self._lock:
             request = dict(kwargs)
-            if self._transport_unavailable:
+            if (self._transport_state.unavailable or
+                    self.comparison.transport_unavailable):
                 if "transport_unavailable" not in self.budget.incomplete_reasons:
                     self.budget.incomplete_reasons.append("transport_unavailable")
-                raise ProviderBudgetError("relay transport unavailable")
+                raise ProviderBudgetError(
+                    f"{self.arm}: global transport unavailable")
             validate_xai_endpoint(request.pop("base_url", XAI_ENDPOINT))
             if "redirect" in request or "url" in request:
                 raise RelayHTTPError("arbitrary relay destinations are not allowed")
@@ -602,7 +766,20 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     cleanup = {"exited": True, "terminated": False}
     if transport is None:
         process, transport = start_grok_relay(model=model, limits=limits)
-    client = RelayMessagesClient(transport=transport, limits=limits, model=model)
+    comparison = ComparisonBudget(limits)
+    comparison.start()
+    transport_state = _TransportState()
+    clients = {
+        arm: RelayMessagesClient(
+            transport=transport, limits=limits, model=model, arm=arm,
+            comparison=comparison, transport_state=transport_state)
+        for arm in ("baseline", "memory")
+    }
+    aggregate_ceilings = comparison.snapshot()["configured_ceilings"]
+    arm_ceilings = {
+        arm: client.budget.snapshot()["configured_ceilings"]
+        for arm, client in clients.items()
+    }
     metadata = {
         "provider": "xai",
         "model": model,
@@ -613,6 +790,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "max_output_tokens_per_attempt": limits.max_output_tokens_per_attempt,
         "max_output_tokens_total": limits.max_output_tokens_total,
         "max_input_chars_total": limits.max_input_chars_total,
+        "comparison_deadline_seconds": comparison.comparison_deadline_seconds,
+        "arm_ceilings": arm_ceilings,
+        "aggregate_ceilings": aggregate_ceilings,
         "budget_actor": "parent",
         "relay_wire_output_ceiling": 8192,
         "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
@@ -627,7 +807,12 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
             "ONESHOT_XAI_MODEL": model,
         },
     }
-    factory = lambda **_kwargs: client
+
+    def factory(*, arm, **_kwargs):
+        if arm not in clients:
+            raise ValueError("provider client arm is not approved")
+        return clients[arm]
+
     try:
         arm_roots = [root.with_name(root.name + suffix)
                      for suffix in ("-baseline", "-memory")]
@@ -644,15 +829,26 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     finally:
         if process is not None:
             cleanup = close_grok_relay(process)
-    budget = client.budget
+    aggregate = comparison.snapshot()
+    arm_reports = {
+        arm: client.budget.snapshot() for arm, client in clients.items()
+    }
+    incomplete_reasons = list(dict.fromkeys(
+        reason for client in clients.values()
+        for reason in client.budget.incomplete_reasons))
+    incomplete_reasons.extend(
+        reason for reason in aggregate["incomplete_reasons"]
+        if reason not in incomplete_reasons)
     result["provider"] = {
         "provider": "xai",
         "model": model,
         "endpoint": XAI_ENDPOINT,
-        "wire_attempts": budget.wire_attempts,
-        "requested_output_tokens": budget.requested_output_tokens,
-        "input_chars": budget.input_chars,
-        "incomplete_reasons": list(budget.incomplete_reasons),
+        "wire_attempts": aggregate["wire_attempts"],
+        "requested_output_tokens": aggregate["requested_output_tokens"],
+        "input_chars": aggregate["input_chars"],
+        "incomplete_reasons": incomplete_reasons,
+        "arms": arm_reports,
+        "aggregate": aggregate,
         "relay_cleanup": cleanup,
         "credentials_in_parent_artifacts": False,
         "budget_actor": "parent",
@@ -660,9 +856,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
-        "provider_attempted": bool(budget.wire_attempts and not transport_test),
+        "provider_attempted": bool(aggregate["wire_attempts"] and not transport_test),
     }
-    if budget.incomplete_reasons:
+    if incomplete_reasons:
         result["incomplete_reasons"] = list(dict.fromkeys(
             list(result.get("incomplete_reasons") or []) +
             ["provider_budget_or_transport"]))

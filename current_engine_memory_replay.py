@@ -918,12 +918,14 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     }
                 budget = getattr(client, "budget", None)
                 if budget is not None:
-                    evidence["provider_status"] = {
-                        "wire_attempts": budget.wire_attempts,
-                        "requested_output_tokens": budget.requested_output_tokens,
-                        "input_chars": budget.input_chars,
-                        "incomplete_reasons": list(budget.incomplete_reasons),
-                    }
+                    snapshot = getattr(budget, "snapshot", None)
+                    evidence["provider_status"] = (
+                        snapshot() if callable(snapshot) else {
+                            "wire_attempts": budget.wire_attempts,
+                            "requested_output_tokens": budget.requested_output_tokens,
+                            "input_chars": budget.input_chars,
+                            "incomplete_reasons": list(budget.incomplete_reasons),
+                        })
                 evidence["source_coverage"] = _source_coverage(
                     parsed, sources, trusted_source_receipts)
                 # Persist each evidence item independently. If a renderer or
