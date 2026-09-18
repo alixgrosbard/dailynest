@@ -63,6 +63,10 @@ def _source_map(current_sources):
                 'timestamp': timestamp,
                 'source_series_key': source.get('source_series_key'),
                 'body': str(source.get('body') or ''),
+                'mailbox_user_id': str(
+                    source.get('source_mailbox_user_id') or '').strip(),
+                'subject': str(source.get('subject') or '').strip(),
+                'sender': str(source.get('sender') or '').strip(),
             }
     return out
 
@@ -139,6 +143,75 @@ def _valid_link(conn, user_id, action, event_id):
             _child(action['child_name']) == _child(event['child_name']) and
             bool(_date(action['deadline'])) and
             _date(action['deadline']) == _date(event['start_time']))
+
+
+def _self_contained_amendment_ok(update, target, source, source_timestamp,
+                                 previous=None):
+    """Validate the exceptional old-to-new source statement at write time."""
+    try:
+        from source_backed_amendments import (
+            SOURCE_BACKED_AMENDMENT_PROOF, explicit_old_to_new,
+            has_all_identity_tokens, has_identity_phrase, names_day)
+        claim = update.get('_source_backed_amendment') or {}
+        if claim.get('proof') is not SOURCE_BACKED_AMENDMENT_PROOF:
+            return False
+        values = update.get('values') or {}
+        if set(values) != {'start_time'}:
+            return False
+        if target['dismissed_at'] or target['hidden_at']:
+            return False
+        if previous is not None and previous['canceled']:
+            return False
+        source_mailbox = str(source.get('mailbox_user_id') or '').strip()
+        target_mailbox = str(target['source_mailbox_user_id'] or '').strip()
+        if not source_mailbox or source_mailbox != target_mailbox:
+            return False
+        amended = explicit_old_to_new(source.get('body'))
+        if not amended:
+            return False
+        old_clock, new_clock, body = amended
+        old_value = _normalized_schedule_value('start_time', target['start_time'])
+        new_value = _normalized_schedule_value('start_time', values.get('start_time'))
+        if (not old_value or not new_value or old_value == new_value or
+                old_value[:10] != new_value[:10] or
+                claim.get('old_value') != old_value or
+                claim.get('new_value') != new_value or
+                old_value[11:16] != old_clock or new_value[11:16] != new_clock or
+                not names_day(body, old_value[:10]) or
+                not has_all_identity_tokens(target['title'], body) or
+                not has_identity_phrase(target['title'], body)):
+            return False
+        prior = _clock_value(source_timestamp)
+        old_timestamp = _clock_value(
+            previous['source_timestamp'] if previous is not None else
+            target['created_at'])
+        source_day = datetime.fromisoformat(source_timestamp).date()
+        occurrence_day = datetime.strptime(old_value[:10], '%Y-%m-%d').date()
+        return bool(prior is not None and old_timestamp is not None and
+                    prior > old_timestamp and
+                    abs((source_day - occurrence_day).days) <= 31)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _source_backed_activity_detail(body):
+    """Return one explicitly labelled companion activity, if unambiguous.
+
+    An amendment can mention a separately timed pre-event activity.  Keep it
+    as context, never as a second schedule change or inferred event clock.
+    """
+    try:
+        from source_backed_amendments import explicit_old_to_new
+        amended = explicit_old_to_new(body)
+        if not amended:
+            return ''
+        matches = list(re.finditer(
+            r'\b(?:events?|activities?)\s+start\s+at\s+'
+            r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
+            amended[2], re.I))
+        return matches[0].group(0).strip() if len(matches) == 1 else ''
+    except (AttributeError, TypeError, ValueError):
+        return ''
 
 
 def _skip(bucket, update, reason):
@@ -377,21 +450,29 @@ def apply_state_updates(conn, user_id, updates, current_sources,
             if not isinstance(field_quotes, dict):
                 _skip(result['skipped'], update, 'unproven_field_value')
                 continue
+        previous = conn.execute(
+            'SELECT * FROM briefing_item_state WHERE user_id=? '
+            'AND item_kind=? AND item_id=?', (user_id, kind, item_id)).fetchone()
+        self_contained_amendment = bool(
+            schedule_only and _self_contained_amendment_ok(
+                update, target, sources[source_id], source_timestamp, previous))
+        if (schedule_only and update.get('_source_backed_amendment') and
+                not self_contained_amendment):
+            _skip(result['skipped'], update, 'unproven_self_contained_amendment')
+            continue
         allowed_statuses = {'canceled', 'active'} if kind == 'event' else {'completed'}
         if status and status not in allowed_statuses:
             _skip(result['skipped'], update, 'invalid_status')
             continue
 
-        previous = conn.execute(
-            'SELECT * FROM briefing_item_state WHERE user_id=? '
-            'AND item_kind=? AND item_id=?', (user_id, kind, item_id)).fetchone()
-        if previous is None:
+        if previous is None and not self_contained_amendment:
             _skip(result['skipped'], update, 'missing_source_baseline')
             continue
         only_series_metadata = bool(update.get('source_series_key')) and not (
             update.get('status') or update.get('values') or
             update.get('linked_event_id'))
-        if (previous is not None and not only_series_metadata and
+        if (previous is not None and not self_contained_amendment and
+                not only_series_metadata and
                 not schedule_only and
                 _clock_value(source_timestamp) <=
                 _clock_value(previous['source_timestamp'])):
@@ -411,36 +492,47 @@ def apply_state_updates(conn, user_id, updates, current_sources,
 
         accepted_schedule = []
         if schedule_only:
-            for field, new_raw in values.items():
-                old_raw = target[field]
-                old_value = _normalized_schedule_value(field, old_raw)
-                new_value = _normalized_schedule_value(field, new_raw)
-                field_quote = str(field_quotes.get(field) or '').strip()
-                old_clock = len(old_value) > 10
-                new_clock = len(new_value) > 10
-                if (not old_value or not new_value or old_value == new_value or
-                        old_clock != new_clock or
-                        len(field_quote.split()) < 3 or
-                        not _quote_in_source(field_quote, source_body) or
-                        not _quote_supports_schedule_value(
-                            field, new_value, field_quote)):
-                    continue
-                try:
-                    baseline = json.loads(previous['provenance_json'] or '{}')
-                except (TypeError, ValueError):
-                    baseline = {}
-                old_proof = (baseline.get('schedule_fields') or {}).get(field) or {}
-                if (old_proof.get('value') != old_value or
-                        not old_proof.get('evidence_quote') or
-                        not old_proof.get('source_timestamp') or
-                        _clock_value(source_timestamp) <=
-                        _clock_value(old_proof.get('source_timestamp'))):
-                    continue
-                change_id = _schedule_change_id(
-                    user_id, item_id, field, old_value, new_value,
-                    source_id, source_timestamp)
-                accepted_schedule.append((field, old_value, new_value,
-                                          field_quote, change_id))
+            if self_contained_amendment:
+                old_value = _normalized_schedule_value(
+                    'start_time', target['start_time'])
+                new_value = _normalized_schedule_value(
+                    'start_time', values.get('start_time'))
+                accepted_schedule.append((
+                    'start_time', old_value, new_value, source_body,
+                    _schedule_change_id(user_id, item_id, 'start_time',
+                                        old_value, new_value, source_id,
+                                        source_timestamp)))
+            else:
+                for field, new_raw in values.items():
+                    old_raw = target[field]
+                    old_value = _normalized_schedule_value(field, old_raw)
+                    new_value = _normalized_schedule_value(field, new_raw)
+                    field_quote = str(field_quotes.get(field) or '').strip()
+                    old_clock = len(old_value) > 10
+                    new_clock = len(new_value) > 10
+                    if (not old_value or not new_value or old_value == new_value or
+                            old_clock != new_clock or
+                            len(field_quote.split()) < 3 or
+                            not _quote_in_source(field_quote, source_body) or
+                            not _quote_supports_schedule_value(
+                                field, new_value, field_quote)):
+                        continue
+                    try:
+                        baseline = json.loads(previous['provenance_json'] or '{}')
+                    except (TypeError, ValueError):
+                        baseline = {}
+                    old_proof = (baseline.get('schedule_fields') or {}).get(field) or {}
+                    if (old_proof.get('value') != old_value or
+                            not old_proof.get('evidence_quote') or
+                            not old_proof.get('source_timestamp') or
+                            _clock_value(source_timestamp) <=
+                            _clock_value(old_proof.get('source_timestamp'))):
+                        continue
+                    change_id = _schedule_change_id(
+                        user_id, item_id, field, old_value, new_value,
+                        source_id, source_timestamp)
+                    accepted_schedule.append((field, old_value, new_value,
+                                              field_quote, change_id))
             if not accepted_schedule:
                 _skip(result['skipped'], update, 'unproven_field_value')
                 continue
@@ -473,6 +565,20 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                        {k: values[k] for k in ('start_time',)
                         if k in values and str(values[k]).strip()})
             if allowed:
+                if self_contained_amendment:
+                    allowed.update({
+                        'source_email_id': source_id,
+                        'source_mailbox_user_id': sources[source_id][
+                            'mailbox_user_id'],
+                        'source_subject': sources[source_id]['subject'],
+                        'source_sender': sources[source_id]['sender'],
+                    })
+                    activity_detail = _source_backed_activity_detail(source_body)
+                    prior_description = str(target['description'] or '').strip()
+                    if (activity_detail and activity_detail.casefold() not in
+                            prior_description.casefold()):
+                        allowed['description'] = ' '.join(part for part in (
+                            prior_description, activity_detail) if part)
                 assignments = ','.join(f'{field}=?' for field in allowed)
                 conn.execute(f'UPDATE pending_events SET {assignments} '
                              'WHERE event_id=? AND user_id=?',
@@ -480,7 +586,8 @@ def apply_state_updates(conn, user_id, updates, current_sources,
             # A newer, explicitly cited reinstatement clears cancellation.
             # A date edit alone retains it.
             canceled = (1 if status == 'canceled' else 0 if status == 'active'
-                        else int(previous['canceled']))
+                        else int(previous['canceled']) if previous is not None
+                        else 0)
         else:
             if status == 'completed':
                 conn.execute('UPDATE action_items SET done=1, done_at=? '
@@ -493,7 +600,8 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                           'source_timestamp': source_timestamp}
         if schedule_only:
             try:
-                prior_provenance = json.loads(previous['provenance_json'] or '{}')
+                prior_provenance = json.loads(
+                    previous['provenance_json'] if previous is not None else '{}')
             except (TypeError, ValueError):
                 prior_provenance = {}
             schedule_provenance = dict(
