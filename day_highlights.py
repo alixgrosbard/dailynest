@@ -142,13 +142,41 @@ def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
     return parsed
 
 
+def _clock_signature(value):
+    """Match the renderer's accepted clock formats for signature stability."""
+    text = _clean(value).replace('.', '')
+    stamped = re.match(r'^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})', text)
+    if stamped:
+        return stamped.group(1)
+    for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+        try:
+            return datetime.strptime(text.upper(), fmt).strftime('%H:%M')
+        except ValueError:
+            continue
+    return ''
+
+
+def _event_day_signature(row):
+    """Treat a renderer-added matching clock as the same event fact."""
+    raw = _clean(row.get('date'))
+    day = raw[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', raw) else raw
+    stamped_clock = _clock_signature(raw)
+    time_clock = _clock_signature(row.get('time'))
+    if stamped_clock and time_clock and stamped_clock != time_clock:
+        return f'{day}|{stamped_clock}!{time_clock}'
+    return f'{day}|{stamped_clock or time_clock}'
+
+
 def _row_signature(row, day_field):
     """A later repair invalidates a pre-repair tag instead of retargeting it."""
-    return [_clean(row.get(field)) for field in (
-        'title' if day_field == 'date' else 'task', day_field, 'time',
-        'end_time', 'child', 'location', 'description', 'urgency', 'gmail_id',
-        'source_email_id', 'source_subject', 'source_mailbox_user_id',
-        '_source_binding_ref')]
+    day_value = (_event_day_signature(row) if day_field == 'date'
+                 else _clean(row.get(day_field)))
+    title_key = 'title' if day_field == 'date' else 'task'
+    return [_clean(row.get(title_key)), day_value] + [
+        _clean(row.get(field)) for field in (
+            'time', 'end_time', 'child', 'location', 'description', 'urgency',
+            'gmail_id', 'source_email_id', 'source_subject',
+            'source_mailbox_user_id', '_source_binding_ref')]
 
 
 def collect_highlights(parsed, visible, today_iso):
