@@ -24,3 +24,8 @@ def test_calendar_needs_verified_callback():
 def test_existing_noninert_link_is_untouched(monkeypatch):
  monkeypatch.setenv('SECRET_KEY','secret'); src='<table data-dn-briefing-id="event:event-1"><a href="https://dailynest.io/email/item/event/event-1">See email</a></table>'
  out,st=h.patch(src,owner_id=O,db=DB(cur('a'*32)),parsed=saved()); assert out==src and st['patched']==0
+def test_legacy_id_without_reviewed_proof_stays_inert(monkeypatch):
+ monkeypatch.setenv('SECRET_KEY','secret')
+ parsed={'events':[dict(saved()['events'][0], _source_quote_proof='')]}
+ out,st=h.patch(html(),owner_id=O,db=DB(cur('a'*32)),parsed=parsed)
+ assert out==html() and st['patched']==0
