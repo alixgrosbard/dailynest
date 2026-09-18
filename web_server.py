@@ -13850,10 +13850,8 @@ def _attachment_filename(part, attachment_id):
     return raw[:180] or 'attachment.bin'
 
 
-def _load_gmail_attachment(service, message_id, attachment_id):
-    """Fetch one exact, bounded attachment after validating MIME membership."""
-    message = service.users().messages().get(
-        userId='me', id=message_id, format='full').execute()
+def _gmail_attachment_part_for_download(message, attachment_id):
+    """Find and size-check one attachment before downloading its bytes."""
     attachment_parts = list(_gmail_attachment_parts(message.get('payload') or {}))
     matching_parts = [candidate for candidate in attachment_parts
                       if str((candidate.get('body') or {}).get(
@@ -13866,16 +13864,12 @@ def _load_gmail_attachment(service, message_id, attachment_id):
         raise ValueError('attachment size is invalid')
     if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
         raise OverflowError('attachment is too large')
-    payload = service.users().messages().attachments().get(
-        userId='me', messageId=message_id, id=attachment_id).execute()
-    encoded = str((payload or {}).get('data') or '')
-    if not re.fullmatch(r'[A-Za-z0-9_-]*={0,2}', encoded):
-        raise ValueError('attachment data is malformed')
-    if len(encoded) > (MAX_SOURCE_ATTACHMENT_BYTES * 4 // 3 + 8):
-        raise OverflowError('attachment is too large')
-    decoded = base64.b64decode(
-        (encoded + '=' * (-len(encoded) % 4)).encode('ascii'),
-        altchars=b'-_', validate=True)
+    return part
+
+
+def _validate_gmail_attachment(message, attachment_id, decoded):
+    """Validate one already-fetched attachment against its source MIME tree."""
+    part = _gmail_attachment_part_for_download(message, attachment_id)
     if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
         raise OverflowError('attachment is too large')
     return part, decoded
@@ -13887,6 +13881,10 @@ def download_item_email_attachment(kind, item_id, attachment_id):
     from source_email_links import (verify_item_attachment_token,
                                     owned_source_row, authorized_mailbox,
                                     native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
     user_id = (request.args.get('u') or '').strip()
     source = (request.args.get('s') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
@@ -13904,12 +13902,17 @@ def download_item_email_attachment(kind, item_id, attachment_id):
         if (not native_gmail_id(source) or not mailbox
                 or not authorized_mailbox(db, user_id, mailbox)):
             return _email_unavailable('This attachment is unavailable.', 404)
-        creds = get_user_credentials(mailbox)
-        if not creds:
-            return _email_unavailable('Your inbox connection is unavailable.', 503)
-        from googleapiclient.discovery import build as gbuild
-        service = gbuild('gmail', 'v1', credentials=creds)
-        part, decoded = _load_gmail_attachment(service, source, attachment_id)
+        def provider_phase():
+            creds = get_user_credentials(mailbox, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, source, attachment_id,
+                preflight=_gmail_attachment_part_for_download,
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -13920,6 +13923,10 @@ def download_item_email_attachment(kind, item_id, attachment_id):
         return _email_unavailable('This attachment is too large to open.', 413)
     except (ValueError, binascii.Error, UnicodeError):
         return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
     except Exception:
         return _email_unavailable('This attachment is temporarily unavailable.', 503)
 
@@ -13929,6 +13936,10 @@ def download_email_attachment(message_id, attachment_id):
     """Download an attachment from a directly authorized source message."""
     from source_email_links import (verify_email_attachment_token,
                                     authorized_mailbox, native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
     user_id = (request.args.get('u') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
     token = (request.args.get('t') or '').strip()
@@ -13942,12 +13953,17 @@ def download_email_attachment(message_id, attachment_id):
         if not native_gmail_id(message_id) or not authorized_mailbox(
                 db, user_id, user_id):
             return _email_unavailable('This attachment is unavailable.', 404)
-        creds = get_user_credentials(user_id)
-        if not creds:
-            return _email_unavailable('Your inbox connection is unavailable.', 503)
-        from googleapiclient.discovery import build as gbuild
-        service = gbuild('gmail', 'v1', credentials=creds)
-        part, decoded = _load_gmail_attachment(service, message_id, attachment_id)
+        def provider_phase():
+            creds = get_user_credentials(user_id, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, message_id, attachment_id,
+                preflight=_gmail_attachment_part_for_download,
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -13958,6 +13974,10 @@ def download_email_attachment(message_id, attachment_id):
         return _email_unavailable('This attachment is too large to open.', 413)
     except (ValueError, binascii.Error, UnicodeError):
         return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
     except Exception:
         return _email_unavailable('This attachment is temporarily unavailable.', 503)
 
@@ -14223,112 +14243,118 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
     if not native_gmail_id(message_id):
         return _email_unavailable('The original email for this item is unavailable.', 404)
 
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        fetch_message_with_inline_attachments, run_provider_phase,
+    )
     if resolved_user_id:
         try:
-            creds = get_user_credentials(resolved_user_id)
-            if not creds:
-                saved_page = _saved_native_source_page(
-                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
-                if saved_page is not None:
-                    return saved_page
-                return _email_unavailable(
-                    "Your inbox connection is unavailable. Open DailyNest to "
-                    "reconnect your inbox, then try this email again.")
-            if creds:
-                from googleapiclient.discovery import build as gbuild
-                service = gbuild('gmail', 'v1', credentials=creds)
-                msg = service.users().messages().get(userId='me', id=message_id, format='full').execute()
-
-                # Extract headers
-                headers = msg.get('payload', {}).get('headers', [])
-                subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
-                sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
-                date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
-
-                # Extract the body using the MIME tree. A multipart/mixed
-                # message may have a real plain body followed by an HTML
-                # signature; flattening all descendants into one html/plain
-                # slot loses the real body.
-                payload = msg.get('payload', {})
-                attachments = []
-                attachment_issues = []
-                direct_attachment_user_id = None
-                if not (_archive_owner_id and _archive_kind and _archive_item_id):
+            def render_provider_body(message, load_inline_body):
+                def body_loader(part):
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
                     try:
-                        from source_email_links import authorized_mailbox
-                        if authorized_mailbox(Database(), resolved_user_id,
-                                              resolved_user_id):
-                            direct_attachment_user_id = resolved_user_id
-                    except Exception:
-                        direct_attachment_user_id = None
-                if ((_archive_owner_id and _archive_kind and _archive_item_id)
-                        or direct_attachment_user_id):
-                    from source_email_links import (signed_email_attachment_url,
-                                                    signed_item_attachment_url)
+                        return load_inline_body(attachment_id)
+                    except Exception as exc:
+                        raise _MimeBodyUnavailable from exc
+                return _render_mime_part(
+                    message.get('payload', {}), body_loader=body_loader)
+
+            def provider_phase():
+                return fetch_message_with_inline_attachments(
+                    lambda mailbox_id: get_user_credentials(
+                        mailbox_id, refresh_timeout_seconds=3),
+                    resolved_user_id,
+                    message_id,
+                    lambda message: (),
+                    max_inline=2,
+                    render_message=render_provider_body,
+                )
+
+            msg, _inline_data, rendered_body = run_provider_phase(provider_phase)
+
+            # Extract headers
+            headers = msg.get('payload', {}).get('headers', [])
+            subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
+            sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
+            date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
+
+            # Extract the body using the MIME tree. A multipart/mixed
+            # message may have a real plain body followed by an HTML
+            # signature; flattening all descendants into one html/plain
+            # slot loses the real body.
+            payload = msg.get('payload', {})
+            attachments = []
+            attachment_issues = []
+            direct_attachment_user_id = None
+            if not (_archive_owner_id and _archive_kind and _archive_item_id):
+                try:
+                    from source_email_links import authorized_mailbox
+                    if authorized_mailbox(Database(), resolved_user_id,
+                                          resolved_user_id):
+                        direct_attachment_user_id = resolved_user_id
+                except Exception:
+                    direct_attachment_user_id = None
+            if ((_archive_owner_id and _archive_kind and _archive_item_id)
+                    or direct_attachment_user_id):
+                from source_email_links import (signed_email_attachment_url,
+                                                signed_item_attachment_url)
+                try:
+                    attachment_parts = list(_gmail_attachment_parts(payload))
+                except ValueError:
+                    attachment_parts = []
+                    attachment_issues.append(
+                        'Attachments are unavailable for this email.')
+                for part in attachment_parts:
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    if not attachment_id:
+                        continue
                     try:
-                        attachment_parts = list(_gmail_attachment_parts(payload))
-                    except ValueError:
-                        attachment_parts = []
-                        attachment_issues.append(
-                            'Attachments are unavailable for this email.')
-                    for part in attachment_parts:
-                        attachment_id = str((part.get('body') or {}).get(
-                            'attachmentId') or '').strip()
-                        if not attachment_id:
-                            continue
-                        try:
-                            declared_size = int((part.get('body') or {}).get('size') or 0)
-                        except (TypeError, ValueError):
-                            attachments.append({
-                                'filename': _attachment_filename(part, attachment_id),
-                                'reason': 'Attachment unavailable.',
-                            })
-                            continue
-                        if declared_size < 0:
-                            attachments.append({
-                                'filename': _attachment_filename(part, attachment_id),
-                                'reason': 'Attachment unavailable.',
-                            })
-                            continue
-                        if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
-                            attachments.append({
-                                'filename': _attachment_filename(part, attachment_id),
-                                'reason': 'Too large to download.',
-                            })
-                            continue
-                        if direct_attachment_user_id:
-                            attachment_url = signed_email_attachment_url(
-                                request.host_url.rstrip('/'),
-                                direct_attachment_user_id, message_id,
-                                attachment_id)
-                        else:
-                            attachment_url = signed_item_attachment_url(
-                                request.host_url.rstrip('/'), _archive_owner_id,
-                                _archive_kind, _archive_item_id,
-                                _archive_source_id or message_id, attachment_id)
+                        declared_size = int((part.get('body') or {}).get('size') or 0)
+                    except (TypeError, ValueError):
                         attachments.append({
                             'filename': _attachment_filename(part, attachment_id),
-                            'url': attachment_url,
+                            'reason': 'Attachment unavailable.',
                         })
+                        continue
+                    if declared_size < 0:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Too large to download.',
+                        })
+                        continue
+                    if direct_attachment_user_id:
+                        attachment_url = signed_email_attachment_url(
+                            request.host_url.rstrip('/'),
+                            direct_attachment_user_id, message_id,
+                            attachment_id)
+                    else:
+                        attachment_url = signed_item_attachment_url(
+                            request.host_url.rstrip('/'), _archive_owner_id,
+                            _archive_kind, _archive_item_id,
+                            _archive_source_id or message_id, attachment_id)
+                    attachments.append({
+                        'filename': _attachment_filename(part, attachment_id),
+                        'url': attachment_url,
+                    })
 
-                def load_inline_body(part):
-                    attachment_id = (part.get('body') or {}).get('attachmentId')
-                    attachment = service.users().messages().attachments().get(
-                        userId='me', messageId=message_id, id=attachment_id
-                    ).execute()
-                    return (attachment or {}).get('data', '')
+            body_content, body_kind = rendered_body
+            body_html = body_kind == 'html'
+            body_text = body_content if not body_html else ''
+            # Make every link in the email body open in a new tab
+            # instead of trying to navigate the iframe itself. Combined
+            # with sandbox="allow-popups", this is what makes "click
+            # HERE to sign up" actually work for the user.
+            content = '<base target="_blank">' + body_content if body_html else ''
 
-                body_content, body_kind = _render_mime_part(
-                    payload, body_loader=load_inline_body)
-                body_html = body_kind == 'html'
-                body_text = body_content if not body_html else ''
-                # Make every link in the email body open in a new tab
-                # instead of trying to navigate the iframe itself. Combined
-                # with sandbox="allow-popups", this is what makes "click
-                # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + body_content if body_html else ''
-
-                return render_template_string("""
+            return render_template_string("""
 <!DOCTYPE html>
 <html>
 <head>
@@ -14395,15 +14421,26 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
     {% endif %}
 </body>
 </html>""", subject=subject, sender=sender, date=date,
-                    message_id=message_id,
-                    has_html=bool(body_html),
-                    content_escaped=html.escape(content) if body_html else '',
-                    content_raw=body_text, attachments=attachments,
-                    attachment_issues=attachment_issues)
+                message_id=message_id,
+                has_html=bool(body_html),
+                content_escaped=html.escape(content) if body_html else '',
+                content_raw=body_text, attachments=attachments,
+                attachment_issues=attachment_issues)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
             status = getattr(getattr(e, 'resp', None), 'status', None)
-            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+            if isinstance(e, ProviderCredentialsMissing):
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
+                return _email_unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
+            if (status in (401, 403, 404)
+                    or type(e).__name__ == 'RefreshError'
+                    or isinstance(e, (ProviderBusy, ProviderCredentialsMissing,
+                                      ProviderTimedOut))):
                 saved_page = _saved_native_source_page(
                     _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
                 if saved_page is not None:
