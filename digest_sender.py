@@ -4843,6 +4843,12 @@ class DigestSender:
         if not ((parsed_data or {}).get('_one_brain_two_layer')
                 or self._is_oneshot_render()):
             return {'html': '', 'text': ''}
+        try:
+            from day_highlights import pilot_enabled_for
+            if pilot_enabled_for(self._one_brain_account_email()):
+                return {'html': '', 'text': ''}
+        except Exception:
+            pass
         frozen = getattr(self, '_classroom_opening_frozen', None)
         if frozen is not None:
             return frozen
@@ -6674,6 +6680,81 @@ class DigestSender:
             print(f'[sunday-planning] gate skipped (non-fatal): {e}')
             return False
 
+    def _one_brain_day_highlights(self, parsed_data: Dict):
+        try:
+            from day_highlights import collect_highlights, enabled_for
+            if not enabled_for(self._one_brain_account_email(), self._v2_now_local()):
+                return []
+            return collect_highlights(parsed_data, self._one_brain_row_is_visible,
+                                      self._v2_now_local().date().isoformat())
+        except Exception as e:
+            print(f'[day-highlights] skipped (non-fatal): {e}')
+            return []
+
+    def _one_brain_day_highlights_heading(self) -> str:
+        """Use the recipient's scheduled local slot, not an advance build clock."""
+        hour = None
+        try:
+            user = self.db.get_user(self.user_id) if self.db and self.user_id else None
+            slots = [value.strip() for value in str(
+                (user or {}).get('digest_time') or '').split(',') if value.strip()]
+            if len(slots) == 1:
+                parsed = datetime.strptime(slots[0], '%H:%M')
+                hour = parsed.hour
+        except Exception:
+            hour = None
+        if hour is None:
+            try:
+                hour = self._v2_now_local().hour
+            except Exception:
+                hour = 7
+        return 'Before you head out' if hour < 12 else 'Worth knowing'
+
+    def _one_brain_day_highlights_html(self, parsed_data: Dict) -> str:
+        rows = self._one_brain_day_highlights(parsed_data)
+        if not rows:
+            return ''
+        parts = []
+        for kind, row, note in rows:
+            title = _esc(str(row.get('title' if kind == 'event' else 'task') or ''))
+            raw_child = str(row.get('child') or '').strip()
+            pill = (self._v2_kid_pill(raw_child)
+                    if raw_child.casefold() not in ('', 'unknown', 'none', '?')
+                    else '')
+            start, end = str(row.get('time') or '').strip(), str(row.get('end_time') or '').strip()
+            when = f'{start} to {end}' if start and end else (start or end)
+            detail = _esc(' · '.join(part for part in (
+                when, str(row.get('location') or '').strip(),
+                str(row.get('description') or '').strip()) if part))
+            url = self._v2_source_url(
+                note.get('_source_gmail_id'), note.get('_source_subject'), item=row)
+            link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">See email</a>'
+                    if url else '')
+            parts.append(f'<div style="padding:10px 0;border-top:1px solid #E8E1D8;">'
+                         f'<table class="dn-title-row"><tr><td class="dn-title-cell"><div class="dn-row-title">{title}</div></td>'
+                         f'<td class="dn-kid-cell">{pill}</td></tr></table>'
+                         f'<div class="dn-row-detail">{detail}{link}</div></div>')
+        heading = _esc(self._one_brain_day_highlights_heading())
+        return ('<!--dn-day-highlights--><div class="dn-section-heading" '
+                'style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+                'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+                'text-transform:uppercase;margin:26px 0 10px 0;">'
+                + heading + '</div>' + ''.join(parts))
+
+    def _one_brain_day_highlights_text(self, parsed_data: Dict) -> list:
+        rows = self._one_brain_day_highlights(parsed_data)
+        if not rows:
+            return []
+        lines = [self._one_brain_day_highlights_heading().upper() + '.', '']
+        for kind, row, _note in rows:
+            title = str(row.get('title' if kind == 'event' else 'task') or '').strip()
+            start, end = str(row.get('time') or '').strip(), str(row.get('end_time') or '').strip()
+            when = f'{start} to {end}' if start and end else (start or end)
+            detail = ' · '.join(part for part in (str(row.get('child') or '').strip(), when,
+                str(row.get('location') or '').strip(), str(row.get('description') or '').strip()) if part)
+            lines.append(f'{title}{(" · " + detail) if detail else ""}')
+        return lines + ['']
+
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
         if not self._one_brain_sunday_planning_active():
             return []
@@ -6762,6 +6843,7 @@ class DigestSender:
                    if self._one_brain_sunday_planning_active()
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
+        lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
             lines.extend([opening_text, ''])
@@ -25687,7 +25769,8 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{self._classroom_opening_parts(parsed_data).get("html", "")}'
+            f'</div>{self._one_brain_day_highlights_html(parsed_data)}'
+            f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
             f'{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
