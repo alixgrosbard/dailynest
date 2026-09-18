@@ -366,3 +366,13 @@ def test_calendar_stamping_preserves_proven_email_origin(sources):
             'source_url': 'https://school.example/calendar'}
     assert sender._v2_source_link_label(item) == 'See email'
     assert urlsplit(sender._v2_source_url('original-mail', item=item)).path == '/email/item/event/first'
+
+
+def test_proven_email_origin_wins_over_stale_text_marker(sources):
+    db, uid, _, _ = sources
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+    item = {'event_id': 'first', 'source_email_id': 'original-mail',
+            'source_mailbox_user_id': uid, 'source_kind': 'text'}
+    assert sender._v2_source_link_label(item) == 'See email'
+    assert urlsplit(sender._v2_source_url('original-mail', item=item)).path == \
+        '/email/item/event/first'

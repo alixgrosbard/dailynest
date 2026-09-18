@@ -6,6 +6,7 @@ Simple, scannable daily email grouped by child with emoji markers.
 import hashlib
 import hmac
 import html
+import json
 import os
 import re
 import uuid
@@ -9328,12 +9329,24 @@ class DigestSender:
 
     def _v2_source_link_label(self, item) -> str:
         """Use the agreed source control label for every digest row."""
+        if isinstance(item, dict):
+            source_id = str(item.get('source_email_id') or item.get('gmail_id') or '')
+            if source_id and item.get('source_mailbox_user_id'):
+                from source_email_links import native_gmail_id
+                if native_gmail_id(source_id):
+                    return 'See email'
+            if source_id.startswith('sms-') or (not source_id and str(
+                    item.get('source_kind') or '').strip().lower() == 'text'):
+                return ''
+        if _is_school_calendar_source(
+                str((item or {}).get('source_subject') or ''), item):
+            return 'See source'
         return 'See email'
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
         all survivors one tier, 11px / 600 / #8a8a94)."""
-        return f'<a href="{href}"{_dn_style_attr("quiet11")}>{label}</a>'
+        return f'<a href="{_esc(href)}"{_dn_style_attr("quiet11")}>{_esc(label)}</a>'
 
     def _v2_on_your_list_eyebrow(self, open_count: int) -> str:
         """The 'ON YOUR LIST' eyebrow for the new variant, carrying the open
@@ -11364,9 +11377,7 @@ class DigestSender:
         )
         subj = (source_subject or '').strip()
         if _is_school_calendar_source(subj, item):
-            # A published calendar is not an email. Keep the source slot
-            # unavailable instead of relabeling its URL or using stale IDs.
-            return ''
+            return self._v2_school_calendar_source_url(item)
         canonical_id = (str(item.get('source_email_id') or '').strip()
                         if isinstance(item, dict) else '')
         gid = canonical_id or (gmail_id or '').strip()
@@ -11411,6 +11422,78 @@ class DigestSender:
             except Exception:
                 return ''
         return signed_email_url(self.base_url, self.user_id if forwarded else mailbox, gid)
+
+    def _v2_school_calendar_source_url(self, item) -> str:
+        """Resolve only a calendar row scoped to this family, school and day."""
+        if not isinstance(item, dict) or not self.db or not self.user_id:
+            return ''
+        date = str(item.get('date') or item.get('start_time') or '')[:10]
+        title = str(item.get('title') or '').strip()
+        if not date or not title:
+            return ''
+        try:
+            import school_calendar as sc
+            rows = self.db.get_school_calendar_events_for_user(
+                self.user_id, start=date, end=date) or []
+            children = self.db.get_user_children(self.user_id) or []
+            stored = self.db.list_school_calendars() or []
+            ctx = sc.user_context(self.db, self.user_id)
+        except Exception:
+            return ''
+        family_names = [str(child.get('name') or '').strip()
+                        for child in children if child.get('name')]
+        candidate = dict(item)
+        candidate['date'] = date
+        candidate['child'] = str(
+            candidate.get('child') or candidate.get('child_name') or '').strip()
+        if not candidate.get('_school_calendar_children') and candidate.get(
+                'school_calendar_audience'):
+            try:
+                audience = json.loads(candidate['school_calendar_audience'])
+                if isinstance(audience, list):
+                    candidate['_school_calendar_children'] = audience
+            except (TypeError, ValueError):
+                return ''
+        if (re.match(r'^\d{4}-\d{2}-\d{2}', str(candidate.get('end_time') or ''))
+                and not candidate.get('end_date')):
+            candidate['end_date'] = str(candidate['end_time'])[:10]
+        matches = set()
+        for row in rows:
+            key = str(row.get('school_key') or '').strip()
+            school_name = str(row.get('school_name') or '').strip()
+            if not key or not school_name:
+                continue
+            school_children = []
+            for child in children:
+                school = str(child.get('school') or '').strip()
+                if not school:
+                    continue
+                try:
+                    calendar = sc.find_calendar(
+                        self.db, school, stored=stored, user_ctx=ctx)
+                except Exception:
+                    calendar = None
+                if calendar and sc._calendar_comparison_school_key(
+                        calendar.get('school_key'), calendar.get('school_name')) == \
+                        sc._calendar_comparison_school_key(key, school_name):
+                    school_children.append(child)
+            eligible = sc._eligible_school_kids(school_children, row.get('title'))
+            if not eligible:
+                continue
+            candidate_span = sc._published_date_span(candidate)
+            published_span = sc._published_date_span(row)
+            if (not candidate_span or not published_span
+                    or candidate_span[0] < published_span[0]
+                    or candidate_span[1] > published_span[1]):
+                continue
+            exact = sc._existing_covers_published_day(
+                [candidate], date, row.get('title'), calendar_key=key,
+                eligible_names=eligible, family_names=family_names,
+                calendar_name=school_name)
+            url = sc.valid_published_source_url(row.get('source_url'))
+            if exact and url:
+                matches.add(url)
+        return next(iter(matches)) if len(matches) == 1 else ''
 
     # ============ ON DECK render helpers ============
 
@@ -16700,9 +16783,9 @@ class DigestSender:
             tracked_src = signed_track_url(
                 self.base_url, self.user_id, 'event', event_id,
                 'see_email', source_url, source='digest',
-            ) if event_id else source_url
+            ) if event_id and self._v2_source_link_label(event_dict) == 'See email' else source_url
             secondary_links.append(
-                f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
+                f'<a href="{_esc(tracked_src)}"{_dn_style_attr("secondary10")}>'
                 f'{self._v2_source_link_label(event_dict)}</a>'
             )
 
@@ -16795,16 +16878,23 @@ class DigestSender:
             if not _mute_links:
                 _mute_links.append(_unavailable_event_control(
                     'Hide', 'Hide unavailable: not saved'))
-            if source_url:
+            _source_label_ev = self._v2_source_link_label(event_dict)
+            if source_url and _source_label_ev:
                 _tracked_src_ev = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
                     'see_email', source_url, source='digest',
-                ) if event_id else source_url
-                _source_link_ev = self._v2_new_quiet_link(_tracked_src_ev, 'See email')
-            else:
+                ) if event_id and _source_label_ev == 'See email' else source_url
+                _source_link_ev = self._v2_new_quiet_link(
+                    _tracked_src_ev, _source_label_ev)
+            elif _source_label_ev:
                 _source_link_ev = _unavailable_event_control(
-                    'See email', 'Original email unavailable')
-            _mute_links.insert(0, _source_link_ev)
+                    _source_label_ev,
+                    ('Published source unavailable' if _source_label_ev == 'See source'
+                     else 'Original email unavailable'))
+            else:
+                _source_link_ev = ''
+            if _source_link_ev:
+                _mute_links.insert(0, _source_link_ev)
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = self._v2_split_affordance_row(
@@ -23411,14 +23501,15 @@ class DigestSender:
             gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
             source_url = self._v2_source_url(gmail_id, item=sc)
             _sc_source_url = source_url or ''
+            _sc_source_label = self._v2_source_link_label(sc)
             if source_url:
                 tracked_src = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
                     'see_email', source_url, source='digest',
-                ) if event_id else source_url
+                ) if event_id and _sc_source_label == 'See email' else source_url
                 secondary_links.append(
-                    f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                    f'See email</a>'
+                    f'<a href="{_esc(tracked_src)}"{_dn_style_attr("secondary10")}>'
+                    f'{_esc(_sc_source_label)}</a>'
                 )
 
             # Dismiss — needs event_id + global enable + eligibility.
@@ -23496,9 +23587,9 @@ class DigestSender:
                     _sc_tracked_src = signed_track_url(
                         self.base_url, self.user_id, 'event', event_id,
                         'see_email', _sc_source_url, source='digest',
-                    ) if event_id else _sc_source_url
+                    ) if event_id and _sc_source_label == 'See email' else _sc_source_url
                     _sc_mute_links.append(
-                        self._v2_new_quiet_link(_sc_tracked_src, 'See email'))
+                        self._v2_new_quiet_link(_sc_tracked_src, _sc_source_label))
                 _sc_new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _sc_mute_html = _sc_new_sep.join(_sc_mute_links)
                 if _sc_cal_html or _sc_mute_html:
@@ -25257,12 +25348,13 @@ class DigestSender:
         source_url = self._v2_source_url(
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
             str(item.get('source_subject') or ''), item=item)
-        if source_url:
-            links.append((self._v2_source_link_label(item), source_url))
-        else:
+        source_label = self._v2_source_link_label(item)
+        if source_url and source_label:
+            links.append((source_label, source_url))
+        elif source_label:
             # A missing source is visible, never disguised as a working
             # link to the dashboard or an unrelated message.
-            links.append((self._v2_source_link_label(item), None))
+            links.append((source_label, None))
 
         ledger_id = str(item.get('_ledger_id') or '').strip()
         item_id = (item.get('event_id') or item.get('_event_id')
@@ -25303,6 +25395,7 @@ class DigestSender:
             '+Calendar': ('Calendar unavailable: event canceled or completed'
                           if terminal_status else 'Calendar unavailable'),
             'See email': 'Original email unavailable',
+            'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
                      if terminal_status else 'Hide unavailable: not saved'),
         }

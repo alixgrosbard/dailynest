@@ -22139,6 +22139,7 @@ class Database:
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
                                             end: str = None, kinds=None):
+        import school_calendar as _sc
         cals = self.list_school_calendars_for_user(user_id)
         out = []
         for cal in cals:
@@ -22148,12 +22149,7 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
-                feed_url = str(cal.get('feed_url') or '').strip()
-                source = str(cal.get('source') or '').strip()
-                r['source_url'] = (
-                    feed_url if feed_url.startswith(('http://', 'https://'))
-                    else source if source.startswith(('http://', 'https://'))
-                    else '')
+                r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out
