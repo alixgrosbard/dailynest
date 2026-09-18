@@ -4842,6 +4842,12 @@ class DigestSender:
         if not ((parsed_data or {}).get('_one_brain_two_layer')
                 or self._is_oneshot_render()):
             return {'html': '', 'text': ''}
+        try:
+            from day_highlights import pilot_enabled_for
+            if pilot_enabled_for(self._one_brain_account_email()):
+                return {'html': '', 'text': ''}
+        except Exception:
+            pass
         frozen = getattr(self, '_classroom_opening_frozen', None)
         if frozen is not None:
             return frozen

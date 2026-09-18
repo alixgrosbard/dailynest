@@ -23,11 +23,16 @@ def _norm_email(value):
     return str(value or '').strip().lower()
 
 
+def pilot_enabled_for(email):
+    """Founder-only pilot gate shared by all pilot-only presentation changes."""
+    return bool(_truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
+                and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST)
+
+
 def enabled_for(email, local_dt):
     """Hard-narrowed founder pilot, never active on Sunday planning."""
     return bool(
-        _truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
-        and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST
+        pilot_enabled_for(email)
         and getattr(local_dt, 'weekday', lambda: 6)() != 6)
 
 
