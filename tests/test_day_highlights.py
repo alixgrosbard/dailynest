@@ -145,6 +145,8 @@ def test_writer_prompt_requests_row_metadata_only_for_the_target_founder_day(mon
 
     assert 'day_highlight' in target
     assert 'daily routine' in target
+    assert 'phase-in timetable, early dismissal, or temporary school hours is always' in target
+    assert 'temporary_change, even when it occurs only once' in target
     assert 'day_highlight' not in sunday
 
 

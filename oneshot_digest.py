@@ -2133,6 +2133,11 @@ schedule; deadline for something explicitly due today. Never use this for a
 daily routine, ordinary recurring school or enrolled-class baseline, sunscreen,
 folder, water, shoes, ordinary pickup instructions, or any fact supported only
 by the date. Do not infer attendance, childcare, urgency, or a special status.
+one_time_event means a distinct gathering, appointment, or special activity;
+it never means a dated school-session baseline or transition schedule. A
+phase-in timetable, early dismissal, or temporary school hours is always
+temporary_change, even when it occurs only once. Use the source's meaning,
+never title keywords.
 Omit it unless the source itself proves the exceptional context. At most three
 rows total. When several qualify, prefer one_time_event before
 temporary_change before deadline.\n'''
