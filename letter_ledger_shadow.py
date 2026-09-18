@@ -520,7 +520,9 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
             batches.append({"source_count": len(batch), **public_meta, **public_result,
                             "graph_revision": graph_revision})
         graph = journal.visible_graph()
-        html, text = render_journal_letter(graph, as_of=day)
+        html, text = render_journal_letter(
+            graph, as_of=day,
+            base_url=os.environ.get("BASE_URL", "https://dailynest.io"))
         progress = journal.queue_progress(now)
         capacity_errors = [batch["capacity_error"] for batch in batches
                            if batch.get("capacity_error")]

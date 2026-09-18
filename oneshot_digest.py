@@ -25,12 +25,14 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import hashlib
 import json
 import os
 import threading
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,6 +67,31 @@ _IMAGE_MARKER = attachment_text.IMAGE_MARKER
 _ATTACHMENT_MARKERS = attachment_text.MARKERS
 
 VALID_URGENCIES = ('low', 'medium', 'high')
+
+
+def _is_daily_nest_generated_email(email):
+    """Recognize our generated mail by its sender address only.
+
+    Subjects and bodies are customer data and may legitimately mention
+    DailyNest.  Keep this allowlist tied to the send identities instead of
+    broad domain or text matching.  The configured addresses cover the normal
+    digest, demo, and forward-in confirmation senders.
+    """
+    if not isinstance(email, dict):
+        return False
+    raw_sender = str(email.get('sender') or email.get('from') or '').strip()
+    address = parseaddr(raw_sender)[1].strip().casefold()
+    if not address:
+        return False
+    configured = {
+        'digest@dailynest.io', 'briefing@dailynest.io', 'save@dailynest.io',
+    }
+    for value in (os.environ.get('FROM_EMAIL'),
+                  os.environ.get('FORWARD_IN_ADDRESS')):
+        configured_address = parseaddr(str(value or ''))[1].strip().casefold()
+        if configured_address:
+            configured.add(configured_address)
+    return address in configured
 
 # Conservation is a net for homework, not a dump of the junk tables.
 # Open TO-DOS with a deadline in the next 14 days (or no deadline —
@@ -4003,45 +4030,102 @@ def _ship_without_proven_links(parsed, error):
     print('[oneshot] source-bind: shipping letter '
           f'without proven links: {error}')
     return parsed
+
+
+_SOURCE_TRANSFER_FIELDS = frozenset({
+    'source_kind', 'source_ref', 'source_evidence', 'source_quote',
+    'source_subject', 'source_email_num', 'source_email_id', 'gmail_id',
+    'source_sender', 'source_mailbox_user_id', '_source_grouped_input',
+    '_source_binding_ref', '_source_archive_token', '_source_field_refs',
+    '_source_quote_proof', '_source_quote_proof_source',
+    '_source_mailbox_proof', '_source_binding_reason',
+    '_source_email_id_claim', '_source_mailbox_user_id_claim',
+})
+
+
+def _editorial_fingerprint(row, kind):
+    """Canonical full non-source row facts for correction-only mapping."""
+    if not isinstance(row, dict):
+        return None
+    facts = {key: value for key, value in row.items()
+             if key not in _SOURCE_TRANSFER_FIELDS}
+    try:
+        return (kind, json.dumps(facts, sort_keys=True,
+                                 separators=(',', ':')))
+    except (TypeError, ValueError):
+        return None
+
+
+def _copy_retry_source_metadata(original, retry):
+    """Copy only a freshly validated email proof onto an original row."""
+    if (not isinstance(original, dict) or not isinstance(retry, dict)
+            or str(original.get('source_kind') or '').casefold() != 'email'
+            or str(retry.get('source_kind') or '').casefold() != 'email'
+            or not retry.get('_source_binding_ref')
+            or retry.get('_source_quote_proof') is not _SOURCE_QUOTE_PROOF):
+        return False
+    for field in _SOURCE_TRANSFER_FIELDS:
+        original.pop(field, None)
+    for field in _SOURCE_TRANSFER_FIELDS:
+        if field in retry:
+            original[field] = retry[field]
+    return True
+
+
+def _transfer_retry_sources(original, retry):
+    """Transfer retry source metadata only under a unique row bijection."""
+    original_rows = {}
+    retry_rows = {}
+    for key in ('events', 'action_items'):
+        original_rows[key] = {}
+        retry_rows[key] = {}
+        for row in original.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in original_rows[key]:
+                return False
+            original_rows[key][fingerprint] = row
+        for row in retry.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in retry_rows[key]:
+                return False
+            retry_rows[key][fingerprint] = row
+        if set(original_rows[key]) != set(retry_rows[key]):
+            return False
+    transferred = False
+    for key in ('events', 'action_items'):
+        for fingerprint, original_row in original_rows[key].items():
+            transferred |= _copy_retry_source_metadata(
+                original_row, retry_rows[key][fingerprint])
+    return transferred
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
     """Validate writer citations once, then give one correction opportunity."""
+    if one_brain:
+        try:
+            from day_highlights import (
+                record_bound, record_normalized, record_writer_raw_attempt)
+        except Exception:
+            record_bound = record_normalized = record_writer_raw_attempt = lambda *_args, **_kwargs: None
+        # This is before source-group expansion and row normalization.  The
+        # preview collector retains only a count, never the model JSON.
+        record_writer_raw_attempt(data)
+    else:
+        record_bound = record_normalized = lambda _value: None
+
     from digest_controls_config import enabled as _controls_v2
     if not one_brain or not _controls_v2():
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
         return parsed, resp, data
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
         bind_parsed_rows_best_effort, expand_source_groups,
         memory_sources_from_block)
     from copy import deepcopy
-    try:
-        data = expand_source_groups(data)
-    except SourceBindingError as error:
-        # Citation shape errors must not discard the writer's grouped rows.
-        # Flatten readable rows without treating the group as source proof.
-        data = deepcopy(data)
-        groups = data.get('source_groups') or []
-        if isinstance(groups, dict):
-            groups = [groups]
-        if isinstance(groups, list):
-            for key in ('events', 'action_items'):
-                rows = list(data.get(key) or [])
-                for group in groups:
-                    if not isinstance(group, dict):
-                        continue
-                    grouped = group.get(key) or []
-                    if isinstance(grouped, dict):
-                        grouped = [grouped]
-                    if isinstance(grouped, list):
-                        rows.extend(row for row in grouped
-                                    if isinstance(row, dict))
-                data[key] = rows
-        parsed = _normalize_parsed(data, children, one_brain=one_brain)
-        return _ship_without_proven_links(parsed, error), resp, data
-    parsed = _normalize_parsed(data, children, one_brain=one_brain)
-    original_parsed = deepcopy(parsed)
+
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
@@ -4059,18 +4143,106 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                 row.get('source_mailbox_user_id') or '')
         return result
 
-    def _fallback(parsed_rows, error):
+    def _fallback(parsed_rows, error, correction=False):
         # Keep independently proven current-email links when one unrelated
-        # MEMORY citation makes the strict all-row bind fail. MEMORY rows are
+        # citation makes the strict all-row bind fail. MEMORY rows are
         # deliberately left for exact durable-store restoration below.
         bind_parsed_rows_best_effort(parsed_rows, registry,
                                      require_groups=True)
         _stamp_bound_source_proof(parsed_rows)
+        record_bound(parsed_rows, correction=correction)
         return _ship_without_proven_links(parsed_rows, error)
 
-    def _trusted(result):
+    def _salvage_readable_groups(source_data):
+        """Expand valid groups independently, preserving invalid rows raw."""
+        untrusted_binding_fields = (
+            '_source_grouped_input', '_source_binding_ref',
+            '_source_quote_proof', '_source_quote_proof_source',
+            '_source_field_refs',
+        )
+
+        def _untrusted_editorial_row(row):
+            if not isinstance(row, dict):
+                return row
+            clean = deepcopy(row)
+            for field in untrusted_binding_fields:
+                clean.pop(field, None)
+            kind = str(clean.get('source_kind') or '').strip().casefold()
+            known_non_email_kinds = {
+                'memory', 'text', 'sms', 'calendar', 'upload', 'web',
+                'website', 'forward', 'forwarded', 'fwd',
+            }
+            if kind not in known_non_email_kinds:
+                # An invalid or missing group cannot establish an email
+                # source ref. Preserve explicit non-email provenance, which
+                # is handled by its own route and is not email proof.
+                clean.pop('source_ref', None)
+            return clean
+
+        salvaged = deepcopy(source_data)
+        events = [_untrusted_editorial_row(row)
+                  for row in (source_data.get('events') or [])]
+        actions = [_untrusted_editorial_row(row)
+                   for row in (source_data.get('action_items') or [])]
+        groups = source_data.get('source_groups') or []
+        if isinstance(groups, dict):
+            groups = [groups]
+        if not isinstance(groups, list):
+            salvaged['events'] = events
+            salvaged['action_items'] = actions
+            return salvaged
+        for group in groups:
+            try:
+                expanded = expand_source_groups({
+                    'events': [], 'action_items': [],
+                    'source_groups': [group],
+                })
+            except SourceBindingError:
+                if not isinstance(group, dict):
+                    continue
+                for key, target in (('events', events),
+                                    ('action_items', actions)):
+                    rows = group.get(key) or []
+                    if isinstance(rows, dict):
+                        rows = [rows]
+                    if isinstance(rows, list):
+                        target.extend(_untrusted_editorial_row(row)
+                                      for row in rows
+                                      if isinstance(row, dict))
+                continue
+            events.extend(expanded.get('events') or [])
+            actions.extend(expanded.get('action_items') or [])
+        salvaged['events'] = events
+        salvaged['action_items'] = actions
+        return salvaged
+
+    try:
+        data = expand_source_groups(data)
+    except SourceBindingError as error:
+        # Citation shape errors must not discard the writer's grouped rows.
+        # Salvage each structurally valid group independently. Rows from an
+        # invalid group remain readable editorial content, without a source
+        # ref or grouped marker that could be mistaken for proof.
+        data = _salvage_readable_groups(data)
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
+        return _fallback(parsed, error), resp, data
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    record_normalized(parsed)
+    original_parsed = deepcopy(parsed)
+
+    def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
+        _resolve_state_updates(result)
+        _stamp_bound_source_proof(result)
+        # This is the source-binding boundary. Highlight validation runs in
+        # the caller after this function returns.
+        if record:
+            record_bound(result, correction=correction)
+        return result
+
+    def _resolve_state_updates(result):
         by_ref = registry.by_ref
         for update in result.get('_state_updates') or []:
             refs = update.pop('source_refs', []) or []
@@ -4088,21 +4260,14 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             update['source_email_ids'] = [gid for _mailbox, gid in identities]
             update['source_mailbox_user_ids'] = [mailbox
                 for mailbox, _gid in identities]
-        _stamp_bound_source_proof(result)
-        return result
     try:
         return _trusted(parsed), resp, data
     except SourceBindingError as error:
-        semantic_before = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        semantic_before = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in parsed.get(key) or [] if isinstance(row, dict)]
+        }
         correction = (
             'Your JSON has invalid source citations: %s. Return the COMPLETE '
             'JSON again. Every current email row must cite an exact SOURCE ref '
@@ -4138,32 +4303,166 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                             'source correction returned no JSON object')),
                     resp, data)
         try:
+            record_writer_raw_attempt(retry_data, correction=True)
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
-            return (_fallback(original_parsed, expand_error),
+            return (_fallback(original_parsed, expand_error, correction=True),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
-        semantic_after = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        record_normalized(retry_parsed, correction=True)
+        semantic_after = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in retry_parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
+        }
         if semantic_after != semantic_before:
+            try:
+                from day_highlights import record_rejection
+                record_rejection('source_correction_semantic_change')
+            except Exception:
+                pass
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed editorial rows')),
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
                     resp, data)
         try:
-            return _trusted(retry_parsed), retry, retry_data
+            retry_bound = _trusted(retry_parsed, record=False)
         except SourceBindingError as retry_error:
-            return (_fallback(original_parsed, retry_error),
+            bind_parsed_rows_best_effort(
+                retry_parsed, registry, require_groups=True)
+            _stamp_bound_source_proof(retry_parsed)
+            retry_bound = retry_parsed
+        # Preserve any source proof that was already valid on the original
+        # parse when the retry fixes a different row but invalidates this one.
+        bind_parsed_rows_best_effort(
+            original_parsed, registry, require_groups=True)
+        _stamp_bound_source_proof(original_parsed)
+        try:
+            _resolve_state_updates(original_parsed)
+        except SourceBindingError as state_error:
+            return (_fallback(original_parsed, state_error, correction=True),
                     resp, data)
+        if not _transfer_retry_sources(original_parsed, retry_bound):
+            return (_fallback(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
+                    resp, data)
+        # Keep the original normalized editorial rows and state updates. The
+        # correction response contributes only independently validated source
+        # metadata, so a reorder or a model rewrite cannot alter the letter.
+        record_bound(original_parsed, correction=True)
+        return original_parsed, retry, data
+
+
+def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
+    """Re-prove checkpoint citations using this account's fetched sources.
+
+    JSON preserves citation strings but cannot preserve process-local proof or
+    archive handles. Chunk-local references remain valid only when their full
+    account, source and body hash can be reconstructed from the current input.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    from copy import deepcopy
+    from oneshot_source_binding import bind_parsed_rows, build_registry
+
+    source_fields = (
+        'gmail_id', 'source_email_id', 'source_subject', 'source_sender',
+        'source_mailbox_user_id', '_source_binding_ref',
+        '_source_archive_token', '_source_field_refs')
+    proof_fields = ('_source_quote_proof', '_source_quote_proof_source',
+                    '_source_mailbox_proof')
+    rows = [(key, row) for key in ('events', 'action_items')
+            for row in parsed.get(key) or [] if isinstance(row, dict)]
+    for _, row in rows:
+        for field in proof_fields:
+            row.pop(field, None)
+    try:
+        scope = str(account_scope or user_id or '')
+        registry = build_registry(emails or [], scope,
+                                  mailbox_user_id=str(user_id or ''))
+    except Exception:
+        registry = None
+
+    # Hash each body once. Retain ambiguous aliases as ambiguous instead of
+    # allowing a duplicate source ID in another mailbox to win by list order.
+    aliases = {}
+
+    def add_alias(ref, entry):
+        identity = (entry.mailbox_user_id, entry.root_gmail_id, entry.kind,
+                    entry.subject, entry.sender, entry.body, entry.parent_ref)
+        aliases.setdefault(ref, {}).setdefault(identity, entry)
+
+    if registry is not None:
+        for entry in registry.entries:
+            add_alias(entry.source_ref, entry)
+            if entry.kind != 'gmail':
+                continue
+            body_hash = hashlib.sha256(entry.body.encode()).hexdigest()
+            for index in range(len(emails or [])):
+                material = '\x1f'.join((scope, entry.root_gmail_id, 'gmail',
+                                        str(index), body_hash))
+                ref = 'osrc_' + hashlib.sha256(material.encode()).hexdigest()[:24]
+                add_alias(ref, entry)
+
+    def resolve(ref):
+        matches = aliases.get(str(ref or ''), {})
+        return next(iter(matches.values())) if len(matches) == 1 else None
+
+    for key, row in rows:
+        if str(row.get('source_kind') or '').strip().casefold() != 'email':
+            continue
+        trial = deepcopy(row)
+        # Failed validation must not leave a serialized binding masquerading
+        # as a proven current-email source in later rendering or persistence.
+        for field in source_fields:
+            row.pop(field, None)
+        row['_source_binding_reason'] = 'checkpoint_source_unverified'
+        if (registry is None or not trial.get('_source_grouped_input')
+                or not trial.get('_source_binding_ref')):
+            continue
+        entry = resolve(trial.get('source_ref'))
+        if (entry is None
+                or entry.root_gmail_id != str(trial.get('source_email_id')
+                                             or trial.get('gmail_id') or '')
+                or entry.mailbox_user_id != str(
+                    trial.get('source_mailbox_user_id') or '')):
+            continue
+        trial['source_ref'] = entry.source_ref
+        evidence = trial.get('source_evidence')
+        if not isinstance(evidence, dict):
+            continue
+        valid = True
+        for field in ('date', 'time'):
+            companion = evidence.get(field)
+            if isinstance(companion, dict):
+                companion_entry = resolve(companion.get('source_ref'))
+                if companion_entry is None:
+                    valid = False
+                    break
+                companion['source_ref'] = companion_entry.source_ref
+        if not valid:
+            continue
+        trial.pop('_source_field_refs', None)
+        try:
+            bind_parsed_rows({key: [trial]}, registry, require_groups=True)
+        except Exception:
+            continue
+        for field in (*source_fields, 'source_ref', 'source_evidence'):
+            if field in trial:
+                row[field] = trial[field]
+        row.pop('_source_binding_reason', None)
+        proof_tuple = tuple(str(row.get(field) or '') for field in (
+            'source_email_id', 'source_subject', 'source_sender',
+            'source_mailbox_user_id'))
+        row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+        row['_source_quote_proof_source'] = proof_tuple
+        row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
+    return parsed
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
@@ -4187,7 +4486,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return (saved['parsed'], None, saved.get('data') or {},
+            restored = _restore_source_binding_proofs(
+                saved['parsed'], source, user_id,
+                account_scope=(user or {}).get('email') or user_id)
+            return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     writer_source = source
     prompt = build_oneshot_prompt(
@@ -4296,8 +4598,7 @@ def _window_email_from_details(mid, details):
     on a mock that only has body + marker."""
     if not details:
         return None
-    sender = (details.get('sender') or '').lower()
-    if 'dailynest' in sender:
+    if _is_daily_nest_generated_email(details):
         return None
     row = {
         'gmail_id': mid,
@@ -8127,18 +8428,23 @@ def _writer_source_emails(emails, self_email, one_brain):
     A third-party AI summary is not family evidence.  It may omit the real
     message, blend several messages, or invent a relationship between them.
     The existing shared roundup predicate proves only that source type; it
-    does not judge kid relevance.  Flag-off callers receive the original
-    object unchanged.
+    does not judge kid relevance.  Generated DailyNest mail is excluded in
+    every writer mode; the one-brain flag only controls the roundup filter.
     """
-    if not one_brain:
-        return emails
     source = list(emails or [])
     kept = [email for email in source
-            if not _is_roundup_email(email, self_email)]
+            if not _is_daily_nest_generated_email(email)
+            and (not one_brain or not _is_roundup_email(email, self_email))]
     removed = len(source) - len(kept)
     if removed:
-        print(f'[one-brain] excluded {removed} machine roundup '
+        print(f'[source-intake] excluded {removed} generated/roundup '
               f'email(s) before the writer')
+    elif not one_brain and isinstance(emails, list):
+        # Preserve the legacy writer's exact input object when its
+        # always-on generated-mail filter has nothing to remove.  Some
+        # callers keep identity with the gathered list for flag-off runs;
+        # one-brain still receives the normalized list above.
+        return emails
     return kept
 
 
@@ -9961,6 +10267,14 @@ class _SourceQuoteProof(str):
 _SOURCE_QUOTE_PROOF = _SourceQuoteProof('verified-source-quote')
 
 
+class _VerifiedSourceMailbox(str):
+    """Process-local proof that source mailbox came from a proven email."""
+
+
+_VERIFIED_SOURCE_MAILBOX = _VerifiedSourceMailbox(
+    'verified-source-mailbox')
+
+
 class _StoredControlProof(str):
     """Process-local identity token for one validated durable row."""
 
@@ -10084,11 +10398,28 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     slice has been resolved, so a later pass over a MERGED window can
     never reuse a slice-local index."""
     parsed = parsed or {}
+    # Keep the original positions for source_email_num.  The writer's prompt
+    # is filtered before model output, but pregraded and legacy callers may
+    # still carry numbers from the unfiltered window.  Removing a generated
+    # message here would shift every later number onto a different email.
     emails = [em for em in (emails or []) if isinstance(em, dict)]
+    source_emails = [em for em in emails
+                     if not _is_daily_nest_generated_email(em)]
+    # Keep inert placeholders so the validated index+subject agreement still
+    # uses the caller's original positions.  The placeholder cannot match a
+    # subject, quote, or ID, so a self slot can never resolve a row.
+    source_index_emails = [
+        em if not _is_daily_nest_generated_email(em) else {}
+        for em in emails]
+    generated_ids = {
+        str(em.get('gmail_id') or em.get('id') or '').strip()
+        for em in emails if _is_daily_nest_generated_email(em)
+    }
+    generated_ids.discard('')
     by_subject = {}
     subject_counts = {}
     by_id = {}
-    for em in emails:
+    for em in source_emails:
         em_id = (em.get('gmail_id') or em.get('id') or '').strip()
         if em_id:
             by_id[em_id] = em
@@ -10127,6 +10458,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         mailbox_user_id = str(em.get('source_mailbox_user_id') or '').strip()
         if authoritative:
             item['source_mailbox_user_id'] = mailbox_user_id
+            if mailbox_user_id:
+                item['_source_mailbox_proof'] = (
+                    _VERIFIED_SOURCE_MAILBOX,
+                    (str(item.get('gmail_id') or '').strip(),
+                     str(item.get('source_subject') or '').strip(),
+                     str(item.get('source_sender') or '').strip(),
+                     mailbox_user_id))
         elif mailbox_user_id and not str(
                 item.get('source_mailbox_user_id') or '').strip():
             item['source_mailbox_user_id'] = mailbox_user_id
@@ -10182,6 +10520,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         it is the defect; kept to measure the gap while the flag is off."""
         num = _email_num(item)
         if num:
+            if _is_daily_nest_generated_email(emails[num - 1]):
+                return None
             return emails[num - 1]
         subj = (item.get('source_subject') or '').strip().lower()
         em = by_subject.get(subj) if subj else None
@@ -10201,10 +10541,11 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         the model made up is in no email and proves nothing, which is
         the failure mode we want (2026-09-01)."""
         quote = (item.get('source_quote') or '').strip()
+        num = _email_num(item)
         quote_match_count = None
         try:
             from source_link_repair import find_by_quote
-            hits = find_by_quote(quote, emails)
+            hits = find_by_quote(quote, source_emails)
             quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
@@ -10221,14 +10562,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             # same email independently proved by its subject. Do not use a
             # subject-only fallback, and do not break a quote tied across
             # multiple messages.
-            num = _email_num(item)
             if (quote_match_count == 0 and num
                     and not item.get('_stored_source_provenance')):
-                em = _source_email_for(item, emails)
+                em = _source_email_for(item, source_index_emails)
                 if em is emails[num - 1]:
                     return em
             return None
-        em = _source_email_for(item, emails)
+        em = _source_email_for(item, source_index_emails)
         if em:
             return em
         subj = (item.get('source_subject') or '').strip().lower()
@@ -10287,6 +10627,21 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     quoted = sum(1 for item in rows
                  if (item.get('source_quote') or '').strip())
     for item in rows:
+        # A model cannot mint a source by copying our own sender or an ID from
+        # a generated message that was deliberately withheld from its prompt.
+        # Clear only that self-claimed provenance; unrelated customer facts
+        # remain untouched.
+        claimed_sender = {'sender': item.get('source_sender')}
+        claimed_id = str(item.get('source_email_id') or
+                         item.get('gmail_id') or '').strip()
+        if (_is_daily_nest_generated_email(claimed_sender)
+                or claimed_id in generated_ids):
+            for key in ('gmail_id', 'source_email_id', 'source_subject',
+                        'source_sender', 'source_mailbox_user_id'):
+                item[key] = ''
+            item.pop('_source_quote_proof', None)
+            item.pop('_source_quote_proof_source', None)
+            continue
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
                 or item.get('_stored_memory_identity')):
@@ -11616,6 +11971,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
+    try:
+        from day_highlights import record_finalized
+        record_finalized(parsed)
+    except Exception:
+        pass
     return parsed
 
 
@@ -11635,6 +11995,28 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
 
+    def verified_mailbox(item):
+        """Accept only the process-local mailbox stamp from proof mode."""
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip()
+        proof = item.get('_source_mailbox_proof')
+        expected = (str(item.get('gmail_id') or '').strip(),
+                    str(item.get('source_subject') or '').strip(),
+                    str(item.get('source_sender') or '').strip(), mailbox)
+        if (not isinstance(proof, tuple) or len(proof) != 2
+                or proof[0] is not _VERIFIED_SOURCE_MAILBOX
+                or proof[1] != expected or not mailbox):
+            return None
+        try:
+            from source_email_links import authorized_mailbox
+            from source_email_links import native_gmail_id
+            gid = str(item.get('gmail_id') or '').strip()
+            if (not native_gmail_id(gid)
+                    or not authorized_mailbox(db, user_id, mailbox)):
+                return None
+        except Exception:
+            return None
+        return mailbox
+
     filtered_actions = []
     for item in (parsed.get('action_items') or []):
         task = (item.get('task') or '').strip()
@@ -11651,6 +12033,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 urgency=item.get('urgency') or 'medium',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 item_type='action',
                 parent_actionable=item.get('parent_actionable', 1),
@@ -11697,6 +12080,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 description=item.get('description') or '',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 user_id=user_id,
                 source_series_key=item.get('source_series_key'),
@@ -12542,6 +12926,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 else:
                     parsed = _stub_render_urls(parsed)
                 return parsed
+            # The legacy pregraded payload may have crossed a JSON/checkpoint
+            # boundary, so process-local source proof markers are gone. Rebind
+            # only here, after the one-brain branch has returned, and only
+            # against the exact fetched email set.
+            if emails:
+                parsed = attach_source_from_emails(
+                    parsed, emails, require_subject_proof=True)
             hide_flags = parsed.get('_check_flags') or []
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
@@ -12863,7 +13254,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         if checkpoint_context is not None else None)
                     if isinstance(_sr_saved, dict) and isinstance(
                             _sr_saved.get('parsed'), dict):
-                        parsed = _sr_saved['parsed']
+                        parsed = _restore_source_binding_proofs(
+                            _sr_saved['parsed'], emails, user_id,
+                            account_scope=user_email or user_id)
                     else:
                         from first_letter_read import second_read
                         parsed = second_read(
@@ -13413,6 +13806,13 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
         used = parsed.get('_model') or model
         html = (_shadow_banner_html(_norm_email(user_email), model=used)
                 + (html or ''))
+        # The founder-only copy is still a delivered rendering of a
+        # customer's digest. Validate the final bytes, including the shadow
+        # banner, with the same owner/mailbox source contract as the normal
+        # customer send before persisting or crossing the provider boundary.
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=user_id, db=db, base_url=base_url)
         tag = _shadow_model_tag(used)
         prefix = f'[2.0 shadow — {local}'
         if tag:
@@ -13470,27 +13870,53 @@ def spawn_preview(user_id, user_email, days=7):
         local = _norm_email(user_email) or 'user'
         try:
             from database import Database
+            from day_highlights import (
+                preview_diagnostics, preview_diagnostics_payload,
+                record_rendered_html)
             db = Database()
-            parsed = run_oneshot_digest(
-                db, user_id, days=days, persist=False,
-                caller_prefix='oneshot_digest.preview')
-            if parsed.get('error'):
-                err = str(parsed.get('error') or 'preview failed')
-                print(f'[oneshot-preview] fail-closed for {local}: {err}')
+            # This context is installed inside the preview thread, then reset
+            # before it exits.  Normal scheduled runs never see a collector.
+            with preview_diagnostics() as diagnostics:
+                def _diagnostic_comment():
+                    """Best-effort artifact annotation must not fail a preview."""
+                    try:
+                        diagnostic = preview_diagnostics_payload(diagnostics)
+                        return '<!-- day-highlights-diagnostic:%s -->' % (
+                            json.dumps(diagnostic, sort_keys=True,
+                                       separators=(',', ':')),
+                        )
+                    except Exception as diagnostic_error:
+                        print('[oneshot-preview] diagnostics skipped: '
+                              f'{type(diagnostic_error).__name__}')
+                        return ''
+
+                parsed = run_oneshot_digest(
+                    db, user_id, days=days, persist=False,
+                    caller_prefix='oneshot_digest.preview')
+                if parsed.get('error'):
+                    err = str(parsed.get('error') or 'preview failed')
+                    print(f'[oneshot-preview] fail-closed for {local}: {err}')
+                    save_shadow_artifact(
+                        user_email,
+                        f'[2.0 preview failed — {local.split("@")[0]}]',
+                        '<pre>Preview failed: %s</pre>' % (
+                            err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                        ) + _diagnostic_comment(),
+                    )
+                    return
+                html, _text, subject = render_oneshot_html(db, user_id, parsed)
+                try:
+                    record_rendered_html(html)
+                except Exception as diagnostic_error:
+                    print('[oneshot-preview] diagnostics skipped: '
+                          f'{type(diagnostic_error).__name__}')
+                # Fixed numeric schema only.  Do not put user, source, model,
+                # row, or provider data in a preview artifact comment.
                 save_shadow_artifact(
                     user_email,
-                    f'[2.0 preview failed — {local.split("@")[0]}]',
-                    '<pre>Preview failed: %s</pre>' % (
-                        err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
-                    ),
+                    f'[2.0 preview — {local.split("@")[0]}] {subject}',
+                    (html or '') + _diagnostic_comment(),
                 )
-                return
-            html, _text, subject = render_oneshot_html(db, user_id, parsed)
-            save_shadow_artifact(
-                user_email,
-                f'[2.0 preview — {local.split("@")[0]}] {subject}',
-                html or '',
-            )
             print(f'[oneshot-preview] saved for {local}')
         except Exception as e:
             print(f'[oneshot-preview] thread failed for {local}: {e}')
@@ -14469,7 +14895,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -14606,7 +15034,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11

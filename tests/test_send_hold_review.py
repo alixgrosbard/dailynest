@@ -98,8 +98,10 @@ def test_releaser_sends_expired_only(monkeypatch):
             inner.pause()
         with mock.patch.object(ws, 'Database', return_value=dbm), \
              mock.patch.object(ws, '_send_held_digest_snapshot',
-                               side_effect=lambda h, r: (sent.append(h['id'])
-                                                         or (r, []))), \
+                               side_effect=lambda h, r, **kwargs: (
+                                   ([], []) if kwargs.get('preflight_only')
+                                   or h.get('_source_preflight_only') else
+                                   (sent.append(h['id']) or (r, [])))), \
              mock.patch('notifications.send_alert_email',
                         side_effect=lambda s, b: alerts.append(s)):
             ws._release_expired_review_holds()
@@ -288,7 +290,9 @@ def test_two_releasers_can_only_claim_and_send_one_snapshot(
     finish = threading.Event()
     sends = []
 
-    def slow_send(hold, recipients):
+    def slow_send(hold, recipients, **kwargs):
+        if kwargs.get('preflight_only') or hold.get('_source_preflight_only'):
+            return [], []
         sends.append((hold['id'], tuple(recipients)))
         entered.set()
         assert finish.wait(timeout=5)

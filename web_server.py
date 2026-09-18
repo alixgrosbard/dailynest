@@ -13887,7 +13887,7 @@ def download_uploaded_source(kind, item_id):
         return _email_unavailable('This source is temporarily unavailable.', 503)
 
 
-MAX_SOURCE_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_SOURCE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_MIME_DEPTH = 32
 MAX_SOURCE_MIME_PARTS = 1000
 
@@ -13942,6 +13942,45 @@ def _gmail_attachment_part_for_download(message, attachment_id):
     return part
 
 
+def _gmail_attachment_part_for_part_id(message, part_locator):
+    """Select exactly one MIME part by Gmail's stable partId.
+
+    ``__root__`` represents Gmail's valid empty root partId.  No filename,
+    array position, or old ephemeral attachmentId is used as a fallback.
+    """
+    wanted = '' if part_locator == '__root__' else str(part_locator or '')
+    if not part_locator and part_locator != '__root__':
+        raise ValueError('MIME part identity is missing')
+    matches = []
+    for candidate in _gmail_attachment_parts(message.get('payload') or {}):
+        raw = candidate.get('partId')
+        if raw is None:
+            continue
+        if str(raw) == wanted:
+            matches.append(candidate)
+    if len(matches) != 1:
+        raise ValueError('MIME part identity is not uniquely present')
+    part = matches[0]
+    body = part.get('body') or {}
+    attachment_id = str(body.get('attachmentId') or '').strip()
+    if not attachment_id:
+        raise ValueError('MIME part has no downloadable attachment')
+    try:
+        declared_size = int(body.get('size') or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('attachment size is invalid') from exc
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_id_for_part_id(message, part_locator):
+    return str((_gmail_attachment_part_for_part_id(message, part_locator)
+                .get('body') or {}).get('attachmentId') or '').strip()
+
+
 def _validate_gmail_attachment(message, attachment_id, decoded):
     """Validate one already-fetched attachment against its source MIME tree."""
     part = _gmail_attachment_part_for_download(message, attachment_id)
@@ -13963,9 +14002,14 @@ def download_item_email_attachment(kind, item_id, attachment_id):
     user_id = (request.args.get('u') or '').strip()
     source = (request.args.get('s') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
     token = (request.args.get('t') or '').strip()
-    if query_attachment != attachment_id or not verify_item_attachment_token(
-            user_id, kind, item_id, source, attachment_id, token):
+    if ((stable_part is None and query_attachment != attachment_id)
+            or (stable_part is not None and stable_part != attachment_id)
+            or not verify_item_attachment_token(
+                user_id, kind, item_id, source, attachment_id, token,
+                part_id=stable_part)):
         return _email_unavailable('This attachment link could not be verified.',
                                   401, sign_in=True)
     try:
@@ -13983,11 +14027,17 @@ def download_item_email_attachment(kind, item_id, attachment_id):
                 raise ProviderCredentialsMissing('mailbox credentials unavailable')
             service = build_gmail_service(creds)
             return fetch_attachment_pair(
-                service, source, attachment_id,
-                preflight=_gmail_attachment_part_for_download,
+                service, source, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
                 max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
         message, decoded = run_provider_phase(provider_phase)
-        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -14017,10 +14067,14 @@ def download_email_attachment(message_id, attachment_id):
     )
     user_id = (request.args.get('u') or '').strip()
     query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
     token = (request.args.get('t') or '').strip()
-    if (query_attachment != attachment_id
+    if (((stable_part is None and query_attachment != attachment_id)
+         or (stable_part is not None and stable_part != attachment_id))
             or not verify_email_attachment_token(
-                user_id, message_id, attachment_id, token)):
+                user_id, message_id, attachment_id, token,
+                part_id=stable_part)):
         return _email_unavailable('This attachment link could not be verified.',
                                   401, sign_in=True)
     try:
@@ -14034,11 +14088,17 @@ def download_email_attachment(message_id, attachment_id):
                 raise ProviderCredentialsMissing('mailbox credentials unavailable')
             service = build_gmail_service(creds)
             return fetch_attachment_pair(
-                service, message_id, attachment_id,
-                preflight=_gmail_attachment_part_for_download,
+                service, message_id, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
                 max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
         message, decoded = run_provider_phase(provider_phase)
-        part, decoded = _validate_gmail_attachment(message, attachment_id, decoded)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
         response = Response(decoded, mimetype='application/octet-stream')
         response.headers['Content-Disposition'] = (
             f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
@@ -14385,6 +14445,11 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                         'attachmentId') or '').strip()
                     if not attachment_id:
                         continue
+                    # Gmail attachmentIds rotate.  When the provider supplies
+                    # an immutable MIME partId, sign that identity instead;
+                    # retain the old capability format only for legacy
+                    # payloads that cannot provide one.
+                    part_id = part.get('partId')
                     try:
                         declared_size = int((part.get('body') or {}).get('size') or 0)
                     except (TypeError, ValueError):
@@ -14409,12 +14474,13 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                         attachment_url = signed_email_attachment_url(
                             request.host_url.rstrip('/'),
                             direct_attachment_user_id, message_id,
-                            attachment_id)
+                            attachment_id, part_id=part_id)
                     else:
                         attachment_url = signed_item_attachment_url(
                             request.host_url.rstrip('/'), _archive_owner_id,
                             _archive_kind, _archive_item_id,
-                            _archive_source_id or message_id, attachment_id)
+                            _archive_source_id or message_id, attachment_id,
+                            part_id=part_id)
                     attachments.append({
                         'filename': _attachment_filename(part, attachment_id),
                         'url': attachment_url,
@@ -37682,6 +37748,33 @@ def admin_freeze_edit():
     if (not hold or hold.get('status') != 'held'
             or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
         return {'error': 'not a reviewable frozen letter'}, 409
+    # The operator is editing the exact bytes the releaser will send. Validate
+    # those bytes before the CAS so a raw Gmail or malformed source control
+    # cannot be persisted into a reviewable hold.
+    _source_diagnostics = []
+    try:
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=hold.get('user_id'), db=db,
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except Exception as contract_error:
+        if _source_diagnostics:
+            from source_delivery_contract import source_control_diagnostic_counts
+            print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+                  f"{source_control_diagnostic_counts(_source_diagnostics)}")
+        from source_delivery_contract import SourceControlViolation
+        if isinstance(contract_error, SourceControlViolation):
+            print(f"[freeze] hold_id={hold_id} source contract rejected: "
+                  f"{contract_error.reason}")
+            return {'error': 'source controls invalid',
+                    'reason': contract_error.reason}, 409
+        print(f"[freeze] hold_id={hold_id} source contract unavailable")
+        return {'error': 'source controls unavailable',
+                'reason': 'validation_failed_closed'}, 409
+    if _source_diagnostics:
+        from source_delivery_contract import source_control_diagnostic_counts
+        print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+              f"{source_control_diagnostic_counts(_source_diagnostics)}")
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -38401,17 +38494,45 @@ def _held_digest_recipients(hold):
     return out
 
 
-def _send_held_digest_snapshot(hold, recipients):
+def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print(f"{prefix} nonblocking diagnostics="
+          f"{source_control_diagnostic_counts(diagnostics)}")
+
+
+def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
     class _SentRecipients(list):
         pass
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    # Defense in depth for callers that bypass the release state machine. This
+    # runs before recipient lookup or any provider call and contains only a
+    # bounded reason, never the signed URL or its token.
+    _source_diagnostics = []
+    try:
+        assert_source_controls(
+            hold.get('html') or '', owner_id=hold.get('user_id'),
+            db=(db if db is not None else Database()),
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except SourceControlViolation as contract_error:
+        _log_source_contract_diagnostics(_source_diagnostics)
+        return sent, [{'to': '', 'error': 'source controls invalid: '
+                       + contract_error.reason}]
+    except Exception:
+        _log_source_contract_diagnostics(_source_diagnostics)
+        return sent, [{'to': '', 'error': 'source controls unavailable: '
+                       'validation_failed_closed'}]
+    _log_source_contract_diagnostics(_source_diagnostics)
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -38423,46 +38544,80 @@ def _send_held_digest_snapshot(hold, recipients):
     holder = (hold.get('user_email') or '').strip().lower()
     recipient_id_by_email = {}
     try:
-        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+        recipient_db = db if db is not None else Database()
+        for r in (recipient_db.get_user_recipients(hold.get('user_id')) or []):
             em = (r.get('email') or '').strip().lower()
             if em and r.get('id'):
                 recipient_id_by_email[em] = r['id']
     except Exception as e:  # noqa: BLE001
         print(f"[held-send] recipient map skipped (non-fatal): {e}")
-    for recipient in recipients:
-        recipient_key = hashlib.sha256(
-            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
-        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
-        html_to_send = hold['html']
-        text_to_send = hold.get('text_body') or None
-        extra_headers = None
-        try:
-            addr = (recipient or '').strip().lower()
-            rid = None if addr == holder else recipient_id_by_email.get(addr)
-            if rid:
-                from digest_sender import (apply_recipient_unsubscribe_footer,
-                                           strip_holder_cancel_footer)
-                base_url = 'https://dailynest.io'
-                unsub = email_service.signed_recipient_unsubscribe_url(
-                    rid, base_url)
-                if unsub:
-                    if email_service.recipient_unsubscribe_enabled():
-                        html_to_send, text_to_send = (
-                            apply_recipient_unsubscribe_footer(
-                                html_to_send, text_to_send, base_url, unsub))
-                    extra_headers = {
-                        'List-Unsubscribe': f'<{unsub}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    }
-                # Always, even with the footer flag off: a co-parent must
-                # not get the holder's Cancel link.
-                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
-        except Exception as e:  # noqa: BLE001
-            print(f"[held-send] recipient footer skipped for {recipient} "
-                  f"(non-fatal): {e}")
+    # Build and validate every personalized envelope before the first provider
+    # call. A later recipient must never discover a source-contract failure
+    # after an earlier recipient already received the letter.
+    envelopes = []
+    _prepared = hold.get('_prepared_envelopes')
+    if isinstance(_prepared, list):
+        wanted = {str(x or '').strip().lower() for x in recipients}
+        envelopes = [item for item in _prepared
+                     if str(item[0] or '').strip().lower() in wanted]
+    else:
+        for recipient in recipients:
+            recipient_key = hashlib.sha256(
+                str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+            idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
             html_to_send = hold['html']
             text_to_send = hold.get('text_body') or None
             extra_headers = None
+            try:
+                addr = (recipient or '').strip().lower()
+                rid = None if addr == holder else recipient_id_by_email.get(addr)
+                if rid:
+                    from digest_sender import (apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    unsub = email_service.signed_recipient_unsubscribe_url(
+                        rid, base_url)
+                    if unsub:
+                        if email_service.recipient_unsubscribe_enabled():
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, unsub))
+                        extra_headers = {
+                            'List-Unsubscribe': f'<{unsub}>',
+                            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                        }
+                    # Always, even with the footer flag off: a co-parent must
+                    # not get the holder's Cancel link.
+                    html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+            except Exception as e:  # noqa: BLE001
+                print(f"[held-send] recipient footer skipped for {recipient} "
+                      f"(non-fatal): {e}")
+                html_to_send = hold['html']
+                text_to_send = hold.get('text_body') or None
+                extra_headers = None
+            try:
+                _preflight_diagnostics = []
+                assert_source_controls(
+                    html_to_send, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io', diagnostics=_preflight_diagnostics)
+            except SourceControlViolation as exc:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls invalid: ' + exc.reason}]
+            except Exception:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls unavailable: validation_failed_closed'}]
+            envelopes.append((recipient, idempotency_key, html_to_send,
+                              text_to_send, extra_headers))
+
+    if preflight_only or hold.get('_source_preflight_only'):
+        sent.envelopes = list(envelopes)
+        return sent, errors
+    for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
             provider_result = email_service.send_email(
                 to=recipient,
@@ -38483,8 +38638,7 @@ def _send_held_digest_snapshot(hold, recipients):
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
-            # Treat provider idempotency as delivery proof so a crash-retry can
-            # finish the local lifecycle without sending a second copy.
+            # Treat provider idempotency as delivery proof.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
@@ -38699,7 +38853,85 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
+
+    def _source_contract_error(snapshot):
+        _source_diagnostics = []
+        try:
+            assert_source_controls(
+                snapshot.get('html') or '', owner_id=snapshot.get('user_id'),
+                db=db, base_url='https://dailynest.io',
+                diagnostics=_source_diagnostics)
+        except SourceControlViolation as contract_error:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls invalid: ' + contract_error.reason
+        except Exception:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls unavailable: validation_failed_closed'
+        _log_source_contract_diagnostics(_source_diagnostics,
+                                         prefix='[held-release]')
+        return None
+
+    # Validate the stored legacy bytes before reserving any release state. A
+    # failed check returns the row to `held`, keeping it reviewable and
+    # preventing an invalid snapshot from consuming an attempt.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
     state = _held_delivery_state(claimed, recipients)
+    # Source-only repair is allowed once, before any recipient attempt.  The
+    # parked rows snapshot and current owned row must agree on every
+    # non-source fact; retries reuse the atomically frozen bytes and marker.
+    if not state.get('source_control_freeze') and all(
+            str((p or {}).get('status') or 'pending') == 'pending'
+            and not int((p or {}).get('attempts') or 0)
+            for p in (state.get('recipients') or {}).values()):
+        try:
+            import parked_letter_edit as _ple
+            from held_source_refresh import patch as _patch_source_controls
+            _saved = _ple.load_rows(hold_id)
+            _calendar_builder = None
+            try:
+                from digest_sender import DigestSender as _HeldDigestSender
+                _held_sender = _HeldDigestSender(
+                    None, 'https://dailynest.io', db, claimed.get('user_id'))
+                _calendar_builder = lambda _owner, _kind, _item_id, current, _saved_row: (  # noqa: E731
+                    _held_sender._v2_school_calendar_source_url(current))
+            except Exception:
+                _calendar_builder = None
+            if isinstance(_saved, dict):
+                _patched, _patch_stats = _patch_source_controls(
+                    claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                    db=db, parsed=_saved.get('parsed') or {},
+                    calendar_builder=_calendar_builder)
+                if _patch_stats.get('patched'):
+                    # Validate candidate bytes before making the durable
+                    # source freeze visible to the releaser.
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        _patched, owner_id=claimed.get('user_id'), db=db,
+                        base_url='https://dailynest.io')
+                    state['source_control_freeze'] = {
+                        'version': 1,
+                        'sha256': _patch_stats['sha256'],
+                        'patched': int(_patch_stats['patched']),
+                    }
+                    if not db.freeze_held_digest_change_notices(
+                            hold_id, _patched, claimed.get('text_body'),
+                            state, claim_status):
+                        raise RuntimeError('source freeze owner lost')
+                    claimed['html'] = _patched
+        except Exception as _source_freeze_err:
+            print(f'[held-source-freeze] aborted: {_source_freeze_err}')
+            db.transition_held_digest_status(hold_id, claim_status, 'held')
+            result['errors'].append({
+                'to': '', 'error': 'source freeze failed closed'})
+            return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
@@ -38735,6 +38967,23 @@ def _claim_and_release_held_digest(db, hold, recipients):
             except Exception:
                 pass
             print(f'[briefing-changes] held reservation suppressed: {exc}')
+    # The notice reservation above can replace the HTML. Validate the final
+    # immutable envelope again immediately before the recipient loop.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
+    # Preflight all personalized envelopes before any recipient attempt.
+    claimed['_source_preflight_only'] = True
+    _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
+        claimed, recipients, db=db, preflight_only=True)
+    claimed.pop('_source_preflight_only', None)
+    if _preflight_errors:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].extend(_preflight_errors)
+        return result
+    claimed['_prepared_envelopes'] = getattr(_preflight_sent, 'envelopes', [])
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
@@ -38790,7 +39039,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
         _persist_held_delivery_state(db, hold_id, state, claim_status)
 
         sent, errors = _send_held_digest_snapshot(
-            claimed, [progress.get('address')])
+            claimed, [progress.get('address')], db=db)
         if sent:
             progress['status'] = 'sent'
             receipt = getattr(sent, 'receipts', {}).get(key) or {}

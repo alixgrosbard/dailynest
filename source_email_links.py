@@ -48,55 +48,77 @@ def verify_item_email_token(user_id, kind, item_id, source, token):
                 and expected and hmac.compare_digest(expected, token))
 
 
+def _attachment_locator(part_id):
+    """Encode Gmail's immutable MIME partId, including the valid root value."""
+    return '__root__' if part_id == '' else str(part_id)
+
+
 def signed_item_attachment_url(base_url, user_id, kind, item_id, source,
-                               attachment_id):
+                               attachment_id, part_id=None):
     """Bind one attachment capability to the exact saved item and message."""
     if not all((user_id, kind, item_id, source, attachment_id)):
         return ''
+    locator = _attachment_locator(part_id) if part_id is not None else attachment_id
     token = _token(user_id, kind, item_id,
-                   f'{source}:attachment:{attachment_id}')
+                   f'{source}:attachment:{locator}:v2' if part_id is not None
+                   else f'{source}:attachment:{attachment_id}')
     if not token:
         return ''
-    params = urlencode({'u': user_id, 's': source, 'a': attachment_id,
-                        't': token})
+    params = {'u': user_id, 's': source, 't': token}
+    if part_id is None:
+        params['a'] = attachment_id
+    else:
+        params['p'] = locator
     return (f'{base_url.rstrip("/")}/email/item/{quote(kind, safe="")}/'
-            f'{quote(str(item_id), safe="")}/attachment/{quote(str(attachment_id), safe="")}'
-            f'?{params}')
+            f'{quote(str(item_id), safe="")}/attachment/{quote(str(locator), safe="")}'
+            f'?{urlencode(params)}')
 
 
 def verify_item_attachment_token(user_id, kind, item_id, source,
-                                 attachment_id, token):
+                                 attachment_id, token, part_id=None):
+    locator = _attachment_locator(part_id) if part_id is not None else attachment_id
     expected = _token(user_id, kind, item_id,
-                      f'{source}:attachment:{attachment_id}')
+                      f'{source}:attachment:{locator}:v2' if part_id is not None
+                      else f'{source}:attachment:{attachment_id}')
     return bool(kind in ('event', 'action') and all(
         (user_id, item_id, source, attachment_id, token))
         and isinstance(token, str) and re.fullmatch(r'[0-9a-f]{32}', token)
         and expected and hmac.compare_digest(expected, token))
 
 
-def _message_attachment_token(user_id, message_id, attachment_id):
+def _message_attachment_token(user_id, message_id, attachment_id, part_id=None):
     secret = os.environ.get('SECRET_KEY', '').encode()
     if not secret:
         return ''
-    payload = json.dumps(['message-attachment-v1', user_id, message_id,
-                          attachment_id], separators=(',', ':'),
+    payload = json.dumps(['message-attachment-v2' if part_id is not None
+                          else 'message-attachment-v1', user_id, message_id,
+                          _attachment_locator(part_id) if part_id is not None
+                          else attachment_id], separators=(',', ':'),
                          ensure_ascii=True).encode()
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
 
 
-def signed_email_attachment_url(base_url, user_id, message_id, attachment_id):
+def signed_email_attachment_url(base_url, user_id, message_id, attachment_id,
+                                part_id=None):
     if not all((user_id, message_id, attachment_id)):
         return ''
-    token = _message_attachment_token(user_id, message_id, attachment_id)
+    locator = _attachment_locator(part_id) if part_id is not None else attachment_id
+    token = _message_attachment_token(user_id, message_id, attachment_id, part_id)
     if not token:
         return ''
-    params = urlencode({'u': user_id, 'a': attachment_id, 't': token})
+    params = {'u': user_id, 't': token}
+    if part_id is None:
+        params['a'] = attachment_id
+    else:
+        params['p'] = locator
     return (f'{base_url.rstrip("/")}/email/{quote(str(message_id), safe="")}'
-            f'/attachment/{quote(str(attachment_id), safe="")}?{params}')
+            f'/attachment/{quote(str(locator), safe="")}?{urlencode(params)}')
 
 
-def verify_email_attachment_token(user_id, message_id, attachment_id, token):
-    expected = _message_attachment_token(user_id, message_id, attachment_id)
+def verify_email_attachment_token(user_id, message_id, attachment_id, token,
+                                  part_id=None):
+    expected = _message_attachment_token(user_id, message_id, attachment_id,
+                                          part_id)
     return bool(all((user_id, message_id, attachment_id, token))
                 and isinstance(token, str)
                 and re.fullmatch(r'[0-9a-f]{32}', token)
