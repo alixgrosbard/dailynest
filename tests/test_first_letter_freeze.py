@@ -730,7 +730,7 @@ class TestReleaser:
         sent_calls = []
         monkeypatch.setattr(
             web_server, '_send_held_digest_snapshot',
-            lambda hold, recipients: (
+            lambda hold, recipients, **kwargs: (
                 sent_calls.append((hold['id'], list(recipients)))
                 or (list(recipients), [])))
         monkeypatch.setattr(web_server, 'Database', lambda: db)
@@ -1035,7 +1035,7 @@ class TestReleaser:
         captured = {}
         monkeypatch.setattr(
             web_server, '_send_held_digest_snapshot',
-            lambda hold, recipients: (
+            lambda hold, recipients, **kwargs: (
                 captured.update(html=hold['html'])
                 or (list(recipients), [])))
         monkeypatch.setattr(web_server, 'Database', lambda: db)

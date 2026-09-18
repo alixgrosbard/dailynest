@@ -166,7 +166,7 @@ def test_two_releasers_can_only_claim_and_send_one_snapshot(
     finish = threading.Event()
     sends = []
 
-    def slow_send(hold, recipients):
+    def slow_send(hold, recipients, **kwargs):
         sends.append((hold['id'], tuple(recipients)))
         entered.set()
         assert finish.wait(timeout=5)

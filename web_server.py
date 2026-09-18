@@ -38396,7 +38396,8 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     holder = (hold.get('user_email') or '').strip().lower()
     recipient_id_by_email = {}
     try:
-        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+        recipient_db = db if db is not None else Database()
+        for r in (recipient_db.get_user_recipients(hold.get('user_id')) or []):
             em = (r.get('email') or '').strip().lower()
             if em and r.get('id'):
                 recipient_id_by_email[em] = r['id']
@@ -38740,7 +38741,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
     # Preflight all personalized envelopes before any recipient attempt.
     claimed['_source_preflight_only'] = True
     _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
-        claimed, recipients)
+        claimed, recipients, db=db, preflight_only=True)
     claimed.pop('_source_preflight_only', None)
     if _preflight_errors:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
@@ -38802,7 +38803,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
         _persist_held_delivery_state(db, hold_id, state, claim_status)
 
         sent, errors = _send_held_digest_snapshot(
-            claimed, [progress.get('address')])
+            claimed, [progress.get('address')], db=db)
         if sent:
             progress['status'] = 'sent'
             receipt = getattr(sent, 'receipts', {}).get(key) or {}
