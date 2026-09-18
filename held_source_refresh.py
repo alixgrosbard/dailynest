@@ -36,7 +36,7 @@ def _safe_url(v, base, *, trusted_external=False):
                 and len(_s(v))<=12000)
     except ValueError:return False
 
-def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', calendar_builder=None):
+def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', calendar_builder=None, email_proof_verifier=None):
     original=str(html_text or ''); by={(k,_id(k,r)):r for k,r in _rows(parsed or {}) if _id(k,r)}; stats={'patched':0,'unchanged':0,'reasons':{}}
     def one(m):
         kind,item=m.group('id').split(':',1); body=m.group('body'); inert=_INERT.search(body)
@@ -46,16 +46,18 @@ def patch(html_text, *, owner_id, db, parsed, base_url='https://dailynest.io', c
         elif not _facts(kind,saved,current): reason='non_source_facts_changed'
         else:
             # A native ID plus mailbox ownership is only an access capability,
-            # not proof that this message supports this item. Require the
-            # existing reviewed source-proof stamp carried by the saved row or
-            # current row; never upgrade a legacy ID-only binding here.
-            proof = (saved.get('_source_quote_proof')
-                     or saved.get('_source_quote_proof_source')
-                     or current.get('_source_quote_proof')
-                     or current.get('_source_quote_proof_source'))
+            # not proof that this message supports this item. JSON parked rows
+            # cannot retain the process-local proof object, so email refresh
+            # stays disabled unless an independent verifier is supplied.
             source=_s(current.get('source_email_id')); mailbox=_s(current.get('source_mailbox_user_id'))
-            if (proof and native_gmail_id(source) and mailbox
-                    and authorized_mailbox(db,owner_id,mailbox)):
+            proven = False
+            if email_proof_verifier and native_gmail_id(source) and mailbox:
+                try:
+                    proven = bool(email_proof_verifier(
+                        owner_id, kind, item, current, saved, source, mailbox))
+                except Exception:
+                    proven = False
+            if (proven and authorized_mailbox(db,owner_id,mailbox)):
                 url=signed_item_email_url(base_url,owner_id,kind,item,source)
             if not url and calendar_builder:
                 try:url=calendar_builder(owner_id,kind,item,current,saved) or ''
