@@ -367,6 +367,68 @@ def _row_signature(row, day_field):
             'source_mailbox_user_id', '_source_binding_ref')]
 
 
+def _fallback_source_proof(row):
+    """Return source identity only for a row with the normal source control."""
+    if not isinstance(row, dict):
+        return None
+    if _clean(row.get('source_kind')).casefold() != 'email':
+        return None
+    source_id = _clean(row.get('source_email_id') or row.get('gmail_id'))
+    subject = _clean(row.get('source_subject'))
+    mailbox = _clean(row.get('source_mailbox_user_id'))
+    if (not source_id or not subject or not mailbox
+            or not _clean(row.get('_source_binding_ref'))):
+        return None
+    return source_id, subject
+
+
+def _fallback_is_recurring_baseline(row):
+    """Exclude rows explicitly marked as recurring or baseline facts."""
+    for field in (
+            'recurrence', 'recurrence_rule', 'recurring', 'is_recurring',
+            'repeat', 'frequency', 'baseline', 'is_baseline', 'routine',
+            'is_routine', '_recurrence', '_baseline', '_recurring'):
+        value = row.get(field)
+        if value not in (None, '', False, 0, '0', 'false', 'False', 'none',
+                         'None'):
+            return True
+    layer = _clean(row.get('_editorial_layer') or row.get('layer')).casefold()
+    return layer in {'baseline', 'routine', 'recurring'}
+
+
+def _fallback_row(row, kind, day_field, today_iso):
+    """Build neutral metadata for one already-finalized must-know row."""
+    if not isinstance(row, dict) or row.get('day_highlight') is not None:
+        return None
+    if (_clean(row.get('_editorial_layer') or row.get('layer')).casefold()
+            != 'must_know'):
+        return None
+    if not _one_brain_explicit_day(row.get(day_field), today_iso):
+        return None
+    if _fallback_is_recurring_baseline(row):
+        return None
+    source = _fallback_source_proof(row)
+    if source is None:
+        return None
+    source_id, subject = source
+    return {
+        '_fallback': True,
+        '_source_gmail_id': source_id,
+        '_source_subject': subject,
+    }
+
+
+def _one_brain_explicit_day(value, today_iso):
+    """Match a fully normalized date, including a stamped event clock."""
+    raw = _clean(value)
+    try:
+        parsed = datetime.strptime(raw[:10], '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return False
+    return (len(raw) >= 10 and raw[4] == '-' and raw[7] == '-'
+            and parsed.date().isoformat() == str(today_iso)[:10])
+
+
 def collect_highlights(parsed, visible, today_iso):
     """Return at most three validated, final visible delivery-day rows."""
     ranked = []
@@ -389,6 +451,10 @@ def collect_highlights(parsed, visible, today_iso):
                 continue
             note = row.get('day_highlight')
             if not isinstance(note, dict):
+                fallback = _fallback_row(row, kind, day_field, today_iso)
+                if fallback is not None:
+                    rank = 0 if kind == 'event' else 2
+                    ranked.append((rank, index, kind, row, fallback))
                 continue
             category = note.get('category')
             if category not in order:

@@ -1,5 +1,6 @@
 """Contract tests for the bounded, source-proven Daily Digest opening."""
 from datetime import datetime
+import copy
 import json
 import os
 import shutil
@@ -47,6 +48,36 @@ def _fallback_exact_twin(top_description='Bring friends.',
     return parsed
 
 
+def _source_backed_row(title, *, kind='event', date='2026-09-18',
+                       tag=None, binding='osrc_play', recurrence=None,
+                       layer='must_know'):
+    row = {
+        'child': 'Alex', 'source_kind': 'email',
+        'source_email_id': 'play', 'gmail_id': 'play',
+        'source_subject': 'Friday plans',
+        'source_sender': 'school@example.org',
+        'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': binding, '_editorial_layer': layer,
+    }
+    if kind == 'event':
+        row.update({'title': title, 'date': date, 'time': '3:30 PM',
+                    'description': 'Central Park'})
+        if recurrence is not None:
+            row['recurrence'] = recurrence
+    else:
+        row.update({'task': title, 'deadline': date})
+    if recurrence is not None:
+        row['recurrence'] = recurrence
+    if tag is not None:
+        row['day_highlight'] = dict(tag)
+        day_field = 'date' if kind == 'event' else 'deadline'
+        row['day_highlight']['_validated_row_signature'] = dh._row_signature(
+            row, day_field)
+        row['day_highlight']['_source_gmail_id'] = 'play'
+        row['day_highlight']['_source_subject'] = 'Friday plans'
+    return row
+
+
 def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
     """Removing any rollout guard must suppress the opening."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
@@ -58,6 +89,133 @@ def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch)
     assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
     assert dh.enabled_for('other@example.com', FRIDAY) is False
     assert dh.enabled_for(FOUNDER, SUNDAY) is False
+
+
+def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    temporary = {
+        'category': 'temporary_change', 'as_of': '2026-09-18',
+        'confidence': 'high', 'evidence_quote': 'Friday Play Club changed',
+    }
+    parsed = {
+        'events': [
+            _source_backed_row('Friday Play Club'),
+            _source_backed_row('Early pickup', tag=temporary),
+        ],
+        'action_items': [
+            _source_backed_row('Return folder', kind='action'),
+            _source_backed_row('Bring water bottle', kind='action', date=''),
+            _source_backed_row('Pack P.E. shoes', kind='action', date=''),
+            _source_backed_row('Pack folder', kind='action', date=''),
+            _source_backed_row('Apply sunscreen', kind='action', date=''),
+            _source_backed_row('Follow pickup instruction', kind='action', date=''),
+        ],
+        '_one_brain_two_layer': True,
+    }
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+
+    before_opening = copy.deepcopy(parsed)
+    opening = sender._one_brain_day_highlights_html(parsed)
+    assert parsed == before_opening
+    assert opening.index('Friday Play Club') < opening.index('Early pickup')
+    assert opening.index('Early pickup') < opening.index('Return folder')
+    for routine in ('Bring water bottle', 'Pack P.E. shoes', 'Pack folder',
+                    'Apply sunscreen', 'Follow pickup instruction'):
+        assert routine not in opening
+
+    sender._use_v2_layout = True
+    sender._oneshot_read_only = True
+    full_html = sender._generate_html_v2(parsed, 1)
+    assert '<!--dn-day-highlights-->' in full_html
+    for routine in ('Bring water bottle', 'Pack P.E. shoes', 'Pack folder',
+                    'Apply sunscreen', 'Follow pickup instruction'):
+        assert routine in full_html
+    assert full_html.index('Friday Play Club') < full_html.index('Bring water bottle')
+
+
+def test_fallback_survives_normalize_bind_finalize_pipeline(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    from oneshot_source_binding import bind_parsed_rows, build_registry
+
+    email = {
+        'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
+        'subject': 'Friday plans', 'sender': 'school@example.org',
+        'body': 'Friday Play Club is on September 18, 2026 at 3:30 PM '
+                'at Central Park.',
+    }
+    registry = build_registry([email], FOUNDER, 'box-a')
+    raw = {
+        'events': [{
+            'title': 'Friday Play Club', 'date': '2026-09-18',
+            'time': '3:30 PM', 'child': 'Alex', 'source_kind': 'email',
+            'layer': 'must_know',
+            'source_ref': registry.entries[0].source_ref,
+            '_source_grouped_input': True,
+            'source_evidence': {
+                'identity': 'Friday Play Club',
+                'date': 'September 18, 2026', 'time': '3:30 PM',
+            },
+        }],
+        'action_items': [],
+    }
+    parsed = oneshot_digest._normalize_parsed(
+        raw, [{'name': 'Alex'}], one_brain=True)
+    bind_parsed_rows(parsed, registry, require_groups=True)
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+    assert 'Friday Play Club' in sender._one_brain_day_highlights_html(parsed)
+
+
+def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {
+        'events': [
+            _source_backed_row('First event'),
+            _source_backed_row('Second event'),
+            _source_backed_row('Third event'),
+            _source_backed_row('Worth knowing event', layer='worth_knowing'),
+            _source_backed_row('Recurring class', recurrence='weekly'),
+            _source_backed_row('No control', binding=''),
+        ],
+        'action_items': [
+            _source_backed_row('Fourth deadline', kind='action'),
+            _source_backed_row('Daily shoes', kind='action', recurrence='daily'),
+        ],
+    }
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+
+    opening = sender._one_brain_day_highlights_html(parsed)
+    assert opening.count('dn-row-title') == 3
+    assert all(title in opening for title in ('First event', 'Second event',
+                                               'Third event'))
+    assert 'Worth knowing event' not in opening
+    assert 'Recurring class' not in opening
+    assert 'No control' not in opening
+    assert 'Fourth deadline' not in opening
+    assert 'Daily shoes' not in opening
+
+
+def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {'events': [_source_backed_row('Friday Play Club')],
+              'action_items': []}
+    other = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    other._cached_user_email = 'other@example.com'
+    other._v2_local_now_cache = FRIDAY
+    sunday = DigestSender(None, 'https://dailynest.io', None, 'u2')
+    sunday._cached_user_email = FOUNDER
+    sunday._v2_local_now_cache = SUNDAY
+
+    assert other._one_brain_day_highlights_html(parsed) == ''
+    assert sunday._one_brain_day_highlights_html(parsed) == ''
 
 
 def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
