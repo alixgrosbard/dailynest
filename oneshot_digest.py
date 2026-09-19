@@ -11618,6 +11618,8 @@ def _one_brain_same_fact_key(row, kind):
 
 def _merge_one_brain_provable_twins(existing, duplicate):
     """Keep the fullest deterministic representation of one source fact."""
+    existing_kind = str(existing.get('source_kind') or '').casefold()
+    duplicate_kind = str(duplicate.get('source_kind') or '').casefold()
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
@@ -11627,6 +11629,10 @@ def _merge_one_brain_provable_twins(existing, duplicate):
         existing['description'] = duplicate.get('description')
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
+    if existing_kind == 'memory' and duplicate_kind == 'email':
+        # A current-email twin's binding marker must not block the later
+        # exact durable-memory source restoration.
+        existing.pop('_source_binding_ref', None)
     return existing
 
 

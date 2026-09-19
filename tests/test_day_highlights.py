@@ -196,6 +196,41 @@ def test_validated_memory_top_copy_keeps_original_after_body_source_swap():
     assert row['source_email_id'] == 'newer'
 
 
+def test_same_fact_fold_keeps_validated_original_for_top_copy():
+    memory = _source_backed_row('Pizza in the Park', date='2026-09-18')
+    memory.update({'source_kind': 'memory', '_state_item_id': 'stored-1',
+                   'source_email_id': '', 'gmail_id': '',
+                   'source_subject': '', '_source_binding_ref': '',
+                   'time': '3:00 PM'})
+    memory['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-18',
+        'confidence': 'high', 'evidence_quote': 'Pizza in the Park',
+        '_source_gmail_id': 'original', '_source_subject': 'Family calendar',
+        '_validated_row_signature': dh._row_signature(memory, 'date')}
+    email = _source_backed_row('Pizza in the Park', date='2026-09-18')
+    email.update({'source_email_id': 'newer', 'gmail_id': 'newer',
+                  'source_subject': 'Newer linked message',
+                  '_source_binding_ref': 'newer-ref', 'source_kind': 'email'})
+    parsed = {'events': [memory, email], 'action_items': []}
+    oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], today_iso='2026-09-18')
+    oneshot_digest.attach_source_from_store(
+        parsed, open_events=[{
+            'event_id': 'stored-1', 'title': 'Pizza in the Park',
+            'start_time': '2026-09-18 15:00', 'child_name': 'Alex',
+            'source_email_id': 'original', 'source_subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a'}], require_exact=True)
+    dh.validate_restored_memory_highlights(
+        parsed, [_restored_memory_source()], '2026-09-18', mailbox_user_id='box-a',
+        source_proof=lambda _row, _kind: {
+            'control_id': 'stored-1', 'source_email_id': 'original',
+            'source_subject': 'Family calendar', 'source_mailbox_user_id': 'box-a',
+            'source': _restored_memory_source()})
+    selected = dh.collect_highlights(parsed, lambda _row: True, '2026-09-18')
+    assert selected and selected[0][1]['source_email_id'] == 'original'
+    assert parsed['events'][0]['source_email_id'] == 'original'
+
+
 def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     temporary = {
