@@ -121,9 +121,9 @@ class TestVerdict:
         assert v['verdict'] == 'found_and_ingested'
         assert v['forget_ids'] == ['g1']
 
-    def test_only_two_verdicts_act(self):
-        assert cs.action_for('absent') == 'ack'
-        assert cs.action_for('found_and_ingested') == 'forget'
+    def test_all_verdicts_are_report_only(self):
+        assert cs.action_for('absent') == 'report'
+        assert cs.action_for('found_and_ingested') == 'report'
         assert cs.action_for('found_and_dropped') == 'report'
         assert cs.action_for('found_never_seen') == 'report'
 
@@ -178,7 +178,7 @@ class TestDryRunChangesNothing:
                               [_target('Aria', 'tennis')], cs.Budget(),
                               search_runner=_runner([]))
         assert cards[0]['verdict'] == 'absent'
-        assert cards[0]['action'] == 'ack'
+        assert cards[0]['action'] == 'report'
         assert cards[0]['acted'] is False
         assert db.acks == []
 
@@ -202,27 +202,26 @@ class TestDryRunChangesNothing:
         assert db.acks == []
 
 
-class TestExecuteActs:
-    def test_absent_records_the_answer(self):
+class TestLegacyExecutionDisabled:
+    def test_execute_request_does_not_retire_absent_alert(self):
         db = FakeDB()
         cards = cs.sweep_user(db, 'mom@example.com',
                               [_target('Aria', 'tennis')], cs.Budget(),
                               execute=True, search_runner=_runner([]))
-        assert cards[0]['acted'] is True
-        assert db.acks == [('mom@example.com', 'Aria', 'tennis')]
+        assert cards[0]['acted'] is False
+        assert db.acks == []
 
-    def test_stored_mail_is_re_read(self):
+    def test_execute_request_does_not_clear_processing_records(self):
         db = FakeDB(processed={'g1'})
         cs.sweep_user(
             db, 'mom@example.com', [_target('Makhai', 'Milton Eagles Football')],
             cs.Budget(), execute=True,
             search_runner=_runner([_msg('g1', 'coach@miltoneagles.org',
                                         'Milton Eagles practice')]))
-        assert db.forgotten == [(7, ['g1'])]
+        assert db.forgotten == []
 
     def test_the_parents_typed_activity_is_never_deleted(self):
-        # The only writes this module is allowed are an acknowledgement and a
-        # dedup-row clear. A kid still does the thing.
+        # The legacy sweep may not mutate customer data or retire alerts.
         db = FakeDB()
         cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'Robotics')],
                       cs.Budget(), execute=True, search_runner=_runner([]))
@@ -490,11 +489,11 @@ class TestReport:
                              'acted': False}],
                   'skipped': '', 'executed': False, 'budget': {'calls': 3}}
         subject, text = cs.build_report(result, now_utc=QUIET)
-        assert 'nothing to find' in subject
-        assert 'DRY RUN' in text
-        assert 'left what they typed alone' in text
+        assert 'no matching mail found' in subject
+        assert 'READ-ONLY CHECK' in text
+        assert 'No changes were made' in text
 
-    def test_real_missing_mail_leads(self):
+    def test_matching_mail_requires_delivery_review(self):
         result = {'cards': [
             {'user_email': 'indigo@example.com', 'kid': 'Makhai',
              'activity': 'Milton Eagles Football',
@@ -503,8 +502,8 @@ class TestReport:
              'acted': False}],
             'skipped': '', 'executed': True, 'budget': {'calls': 9}}
         subject, text = cs.build_report(result, now_utc=QUIET)
-        assert '1 real' in subject
-        assert 'MAIL IS ACTUALLY MISSING' in text
+        assert 'matching mail found for 1' in subject
+        assert 'does not establish' in text
         assert 'coach@miltoneagles.org' in text
 
     def test_the_clock_she_reads_is_eastern(self):
@@ -514,3 +513,263 @@ class TestReport:
         assert 'ET' in text
         assert '2:20 AM' in text
         assert 'UTC' not in text
+
+
+class TestDefaultAdapterContract:
+    def test_calls_real_auth_signature_with_one_argument(self, monkeypatch):
+        from unittest.mock import create_autospec, Mock
+        import auth
+        import main
+
+        credentials = object()
+        client = object()
+        get_credentials = create_autospec(auth.get_user_credentials,
+                                          return_value=credentials)
+        build = Mock(return_value=client)
+        monkeypatch.setattr(auth, 'get_user_credentials', get_credentials)
+        monkeypatch.setattr(main, '_build_gmail_client_from_creds', build)
+
+        assert cs._gmail_for(FakeDB(), 7) is client
+        get_credentials.assert_called_once_with(7)
+        build.assert_called_once_with(credentials)
+
+    @pytest.mark.parametrize('credentials,expected', [(None, 'no_inbox'),
+                                                    (TypeError('bad adapter'), 'checker_failed')])
+    def test_absent_credentials_and_checker_errors_are_distinct(self, monkeypatch,
+                                                               credentials, expected):
+        import auth
+        from unittest.mock import create_autospec
+        stub = create_autospec(auth.get_user_credentials)
+        if isinstance(credentials, Exception):
+            stub.side_effect = credentials
+        else:
+            stub.return_value = credentials
+        monkeypatch.setattr(auth, 'get_user_credentials', stub)
+        db = FakeDB()
+        cards = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True)
+        assert cards[0]['verdict'] == expected
+        assert not cards[0]['acted']
+        assert not db.acks
+
+
+def _gmail_stub(listing, metadata):
+    from unittest.mock import Mock
+    client = Mock()
+    messages = client.service.users.return_value.messages.return_value
+    messages.list.return_value.execute.return_value = listing
+    messages.get.return_value.execute.side_effect = metadata
+    return client
+
+
+class TestIncompleteChecks:
+    @pytest.mark.parametrize('listing,metadata,max_calls', [
+        ({'messages': [{'id': 'a'}]}, [RuntimeError('metadata failed')], 10),
+        ({'messages': [{'id': 'a'}, {'id': 'b'}]}, [{'snippet': 'unrelated'}], 2),
+        ({'messages': [], 'nextPageToken': 'more'}, [], 10),
+    ])
+    def test_partial_default_search_never_records_absence(self, listing, metadata, max_calls):
+        db = FakeDB()
+        cards = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(max_calls=max_calls), execute=True,
+                              gmail_client=_gmail_stub(listing, metadata))
+        assert cards[0]['verdict'] == 'search_incomplete'
+        assert cards[0]['acted'] is False
+        assert db.acks == []
+        assert db.forgotten == []
+
+    def test_search_error_is_not_absence(self):
+        def fail(*args):
+            raise RuntimeError('Gmail failed')
+        db = FakeDB()
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True, search_runner=fail)
+        assert card['verdict'] == 'search_failed'
+        assert db.acks == []
+
+    def test_zero_row_clear_is_not_a_change(self, monkeypatch):
+        db = FakeDB(processed={'g1'})
+        monkeypatch.setattr(db, 'forget_processed_email_ids', lambda *args: 0)
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True,
+                              search_runner=_runner([_msg('g1', 'coach@test.com', 'tennis')]))
+        assert card['acted'] is False
+
+    def test_failed_ack_does_not_claim_alert_stopped(self, monkeypatch):
+        db = FakeDB()
+        monkeypatch.setattr(db, 'record_coverage_ack', lambda *args, **kwargs: False)
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True, search_runner=_runner([]))
+        assert card['acted'] is False
+        assert 'stops repeating' not in card['note']
+
+
+class TestHonestReport:
+    @staticmethod
+    def result(verdicts, execute=False):
+        return {'cards': [dict(_target(f'Kid{i}', f'Activity{i}'), verdict=v,
+                               acted=False, n_matches=1, action='report')
+                          for i, v in enumerate(verdicts)],
+                'executed': execute, 'budget': {'calls': 5, 'max_calls': 120}}
+
+    @pytest.mark.parametrize('verdicts', [('checker_failed', 'checker_failed'),
+                                         ('absent', 'search_failed'),
+                                         ('found_and_ingested', 'not_checked')])
+    def test_incomplete_checks_lead_and_group_inbox(self, verdicts):
+        subject, text = cs.build_report(self.result(verdicts))
+        assert 'incomplete' in subject.lower()
+        assert 'nothing to report' not in subject
+        assert text.count('mom@example.com') == 1
+        assert 'Kid0' in text and 'Kid1' in text
+        assert 'Turn the switch on' not in text
+        assert 'Gmail requests: 5' in text
+        assert "messages' worth" not in text
+        assert 'Next step:' in text
+
+    def test_execute_permission_does_not_claim_changes(self):
+        _, text = cs.build_report(self.result(['no_inbox'], execute=True))
+        assert 'I made the changes' not in text
+        assert 'No changes were made' in text
+
+    def test_processed_mail_does_not_prove_a_missing_briefing(self):
+        subject, text = cs.build_report(self.result(['found_and_ingested']))
+        assert 'MAIL IS ACTUALLY MISSING' not in text
+        assert 'got nothing out of it' not in text
+        assert '1 real' not in subject
+        assert 'does not establish' in text
+
+    def test_html_groups_and_escapes_untrusted_fields(self):
+        result = self.result(['checker_failed', 'checker_failed'])
+        result['cards'][0]['activity'] = '<script>alert(1)</script>'
+        _, text = cs.build_report(result)
+        html = cs._render_html(text)
+        assert html.count('mom@example.com') == 1
+        assert '<script>' not in html
+        assert '&lt;script&gt;' in html
+
+    def test_false_send_result_is_not_reported_sent(self, monkeypatch):
+        monkeypatch.setattr(cs, 'run_sweep', lambda *args, **kwargs: self.result(['no_inbox']))
+        assert cs.send_coverage_sweep(FakeDB(), send_fn=lambda *args: False)['sent'] is False
+
+    def test_default_sender_false_result_is_not_reported_sent(self, monkeypatch):
+        import email_service
+        monkeypatch.setattr(cs, 'run_sweep', lambda *args, **kwargs: self.result(['no_inbox']))
+        monkeypatch.setattr(email_service, 'send_email', lambda *args: False)
+        assert cs.send_coverage_sweep(FakeDB())['sent'] is False
+
+
+class TestIncompleteEvidence:
+    def test_body_search_candidates_without_metadata_match_are_not_absent(self):
+        db = FakeDB()
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True,
+                              search_runner=_runner([_msg('g1', 'school@test.com', 'Newsletter')]))
+        assert card['verdict'] == 'search_incomplete'
+        assert not db.acks
+
+    @pytest.mark.parametrize('method', ['get_capture_log_for_user', 'is_email_processed'])
+    def test_failed_history_read_is_not_clean_unseen_result(self, monkeypatch, method):
+        db = FakeDB()
+        def fail(*args, **kwargs):
+            raise RuntimeError('database unavailable')
+        monkeypatch.setattr(db, method, fail)
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), execute=True,
+                              search_runner=_runner([_msg('g1', 'coach@test.com', 'tennis')]))
+        assert card['verdict'] == 'checker_failed'
+        assert not db.acks and not db.forgotten
+
+    def test_failed_account_read_is_not_missing_account(self, monkeypatch):
+        def fail(*args):
+            raise RuntimeError('database unavailable')
+        db = FakeDB()
+        monkeypatch.setattr(db, 'get_user_by_email', fail)
+        card, = cs.sweep_user(db, 'mom@example.com', [_target('Aria', 'tennis')],
+                              cs.Budget(), search_runner=_runner([]))
+        assert card['verdict'] == 'checker_failed'
+
+
+@pytest.mark.parametrize('execute_arg', [True, None])
+def test_legacy_execution_flag_and_argument_cannot_enable_mutations(monkeypatch, execute_arg):
+    monkeypatch.setenv('COVERAGE_SWEEP_EXECUTE', 'true')
+    db = FakeDB(processed={'g1'})
+    result = cs.run_sweep(db, targets=[_target('Aria', 'tennis'),
+                                     _target('Aria', 'chess')],
+                           execute=execute_arg, now_utc=QUIET,
+                           search_runner=_runner([_msg('g1', 'coach@example.com', 'tennis')]))
+    assert result['executed'] is False
+    assert all(card['acted'] is False and card['action'] == 'report'
+               for card in result['cards'])
+    assert db.acks == [] and db.forgotten == []
+    _, text = cs.build_report(result)
+    assert 'READ-ONLY CHECK' in text
+    assert 'No changes were made.' in text
+    assert 'next scan' not in text.lower()
+    assert 'turn the switch' not in text.lower()
+
+
+def _web_function(name):
+    """Compile the actual route/tick without starting the web service."""
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).resolve().parents[1] / 'web_server.py').read_text())
+    node = next(node for node in ast.walk(tree)
+                if isinstance(node, ast.FunctionDef) and node.name == name)
+    node.decorator_list = []
+    return compile(ast.Module(body=[node], type_ignores=[]), 'web_server.py', 'exec')
+
+
+@pytest.mark.parametrize('token', ['', 'explicit-run-token'])
+def test_automatic_tick_keeps_failed_check_diagnostics_without_email(monkeypatch, token, capsys):
+    import email_service
+    monkeypatch.setattr(cs, 'pending_run_now_token', lambda: token)
+    monkeypatch.setattr(cs, 'coverage_sweep_enabled', lambda: True)
+    monkeypatch.setattr(cs, '_quiet_window', lambda *args: (True, 'quiet'))
+    monkeypatch.setattr(cs, 'consume_run_now', lambda *args: True)
+    monkeypatch.setattr(cs, 'claim_today', lambda: True)
+    checks = []
+    def run(*args, **kwargs):
+        checks.append(kwargs)
+        return TestHonestReport.result(['checker_failed'])
+    monkeypatch.setattr(cs, 'run_sweep', run)
+    sent = []
+    monkeypatch.setattr(email_service, 'send_email', lambda *args, **kwargs: sent.append(args))
+    scope = {'Database': FakeDB, 'datetime': datetime}
+    exec(_web_function('_coverage_sweep_tick'), scope)
+    scope['_coverage_sweep_tick']()
+    assert len(checks) == 1
+    assert sent == []
+    assert 'Activity check incomplete' in capsys.readouterr().out
+
+
+def test_explicit_report_request_can_still_email_failed_check(monkeypatch):
+    monkeypatch.setattr(cs, 'run_sweep', lambda *args, **kwargs:
+                        TestHonestReport.result(['checker_failed']))
+    sent = []
+    result = cs.send_coverage_sweep(FakeDB(), send_fn=lambda *args: sent.append(args))
+    assert result['sent'] is True
+    assert len(sent) == 1
+    assert 'incomplete' in sent[0][0]
+    assert result['cards'][0]['verdict'] == 'checker_failed'
+
+
+def test_manual_route_cannot_promise_execution(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key')
+    monkeypatch.setenv('COVERAGE_SWEEP_EXECUTE', 'true')
+    starts = []
+    class Thread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+        def start(self):
+            starts.append(self.kwargs)
+    scope = {'Database': FakeDB, 'datetime': datetime, 'os': os,
+             'request': SimpleNamespace(args={'key': 'test-admin-key', 'run': '1',
+                                             'execute': '1'}),
+             'threading': SimpleNamespace(Thread=Thread)}
+    exec(_web_function('admin_coverage_sweep'), scope)
+    payload, status = scope['admin_coverage_sweep']()
+    assert status == 200
+    assert payload['will_act'] is False
+    assert 'read-only' in payload['note'].lower()
+    assert len(starts) == 1

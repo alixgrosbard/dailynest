@@ -362,7 +362,7 @@ def test_no_job_is_left_running_while_the_letter_is_in_flight(db):
     user = _family(db)
     seen = {}
 
-    def send(hold, recipients):
+    def send(hold, recipients, **kwargs):
         seen['job_at_send'] = db.get_latest_digest_job(user['id'])
         return list(recipients), []
     out = hand_send.send_hand_letter(db, user, SUBJECT, HTML, send=send)

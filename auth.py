@@ -792,7 +792,8 @@ def logout():
                 pass
 
 
-def get_user_credentials(user_id: str = None) -> Credentials:
+def get_user_credentials(user_id: str = None,
+                         refresh_timeout_seconds=None) -> Credentials:
     """Get OAuth credentials for a user (or current user)."""
     if not user_id:
         user_id = get_current_user_id()
@@ -800,7 +801,8 @@ def get_user_credentials(user_id: str = None) -> Credentials:
         return None
 
     db = Database()
-    token_manager = TokenManager(db)
+    token_manager = TokenManager(
+        db, refresh_timeout_seconds=refresh_timeout_seconds)
     return token_manager.get_credentials(user_id)
 
 

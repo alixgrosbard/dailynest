@@ -1,57 +1,17 @@
-"""COVERAGE SWEEP — answer the "we may be missing their emails" alerts.
+"""Read-only investigation of legacy activity-coverage alerts.
 
-The morning QA email opened with the same eight lines for up to fifteen days:
-"Makhai is signed up for Milton Eagles Football, but no emails about it have
-come through." Nobody could act on them, and nothing could ever retire them.
+Searches each affected family's Gmail under quiet-window, request-count, and
+wall-clock bounds. Processing history is supporting evidence only: legacy
+processed_emails and capture-log rows do not drive the active Digest 2.0
+fetch path and cannot establish whether a delivered briefing missed content.
 
-Two separate defects sit under that:
+This tool never clears processing records or retires activity alerts. The
+legacy execute argument and COVERAGE_SWEEP_EXECUTE flag remain readable for
+caller compatibility, but cannot enable mutations. A search with no matching
+messages is not enough to prove an alert wrong.
 
-  1. The claim is not something the check can know. `check_camp_coverage`
-     reads EXTRACTED rows in the next 60 days, filtered down to camp-SHAPED
-     ones. It never touches an inbox, and a football or robotics row carries
-     no camp word, so for a non-camp activity no row can match and the gap
-     cannot close however correctly the pipeline behaves. Fixed at source
-     behind COVERAGE_ACTIVITY_MATCH_FIX.
-
-  2. Even when the honest answer is "there is no such mail", there was no way
-     to say so. The only retirement was a positive fix signal anywhere on that
-     customer's account, so which findings aged into the alarm section came
-     down to whether anyone happened to touch that customer. Fixed behind
-     FINDING_RESOLUTION_ENABLED.
-
-This module is the part that establishes the TRUTH. For each flagged
-(family, kid, activity) it searches that family's own Gmail over a year and
-reports which of four states it is in:
-
-    found_and_ingested  we read the mail and got nothing out of it. An
-                        extraction gap. EXECUTE forgets those dedup rows so
-                        the next scan re-reads them with current rules.
-    found_and_dropped   the mail arrived and the classifier said no. Naming
-                        the sender is the fix; a rescan is not run from here.
-    found_never_seen    the mail predates anything we ever scanned. Needs a
-                        wide-window rescan, which is a separate job.
-    absent              a year of that inbox has nothing about it. The alert
-                        is wrong. EXECUTE records the answer so it stops
-                        being asked. The parent's typed activity is never
-                        touched — their kid really does do the thing.
-
-DRY RUN is the default. It reports every one of those verdicts and every
-action it would take, and changes nothing.
-
-Guard rails, because this shape of job took the site down on the morning of
-2026-08-26: the web service runs ONE gunicorn worker with four threads, and a
-per-family Gmail-and-model job saturated them during the 7am ET wave. So:
-one family at a time and never a thread fan-out; a hard cap on Gmail calls and
-a hard wall-clock bound, both checked before every call; and a refusal to
-start outside `digest_qa.quiet_window_state`, the already-measured empty band.
-A refusal does NOT consume the run-now token, so a token set at noon fires
-overnight instead of being silently spent.
-
-Flags: COVERAGE_SWEEP_ENABLED (default OFF) for the scheduled run,
-COVERAGE_SWEEP_EXECUTE (default OFF) to let it act. SUNSET: this is a
-remediation tool for a specific fortnight of alerts. Delete it once the
-coverage check has run two clean weeks with no alert older than two days —
-a standing sweep would mean the check is still lying.
+COVERAGE_SWEEP_ENABLED controls scheduling only. Work remains sequential so
+this diagnostic cannot fan out across the service during family deliveries.
 """
 
 from __future__ import annotations
@@ -112,7 +72,7 @@ def coverage_sweep_enabled() -> bool:
 
 
 def execute_enabled() -> bool:
-    """COVERAGE_SWEEP_EXECUTE — default OFF, so the first run is a report."""
+    """Read the legacy flag for compatibility; it cannot enable mutations."""
     return (os.environ.get('COVERAGE_SWEEP_EXECUTE') or '').strip().lower() \
         in _TRUTHY
 
@@ -344,8 +304,8 @@ def classify_matches(matches, ingested_ids=None, dropped_ids=None):
     ingested_ids — gmail ids with a processed_emails row (we read them).
     dropped_ids  — gmail ids the scanner saw and DROPPED.
 
-    Ingested wins over dropped when both are present: the mail is arriving, so
-    the gap is downstream of capture and re-reading it is the useful move.
+    Ingested wins over dropped when both are present. These are processing
+    history categories, not proof that a delivered briefing omitted anything.
     """
     ingested_ids = set(ingested_ids or ())
     dropped_ids = set(dropped_ids or ())
@@ -372,8 +332,8 @@ def classify_matches(matches, ingested_ids=None, dropped_ids=None):
         if s and s not in senders:
             senders.append(s)
     return {'verdict': verdict,
-            # Only re-read mail we actually stored. Forgetting an id with no
-            # dedup row is a no-op dressed up as a fix.
+            # Retained as evidence for callers that consume this legacy field.
+            # The sweep no longer clears these records.
             'forget_ids': ing,
             'senders': senders[:6],
             'n_matches': len(ids),
@@ -383,11 +343,7 @@ def classify_matches(matches, ingested_ids=None, dropped_ids=None):
 
 
 def action_for(verdict):
-    """What an EXECUTE does for a verdict. Exactly two verdicts act."""
-    if verdict == 'absent':
-        return 'ack'
-    if verdict == 'found_and_ingested':
-        return 'forget'
+    """Legacy verdicts support investigation only, never automatic repair."""
     return 'report'
 
 
@@ -498,6 +454,10 @@ def sweep_targets(db, min_days=None, lookback_hours=30):
 # Gmail — injectable so tests never touch the network
 # ---------------------------------------------------------------------------
 
+class SearchIncompleteError(RuntimeError):
+    """The bounded search cannot support an absence verdict or a repair."""
+
+
 def _default_search_runner(gmail_client, query, cap, budget):
     """List matching messages and hydrate Subject/From/Date only.
 
@@ -507,17 +467,19 @@ def _default_search_runner(gmail_client, query, cap, budget):
     """
     svc = gmail_client.service
     if not budget.can_spend(1):
-        return []
+        raise SearchIncompleteError(budget.stopped_by)
     budget.spend(1)
     listing = svc.users().messages().list(
         userId='me', q=query, maxResults=cap).execute()
     out = []
+    incomplete = bool(listing.get('nextPageToken'))
     for m in (listing.get('messages') or [])[:cap]:
         mid = m.get('id')
         if not mid:
+            incomplete = True
             continue
         if not budget.can_spend(1):
-            break
+            raise SearchIncompleteError(budget.stopped_by)
         budget.spend(1)
         rec = {'gmail_id': mid, 'sender': '', 'subject': '', 'date': '',
                'snippet': ''}
@@ -534,25 +496,25 @@ def _default_search_runner(gmail_client, query, cap, budget):
                 elif n == 'date':
                     rec['date'] = h.get('value', '')
             rec['snippet'] = meta.get('snippet', '') or ''
-        except Exception:
-            pass
+            if not any(rec[k] for k in ('sender', 'subject', 'snippet')):
+                raise SearchIncompleteError('message details were empty')
+        except Exception as e:
+            raise SearchIncompleteError('message details could not be read') from e
         out.append(rec)
+    if incomplete:
+        raise SearchIncompleteError('search has additional or unreadable results')
     return out
 
 
 def _gmail_for(db, user_id):
     """A Gmail client for one user, or None. Same path every other in-app
     Gmail reader uses."""
-    try:
-        from auth import get_user_credentials
-        from main import _build_gmail_client_from_creds
-        creds = get_user_credentials(user_id, db)
-        if not creds:
-            return None
-        return _build_gmail_client_from_creds(creds)
-    except Exception as e:                            # noqa: BLE001 — fail-open
-        print(f"[coverage-sweep] gmail client failed for {user_id}: {e}")
+    from auth import get_user_credentials
+    from main import _build_gmail_client_from_creds
+    creds = get_user_credentials(user_id)
+    if not creds:
         return None
+    return _build_gmail_client_from_creds(creds)
 
 
 # ---------------------------------------------------------------------------
@@ -561,18 +523,25 @@ def _gmail_for(db, user_id):
 
 def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                execute=False, search_runner=None, gmail_client=None):
-    """Sweep every flagged activity for ONE family. Returns a list of cards."""
+    """Read every flagged activity for one family; execute is ignored.
+
+    Retaining the argument avoids breaking existing scheduler callers.
+    """
     cards = []
     user = None
+    user_lookup_failed = False
     try:
         user = db.get_user_by_email(user_email)
     except Exception as e:                            # noqa: BLE001 — fail-open
         print(f"[coverage-sweep] user read failed for {user_email}: {e}")
+        user_lookup_failed = True
     if not user:
         return [{'user_email': user_email, 'kid': t['kid'],
                  'activity': t['activity'], 'days': t.get('days', 0),
-                 'verdict': 'no_account', 'action': 'report',
-                 'note': 'no account on file under that address',
+                 'verdict': 'checker_failed' if user_lookup_failed else 'no_account',
+                 'action': 'report',
+                 'note': ('DailyNest could not read its account records' if user_lookup_failed
+                          else 'no account on file under that address'),
                  'senders': [], 'n_matches': 0, 'acted': False}
                 for t in targets]
 
@@ -580,6 +549,7 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
 
     ingested_lookup = set()
     dropped_lookup = set()
+    history_read_failed = False
     try:
         for r in (db.get_capture_log_for_user(user_id, limit=2000) or []):
             gid = r.get('gmail_id')
@@ -591,9 +561,15 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                 dropped_lookup.add(gid)
     except Exception as e:                            # noqa: BLE001 — fail-open
         print(f"[coverage-sweep] capture log read failed for {user_email}: {e}")
+        history_read_failed = True
 
+    client_error = ''
     if gmail_client is None and search_runner is None:
-        gmail_client = _gmail_for(db, user_id)
+        try:
+            gmail_client = _gmail_for(db, user_id)
+        except Exception as e:
+            print(f'[coverage-sweep] checker setup failed for {user_id}: {e}')
+            client_error = 'DailyNest could not initialize the inbox checker'
 
     for t in targets:
         card = {'user_email': user_email, 'kid': t['kid'],
@@ -601,6 +577,11 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                 'generic': activity_is_generic(t['activity']),
                 'camp_shaped': activity_is_camp_shaped(t['activity']),
                 'senders': [], 'n_matches': 0, 'acted': False, 'note': ''}
+        card['days_checked'] = days
+        if client_error:
+            card.update(verdict='checker_failed', action='report', note=client_error)
+            cards.append(card)
+            continue
         q = gmail_query(t['activity'], days=days)
         if not q:
             card.update(verdict='unsearchable', action='report',
@@ -622,12 +603,17 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                     gmail_client, q, MAX_MATCHES_PER_ACTIVITY, budget) or []
             else:
                 card.update(verdict='no_inbox', action='report',
-                            note='we cannot read this inbox right now')
+                            note='no usable credentials were returned; the cause needs verification')
                 cards.append(card)
                 continue
+        except SearchIncompleteError as e:
+            card.update(verdict='search_incomplete', action='report', note=str(e))
+            cards.append(card)
+            continue
         except Exception as e:                        # noqa: BLE001 — fail-open
+            print(f'[coverage-sweep] search failed for {user_id}: {type(e).__name__}: {e}')
             card.update(verdict='search_failed', action='report',
-                        note=f'{type(e).__name__}: {e}'[:200])
+                        note='the inbox search failed before a complete result was available')
             cards.append(card)
             continue
 
@@ -635,6 +621,11 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                    if message_is_about(t['activity'], m.get('sender'),
                                        m.get('subject'), m.get('snippet'))]
         card['n_scanned'] = len(raw)
+        if raw and not matches:
+            card.update(verdict='search_incomplete', action='report',
+                        note='Gmail found candidates whose relevance cannot be confirmed from message details')
+            cards.append(card)
+            continue
 
         # processed_emails is the authority on "we stored it"; the capture log
         # is a wider net that also holds drops.
@@ -646,8 +637,16 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
             try:
                 if db.is_email_processed(gid, user_id):
                     ing_ids.add(gid)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f'[coverage-sweep] processing history read failed for {user_id}: {e}')
+                history_read_failed = True
+
+        if matches and history_read_failed:
+            card.update(verdict='checker_failed', action='report',
+                        note='matching mail was found, but DailyNest could not read its processing history',
+                        n_matches=len(matches))
+            cards.append(card)
+            continue
 
         verdict = classify_matches(matches, ingested_ids=ing_ids,
                                    dropped_ids=dropped_lookup)
@@ -660,26 +659,6 @@ def sweep_user(db, user_email, targets, budget, days=DEFAULT_LOOKBACK_DAYS,
                     n_never_seen=verdict['n_never_seen'],
                     forget_ids=verdict['forget_ids'])
 
-        if execute and card['action'] == 'forget' and verdict['forget_ids']:
-            try:
-                n = db.forget_processed_email_ids(user_id,
-                                                  verdict['forget_ids'])
-                card['acted'] = True
-                card['note'] = (f'cleared {n} read-receipt(s) so the next scan '
-                                f're-reads that mail')
-            except Exception as e:                    # noqa: BLE001 — fail-open
-                card['note'] = f'could not clear read-receipts: {e}'[:200]
-        elif execute and card['action'] == 'ack':
-            try:
-                ok = db.record_coverage_ack(
-                    user_email, t['kid'], t['activity'],
-                    reason=f'no mail about it in {days} days of the inbox',
-                    days_checked=days)
-                card['acted'] = bool(ok)
-                card['note'] = ('answered: nothing in the inbox, so the alert '
-                                'stops repeating')
-            except Exception as e:                    # noqa: BLE001 — fail-open
-                card['note'] = f'could not record the answer: {e}'[:200]
 
         cards.append(card)
 
@@ -694,8 +673,7 @@ def run_sweep(db, targets=None, days=DEFAULT_LOOKBACK_DAYS, execute=None,
     reason when the clock refused, so a caller can leave a run-now token
     unspent for the next window.
     """
-    if execute is None:
-        execute = execute_enabled()
+    # Legacy execution requests cannot authorize obsolete mutation paths.
     now = now_utc or datetime.utcnow()
 
     allowed, reason = _quiet_window(now)
@@ -714,10 +692,10 @@ def run_sweep(db, targets=None, days=DEFAULT_LOOKBACK_DAYS, execute=None,
     cards = []
     for user_email in sorted(by_user):
         cards += sweep_user(db, user_email, by_user[user_email], budget,
-                            days=days, execute=execute,
+                            days=days, execute=False,
                             search_runner=search_runner)
 
-    return {'cards': cards, 'skipped': '', 'executed': bool(execute),
+    return {'cards': cards, 'skipped': '', 'executed': False,
             'budget': {'calls': budget.calls,
                        'max_calls': budget.max_calls,
                        'max_seconds': budget.max_seconds,
@@ -777,109 +755,108 @@ def _short(email):
 
 
 _VERDICT_LINE = {
-    'absent': 'nothing about it in a year of that inbox',
-    'found_and_ingested': 'we read that mail and got nothing out of it',
-    'found_and_dropped': 'that mail arrived and we threw it away',
-    'found_never_seen': 'that mail is older than anything we ever scanned',
-    'no_inbox': 'we cannot read that inbox right now',
-    'no_account': 'no account under that address',
-    'search_failed': 'the search itself failed',
-    'unsearchable': 'nothing specific enough to search for',
+    'absent': 'no matching messages found in the searched period',
+    'found_and_ingested': 'matching mail has a processing record',
+    'found_and_dropped': 'matching mail has a scanner exclusion record',
+    'found_never_seen': 'matching mail has no processing record found by this check',
+    'no_inbox': 'no usable inbox credentials returned',
+    'no_account': 'no account found under this address',
+    'checker_failed': 'DailyNest could not run the checker',
+    'search_failed': 'the inbox search failed',
+    'search_incomplete': 'the inbox search was incomplete',
+    'unsearchable': 'activity name is not specific enough to search',
     'not_checked': 'not checked this run',
 }
 
 
 def build_report(result, now_utc=None):
-    """One plain-English report. Returns (subject, text)."""
+    """Summarize evidence and failures by inbox without inferring lost mail."""
     cards = (result or {}).get('cards') or []
     skipped = (result or {}).get('skipped') or ''
-    executed = bool((result or {}).get('executed'))
     when = _stamp(now_utc)
 
     if skipped:
-        # The helper's own reason is written in UTC for a cron log. She reads
-        # her own clock, so it is said again here rather than echoed.
         print(f"[coverage-sweep] refused: {skipped}")
-        subject = 'Activity-alert sweep: waited for a quiet hour'
-        return subject, '\n'.join([
+        return 'Activity-alert sweep: waited for a quiet hour', '\n'.join([
             f'Activity-alert sweep - {when}', '',
-            'I did not run. Letters were going out to families, and this job '
-            'reads inboxes on the same machine that sends them.', '',
-            f'It only runs {_quiet_band_et(now_utc)}, when nobody is getting '
-            'a letter. The request is still queued, so it goes tonight. '
-            'Nothing changed.'])
+            'The check did not run because it was outside the allowed quiet hours.',
+            f'It can run {_quiet_band_et(now_utc)}. Nothing changed.'])
 
-    missing = [c for c in cards
-               if c.get('verdict') in ('found_and_ingested',
-                                       'found_and_dropped',
-                                       'found_never_seen')]
-    nothing = [c for c in cards if c.get('verdict') == 'absent']
-    unclear = [c for c in cards if c not in missing and c not in nothing]
+    incomplete = [c for c in cards if c.get('verdict') not in VERDICTS]
+    found = [c for c in cards if c.get('verdict') in VERDICTS
+             and c.get('verdict') != 'absent']
+    by_user = {}
+    for card in cards:
+        by_user.setdefault(card['user_email'], []).append(card)
+    incomplete_inboxes = {c['user_email'] for c in incomplete}
 
-    mode = 'I made the changes' if executed else 'DRY RUN - I changed nothing'
-    if missing:
-        subject = (f'Activity alerts: {len(missing)} real, '
-                   f'{len(nothing)} nothing to find')
-    elif nothing:
-        subject = f'Activity alerts: all {len(nothing)} were nothing to find'
+    if incomplete:
+        subject = (f'Activity check incomplete: '
+                   f'{len(incomplete_inboxes)} inbox(es) need review')
+        lead = ('DailyNest could not finish this check. These results do not '
+                'establish that families are missing mail or need to reconnect Gmail.')
+        next_step = ('Next step: Engineering must review the checker failures and '
+                     'rerun the affected checks. No action is needed from you.')
+    elif found:
+        subject = f'Activity check: matching mail found for {len(found)} activity alert(s)'
+        lead = ('Matching mail exists. A processing or exclusion record does not '
+                'establish whether useful information was missing from a family briefing.')
+        next_step = ('Next step: Engineering must compare the source messages with '
+                     'the delivered briefings before calling this a missed-email defect.')
     else:
-        subject = 'Activity alerts: nothing to report'
+        subject = ('Activity check: no matching mail found'
+                   if cards else 'Activity check: no alerts to check')
+        lead = ('No matching messages were found by these searches. This does not '
+                'prove that a provider never sent mail or that an activity alert is wrong.')
+        next_step = ('Next step: Review the search terms before retiring any activity '
+                     'alert. No action is needed from you.')
 
-    lines = [f'Activity-alert sweep - {when}', '', mode, '']
+    mode = 'READ-ONLY CHECK: No changes were made.'
+    lines = [f'Activity check - {when}', '', lead, '', mode, next_step, '',
+             f'Inboxes checked or attempted: {len(by_user)}. '
+             f'Activity checks incomplete: {len(incomplete)} of {len(cards)}.', '']
 
-    if missing:
-        lines.append('MAIL IS ACTUALLY MISSING')
-        for c in missing:
-            lines.append(f"  - {_short(c['user_email'])}: {c['kid']} / "
-                         f"\"{c['activity']}\" - "
-                         f"{_VERDICT_LINE.get(c['verdict'], c['verdict'])} "
-                         f"({c.get('n_matches', 0)} message(s) found)")
-            for s in (c.get('senders') or [])[:3]:
-                lines.append(f"      from {s}")
-            if c.get('note'):
-                lines.append(f"      {c['note']}")
-        lines.append('')
-
-    if nothing:
-        lines.append('THE ALERT WAS WRONG - THERE IS NO MAIL TO FIND')
-        for c in nothing:
-            why = ('a school activity, not a provider who emails'
-                   if c.get('generic') else 'no mail from them at all')
-            tail = '' if c.get('acted') else ' (would answer it)'
-            lines.append(f"  - {_short(c['user_email'])}: {c['kid']} / "
-                         f"\"{c['activity']}\" - {why}{tail}")
-        lines.append('')
-        lines.append('  Their kid still does the thing, so I left what they '
-                     'typed alone. I just answered the question so it stops '
-                     'asking.')
-        lines.append('')
-
-    if unclear:
-        lines.append('COULD NOT TELL')
-        for c in unclear:
-            lines.append(f"  - {_short(c['user_email'])}: {c['kid']} / "
-                         f"\"{c['activity']}\" - "
-                         f"{_VERDICT_LINE.get(c['verdict'], c['verdict'])}")
-            if c.get('note'):
-                lines.append(f"      {c['note']}")
+    # An inbox appears once even when it has several children and activities.
+    # Common failures belong at the inbox level instead of repeating per child.
+    for email in sorted(by_user, key=lambda e: (e not in incomplete_inboxes, e)):
+        family_cards = by_user[email]
+        lines.append(email)
+        common_failure = (len({c.get('verdict') for c in family_cards}) == 1
+                          and family_cards[0].get('verdict') not in VERDICTS)
+        if common_failure:
+            verdict = family_cards[0].get('verdict')
+            lines.append('  Status: ' + _VERDICT_LINE.get(verdict, 'check incomplete'))
+            notes = list(dict.fromkeys(c.get('note') for c in family_cards if c.get('note')))
+            for note in notes:
+                lines.append('  Detail: ' + note)
+        for c in family_cards:
+            detail = '' if common_failure else ': ' + _VERDICT_LINE.get(
+                c.get('verdict'), 'check incomplete')
+            lines.append(f"  {c['kid']} / \"{c['activity']}\"{detail}")
+            if c.get('verdict') in VERDICTS:
+                lines.append(f"    Matching messages: {c.get('n_matches', 0)}; "
+                             f"search period: {c.get('days_checked', DEFAULT_LOOKBACK_DAYS)} days.")
+            for sender in (c.get('senders') or [])[:3]:
+                lines.append(f'    From: {sender}')
+            if c.get('note') and not common_failure:
+                lines.append('    ' + c['note'])
         lines.append('')
 
     b = (result or {}).get('budget') or {}
-    lines.append(f"Looked at {b.get('calls', 0)} messages' worth of inbox "
-                 f"(cap {b.get('max_calls', 0)}).")
+    lines.append(f"Gmail requests: {b.get('calls', 0)} "
+                 f"(request limit: {b.get('max_calls', DEFAULT_MAX_GMAIL_CALLS)}). "
+                 'Requests include searches and message-detail reads; this is not a message count.')
     if b.get('stopped_by'):
-        lines.append(f"Stopped early: {b['stopped_by']}. The rest are still "
-                     f"queued for the next run.")
-    if not executed:
-        lines.append('Nothing was changed. Turn the switch on and it will do '
-                     'what is listed above.')
-
+        lines.append(f"Stopped early: {b['stopped_by']}. Remaining checks are incomplete.")
     return subject, '\n'.join(lines)
 
 
-def send_coverage_sweep(db, send_fn=None, **kwargs):
-    """Run the sweep and email the founder one report. Returns the result dict
-    with the subject attached."""
+def send_coverage_sweep(db, send_fn=None, notify=True, **kwargs):
+    """Collect diagnostic results; email only when the caller requests it.
+
+    Scheduled checks pass notify=False. The default preserves explicit
+    manual report requests and the existing callable interface.
+    """
     result = run_sweep(db, **kwargs)
     subject, text = build_report(result)
     result['subject'] = subject
@@ -888,7 +865,7 @@ def send_coverage_sweep(db, send_fn=None, **kwargs):
     # A zero-result sweep is useful in the log, but it gives the founder
     # nothing to decide or fix. Do not train her to ignore this subject by
     # sending a daily receipt that says "nothing to report."
-    if not result.get('cards'):
+    if not notify or not result.get('cards'):
         result['sent'] = False
         return result
 
@@ -902,11 +879,11 @@ def send_coverage_sweep(db, send_fn=None, **kwargs):
             from email_service import send_email
             to = (os.environ.get('NOTIFY_EMAIL')
                   or 'alixgrosbard@gmail.com')
-            send_email(to, subj, _render_html(body), body)
+            return send_email(to, subj, _render_html(body), body)
 
     try:
-        send_fn(subject, text)
-        result['sent'] = True
+        delivery = send_fn(subject, text)
+        result['sent'] = delivery is not False
     except Exception as e:                            # noqa: BLE001 — fail-open
         print(f"[coverage-sweep] report send failed: {e}")
         result['sent'] = False

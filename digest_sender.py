@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
-from urllib.parse import quote as url_quote
+from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
 
@@ -42,6 +42,15 @@ def _strip_salutation(text: str) -> str:
     if not text:
         return text
     return _SALUTATION_RE.sub('', text, count=1).lstrip()
+
+
+def _log_source_contract_diagnostics(diagnostics):
+    """Log only bounded structural diagnostics, never source contents."""
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print('[source-contract] nonblocking diagnostics='
+          f'{source_control_diagnostic_counts(diagnostics)}')
 
 
 # A subtitle that LEADS with "<Name>'s [Nth] birthday/party/..." is describing
@@ -4208,6 +4217,75 @@ def row_src_token(source_id, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
+    """Pure 30/60/90 projection shared by output and ledger comparison."""
+    source = parsed_data or {}
+    candidates = []
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        date_key = 'date' if kind == 'event' else 'deadline'
+        for item in source.get(key) or []:
+            if not isinstance(item, dict) or item.get('dismissed_at'):
+                continue
+            if item.get('done') in (True, 1, '1'):
+                continue
+            if item.get('hidden_at') and not item.get('user_unhidden_at'):
+                continue
+            if item.get('_check_hidden'):
+                continue
+            value = str(item.get(date_key) or '').strip()
+            try:
+                day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+            except (TypeError, ValueError):
+                day = None
+            candidates.append((kind, item, day))
+
+    horizon_days = 90
+    for candidate_days in (30, 60, 90):
+        cutoff = today + timedelta(days=candidate_days)
+        eligible_count = sum(
+            1 for _kind, _item, day in candidates
+            if day is None or day <= cutoff)
+        horizon_days = candidate_days
+        if eligible_count >= 10:
+            break
+
+    cutoff = today + timedelta(days=horizon_days)
+    projected = dict(source)
+    projected['events'] = []
+    projected['action_items'] = []
+    deferred_ledger_ids = []
+    for kind, item, day in candidates:
+        if day is not None and day > cutoff:
+            ledger_id = str(item.get('_ledger_id') or '').strip()
+            if ledger_id:
+                deferred_ledger_ids.append(ledger_id)
+            continue
+        key = 'events' if kind == 'event' else 'action_items'
+        projected[key].append(item)
+
+    projected_hidden = []
+    for row in source.get('_letter_ledger_floor_hidden') or []:
+        if not isinstance(row, dict):
+            continue
+        value = str(row.get('date') or '').strip()
+        try:
+            hidden_day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            hidden_day = None
+        if hidden_day is None or hidden_day <= cutoff:
+            projected_hidden.append(row)
+    if '_letter_ledger_floor_hidden' in source:
+        projected['_letter_ledger_floor_hidden'] = projected_hidden
+
+    projected['_render_horizon_days'] = horizon_days
+    projected['_render_deferred_ledger_ids'] = deferred_ledger_ids
+    projected['_render_source_candidate_count'] = len(candidates)
+    projected['_render_deferred_row_count'] = sum(
+        1 for _kind, _item, day in candidates
+        if day is not None and day > cutoff)
+    return projected
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -4726,8 +4804,40 @@ class DigestSender:
         parsed_data = parsed_data or {}
         if not parsed_data.get('_letter_ledger_live'):
             return None
-        due = [str(value) for value in
-               (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        raw_due = [str(value) for value in
+                   (parsed_data.get('_letter_ledger_due_ids') or []) if value]
+        render_deferred = []
+        projection_deferred_ids = []
+        input_ids = []
+        for key in ('events', 'action_items'):
+            for item in parsed_data.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                row_id = str(item.get('_ledger_id') or '').strip()
+                if row_id:
+                    input_ids.append(row_id)
+        if parsed_data.get('_one_brain_two_layer'):
+            projection = self._one_brain_render_projection(parsed_data)
+            projection_deferred_ids = [
+                str(value) for value in
+                (projection.get('_render_deferred_ledger_ids') or [])
+                if value]
+            deferred_set = set(projection_deferred_ids)
+            eligible_set = {
+                str(item.get('_ledger_id') or '').strip()
+                for key in ('events', 'action_items')
+                for item in projection.get(key) or []
+                if isinstance(item, dict)
+                if str(item.get('_ledger_id') or '').strip()
+            }
+            # An id shared by a due row and a future row is not safely
+            # deferred. Keep it due, then fail the duplicate-input check.
+            deferred_set -= eligible_set
+            render_deferred = [row_id for row_id in raw_due
+                               if row_id in deferred_set]
+        else:
+            deferred_set = set()
+        due = [row_id for row_id in raw_due if row_id not in deferred_set]
         emitted = []
         for _kind, item in (getattr(
                 self, '_v2_rendered_op_items', None) or []):
@@ -4736,23 +4846,42 @@ class DigestSender:
                 emitted.append(row_id)
 
         from collections import Counter
+        raw_due_counts = Counter(raw_due)
+        input_counts = Counter(input_ids)
         due_counts = Counter(due)
         emitted_counts = Counter(emitted)
         missing = sorted(row_id for row_id in due_counts
                          if emitted_counts[row_id] == 0)
-        repeated = sorted(row_id for row_id, count in emitted_counts.items()
-                          if count > 1 or due_counts[row_id] > 1)
+        repeated = sorted({
+            row_id for counts in (raw_due_counts, input_counts, emitted_counts)
+            for row_id, count in counts.items() if count > 1
+        })
         unexpected = sorted(row_id for row_id in emitted_counts
                             if row_id not in due_counts)
-        if not due and not parsed_data.get('_empty_proven'):
+        raw_due_set = set(raw_due)
+        unexpected_input = sorted(
+            row_id for row_id in set(input_ids) if row_id not in raw_due_set)
+        unexpected_deferred = sorted(
+            row_id for row_id in set(projection_deferred_ids)
+            if row_id not in raw_due_set)
+        intentional_no_send = self._one_brain_horizon_empty(parsed_data)
+        if (not raw_due and not parsed_data.get('_empty_proven')
+                and not intentional_no_send
+                and not self._has_rendered_classroom_opening()):
             missing = ['empty-proof']
         manifest = {
             'due_ids': due,
+            'render_deferred_ids': render_deferred,
             'rendered_ids': emitted,
             'missing_ids': missing,
             'repeated_ids': repeated,
             'unexpected_ids': unexpected,
-            'conservation_ok': not (missing or repeated or unexpected),
+            'unexpected_input_ids': unexpected_input,
+            'unexpected_deferred_ids': unexpected_deferred,
+            'intentional_no_send': intentional_no_send,
+            'conservation_ok': not (
+                missing or repeated or unexpected
+                or unexpected_input or unexpected_deferred),
         }
         parsed_data['_letter_ledger_manifest'] = manifest
         if not manifest['conservation_ok']:
@@ -4761,6 +4890,12 @@ class DigestSender:
                 detail.append('missing=' + ','.join(missing))
             if repeated:
                 detail.append('repeated=' + ','.join(repeated))
+            if unexpected_input:
+                detail.append('unexpected_input=' + ','.join(
+                    unexpected_input))
+            if unexpected_deferred:
+                detail.append('unexpected_deferred=' + ','.join(
+                    unexpected_deferred))
             if unexpected:
                 detail.append('unexpected=' + ','.join(unexpected))
             raise RuntimeError(
@@ -4769,16 +4904,38 @@ class DigestSender:
         return manifest
 
     def _anchor_live_ledger_render_clock(self, parsed_data):
-        """Render an advance snapshot as the letter's delivery day.
+        """Render every parked one-brain snapshot as its delivery slot.
 
         The ordinary renderer correctly uses the current local clock. An
         advance build happens the prior evening, so its Today/Tomorrow labels
         and date header must instead use the scheduled delivery slot recorded
         by the ledger. Missing or malformed delivery facts fail closed.
         """
-        if not (parsed_data or {}).get('_letter_ledger_live'):
+        source = parsed_data or {}
+        park = getattr(self, '_freeze_park', None) or {}
+        render_at = park.get('render_at') or park.get('slot_at')
+        if source.get('_one_brain_two_layer') and render_at:
+            try:
+                slot = datetime.fromisoformat(
+                    str(render_at).replace('Z', '+00:00'))
+                if slot.tzinfo is None:
+                    raise ValueError('slot_at is naive')
+                user = (self.db.get_user(self.user_id)
+                        if self.db and self.user_id else None)
+                if not user:
+                    raise ValueError('missing user')
+                import pytz
+                zone = pytz.timezone(str(
+                    user.get('timezone') or 'America/New_York').strip())
+                self._v2_local_now_cache = slot.astimezone(zone)
+                return
+            except Exception as err:
+                raise RuntimeError(
+                    'parked one-brain letter has no valid delivery-slot clock'
+                ) from err
+        if not source.get('_letter_ledger_live'):
             return
-        day = str((parsed_data or {}).get('_letter_ledger_day') or '')[:10]
+        day = str(source.get('_letter_ledger_day') or '')[:10]
         try:
             datetime.strptime(day, '%Y-%m-%d')
             user = self.db.get_user(self.user_id) if self.db and self.user_id else None
@@ -4912,10 +5069,52 @@ class DigestSender:
             print(f'[classroom-opening] render skipped: {exc}')
             return {'html': '', 'text': ''}
 
+    def _hold_source_contract_failure(self, to_emails, parsed_data,
+                                      email_count, html, text, subject, reason):
+        """Persist an invalid final envelope for human review, never send it."""
+        import json as _json
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        try:
+            import first_letter_freeze as _flf
+            if not self.db or not self.user_id:
+                raise RuntimeError('source contract hold has no owner context')
+            user = self.db.get_user(self.user_id) or {}
+            if not user.get('email'):
+                raise RuntimeError('source contract hold has no owner email')
+            # This is a manual review hold. The distant slot prevents the
+            # timed releaser from mailing unreviewed bytes; the existing
+            # freeze drawer can inspect and edit the exact snapshot.
+            release_at = (_dt.now(_tz.utc) + _td(days=365)).isoformat()
+            meta = {
+                'release_at': release_at,
+                'source_contract_hold': True,
+                'source_contract_reason': str(reason or '')[:240],
+                'email_count': int(email_count or 0),
+                'items_count': self._body_true_items_count(parsed_data),
+                'base_subject': (subject or '').strip() or None,
+            }
+            hold_id = self.db.replace_held_digest(
+                self.user_id, user.get('email') or '',
+                _flf.REASON_PREFIX + '|' + _json.dumps(meta),
+                html or '', subject=self._thread_unique_subject(
+                    subject, force=True), text_body=text,
+                recipients=_json.dumps(list(to_emails)),
+                replace_reason_prefixes=(_flf.REASON_PREFIX,))
+            if not hold_id:
+                raise RuntimeError('source contract hold was not stored')
+            self._source_contract_hold_id = hold_id
+            print(f'[source-contract] delivery held for review '
+                  f'(hold_id={hold_id}, user={self.user_id}, reason={str(reason or "")[:240]})')
+            return False
+        except Exception as hold_error:
+            raise RuntimeError(
+                'source controls unavailable: hold_store_failed') from hold_error
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+        self._horizon_empty_skipped = False
 
         self._anchor_live_ledger_render_clock(parsed_data)
 
@@ -5079,6 +5278,25 @@ class DigestSender:
         if dry_run:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
+
+        # A one-brain letter can truthfully have no CURRENT rows when every
+        # known row starts beyond the maximum 90-day window. That is a normal
+        # no-send day, not an extraction failure and not a reason to mail an
+        # empty shell. Live-ledger advance builds store a timed no-send marker
+        # so the scheduled path cannot race in and retry at the slot.
+        if self._one_brain_horizon_empty(parsed_data):
+            self._horizon_empty_skipped = True
+            if getattr(self, '_freeze_park', None):
+                try:
+                    self._park_horizon_empty_marker(
+                        to_emails, parsed_data, email_count,
+                        base_html, base_text, base_subject)
+                except Exception as error:
+                    raise RuntimeError(
+                        f'advance no-send marker park failed: {error}') from error
+            print(f'[digest] no send for user {self.user_id}: every visible '
+                  'row is beyond the 90-day horizon')
+            return True
 
         # FINAL ZERO-ROW INTERLOCK. Upstream one-brain builders search wider,
         # recover source-backed stored rows, and fail closed when they still
@@ -5307,11 +5525,7 @@ class DigestSender:
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
                     (parsed_data or {}).get('_letter_ledger_live'))
-                _fz_items = (
-                    len(parsed_data.get('events', []) or [])
-                    + len(parsed_data.get('action_items', []) or [])
-                    + len(parsed_data.get('schedule_changes', []) or [])
-                    + len(parsed_data.get('items_to_bring', []) or []))
+                _fz_items = self._body_true_items_count(parsed_data)
                 _fz_meta = _fz_json.dumps({
                     'release_at': _fz.get('release_at'),
                     'founder_test': bool(_fz.get('founder_test')),
@@ -5332,6 +5546,29 @@ class DigestSender:
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
+                # Parked bytes are the exact future delivery envelope. Reject
+                # unsupported source controls before the hold CAS so a legacy
+                # or manually mutated raw Gmail link cannot be persisted.
+                _source_contract_diagnostics = []
+                try:
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        base_html, owner_id=self.user_id, db=self.db,
+                        base_url=self.base_url,
+                        diagnostics=_source_contract_diagnostics)
+                except Exception as _source_contract_error:
+                    _log_source_contract_diagnostics(
+                        _source_contract_diagnostics)
+                    from source_delivery_contract import SourceControlViolation
+                    if isinstance(_source_contract_error, SourceControlViolation):
+                        return self._hold_source_contract_failure(
+                            to_emails, parsed_data, email_count, base_html,
+                            base_text, _fz_subject,
+                            _source_contract_error.reason)
+                    raise RuntimeError(
+                        'source controls unavailable: validation_failed_closed') \
+                        from _source_contract_error
+                _log_source_contract_diagnostics(_source_contract_diagnostics)
                 _fz_hold_id = self.db.replace_held_digest(
                     self.user_id,
                     _fz_user.get('email') or '',
@@ -5494,6 +5731,29 @@ class DigestSender:
                       f'(notice suppressed): {_bc_claim_err}')
         _briefing_frozen_html = base_html
         _briefing_frozen_text = base_text
+        # This is the final normal-send boundary. It intentionally sits after
+        # editor, contract, and change-notice mutations, immediately before
+        # the provider send loop. The older digest safety gate is advisory and
+        # fail-open, so this independent source contract is fail-closed.
+        _source_contract_diagnostics = []
+        try:
+            from source_delivery_contract import assert_source_controls
+            assert_source_controls(
+                _briefing_frozen_html, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url,
+                diagnostics=_source_contract_diagnostics)
+        except Exception as _source_contract_error:
+            _log_source_contract_diagnostics(_source_contract_diagnostics)
+            from source_delivery_contract import SourceControlViolation
+            if isinstance(_source_contract_error, SourceControlViolation):
+                return self._hold_source_contract_failure(
+                    to_emails, parsed_data, email_count,
+                    _briefing_frozen_html, _briefing_frozen_text,
+                    base_subject, _source_contract_error.reason)
+            raise RuntimeError(
+                'source controls unavailable: validation_failed_closed') \
+                from _source_contract_error
+        _log_source_contract_diagnostics(_source_contract_diagnostics)
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -5507,12 +5767,7 @@ class DigestSender:
         # member whose send failed while others succeeded.
         sent_recipients = []
         failed_recipients = []
-        items_count = (
-            len(parsed_data.get('events', [])) +
-            len(parsed_data.get('action_items', [])) +
-            len(parsed_data.get('schedule_changes', [])) +
-            len(parsed_data.get('items_to_bring', []))
-        )
+        items_count = self._body_true_items_count(parsed_data)
         # Record the send as soon as the FIRST recipient succeeds (Blair
         # 2026-08-31: worker died mid-loop, her copy reached Resend, Matt
         # never got that one, digest_history was empty, every later job
@@ -5526,6 +5781,63 @@ class DigestSender:
         _manifest_persisted = False
         _briefing_checkpoint = getattr(
             self, '_briefing_checkpoint_context', None)
+
+        # A previously persisted delivery envelope is authoritative on retry
+        # and can differ from the freshly rendered base bytes. Preflight every
+        # cached recipient envelope before the first provider call so one bad
+        # cached copy cannot follow an earlier recipient out the door.
+        if _briefing_checkpoint is not None:
+            _preflight_saved = None
+            _preflight_diagnostics = []
+            try:
+                from source_delivery_contract import assert_source_controls
+                _preflight_day = self._v2_now_local().strftime('%Y-%m-%d')
+                _preflight_trigger = str(
+                    getattr(self, '_trigger_source', None) or 'scheduled')
+                for _preflight_recipient in to_emails:
+                    _preflight_inputs = {
+                        'version': 'delivery-envelope-v1',
+                        'user_id': str(self.user_id or ''),
+                        'recipient': (_preflight_recipient or '').strip().lower(),
+                        'trigger': _preflight_trigger,
+                        'day': _preflight_day,
+                    }
+                    _preflight_saved = _briefing_checkpoint.load(
+                        'delivery-envelope:' + _preflight_inputs['recipient'],
+                        _preflight_inputs)
+                    if isinstance(_preflight_saved, dict) and \
+                            _preflight_saved.get('html') is not None:
+                        _preflight_diagnostics = []
+                        assert_source_controls(
+                            _preflight_saved.get('html') or '',
+                            owner_id=self.user_id, db=self.db,
+                            base_url=self.base_url,
+                            diagnostics=_preflight_diagnostics)
+                        _log_source_contract_diagnostics(
+                            _preflight_diagnostics)
+            except Exception as _preflight_error:
+                _log_source_contract_diagnostics(_preflight_diagnostics)
+                from source_delivery_contract import SourceControlViolation
+                if isinstance(_preflight_error, SourceControlViolation):
+                    _preflight_reason = _preflight_error.reason
+                else:
+                    _preflight_reason = 'validation_failed_closed'
+                _preflight_html = (
+                    _preflight_saved.get('html')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or _briefing_frozen_html
+                _preflight_text = (
+                    _preflight_saved.get('text')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or _briefing_frozen_text
+                _preflight_subject = (
+                    _preflight_saved.get('subject')
+                    if isinstance(_preflight_saved, dict)
+                    else None) or base_subject
+                return self._hold_source_contract_failure(
+                    to_emails, parsed_data, email_count,
+                    _preflight_html, _preflight_text,
+                    _preflight_subject, _preflight_reason)
 
         def _record_sent_letter():
             nonlocal _digest_history_id, _manifest_persisted
@@ -5547,7 +5859,7 @@ class DigestSender:
                 _manifest_persisted = True
             except Exception as _mf_err:
                 print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
-        for recipient_email in to_emails:
+        def _prepare_recipient_envelope(recipient_email):
             override = recipient_name_by_email.get(
                 (recipient_email or '').strip().lower()
             )
@@ -5769,6 +6081,60 @@ class DigestSender:
                          'unsubscribe': _unsub_target,
                          'idempotency_key': idem_key})
 
+            # Validate this fully prepared envelope before any provider call.
+            _final_source_diagnostics = []
+            self._source_contract_last_envelope = {
+                'html': html_to_send, 'text': text_to_send,
+                'subject': subject_to_send,
+            }
+            from source_delivery_contract import assert_source_controls
+            assert_source_controls(
+                html_to_send, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url, diagnostics=_final_source_diagnostics)
+            _log_source_contract_diagnostics(_final_source_diagnostics)
+            self._source_contract_last_envelope = None
+            return {
+                'recipient': recipient_email,
+                'html': html_to_send,
+                'text': text_to_send,
+                'subject': subject_to_send,
+                'unsubscribe': _unsub_target,
+                'idempotency_key': idem_key,
+            }
+        # Prepare every exact recipient envelope, including personalization,
+        # footer/header changes, checkpoint replay, and the source contract,
+        # before the first provider call. A later bad render therefore cannot
+        # create a hold that includes an already-delivered recipient.
+        _prepared_envelopes = []
+        self._source_contract_last_envelope = None
+        try:
+            for _recipient_email in to_emails:
+                _prepared_envelopes.append(
+                    _prepare_recipient_envelope(_recipient_email))
+        except Exception as _recipient_preflight_error:
+            from source_delivery_contract import SourceControlViolation
+            if isinstance(_recipient_preflight_error, SourceControlViolation):
+                _recipient_preflight_reason = _recipient_preflight_error.reason
+            else:
+                _recipient_preflight_reason = 'validation_failed_closed'
+            _failed_envelope = (
+                getattr(self, '_source_contract_last_envelope', None) or {})
+            self._recipient_send_ok = []
+            self._recipient_send_failures = list(to_emails)
+            return self._hold_source_contract_failure(
+                to_emails, parsed_data, email_count,
+                _failed_envelope.get('html') or _briefing_frozen_html,
+                _failed_envelope.get('text') or _briefing_frozen_text,
+                _failed_envelope.get('subject') or base_subject,
+                _recipient_preflight_reason)
+
+        for _prepared in _prepared_envelopes:
+            recipient_email = _prepared['recipient']
+            html_to_send = _prepared['html']
+            text_to_send = _prepared['text']
+            subject_to_send = _prepared['subject']
+            _unsub_target = _prepared['unsubscribe']
+            idem_key = _prepared['idempotency_key']
             # _unsub_target for the List-Unsubscribe header was computed above,
             # before the idempotency body hash.
             try:
@@ -5850,6 +6216,107 @@ class DigestSender:
             return False
         return True
 
+    def _one_brain_render_projection(self, parsed_data: Dict) -> Dict:
+        """Return the rows eligible for this letter's 30/60/90 day window.
+
+        The source letter is never changed. Undated, invalid-date, and overdue
+        rows remain eligible and count toward the ten-row threshold. Each row
+        stands on its own, so a near action deadline survives even when its
+        related event is beyond the selected horizon.
+        """
+        today = self._v2_now_local().date()
+        projected = one_brain_render_projection(parsed_data, today)
+        self._render_horizon_days = projected['_render_horizon_days']
+        self._render_horizon_source_count = projected[
+            '_render_source_candidate_count']
+        self._render_horizon_deferred_count = projected[
+            '_render_deferred_row_count']
+        return projected
+
+    def _one_brain_horizon_empty(self, parsed_data: Dict) -> bool:
+        """True only when known future rows were intentionally deferred."""
+        source = parsed_data or {}
+        if not source.get('_one_brain_two_layer'):
+            return False
+        if self._has_rendered_classroom_opening():
+            return False
+        projection = self._one_brain_render_projection(source)
+        visible = (len(projection.get('events') or [])
+                   + len(projection.get('action_items') or []))
+        candidates = int(projection.get('_render_source_candidate_count') or 0)
+        deferred = int(projection.get('_render_deferred_row_count') or 0)
+        if (visible == 0 and candidates > 0 and deferred == candidates
+                and projection.get('_render_horizon_days') == 90):
+            return True
+        return bool(
+            source.get('_letter_ledger_live')
+            and not source.get('_letter_ledger_due_ids')
+            and source.get('_letter_ledger_carried_ids')
+            and visible == 0)
+
+    def _has_rendered_classroom_opening(self) -> bool:
+        """Whether this frozen render includes customer-visible opening news."""
+        frozen = getattr(self, '_classroom_opening_frozen', None) or {}
+        return bool(isinstance(frozen, dict) and frozen.get('html'))
+
+    def _body_true_items_count(self, parsed_data: Dict) -> int:
+        """Use rendered body truth for one-brain; preserve legacy counting."""
+        source = parsed_data or {}
+        if (source.get('_one_brain_two_layer')
+                and getattr(self, '_v2_rendered_count_available', False)):
+            return int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+        return (
+            len(source.get('events', []) or [])
+            + len(source.get('action_items', []) or [])
+            + len(source.get('schedule_changes', []) or [])
+            + len(source.get('items_to_bring', []) or []))
+
+    def _park_horizon_empty_marker(self, to_emails, parsed_data, email_count,
+                                   base_html, base_text, base_subject):
+        """Reserve a live-ledger slot without ever sending an empty letter."""
+        park = getattr(self, '_freeze_park', None)
+        if not (park and self.db and self.user_id):
+            raise RuntimeError('horizon-empty advance build has no park stamp')
+        import json as _json
+        import first_letter_freeze as _flf
+        meta = {
+            'release_at': park.get('release_at'),
+            'slot_at': park.get('slot_at'),
+            'render_at': park.get('render_at'),
+            'founder_test': bool(park.get('founder_test')),
+            'overnight_hold': bool(park.get('overnight_hold')),
+            'email_count': email_count,
+            'items_count': 0,
+            'no_send': 'horizon_empty',
+            'digest_state': getattr(self, '_v2_digest_state', None),
+            'base_subject': (base_subject or '').strip() or None,
+            'letter_ledger_version': parsed_data.get('_letter_ledger_version'),
+            'letter_ledger_source_cursor': parsed_data.get(
+                '_letter_ledger_source_cursor'),
+            'letter_ledger_manifest': parsed_data.get(
+                '_letter_ledger_manifest'),
+        }
+        user = self.db.get_user(self.user_id) or {}
+        if not meta['slot_at'] and not meta['founder_test']:
+            raise RuntimeError('horizon-empty marker has no intended slot')
+        reason_prefix = (_flf.REASON_PREFIX if meta['founder_test']
+                         else _flf.ADVANCE_SNAPSHOT_PREFIX)
+        hold_id = self.db.replace_held_digest(
+            self.user_id, user.get('email') or '',
+            reason_prefix + '|' + _json.dumps(meta),
+            base_html or '<html><body></body></html>',
+            subject=self._thread_unique_subject(base_subject, force=True),
+            text_body=base_text,
+            recipients=_json.dumps(list(to_emails)),
+            replace_reason_prefixes=(
+                _flf.REASON_PREFIX, _flf.ADVANCE_SNAPSHOT_PREFIX),
+        )
+        if not hold_id:
+            raise RuntimeError('horizon-empty marker store returned no id')
+        self._freeze_parked = True
+        print(f'[freeze] horizon-empty no-send marker stored '
+              f'(hold_id={hold_id}, user={self.user_id})')
+
     def _generate_subject(self, parsed_data: Dict) -> str:
         subject = self._generate_subject_impl(parsed_data)
         # EVENING_LETTER_TOMORROW safety net: whichever lever produced the
@@ -5868,6 +6335,7 @@ class DigestSender:
 
     def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
+            parsed_data = self._one_brain_render_projection(parsed_data)
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
                 return f"The week ahead, {_first}."
@@ -6549,9 +7017,15 @@ class DigestSender:
         # "you forwarded this" note. Cheap + self-contained; keyed off the id
         # prefix so no schema change is needed.
         is_forwarded = isinstance(gmail_id, str) and gmail_id.startswith('fwd-')
+        is_sms = (isinstance(gmail_id, str) and gmail_id.startswith('sms-')) or (
+            not gmail_id and str(item.get('source_kind') or '').strip().lower() == 'text')
         if is_forwarded:
             source_link = ('<span style="color: #AEAEB2; font-size: 11px;">'
                            'you forwarded this</span>')
+        elif is_sms:
+            # Text-origin items have no Gmail source. Do not manufacture a
+            # signed /email/sms-* route or a Gmail subject search.
+            source_link = ''
         elif gmail_id and self.user_id:
             # Mobile-safe: link to our own /email/<gmail_id> route with a
             # signed token. Renders the email content on dailynest.io
@@ -6628,7 +7102,8 @@ class DigestSender:
         return ' & '.join(parts)
 
     def _one_brain_chronological_sections(self, parsed_data: Dict):
-        """Group every visible writer row by time, without interpreting it."""
+        """Group every horizon-eligible writer row by time."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().date()
         tomorrow = today + timedelta(days=1)
         grouped = {
@@ -6648,16 +7123,44 @@ class DigestSender:
 
         dated = []
         sequence = 0
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            for item in parsed_data.get(key) or []:
-                if not self._one_brain_row_is_visible(item):
-                    continue
+        try:
+            from event_context import build_context_rows
+            context_events, context_actions = build_context_rows(
+                parsed_data.get('events') or [],
+                parsed_data.get('action_items') or [],
+                self._one_brain_row_is_visible)
+        except Exception as context_error:
+            print(f'[one-brain] event context skipped (non-fatal): {context_error}')
+            context_events = [item for item in (parsed_data.get('events') or [])
+                              if self._one_brain_row_is_visible(item)]
+            context_actions = [item for item in (parsed_data.get('action_items') or [])
+                               if self._one_brain_row_is_visible(item)]
+
+        for kind, items in (('event', context_events), ('action', context_actions)):
+            for item in items:
                 value = str(item.get(
                     'date' if kind == 'event' else 'deadline') or '').strip()
                 try:
                     day = datetime.strptime(value[:10], '%Y-%m-%d').date()
                 except (TypeError, ValueError):
                     day = None
+                if kind == 'event' and item.get('_context_actions'):
+                    action_days = []
+                    for action in item.get('_context_actions') or []:
+                        try:
+                            action_days.append(datetime.strptime(
+                                str(action.get('deadline') or '')[:10],
+                                '%Y-%m-%d').date())
+                        except (TypeError, ValueError):
+                            continue
+                    if action_days:
+                        action_day = min(action_days)
+                        # An earlier task prepares a future event.  A current
+                        # task under a past event is still current parent work.
+                        if (day is None or action_day < day
+                                or (day < today <= action_day)):
+                            day = action_day
+                            item['_context_promoted'] = True
                 if day is None:
                     grouped['To do' if kind == 'action'
                             else 'Date to confirm'].append((kind, item))
@@ -6705,6 +7208,7 @@ class DigestSender:
         render on this letter (wrong day, wrong account, flag off)."""
         try:
             from week_view import week_view_active, build_week
+            parsed_data = self._one_brain_render_projection(parsed_data)
             force = bool((parsed_data or {}).get('_force_week_view'))
             if not week_view_active(self._one_brain_account_email(),
                                     self._v2_now_local(), force=force):
@@ -6736,6 +7240,7 @@ class DigestSender:
             from day_highlights import collect_highlights, enabled_for
             if not enabled_for(self._one_brain_account_email(), self._v2_now_local()):
                 return []
+            parsed_data = self._one_brain_render_projection(parsed_data)
             return collect_highlights(parsed_data, self._one_brain_row_is_visible,
                                       self._v2_now_local().date().isoformat())
         except Exception as e:
@@ -6779,8 +7284,10 @@ class DigestSender:
                 str(row.get('description') or '').strip()) if part))
             url = self._v2_source_url(
                 note.get('_source_gmail_id'), note.get('_source_subject'), item=row)
-            link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">See email</a>'
-                    if url else '')
+            source_label = self._v2_source_link_label(row)
+            link = (f' <a href="{_esc(url)}" style="color:#4A7AE5;text-decoration:none;">'
+                    f'{_esc(source_label)}</a>'
+                    if url and source_label else '')
             parts.append(f'<div style="padding:10px 0;border-top:1px solid #E8E1D8;">'
                          f'<table class="dn-title-row"><tr><td class="dn-title-cell"><div class="dn-row-title">{title}</div></td>'
                          f'<td class="dn-kid-cell">{pill}</td></tr></table>'
@@ -6811,6 +7318,7 @@ class DigestSender:
             return []
         try:
             from sunday_planning import collect_notes
+            parsed_data = self._one_brain_render_projection(parsed_data)
             return collect_notes(
                 parsed_data, self._one_brain_row_is_visible,
                 self._v2_now_local().date())
@@ -6889,6 +7397,7 @@ class DigestSender:
 
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         heading = ('YOUR WEEK AHEAD.'
                    if self._one_brain_sunday_planning_active()
@@ -6952,6 +7461,25 @@ class DigestSender:
                 if source_url:
                     lines.append('  ' + self._v2_source_link_label(item)
                                  + ': ' + source_url)
+                if kind == 'event':
+                    for action in item.get('_context_actions') or []:
+                        _item_n += 1
+                        task = str(action.get('task') or '').strip()
+                        lines.append('  To do: ' + task)
+                        deadline = str(action.get('deadline') or '').strip()
+                        if deadline:
+                            lines.append('    Due: ' + deadline)
+                        action_description = str(
+                            action.get('description') or '').strip()
+                        if action_description:
+                            lines.append('    ' + action_description)
+                        action_source_url = self._v2_source_url(
+                            str(action.get('gmail_id') or
+                                action.get('source_email_id') or ''),
+                            str(action.get('source_subject') or ''), item=action)
+                        if action_source_url:
+                            lines.append('    ' + self._v2_source_link_label(action)
+                                         + ': ' + action_source_url)
                 lines.append('')
         feedback_line = (
             'What did you still have to look up after reading today’s briefing?'
@@ -9261,10 +9789,14 @@ class DigestSender:
                     # Forward-in provenance: no Gmail message to link back to.
                     link = (f' &nbsp;<span style="color:{_c_link};font-size:11px;'
                             'letter-spacing:0.3px;">you forwarded this</span>')
-                elif gid and getattr(self, 'user_id', None):
-                    url = signed_email_url(self.base_url, self.user_id, gid)
-                    link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
-                            f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
+                elif (gid and getattr(self, 'user_id', None)
+                      and not str(gid).startswith('sms-')):
+                    source_label = self._v2_source_link_label(e)
+                    url = self._v2_source_url(gid, item=e)
+                    if url and source_label:
+                        link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
+                                f'text-decoration:underline;letter-spacing:0.3px;">'
+                                f'{_esc(source_label)}</a>')
                 # A carried-over row (has a real event_id -- it's a
                 # pending_events row, not a same-run parser dict) can resurface
                 # for up to 30 days with no way to act on it otherwise. Give it
@@ -9484,6 +10016,8 @@ class DigestSender:
         """Use the agreed source control label for every digest row."""
         if isinstance(item, dict):
             source_id = str(item.get('source_email_id') or item.get('gmail_id') or '')
+            if source_id.startswith('upload-'):
+                return 'See source'
             if source_id and item.get('source_mailbox_user_id'):
                 from source_email_links import native_gmail_id
                 if native_gmail_id(source_id):
@@ -9495,6 +10029,29 @@ class DigestSender:
                 str((item or {}).get('source_subject') or ''), item):
             return 'See source'
         return 'See email'
+
+    @staticmethod
+    def _v2_gmail_search_url(item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived."""
+        if not isinstance(item, dict):
+            return ''
+        source_id = str(
+            item.get('source_email_id') or item.get('gmail_id') or '').strip()
+        source_kind = str(item.get('source_kind') or '').strip().casefold()
+        if source_id.startswith('sms-') or source_kind == 'text':
+            return ''
+        subject = str(item.get('source_subject') or '').strip()
+        visible_title = str(
+            item.get('title') or item.get('task') or '').strip()
+        if subject:
+            query = f'subject:({subject})'
+            encoded_query = url_quote(query, safe='')
+        elif visible_title:
+            encoded_query = url_quote_plus(visible_title, safe='')
+        else:
+            return ''
+        return ('https://mail.google.com/mail/u/0/#search/'
+                + encoded_query)
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -11526,14 +12083,16 @@ class DigestSender:
         """Open an exact source; saved items follow their current provenance."""
         from source_email_links import (
             authorized_mailbox, native_gmail_id, owned_source_row, rendered_item_identity,
-            signed_item_email_url,
+            signed_item_email_url, signed_item_upload_url,
         )
         subj = (source_subject or '').strip()
-        if _is_school_calendar_source(subj, item):
-            return self._v2_school_calendar_source_url(item)
         canonical_id = (str(item.get('source_email_id') or '').strip()
                         if isinstance(item, dict) else '')
         gid = canonical_id or (gmail_id or '').strip()
+        # A verified uploaded artifact is the source of record even if a
+        # later enrichment adds calendar metadata to the same item.
+        if not gid.startswith('upload-') and _is_school_calendar_source(subj, item):
+            return self._v2_school_calendar_source_url(item)
         forwarded = False
         if gid.startswith('fwd-') and self.db and self.user_id:
             try:
@@ -11544,7 +12103,8 @@ class DigestSender:
                              and retained.get('source_kind') == 'forwarded_email')
             except Exception:
                 pass
-        if not (native_gmail_id(gid) or forwarded) or not self.user_id:
+        is_uploaded = gid.startswith('upload-')
+        if not (native_gmail_id(gid) or forwarded or is_uploaded) or not self.user_id:
             return ''
         identity = rendered_item_identity(item)
         if identity and self.db:
@@ -11554,6 +12114,11 @@ class DigestSender:
                 # item merely because the ID happened to exist.
                 if not stored or stored.get('source_email_id') != gid:
                     return ''
+                if gid.startswith('upload-'):
+                    if self.db.get_uploaded_source(self.user_id, gid) is None:
+                        return ''
+                    return signed_item_upload_url(
+                        self.base_url, self.user_id, *identity, gid)
                 if not forwarded and not stored.get('source_mailbox_user_id'):
                     # Preserve the old exact capability until historical
                     # mailbox ownership is proved. Do not mint a new item
@@ -11566,6 +12131,10 @@ class DigestSender:
                     self.base_url, self.user_id, *identity, gid)
             except Exception:
                 return ''
+        if is_uploaded:
+            # Upload artifacts are only reachable through the exact saved
+            # item capability. Never fall back to a message URL without it.
+            return ''
         mailbox = (str(item.get('source_mailbox_user_id') or '').strip()
                    if isinstance(item, dict) else '') or self.user_id
         if not forwarded and mailbox != self.user_id:
@@ -11617,6 +12186,7 @@ class DigestSender:
             if not key or not school_name:
                 continue
             school_children = []
+            calendar_for_key = None
             for child in children:
                 school = str(child.get('school') or '').strip()
                 if not school:
@@ -11629,6 +12199,7 @@ class DigestSender:
                 if calendar and sc._calendar_comparison_school_key(
                         calendar.get('school_key'), calendar.get('school_name')) == \
                         sc._calendar_comparison_school_key(key, school_name):
+                    calendar_for_key = calendar
                     school_children.append(child)
             eligible = sc._eligible_school_kids(school_children, row.get('title'))
             if not eligible:
@@ -11643,7 +12214,33 @@ class DigestSender:
                 [candidate], date, row.get('title'), calendar_key=key,
                 eligible_names=eligible, family_names=family_names,
                 calendar_name=school_name)
+            if (not exact and sc._published_closure_titles_match(
+                    candidate.get('title'), row.get('title'), school_name)):
+                # Preserve every existing guard, adding only a strict
+                # closure-title fallback for equivalent published wording.
+                guarded_candidate = dict(candidate)
+                guarded_candidate['title'] = row.get('title')
+                exact = sc._existing_covers_published_day(
+                    [guarded_candidate], date, row.get('title'),
+                    calendar_key=key, eligible_names=eligible,
+                    family_names=family_names, calendar_name=school_name)
             url = sc.valid_published_source_url(row.get('source_url'))
+            if (exact and not url
+                    and candidate.get('title') != row.get('title')
+                    and sc._published_closure_titles_match(
+                        candidate.get('title'), row.get('title'), school_name)):
+                preset = sc.preset_for_calendar_row(calendar_for_key)
+                for published in (preset or {}).get('dates') or ():
+                    if (str(published.get('date') or '')[:10] == date
+                            and str(published.get('end_date')
+                                    or published.get('date') or '')[:10]
+                            == str(row.get('end_date') or row.get('date') or '')[:10]
+                            and sc._published_closure_titles_match(
+                                candidate.get('title'),
+                                published.get('title'), school_name)):
+                        url = sc.valid_published_source_url(
+                            preset.get('source_url'))
+                        break
             if exact and url:
                 matches.add(url)
         return next(iter(matches)) if len(matches) == 1 else ''
@@ -15618,10 +16215,12 @@ class DigestSender:
             tracked_src = signed_track_url(
                 self.base_url, self.user_id, 'action', action_id,
                 'see_email', source_url, source='digest',
-            ) if action_id else source_url
+            ) if action_id and self._v2_source_link_label(action_dict) == \
+                'See email' else source_url
+            source_label = self._v2_source_link_label(action_dict)
             secondary_links.append(
                 f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
+                f'{_esc(source_label)}</a>'
             )
 
         sep = (
@@ -15678,14 +16277,17 @@ class DigestSender:
                            and date_label != 'Ongoing')
         if self._is_new_variant():
             _is_undated = (date_label == 'Ongoing')
-            # The See-email source link (also the button's URL fallback).
-            # Always a real href: signed /email/id, Gmail search, or dashboard.
-            # 7am rows never ship without the third button.
+            _source_label = self._v2_source_link_label(action_dict)
+            # The source URL is also the button's fallback for undated
+            # actions.  Only native email links use the tracked See-email
+            # wrapper; uploaded and calendar sources retain their own URL.
+            # An undated task may still use the dashboard as the contextual
+            # action target, but a dated source control must never point there.
             if source_url:
                 _tracked_src2 = signed_track_url(
                     self.base_url, self.user_id, 'action', action_id,
                     'see_email', source_url, source='digest',
-                ) if action_id else source_url
+                ) if action_id and _source_label == 'See email' else source_url
             else:
                 _tracked_src2 = f'{(self.base_url or "https://dailynest.io").rstrip("/")}/dashboard'
             # Hide link (shared by both row kinds).
@@ -15761,8 +16363,22 @@ class DigestSender:
                 # (Hide + See email); compression = meta + padding only.
                 if _hide_link:
                     quiet_links.append(_hide_link)
-                quiet_links.append(
-                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                if source_url and _source_label:
+                    _source_link_act = self._v2_new_quiet_link(
+                        _tracked_src2, _source_label)
+                elif _source_label:
+                    _reason = ('Published source unavailable'
+                               if _source_label == 'See source'
+                               else 'Original email unavailable')
+                    _source_link_act = (
+                        f'<span aria-disabled="true" '
+                        f'title="{_esc(_reason)}" '
+                        f'style="color:#8a8a94;">{_esc(_source_label)}</span>')
+                else:
+                    # Confirmed text-origin rows have no email/source control.
+                    _source_link_act = ''
+                if _source_link_act:
+                    quiet_links.append(_source_link_act)
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
                 affordances_html = self._v2_split_affordance_row(
@@ -17220,11 +17836,12 @@ class DigestSender:
             reason = REASON_TEXT.get(reason_key, 'We adjusted this.')
             gmail_id = it.get('gmail_id') or it.get('source_email_id') or ''
             source_url = self._v2_source_url(gmail_id, item=it) if gmail_id else ''
+            source_label = self._v2_source_link_label(it)
             source_link = (
                 f' &middot; <a href="{source_url}" '
                 f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
-                f'See email</a>'
-            ) if source_url else ''
+                f'{_esc(source_label)}</a>'
+            ) if source_url and source_label else ''
             rows.append(
                 f'<tr><td style="padding:10px 0;border-bottom:1px solid #E4DCD0;">'
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
@@ -25425,7 +26042,8 @@ class DigestSender:
         return item_id if exact else None
 
     def _v2_one_brain_row(self, item: Dict, kind: str,
-                          todo: bool = False) -> str:
+                          todo: bool = False,
+                          context_nested: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
         upgrades_enabled = self._briefing_upgrades_enabled()
         schedule_changes_enabled = self._briefing_schedule_changes_enabled()
@@ -25455,6 +26073,8 @@ class DigestSender:
                 display_date[:10], '%Y-%m-%d').strftime('%a, %b %-d')
         except (TypeError, ValueError):
             date_label = ''
+        if context_nested and kind == 'action' and date_label:
+            date_label = 'Due ' + date_label
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;
@@ -25512,6 +26132,8 @@ class DigestSender:
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
             str(item.get('source_subject') or ''), item=item)
         source_label = self._v2_source_link_label(item)
+        if not source_url and source_label == 'See email':
+            source_url = self._v2_gmail_search_url(item)
         if source_url and source_label:
             links.append((source_label, source_url))
         elif source_label:
@@ -25560,7 +26182,7 @@ class DigestSender:
             'See email': 'Original email unavailable',
             'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
-                     if terminal_status else 'Hide unavailable: not saved'),
+                     if terminal_status else 'Hide unavailable'),
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'
@@ -25611,16 +26233,20 @@ class DigestSender:
                         item.get('id')))
         briefing_attr = (f' data-dn-briefing-id="{_esc(kind + ":" + str(briefing_id))}"'
                          if schedule_display and briefing_id else '')
+        display_title = ('To do: ' + title
+                         if context_nested and kind == 'action' else title)
+        context_attr = (' data-dn-context-action="1"'
+                        if context_nested and kind == 'action' else '')
         row_html = (
             '<table class="dn-row" data-dn-one-brain-row="1"'
-            + ledger_attr + briefing_attr + '>'
+            + context_attr + ledger_attr + briefing_attr + '>'
             '<!--dn-row-->'
             f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
             + (f'<div class="dn-row-date">'
                f'{_esc(date_label)}</div>' if date_label else '')
             + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
               '<div class="dn-row-title">'
-            + checkbox + _esc(title) + time_html + '</div></td>'
+            + checkbox + _esc(display_title) + time_html + '</div></td>'
             + (f'<td class="dn-kid-cell">{pill}</td>'
                if pill else '')
             + '</tr></table>'
@@ -26131,7 +26757,8 @@ class DigestSender:
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
-        """Pure chronological letter. No downstream relevance or size policy."""
+        """Chronological letter projected through the adaptive date horizon."""
+        parsed_data = self._one_brain_render_projection(parsed_data)
         self._v2_rendered_op_rows = []
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
@@ -26168,12 +26795,23 @@ class DigestSender:
                     f'<span style="color:#4A7AE5;font-weight:700;'
                     f'letter-spacing:0;text-transform:none;">'
                     f'{len(rows)} open</span>')
-            rendered = ''.join(
-                (self._v2_render_context_row(item)
-                 if kind == 'context' else
-                 self._v2_one_brain_row(
-                     item, kind, todo=(title == 'To do')))
-                for kind, item in rows)
+            rendered_parts = []
+            for kind, item in rows:
+                if kind == "context":
+                    rendered_parts.append(self._v2_render_context_row(item))
+                    continue
+                if kind == "event" and item.get("_context_promoted"):
+                    try:
+                        event_is_past = datetime.strptime(str(item.get("date") or "")[:10], "%Y-%m-%d").date() < self._v2_now_local().date()
+                    except (TypeError, ValueError):
+                        event_is_past = False
+                    context_label = "Related tasks" if event_is_past else "Prepare for"
+                    rendered_parts.append("<div style=\"font-family:Nunito,Arial,sans-serif;font-size:11px;font-weight:800;color:#8A8A94;letter-spacing:1px;text-transform:uppercase;margin:8px 0 2px 0;\">" + context_label + "</div>")
+                rendered_parts.append(self._v2_one_brain_row(item, kind, todo=(title == "To do")))
+                if kind == "event" and item.get("_context_actions"):
+                    nested = "".join(self._v2_one_brain_row(action, "action", todo=True, context_nested=True) for action in item.get("_context_actions") or [])
+                    rendered_parts.append("<div style=\"margin:0 0 0 18px;padding-left:10px;border-left:2px solid #E8E1D8;\">" + nested + "</div>")
+            rendered = "".join(rendered_parts)
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'

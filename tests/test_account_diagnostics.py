@@ -115,9 +115,9 @@ class TestProcessor:
         monkeypatch.setattr(ad, 'DIAGNOSTIC_QUEUE', (('d-1', QUEUED),))
         sent = []
         s1 = ad.process_queued_diagnostics(
-            db=temp_db, send=lambda subj, body: sent.append((subj, body)))
+            db=temp_db, send=lambda subj, body: (sent.append((subj, body)) or {'id': 'test-receipt'}))
         s2 = ad.process_queued_diagnostics(
-            db=temp_db, send=lambda subj, body: sent.append((subj, body)))
+            db=temp_db, send=lambda subj, body: (sent.append((subj, body)) or {'id': 'test-receipt'}))
         assert s1['sent'] == 1 and s2['sent'] == 0 and s2['skipped'] == 1
         assert len(sent) == 1
         assert sent[0][0] == f'Account diagnostic: {QUEUED}'
@@ -127,7 +127,7 @@ class TestProcessor:
         monkeypatch.setattr(ad, 'DIAGNOSTIC_QUEUE', (('d-2', QUEUED),))
         sent = []
         s = ad.process_queued_diagnostics(
-            db=temp_db, send=lambda subj, body: sent.append(body))
+            db=temp_db, send=lambda subj, body: (sent.append(body) or {'id': 'test-receipt'}))
         assert s['sent'] == 1
         assert 'User not found' in sent[0]
 
@@ -147,6 +147,7 @@ class TestProcessor:
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError('resend down')
+            return {'id': 'test-receipt'}
 
         s = ad.process_queued_diagnostics(db=temp_db, send=boom)
         assert s['errors'] == 1 and s['sent'] == 1

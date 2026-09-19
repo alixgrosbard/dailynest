@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from collections import OrderedDict
+from datetime import date as _date
+from datetime import timedelta as _timedelta
 import hashlib
 import json
 import re
@@ -194,6 +196,113 @@ def _evidence(entry, value, substantive=True):
         raise SourceBindingError('source evidence is not substantive')
     if quote not in haystack:
         raise SourceBindingError('source evidence not found in cited source')
+
+
+_MONTH_NUMBERS = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2,
+    'mar': 3, 'march': 3, 'apr': 4, 'april': 4,
+    'may': 5, 'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+    'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11,
+    'dec': 12, 'december': 12,
+}
+_MONTH_WORD = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|' \
+              r'may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|' \
+              r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
+_WEEKDAY = (r'(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|'
+            r'thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)')
+_DATE_PREFIX = rf'(?:{_WEEKDAY}\s*,?\s*)?'
+_MONTH_RANGE_FULL_RE = re.compile(
+    rf'^\s*{_DATE_PREFIX}(?P<month>{_MONTH_WORD})\s+'
+    rf'(?P<start>\d{{1,2}})(?:st|nd|rd|th)?\s*'
+    rf'(?:-|–|—|to|through|thru)\s*'
+    rf'(?:(?P<end_month>{_MONTH_WORD})\s+)?'
+    rf'(?P<end>\d{{1,2}})(?:st|nd|rd|th)?'
+    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\s*[.,;]?\s*$',
+    re.I)
+_MONTH_DATE_FULL_RE = re.compile(
+    rf'^\s*{_DATE_PREFIX}(?P<month>{_MONTH_WORD})\s+'
+    rf'(?P<day>\d{{1,2}})(?:st|nd|rd|th)?'
+    rf'(?:\s*,?\s*(?P<year>19\d{{2}}|20\d{{2}}))?\s*[.,;]?\s*$',
+    re.I)
+_ISO_DATE_RE = re.compile(
+    rf'^\s*(?:DTSTART\s*:\s*)?{_DATE_PREFIX}'
+    r'(?P<year>19\d{2}|20\d{2})[-/](?P<month>\d{1,2})'
+    r'[-/](?P<day>\d{1,2})\s*[.,;]?\s*$', re.I)
+_COMPACT_DATE_RE = re.compile(
+    r'^\s*DTSTART\s*:\s*(?P<year>19\d{2}|20\d{2})'
+    r'(?P<month>\d{2})(?P<day>\d{2})\s*[.,;]?\s*$', re.I)
+_US_DATE_RE = re.compile(
+    rf'^\s*{_DATE_PREFIX}(?P<month>\d{{1,2}})/'
+    r'(?P<day>\d{1,2})/(?P<year>19\d{2}|20\d{2})'
+    r'\s*[.,;]?\s*$', re.I)
+
+
+def _row_day(dated):
+    match = re.match(r'\s*(?P<value>\d{4}-\d{2}-\d{2})',
+                     str(dated or ''))
+    if not match:
+        return None
+    try:
+        return _date.fromisoformat(match.group('value'))
+    except ValueError:
+        return None
+
+
+def _safe_date(year, month, day):
+    try:
+        return _date(int(year), int(month), int(day))
+    except (TypeError, ValueError):
+        return None
+
+
+def _date_values_from_quote(quote, target_year):
+    """Parse a complete, unambiguous explicit date quote."""
+    text = str(quote or '')
+    match = _MONTH_RANGE_FULL_RE.fullmatch(text)
+    if match:
+        start_month = _MONTH_NUMBERS[match.group('month').casefold()]
+        end_month = _MONTH_NUMBERS[(match.group('end_month') or
+                                    match.group('month')).casefold()]
+        year = int(match.group('year') or target_year)
+        first = _safe_date(year, start_month, match.group('start'))
+        last = _safe_date(year, end_month, match.group('end'))
+        if not first or not last or last < first or (last - first).days > 370:
+            return None
+        return {first + _timedelta(days=offset)
+                for offset in range((last - first).days + 1)}
+
+    for pattern in (_ISO_DATE_RE, _COMPACT_DATE_RE, _US_DATE_RE,
+                    _MONTH_DATE_FULL_RE):
+        match = pattern.fullmatch(text)
+        if not match:
+            continue
+        year = int(match.group('year') or target_year)
+        month = match.group('month')
+        month = _MONTH_NUMBERS.get(month.casefold(), month)
+        day = _safe_date(year, month, match.group('day'))
+        return {day} if day else None
+    return None
+
+
+def _explicit_date_evidence_status(quote, dated):
+    """Return match, contradiction, or unsupported for explicit date forms.
+
+    Unsupported text is deliberately neutral. The existing correction and
+    source checker handle citations that cannot be interpreted here; this
+    helper only blocks a date that is explicit and clearly different from the
+    normalized row day.
+    """
+    target = _row_day(dated)
+    if target is None:
+        return 'unsupported'
+    quote_norm = _norm(quote)
+    if not quote_norm:
+        return 'unsupported'
+    values = _date_values_from_quote(quote, target.year)
+    if not values:
+        return 'unsupported'
+    return 'match' if target in values else 'contradiction'
 
 
 def _date_evidence_year_matches(entry, quote, dated):
@@ -411,6 +520,15 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                     quote = value.get('quote')
                     field_refs[field] = field_ref
                 _evidence(field_entry, quote, substantive=False)
+            dated = str(row.get('date') or row.get('deadline') or '')
+            if dated:
+                date_quote = evidence.get('date')
+                if isinstance(date_quote, dict):
+                    date_quote = date_quote.get('quote')
+                if _explicit_date_evidence_status(
+                        date_quote, dated) == 'contradiction':
+                    raise SourceBindingError(
+                        'date evidence contradicts row occurrence')
             identity = _norm(evidence.get('identity'))
             matching_roots = set()
             for candidate in registry.entries:
@@ -517,8 +635,12 @@ def bind_parsed_rows_best_effort(parsed, registry, require_groups=False):
                         'source_evidence_not_found',
                     'missing date source evidence': 'missing_date_evidence',
                     'missing time source evidence': 'missing_time_evidence',
+                    'date evidence contradicts row occurrence':
+                        'date_evidence_mismatch',
                     'source evidence does not identify one source':
                         'ambiguous_source_identity',
+                    'current email row must be inside source_groups':
+                        'missing_source_group',
                 }
                 row['_source_binding_reason'] = reason_map.get(
                     reason, 'source_binding_failed')

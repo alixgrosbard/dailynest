@@ -162,7 +162,7 @@ def test_releaser_retires_a_due_test_park_and_mails_nothing(db, monkeypatch):
                                   recipients=json.dumps(['x@example.com']))
     sends = []
     monkeypatch.setattr(web_server, '_send_held_digest_snapshot',
-                        lambda hold, recipients: sends.append(hold['id']) or (list(recipients), []))
+                        lambda hold, recipients, **kwargs: sends.append(hold['id']) or (list(recipients), []))
     web_server._release_expired_review_holds()
     assert sends == []
     assert db.get_held_digest(due)['status'] == 'superseded'

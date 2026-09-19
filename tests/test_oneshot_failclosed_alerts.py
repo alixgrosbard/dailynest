@@ -53,7 +53,7 @@ def test_actionable_failure_sends_even_when_legacy_flag_is_off(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
         'APITimeoutError: Request timed out. '
@@ -69,7 +69,7 @@ def test_transient_provider_failure_stays_quiet_during_automatic_recovery(
     monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
         "Error code: 503 - {'code': 'unavailable', 'error': "
@@ -86,7 +86,7 @@ def test_maybe_alert_sends_clear_action_email_for_non_transient_failure(
     monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
         'Invalid response schema: required briefing field is missing')
@@ -97,7 +97,8 @@ def test_maybe_alert_sends_clear_action_email_for_non_transient_failure(
         'jenna.p.wood@gmail.com')
     assert 'What happened:' in sent[0][1]
     assert 'What to do:' in sent[0][1]
-    assert '/admin/digest-jobs' in sent[0][1]
+    assert 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in sent[0][1]
+    assert '/admin/digest-jobs' not in sent[0][1]
     assert 'second family' in sent[0][1]
 
 
@@ -105,7 +106,7 @@ def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for missed@example.com',
         'HTTP 503 Service Unavailable', automatic_recovery=False)
@@ -113,6 +114,24 @@ def test_transient_failure_emails_when_no_automatic_recovery(monkeypatch):
     assert sent[0][0] == (
         'Action needed: DailyNest could not prepare a briefing for '
         'missed@example.com')
+    assert 'temporary provider' in sent[0][1]
+    assert 'does not look like a temporary provider outage' not in sent[0][1]
+    assert 'Automatic recovery is not active for this attempt' in sent[0][1]
+    assert 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in sent[0][1]
+
+
+def test_cloudflare_without_automatic_recovery_reports_provider_failure(monkeypatch):
+    sent = []
+    monkeypatch.setattr('notifications.send_alert_email',
+                        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for missed@example.com',
+        "Error code: 520 - {'cloudflare_error': True, 'retryable': True}",
+        automatic_recovery=False)
+    assert sent_ok is True
+    assert 'temporary provider' in sent[0][1]
+    assert 'does not look like a temporary provider outage' not in sent[0][1]
+    assert 'Automatic recovery is not active for this attempt' in sent[0][1]
 
 
 def test_cloudflare_origin_blip_stays_quiet_during_automatic_recovery(
@@ -123,7 +142,7 @@ def test_cloudflare_origin_blip_stays_quiet_during_automatic_recovery(
     monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     payload = (
         "oneshot_digest.brief_chunks chunk 1 failed: Error code: 520 - "
         "{'type': 'https://developers.cloudflare.com/support/troubleshooting/"
@@ -144,7 +163,7 @@ def test_unexpected_failure_emails_even_with_automatic_recovery(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     sent_ok = oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for missed@example.com',
         'Invalid response schema: required briefing field is missing',
@@ -157,7 +176,7 @@ def test_live_path_emails_when_no_automatic_recovery_exists(monkeypatch):
     sent = []
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     monkeypatch.setattr('auth.get_user_credentials', lambda uid: object())
     monkeypatch.setattr(main, '_build_gmail_client_from_creds', lambda c: object())
     monkeypatch.setattr(
@@ -188,7 +207,7 @@ def test_live_path_does_not_email_on_transient_timeout(monkeypatch):
     monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     monkeypatch.setattr('auth.get_user_credentials', lambda uid: object())
     monkeypatch.setattr(main, '_build_gmail_client_from_creds', lambda c: object())
     monkeypatch.setattr(

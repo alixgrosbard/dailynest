@@ -166,9 +166,15 @@ def test_new_signup_still_emails_the_founder(monkeypatch):
 
         def update_lifecycle_send_status(self, user_id, campaign, step,
                                          episode_id, send_status,
-                                         provider_message_id=None):
+                                         provider_message_id=None,
+                                         expected_created_at=None):
             row = self.rows[(user_id, campaign, step, episode_id)]
+            if expected_created_at is not None and row.get('created_at') != expected_created_at:
+                return False
             row['send_status'] = send_status
+            if provider_message_id:
+                row['provider_message_id'] = provider_message_id
+            return True
 
     import email_service
     import web_server

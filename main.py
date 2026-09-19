@@ -949,6 +949,30 @@ def duplicate_send_guard_enabled():
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
+def _served_slot_iso(user, now=None):
+    """UTC ISO for the scheduled slot whose window is currently open."""
+    import digest_recovery
+    now = now or datetime.now(timezone.utc)
+    return digest_recovery.slot_identity_utc(user, now)
+
+
+def _horizon_empty_served_for_slot(
+        db, user, job_id, allow_repeat=False, now=None):
+    """Automatic send-time callers stop on this slot's terminal no-send."""
+    if allow_repeat or not db or not user:
+        return False
+    try:
+        job = db.get_digest_job(job_id) if job_id else None
+        trigger = str((job or {}).get('trigger_source') or '').strip()
+        if trigger not in {'scheduled', 'catch_up', 'recovery'}:
+            return False
+        return db.has_horizon_empty_proof_for_slot(
+            user.get('id'), _served_slot_iso(user, now=now)) is True
+    except Exception as error:
+        print(f'[horizon-empty] slot proof check failed open: {error}')
+        return False
+
+
 def _already_sent_recently(db, user_id, job_id, user_email='',
                           allow_repeat=False):
     """True when this job is about to email a letter the family already
@@ -1077,6 +1101,17 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # duplicate skip instead of a false architecture failure.
     if _already_sent_recently(db, user_id, job_id, user_email,
                              allow_repeat=allow_repeat):
+        return None
+    if (_use_letter_ledger and _horizon_empty_served_for_slot(
+            db, user, job_id, allow_repeat=allow_repeat)):
+        try:
+            db.complete_digest_job(
+                job_id, status='skipped_duplicate',
+                error='horizon-empty slot already served without email')
+        except Exception:
+            pass
+        print(f'[horizon-empty] automatic send-time job {job_id} stopped; '
+              'this slot already has a no-send proof')
         return None
     if _use_letter_ledger:
         try:
@@ -1237,6 +1272,19 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     if not success:
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
+    if getattr(sender, '_horizon_empty_skipped', False):
+        if getattr(sender, '_freeze_parked', False):
+            _finalize_freeze_park(db, job_id, sender)
+        else:
+            db.complete_digest_job(
+                job_id, status='skipped',
+                error=('skipped: every visible row is beyond the 90-day '
+                       'digest horizon'))
+            db.record_horizon_empty_proof(
+                user_id, proof_key=f'job-{job_id}',
+                intended_slot=_served_slot_iso(user),
+                parent_job_id=job_id)
+        return parsed
     if _use_letter_ledger and not getattr(sender, '_freeze_parked', False):
         raise RuntimeError(
             'live letter ledger returned without storing its advance snapshot')
@@ -1597,21 +1645,25 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
     return None
 
 
-def _maybe_send_reauth_email(db, user_id):
+def _maybe_send_reauth_email(db, user_id, now=None):
     """Send the reconnect email at most once per episode, only when
     REAUTH_RESCUE_ENABLED is on and the user is currently paused with no email
     yet sent. Fail-open.
 
-    When CRM_MONEY_PROTECTION_ENABLED is on, this is Email 7 of the approved
-    3-email sequence (immediate on disconnect) and does not require
-    REAUTH_RESCUE_ENABLED.
+    When CRM_MONEY_PROTECTION_ENABLED is on, this starts the approved
+    reconnect sequence. Routine customer reminders wait for the customer's
+    local 10am-noon window and do not require REAUTH_RESCUE_ENABLED.
     """
     try:
-        from lifecycle import money_protection_enabled, send_reconnect_for_user
+        from lifecycle import (money_protection_enabled, send_reconnect_for_user,
+                               _utc_naive)
+        # Resolve one clock for both the money-protection and legacy paths.
+        # This keeps injected test clocks and the customer-local gate aligned.
+        now = _utc_naive(now)
         if money_protection_enabled():
             user = db.get_user(user_id)
             if user:
-                send_reconnect_for_user(db, user)
+                send_reconnect_for_user(db, user, now=now)
             return
     except Exception as _le:
         print(f"[reauth-pause] money-protection reconnect failed "
@@ -1628,6 +1680,13 @@ def _maybe_send_reauth_email(db, user_id):
     if not user or not user.get('email'):
         return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    try:
+        from lifecycle import _is_morning_send_hour
+        if not _is_morning_send_hour(user.get('timezone'), now):
+            return
+    except Exception as _window_err:
+        print(f"[reauth-pause] reconnect send window check failed (non-fatal): {_window_err}")
         return
     # REAUTH_RESCUE_ACCOUNTS (2026-09-01): named accounts only when set.
     if not reauth_rescue_allows(user.get('email')):

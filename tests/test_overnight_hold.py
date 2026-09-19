@@ -90,12 +90,15 @@ def test_flag_off_sends_whenever(monkeypatch):
 
 
 def test_maybe_park_stamps_sender_with_morning_release(flag_on):
+    now = _at(0, 46, day=2)
     sender = SimpleNamespace()
     assert oh.maybe_park(sender, None, MEG, 'j1', 'catch_up',
-                         now=_at(0, 46, day=2)) is True
+                         now=now) is True
     park = sender._freeze_park
     assert park['overnight_hold'] is True
     assert park['user_email'] == 'meg@example.com'
+    assert park['slot_at'] == oh.intended_slot_at(MEG, now)
+    assert park['render_at'] == park['release_at']
     rel = datetime.fromisoformat(park['release_at'])
     assert rel.astimezone(CT).hour == 6
 

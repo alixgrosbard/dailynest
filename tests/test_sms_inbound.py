@@ -1023,6 +1023,9 @@ def test_frustration_gets_an_honest_ack_not_flyer_instructions(temp_db,
     # The founder hears about it the same minute.
     assert len(alerts) == 1
     assert "this doesn't work" in alerts[0][1]
+    assert '/admin/sms/debug-last' not in alerts[0][1]
+    assert 'Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4' in alerts[0][1]
+    assert 'Next step: review this complaint and decide whether the customer needs personal help.' in alerts[0][1]
 
 
 def test_a_wrong_date_report_is_routed_as_feedback(temp_db, monkeypatch):

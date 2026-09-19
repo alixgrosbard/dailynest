@@ -576,7 +576,7 @@ def test_send_stays_quiet_when_every_letter_is_clean(monkeypatch):
         raise AssertionError('clean rehearsal must not email')
 
     monkeypatch.setattr('email_service.send_email', fake_send, raising=False)
-    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB(), sender=fake_send)
     assert out.get('quiet') is True
     assert 'sent_to' not in out
     assert sent == []
@@ -591,16 +591,25 @@ def test_send_emails_when_fixer_crashed_on_a_clean_letter(monkeypatch):
                    'fix_error': 'ImportError: letter_repair'}],
     })
 
-    def fake_send(to, subject, html, text_body=None):
+    def fake_send(to, subject, html_body, text_body=None, **kwargs):
         sent.append({'to': to, 'subject': subject, 'text': text_body})
         return True
 
     monkeypatch.setattr('email_service.send_email', fake_send)
-    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    monkeypatch.setattr(
+        'founder_ops.send_founder_alert',
+        lambda subject, body, **kwargs: (
+            kwargs['sender'](to=kwargs['recipient'], subject=subject,
+                             html_body=kwargs.get('html_body'),
+                             text_body=body)
+            if kwargs.get('sender') else None,
+            {'status': 'submitted', 'durable': True}
+        )[1])
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB(), sender=fake_send)
     assert len(sent) == 1
     assert sent[0]['text'].startswith('Why this emailed you:')
     assert 'crashed' in sent[0]['text']
-    assert out.get('sent_to')
+    assert out.get('sent_to') == 'alixgrosbard@gmail.com'
 
 
 def test_send_emails_when_a_letter_needs_a_look(monkeypatch):
@@ -611,13 +620,22 @@ def test_send_emails_when_a_letter_needs_a_look(monkeypatch):
         'cards': [{'email': 'meg@x.com', 'ok': True, 'fails': 1}],
     })
 
-    def fake_send(to, subject, html, text_body=None):
+    def fake_send(to, subject, html_body, text_body=None, **kwargs):
         sent.append({'to': to, 'subject': subject, 'text': text_body})
         return True
 
     monkeypatch.setattr('email_service.send_email', fake_send)
-    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    monkeypatch.setattr(
+        'founder_ops.send_founder_alert',
+        lambda subject, body, **kwargs: (
+            kwargs['sender'](to=kwargs['recipient'], subject=subject,
+                             html_body=kwargs.get('html_body'),
+                             text_body=body)
+            if kwargs.get('sender') else None,
+            {'status': 'submitted', 'durable': True}
+        )[1])
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB(), sender=fake_send)
     assert len(sent) == 1
     assert 'need a look' in sent[0]['subject']
     assert sent[0]['text'].startswith('Why this emailed you:')
-    assert out.get('sent_to')
+    assert out.get('sent_to') == 'alixgrosbard@gmail.com'

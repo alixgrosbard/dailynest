@@ -48,6 +48,85 @@ def test_renderer_is_chronological_nests_exact_context_and_keeps_see_email():
     assert "All Angels Church" in text
 
 
+def _single_link_graph(link):
+    return {
+        "facts": [{"fact_id": "f", "fact_type": "event", "title": "Source-backed event",
+                   "visibility": "show", "source_links": [link]}],
+        "occurrences": [], "relationships": [],
+    }
+
+
+def test_renderer_turns_current_and_retained_gmail_envelopes_into_signed_daily_nest_links(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    graph = _single_link_graph({
+        "label": "See email", "url": "https://mail.google.com/mail/u/?authuser=x#all/raw-id",
+        "kind": "gmail", "account_user_id": "mailbox-owner", "gmail_id": "raw-id",
+        "thread_id": "thread-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert 'href="https://dailynest.io/email/raw-id?u=mailbox-owner&amp;t=' in html
+    assert "mail.google.com" not in html
+
+
+def test_renderer_never_substitutes_thread_id_for_missing_native_message_id(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    graph = _single_link_graph({
+        "label": "See email", "url": "https://mail.google.com/mail/u/?authuser=x#all/thread-id",
+        "kind": "gmail", "account_user_id": "mailbox-owner", "gmail_id": "",
+        "thread_id": "thread-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert "mail.google.com" not in html
+    assert "See email" not in html
+
+
+def test_renderer_preserves_retained_web_and_pdf_source_urls(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    url = "https://school.example/calendar.pdf"
+    graph = _single_link_graph({
+        "label": "See source", "url": url, "kind": "attachment",
+        "account_user_id": "mailbox-owner", "gmail_id": "raw-id",
+        "thread_id": "thread-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert f'href="{url}"' in html
+    assert "See source" in html
+
+
+def test_renderer_fails_closed_for_gmail_envelope_without_owner(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    graph = _single_link_graph({
+        "label": "See email", "url": "https://mail.google.com/mail/u/?authuser=x#all/raw-id",
+        "kind": "gmail", "account_user_id": "", "gmail_id": "raw-id",
+        "thread_id": "thread-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert "mail.google.com" not in html
+    assert "See email" not in html
+
+
+def test_renderer_fails_closed_without_the_live_signing_secret(monkeypatch):
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    graph = _single_link_graph({
+        "label": "See email", "url": "https://mail.google.com:443/mail/u/x",
+        "kind": "gmail", "account_user_id": "mailbox-owner", "gmail_id": "raw-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert "mail.google.com" not in html
+    assert "See email" not in html
+
+
+def test_renderer_rejects_a_lookalike_gmail_host(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    graph = _single_link_graph({
+        "label": "See source", "url": "https://mail.google.com.evil.example/message",
+        "kind": "attachment", "account_user_id": "mailbox-owner", "gmail_id": "raw-id",
+    })
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert "mail.google.com.evil" not in html
+    assert "See source" not in html
+
+
 def test_renderer_has_truthful_empty_state():
     html, text = render_journal_letter(
         {"facts": [], "occurrences": [], "relationships": []},

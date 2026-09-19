@@ -125,7 +125,7 @@ class TestNoBillingMail:
         alerts = []
         monkeypatch.setattr(
             drip_scheduler, '_alert_founder_about_stuck_signup',
-            lambda user, kind: alerts.append((user.get('email'), kind)))
+            lambda user, kind, **kwargs: alerts.append((user.get('email'), kind)))
         import email_service
         monkeypatch.setattr(
             email_service, 'send_abandoned_billing_email',

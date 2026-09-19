@@ -299,21 +299,41 @@ class Journal:
             fact["fields"] = json.loads(fact.get("fields") or "{}")
             fact["source_ids"] = json.loads(fact.get("source_ids") or "[]")
             links = []
-            seen_urls = set()
+            seen_links = set()
             for source_id in fact["source_ids"]:
                 source = self.source_by_id(source_id)
                 link_source = source
                 while (link_source and not link_source.source_url and
                        link_source.parent_source_id):
                     link_source = self.source_by_id(link_source.parent_source_id)
-                if (link_source and link_source.source_url and
-                        link_source.source_url not in seen_urls):
-                    seen_urls.add(link_source.source_url)
-                    links.append({
-                        "label": "See email" if link_source.gmail_id else "See source",
-                        "url": link_source.source_url,
-                        "source_id": source.source_id,
-                    })
+                if not link_source:
+                    continue
+                source_url = link_source.source_url
+                can_link_native_gmail = (
+                    link_source.kind == "gmail" and
+                    bool(link_source.account_user_id and link_source.gmail_id))
+                if not (source_url or can_link_native_gmail):
+                    continue
+                if can_link_native_gmail:
+                    dedupe_key = ("gmail", link_source.account_user_id,
+                                  link_source.gmail_id)
+                else:
+                    dedupe_key = ("url", source_url)
+                if dedupe_key in seen_links:
+                    continue
+                seen_links.add(dedupe_key)
+                links.append({
+                    "label": "See email" if link_source.kind == "gmail" else "See source",
+                    "url": link_source.source_url,
+                    "source_id": source.source_id,
+                    # Keep the server-bound envelope fields with the
+                    # presentation link.  The renderer turns only Gmail
+                    # envelopes into signed DailyNest viewer URLs.
+                    "kind": link_source.kind,
+                    "account_user_id": link_source.account_user_id,
+                    "gmail_id": link_source.gmail_id,
+                    "thread_id": link_source.thread_id,
+                })
             fact["source_links"] = links
         occurrences = self.occurrence_rows()
         for occurrence in occurrences:

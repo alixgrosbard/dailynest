@@ -1,9 +1,11 @@
 """Contract tests for the bounded, source-proven Daily Digest opening."""
 from datetime import datetime
+import copy
 import json
 import os
 import shutil
 import tempfile
+import threading
 
 import day_highlights as dh
 import oneshot_digest
@@ -46,6 +48,36 @@ def _fallback_exact_twin(top_description='Bring friends.',
     return parsed
 
 
+def _source_backed_row(title, *, kind='event', date='2026-09-18',
+                       tag=None, binding='osrc_play', recurrence=None,
+                       layer='must_know'):
+    row = {
+        'child': 'Alex', 'source_kind': 'email',
+        'source_email_id': 'play', 'gmail_id': 'play',
+        'source_subject': 'Friday plans',
+        'source_sender': 'school@example.org',
+        'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': binding, '_editorial_layer': layer,
+    }
+    if kind == 'event':
+        row.update({'title': title, 'date': date, 'time': '3:30 PM',
+                    'description': 'Central Park'})
+        if recurrence is not None:
+            row['recurrence'] = recurrence
+    else:
+        row.update({'task': title, 'deadline': date})
+    if recurrence is not None:
+        row['recurrence'] = recurrence
+    if tag is not None:
+        row['day_highlight'] = dict(tag)
+        day_field = 'date' if kind == 'event' else 'deadline'
+        row['day_highlight']['_validated_row_signature'] = dh._row_signature(
+            row, day_field)
+        row['day_highlight']['_source_gmail_id'] = 'play'
+        row['day_highlight']['_source_subject'] = 'Friday plans'
+    return row
+
+
 def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
     """Removing any rollout guard must suppress the opening."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
@@ -57,6 +89,296 @@ def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch)
     assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
     assert dh.enabled_for('other@example.com', FRIDAY) is False
     assert dh.enabled_for(FOUNDER, SUNDAY) is False
+
+
+def _restored_memory_highlight_row(**changes):
+    row = {
+        'title': 'Pizza in the Park', 'date': '2026-09-18', 'time': '',
+        'child': 'Jordan', 'source_kind': 'memory',
+        '_state_item_id': 'event-1', '_stored_control_id': 'event-1',
+        '_stored_control_proof': oneshot_digest._STORED_CONTROL_PROOF,
+        'source_email_id': 'original', 'gmail_id': 'original',
+        'source_subject': 'Family calendar',
+        'source_mailbox_user_id': 'box-a',
+        'day_highlight': {
+            'category': 'one_time_event', 'as_of': '2026-09-18',
+            'confidence': 'high',
+            'evidence_quote': 'Pizza in the Park: Friday, September 18th',
+        },
+    }
+    row.update(changes)
+    return row
+
+
+def _restored_memory_source(body=('Pizza in the Park: Friday, September 18th\n'
+                                  'Pizza in the Park Celebration! Friday, Sept. 18th, 3:00-5:00pm')):
+    return {'gmail_id': 'original', 'subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a', 'body': body}
+
+
+def _run_restored_memory_validation(row, sources):
+    proof = lambda _row, _kind: {
+        'control_id': 'event-1', 'source_email_id': 'original',
+        'source_subject': 'Family calendar', 'source_mailbox_user_id': 'box-a',
+        'source': sources[0] if sources else None,
+    } if sources else None
+    return dh.validate_restored_memory_highlights(
+        {'events': [row], 'action_items': []}, sources, '2026-09-18',
+        mailbox_user_id='box-a', source_proof=proof)['events'][0]
+
+
+def test_restored_memory_highlight_requires_exact_original_source_proof():
+    row = _restored_memory_highlight_row()
+    row['time'] = '3:00 PM'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_uses_exact_context_when_quote_is_paraphrase():
+    row = _restored_memory_highlight_row()
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    row['time'] = '3:00 PM'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_rejects_paraphrase_without_proven_clock():
+    row = _restored_memory_highlight_row()
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    row['time'] = ''
+    assert 'day_highlight' not in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_keeps_verbatim_quote_with_unparseable_time():
+    row = _restored_memory_highlight_row()
+    row['time'] = 'after lunch'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_accepts_org_prefix_on_row_title():
+    row = _restored_memory_highlight_row(title='PS 267: Pizza in the Park')
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_rejects_same_title_wrong_date_source():
+    row = _restored_memory_highlight_row()
+    source = _restored_memory_source(
+        'Pizza in the Park: Saturday, September 19th')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_date_on_unrelated_source_line():
+    row = _restored_memory_highlight_row()
+    source = _restored_memory_source(
+        'Pizza in the Park\nFriday, September 18th')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_wrong_source_swap():
+    row = _restored_memory_highlight_row()
+    source = dict(_restored_memory_source(), gmail_id='newer')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_unavailable_source():
+    row = _restored_memory_highlight_row()
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [])
+
+
+def test_restored_memory_validation_skips_untagged_and_off_day_rows():
+    calls = []
+    rows = [
+        _restored_memory_highlight_row(day_highlight=None),
+        _restored_memory_highlight_row(date='2026-09-19'),
+    ]
+    dh.validate_restored_memory_highlights(
+        {'events': rows, 'action_items': []}, [], '2026-09-18',
+        mailbox_user_id='box-a',
+        source_proof=lambda *_args: calls.append(True))
+    assert calls == []
+
+
+def test_validated_memory_top_copy_keeps_original_after_body_source_swap():
+    row = _restored_memory_highlight_row()
+    parsed = {'events': [row], 'action_items': []}
+    dh.validate_restored_memory_highlights(
+        parsed, [_restored_memory_source()], '2026-09-18',
+        mailbox_user_id='box-a', source_proof=lambda _row, _kind: {
+            'control_id': 'event-1', 'source_email_id': 'original',
+            'source_subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a',
+            'source': _restored_memory_source(),
+        })
+    row['source_email_id'] = row['gmail_id'] = 'newer'
+    row['source_subject'] = 'Newer linked message'
+    selected = dh.collect_highlights(parsed, lambda _row: True, '2026-09-18')
+    assert selected[0][1]['source_email_id'] == 'original'
+    assert row['source_email_id'] == 'newer'
+
+
+def test_same_fact_fold_keeps_validated_original_for_top_copy():
+    memory = _source_backed_row('Pizza in the Park', date='2026-09-18')
+    memory.update({'source_kind': 'memory', '_state_item_id': 'stored-1',
+                   'source_email_id': '', 'gmail_id': '',
+                   'source_subject': '', '_source_binding_ref': '',
+                   'time': '3:00 PM'})
+    memory['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-18',
+        'confidence': 'high', 'evidence_quote': 'Pizza in the Park',
+        '_source_gmail_id': 'original', '_source_subject': 'Family calendar',
+        '_validated_row_signature': dh._row_signature(memory, 'date')}
+    email = _source_backed_row('Pizza in the Park', date='2026-09-18')
+    email.update({'source_email_id': 'newer', 'gmail_id': 'newer',
+                  'source_subject': 'Newer linked message',
+                  '_source_binding_ref': 'newer-ref', 'source_kind': 'email'})
+    parsed = {'events': [memory, email], 'action_items': []}
+    oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], today_iso='2026-09-18')
+    oneshot_digest.attach_source_from_store(
+        parsed, open_events=[{
+            'event_id': 'stored-1', 'title': 'Pizza in the Park',
+            'start_time': '2026-09-18 15:00', 'child_name': 'Alex',
+            'source_email_id': 'original', 'source_subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a'}], require_exact=True)
+    dh.validate_restored_memory_highlights(
+        parsed, [_restored_memory_source()], '2026-09-18', mailbox_user_id='box-a',
+        source_proof=lambda _row, _kind: {
+            'control_id': 'stored-1', 'source_email_id': 'original',
+            'source_subject': 'Family calendar', 'source_mailbox_user_id': 'box-a',
+            'source': _restored_memory_source()})
+    selected = dh.collect_highlights(parsed, lambda _row: True, '2026-09-18')
+    assert selected and selected[0][1]['source_email_id'] == 'original'
+    assert parsed['events'][0]['source_email_id'] == 'original'
+
+
+def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    temporary = {
+        'category': 'temporary_change', 'as_of': '2026-09-18',
+        'confidence': 'high', 'evidence_quote': 'Friday Play Club changed',
+    }
+    parsed = {
+        'events': [
+            _source_backed_row('Friday Play Club'),
+            _source_backed_row('Early pickup', tag=temporary),
+        ],
+        'action_items': [
+            _source_backed_row('Return folder', kind='action'),
+            _source_backed_row('Bring water bottle', kind='action', date=''),
+            _source_backed_row('Pack P.E. shoes', kind='action', date=''),
+            _source_backed_row('Pack folder', kind='action', date=''),
+            _source_backed_row('Apply sunscreen', kind='action', date=''),
+            _source_backed_row('Follow pickup instruction', kind='action', date=''),
+        ],
+        '_one_brain_two_layer': True,
+    }
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+
+    before_opening = copy.deepcopy(parsed)
+    opening = sender._one_brain_day_highlights_html(parsed)
+    assert parsed == before_opening
+    assert opening.index('Friday Play Club') < opening.index('Early pickup')
+    assert opening.index('Early pickup') < opening.index('Return folder')
+    for routine in ('Bring water bottle', 'Pack P.E. shoes', 'Pack folder',
+                    'Apply sunscreen', 'Follow pickup instruction'):
+        assert routine not in opening
+
+    sender._use_v2_layout = True
+    sender._oneshot_read_only = True
+    full_html = sender._generate_html_v2(parsed, 1)
+    assert '<!--dn-day-highlights-->' in full_html
+    for routine in ('Bring water bottle', 'Pack P.E. shoes', 'Pack folder',
+                    'Apply sunscreen', 'Follow pickup instruction'):
+        assert routine in full_html
+    assert full_html.index('Friday Play Club') < full_html.index('Bring water bottle')
+
+
+def test_fallback_survives_normalize_bind_finalize_pipeline(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    from oneshot_source_binding import bind_parsed_rows, build_registry
+
+    email = {
+        'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
+        'subject': 'Friday plans', 'sender': 'school@example.org',
+        'body': 'Friday Play Club is on September 18, 2026 at 3:30 PM '
+                'at Central Park.',
+    }
+    registry = build_registry([email], FOUNDER, 'box-a')
+    raw = {
+        'events': [{
+            'title': 'Friday Play Club', 'date': '2026-09-18',
+            'time': '3:30 PM', 'child': 'Alex', 'source_kind': 'email',
+            'layer': 'must_know',
+            'source_ref': registry.entries[0].source_ref,
+            '_source_grouped_input': True,
+            'source_evidence': {
+                'identity': 'Friday Play Club',
+                'date': 'September 18, 2026', 'time': '3:30 PM',
+            },
+        }],
+        'action_items': [],
+    }
+    parsed = oneshot_digest._normalize_parsed(
+        raw, [{'name': 'Alex'}], one_brain=True)
+    bind_parsed_rows(parsed, registry, require_groups=True)
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+    assert 'Friday Play Club' in sender._one_brain_day_highlights_html(parsed)
+
+
+def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {
+        'events': [
+            _source_backed_row('First event'),
+            _source_backed_row('Second event'),
+            _source_backed_row('Third event'),
+            _source_backed_row('Worth knowing event', layer='worth_knowing'),
+            _source_backed_row('Recurring class', recurrence='weekly'),
+            _source_backed_row('No control', binding=''),
+        ],
+        'action_items': [
+            _source_backed_row('Fourth deadline', kind='action'),
+            _source_backed_row('Daily shoes', kind='action', recurrence='daily'),
+        ],
+    }
+    sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    sender._cached_user_email = FOUNDER
+    sender._v2_local_now_cache = FRIDAY
+
+    opening = sender._one_brain_day_highlights_html(parsed)
+    assert opening.count('dn-row-title') == 3
+    assert all(title in opening for title in ('First event', 'Second event',
+                                               'Third event'))
+    assert 'Worth knowing event' not in opening
+    assert 'Recurring class' not in opening
+    assert 'No control' not in opening
+    assert 'Fourth deadline' not in opening
+    assert 'Daily shoes' not in opening
+
+
+def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {'events': [_source_backed_row('Friday Play Club')],
+              'action_items': []}
+    other = DigestSender(None, 'https://dailynest.io', None, 'u1')
+    other._cached_user_email = 'other@example.com'
+    other._v2_local_now_cache = FRIDAY
+    sunday = DigestSender(None, 'https://dailynest.io', None, 'u2')
+    sunday._cached_user_email = FOUNDER
+    sunday._v2_local_now_cache = SUNDAY
+
+    assert other._one_brain_day_highlights_html(parsed) == ''
+    assert sunday._one_brain_day_highlights_html(parsed) == ''
 
 
 def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
@@ -199,6 +521,35 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     assert 'WORTH KNOWING.' in text
 
 
+def test_live_renderer_keeps_legacy_date_only_signature_after_finalize(monkeypatch):
+    """A stored date-only signature survives the renderer's clock stamp."""
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    row = _source_backed_row(
+        'Friday Play Club',
+        tag={'category': 'one_time_event', 'as_of': '2026-09-18',
+             'confidence': 'high', 'evidence_quote': 'Friday Play Club'})
+    # This is the durable shape from before event clocks were folded into the
+    # date field.  Finalization leaves the row facts and source proof intact.
+    row['day_highlight']['_validated_row_signature'][1] = '2026-09-18'
+    parsed = {'_one_brain_two_layer': True, 'events': [row],
+              'action_items': []}
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    folder = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(folder, 'render.db'))
+        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        assert db.update_user(user_id, digest_time='12:00')
+        html, _text, _subject = oneshot_digest.render_oneshot_html(
+            db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    assert '<!--dn-day-highlights-->' in html
+    assert 'Friday Play Club' in html
+
+
 @pytest.mark.parametrize('time_value', ['3:30 PM', '3:30 p.m.', '15:30:00'])
 def test_clock_signature_matches_each_renderer_time_format(time_value):
     row = {'title': 'Friday Play Club', 'date': '2026-09-18',
@@ -226,7 +577,12 @@ def test_clock_stamping_rejects_an_actual_clock_change():
     stamped = oneshot_digest._stamp_parsed_clocks({'events': [row], 'action_items': []})
 
     assert dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+    stamped['events'][0]['day_highlight']['_validated_row_signature'][1] = (
+        '2026-09-18')
     stamped['events'][0]['date'] = '2026-09-18 17:00'
+    assert not dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+    stamped['events'][0]['day_highlight']['_validated_row_signature'][1] = (
+        '2026-09-18 15:30')
     assert not dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
 
 
@@ -288,6 +644,201 @@ def test_json_roundtrip_and_description_repair_invalidate_tag():
     assert dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
     roundtrip['events'][0]['description'] = 'Changed location'
     assert not dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
+
+
+def test_preview_diagnostics_counts_validated_and_dropped_tags_without_row_data():
+    source = {'gmail_id': 'mail-1', 'source_mailbox_user_id': 'box-a',
+              'subject': 'Friday plans',
+              'body': 'Friday Play Club 3:30 PM at Central Park.'}
+
+    def row(binding='bound'):
+        return {'title': 'Friday Play Club', 'date': '2026-09-18',
+                'time': '3:30 PM', 'child': 'Alex',
+                'source_subject': 'Friday plans', 'source_email_id': 'mail-1',
+                'source_mailbox_user_id': 'box-a',
+                '_source_binding_ref': binding,
+                'day_highlight': {'category': 'one_time_event',
+                                  'as_of': '2026-09-18', 'confidence': 'high',
+                                  'evidence_quote': 'Friday Play Club 3:30 PM'}}
+
+    valid = {'events': [row()], 'action_items': []}
+    dropped = {'events': [row(binding='')], 'action_items': []}
+    with dh.preview_diagnostics() as collector:
+        for parsed in (valid, dropped):
+            dh.record_writer_raw(parsed)
+            dh.record_normalized(parsed)
+            dh.record_bound(parsed)
+            dh.validate_parsed_highlights(parsed, [source], '2026-09-18',
+                                          mailbox_user_id='box-a')
+            oneshot_digest.finalize_one_brain_letter(
+                parsed, [{'name': 'Alex'}], '2026-09-18')
+        dh.collect_highlights(valid, lambda _row: True, '2026-09-18')
+        dh.collect_highlights(dropped, lambda _row: True, '2026-09-18')
+        dh.record_rendered_html('<!--dn-day-highlights-->')
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert payload['stages']['writer_raw_initial'] == {'tags': 2, 'invocations': 2}
+    assert payload['stages']['writer_normalized_initial'] == {
+        'tags': 2, 'invocations': 2}
+    assert payload['stages']['post_binding_initial'] == {
+        'tags': 2, 'invocations': 2}
+    assert payload['stages']['post_validation'] == {'tags': 1, 'invocations': 2}
+    assert payload['stages']['post_finalize'] == {'tags': 1, 'invocations': 2}
+    assert payload['stages']['rendered_output'] == {'selected': 1, 'marker': 1}
+    assert payload['rejections']['source_binding'] == 1
+    serialized = json.dumps(payload, sort_keys=True)
+    assert 'Friday Play Club' not in serialized
+    assert 'mail-1' not in serialized
+    assert 'box-a' not in serialized
+    assert 'Central Park' not in serialized
+    assert set(payload) == {'version', 'stages', 'rejections'}
+    assert all(isinstance(value, int)
+               for values in payload['stages'].values()
+               for value in values.values())
+    assert all(isinstance(value, int) for value in payload['rejections'].values())
+
+
+def test_preview_diagnostics_are_context_local_and_inactive_by_default():
+    before = {'events': [{'day_highlight': {'category': 'bad'}}],
+              'action_items': []}
+    # No collector means an ordinary scheduled path receives no diagnostic state.
+    dh.record_writer_raw(before)
+    assert dh._PREVIEW_DIAGNOSTICS.get() is None
+
+    payloads = []
+
+    def collect(tag_count):
+        raw = {'events': [{'day_highlight': {}} for _ in range(tag_count)],
+               'action_items': []}
+        with dh.preview_diagnostics() as collector:
+            dh.record_writer_raw(raw)
+            payloads.append(dh.preview_diagnostics_payload(collector))
+
+    threads = [threading.Thread(target=collect, args=(count,))
+               for count in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(p['stages']['writer_raw_initial']['tags'] for p in payloads) == [1, 2]
+    assert dh._PREVIEW_DIAGNOSTICS.get() is None
+
+
+def test_preview_diagnostics_observe_raw_writer_tags_before_normalization(monkeypatch):
+    """An unsupported writer tag is visible before normalization drops it."""
+    import digest_controls_config
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    raw = {'events': [{'title': 'Friday Play Club', 'date': '2026-09-18',
+                       'day_highlight': {'category': 'unsupported'}}],
+           'action_items': []}
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert parsed['events'][0].get('day_highlight') is None
+    assert payload['stages']['writer_raw_initial'] == {'tags': 1, 'invocations': 1}
+    assert payload['stages']['writer_normalized_initial'] == {
+        'tags': 0, 'invocations': 1}
+    assert payload['stages']['post_binding_initial'] == {}
+
+
+def test_preview_diagnostics_are_a_true_noop_without_a_collector(monkeypatch):
+    """Scheduled work never traverses diagnostic input or gains output fields."""
+    class Explodes(dict):
+        def get(self, *_args, **_kwargs):
+            raise AssertionError('scheduled path must not inspect diagnostics')
+
+    malformed = Explodes()
+    dh.record_writer_raw(malformed)
+    dh.record_normalized(malformed)
+    dh.record_bound(malformed)
+    dh.record_finalized(malformed)
+
+    import digest_controls_config
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: False)
+    raw = {'events': [{'title': 'Friday Play Club', 'date': '2026-09-18'}],
+           'action_items': []}
+    ordinary, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+        raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+        None, 'model', 'prompt', None, 'test', True)
+    with dh.preview_diagnostics() as collector:
+        preview, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert json.dumps(preview, sort_keys=True) == json.dumps(ordinary, sort_keys=True)
+    assert payload['stages']['writer_raw_initial']['invocations'] == 1
+
+
+def test_preview_diagnostics_follow_real_binding_then_quote_rejection(monkeypatch):
+    """The binding checkpoint precedes the validator's source-quote drop."""
+    import digest_controls_config
+    from oneshot_source_binding import build_registry
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: True)
+    source = {'gmail_id': 'mail-1', 'source_mailbox_user_id': 'box-a',
+              'sender': 'school@example.org', 'subject': 'Friday plans',
+              'body': 'Friday Play Club Friday September 18 at 3:30 PM.'}
+    entry = build_registry([source], FOUNDER, 'box-a').entries[0]
+    raw = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': entry.source_ref,
+        'events': [{'title': 'Friday Play Club', 'date': '2026-09-18',
+                    'time': '3:30 PM', 'child': 'Alex',
+                    'source_evidence': {'identity': 'Friday Play Club',
+                                        'date': 'Friday September 18',
+                                        'time': '3:30 PM'},
+                    'day_highlight': {
+                        'category': 'one_time_event', 'as_of': '2026-09-18',
+                        'confidence': 'high', 'evidence_quote': 'not in source'}}],
+        'action_items': []}]}
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            raw, [{'name': 'Alex'}], [source], {'email': FOUNDER}, 'box-a',
+            None, 'model', 'prompt', None, 'test', True)
+        assert parsed['events'][0].get('_source_binding_ref')
+        dh.validate_parsed_highlights(parsed, [source], '2026-09-18',
+                                      mailbox_user_id='box-a')
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert 'day_highlight' not in parsed['events'][0]
+    assert payload['stages']['post_binding_initial'] == {
+        'tags': 1, 'invocations': 1}
+    assert payload['stages']['post_validation'] == {'invocations': 1}
+    assert payload['rejections']['source_quote'] == 1
+
+
+def test_preview_diagnostics_marks_source_correction_semantic_change(monkeypatch):
+    import digest_controls_config
+
+    monkeypatch.setattr(digest_controls_config, 'enabled', lambda: True)
+    original = {'events': [{'title': 'Original row', 'date': '2026-09-18',
+                            'child': 'Alex', 'day_highlight': {
+                                'category': 'one_time_event', 'as_of': '2026-09-18',
+                                'confidence': 'high', 'evidence_quote': 'source'}}],
+                'action_items': []}
+    changed = {'events': [{'title': 'Changed row', 'date': '2026-09-18',
+                           'child': 'Alex', 'day_highlight': {
+                               'category': 'one_time_event', 'as_of': '2026-09-18',
+                               'confidence': 'high', 'evidence_quote': 'source'}}],
+               'action_items': []}
+    monkeypatch.setattr(oneshot_digest, '_messages_create', lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(oneshot_digest, '_response_text', lambda *_args: '{}')
+    monkeypatch.setattr(oneshot_digest, '_extract_json', lambda *_args: changed)
+    monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+    with dh.preview_diagnostics() as collector:
+        parsed, _resp, _data = oneshot_digest._normalize_and_bind_sources(
+            original, [{'name': 'Alex'}], [], {'email': FOUNDER}, 'box-a',
+            object(), 'model', 'prompt', object(), 'test', True)
+        payload = dh.preview_diagnostics_payload(collector)
+
+    assert parsed['events'][0]['title'] == 'Original row'
+    assert payload['stages']['writer_raw_initial'] == {'tags': 1, 'invocations': 1}
+    assert payload['stages']['writer_raw_correction'] == {'tags': 1, 'invocations': 1}
+    assert payload['rejections']['source_correction_semantic_change'] == 1
 
 
 def test_writer_prompt_requests_row_metadata_only_for_the_target_founder_day(monkeypatch):

@@ -528,7 +528,7 @@ SCHOOL_DOMAINS = {
     'riverdale-country-school': 'riverdale.edu',
     'horace-mann-school': 'horacemann.org',
     'saint-ann-s-school': 'saintannsny.org',
-    'the-brownstone-school': 'thebrownstoneschool.org',
+    'the-brownstone-school': 'brownstoneschool.org',
     'keewaydin-elementary': 'mpls.k12.mn.us',
     'keewaydin': 'mpls.k12.mn.us',
     'minneapolis-public-schools': 'mpls.k12.mn.us',
@@ -968,7 +968,10 @@ def published_source_url(cal, event_row):
     """The source bound to this stored calendar and exact published row."""
     if not isinstance(cal, dict) or not isinstance(event_row, dict):
         return ''
-    for candidate in (cal.get('feed_url'), cal.get('source')):
+    # source_url is a verified display/provenance link.  It must win over
+    # the refresh feed because a public PDF or page is not necessarily an
+    # ingestible feed.  Refresh continues to read feed_url only.
+    for candidate in (cal.get('source_url'), cal.get('feed_url'), cal.get('source')):
         safe = valid_published_source_url(candidate)
         if safe:
             return safe
@@ -1968,6 +1971,35 @@ def _structure_titles_match(existing_title, new_title):
         if needle in et and needle in nt:
             return True
     return False
+
+
+_PUBLISHED_CLOSURE_RE = re.compile(
+    r'\b(?:no\s+school|school\s+closed|school\s+closure|closed\s+for)\b',
+    re.IGNORECASE,
+)
+
+
+def _published_closure_titles_match(existing_title, new_title, school_name=''):
+    """Strict title equivalence used only for published-source proof."""
+    existing = str(existing_title or '').strip()
+    new = str(new_title or '').strip()
+    if (not existing or not new
+            or not _PUBLISHED_CLOSURE_RE.search(existing)
+            or not _PUBLISHED_CLOSURE_RE.search(new)):
+        return False
+
+    def identity_tokens(value):
+        value = _PUBLISHED_CLOSURE_RE.sub(' ', value.lower())
+        known = str(school_name or '').strip().lower()
+        if known:
+            value = re.sub(r'\b' + re.escape(known) + r'\b', ' ', value)
+        return set(re.findall(r'[a-z0-9]+', value)) - {
+            'the', 'and', 'for', 'day', 'of', 'school', 'closed', 'closure',
+        }
+
+    left = identity_tokens(existing)
+    right = identity_tokens(new)
+    return bool(left) and left == right
 
 
 def _is_adult_service_not_school_day(title):
@@ -3545,8 +3577,12 @@ def _calendar_has_events(db, cal):
 
 
 def _notify_calendar_found(notify, user_email, school, result):
-    """One plain note to the founder per stored year: the school, the
-    source, and every date, so a wrong page is caught the same morning."""
+    """Send an explicit preview of a stored calendar when requested.
+
+    The scheduled discovery is a successful background operation with no
+    founder action, so its default ``notify=None`` path stays quiet. Tests,
+    previews, and manual callers can still inject ``notify`` explicitly.
+    """
     try:
         winner = result.get('winner') or {}
         cal = result.get('calendar') or {}
@@ -3576,12 +3612,11 @@ def _notify_calendar_found(notify, user_email, school, result):
             lines.append('- ... and %s more' % (total - len(dates)))
         lines.append('')
         lines.append("These dates ride the family's letters as 'See calendar' rows. "
-                     'If the page was the wrong school, set the calendar again from '
-                     '/admin/school-calendar/set-dates.')
+                     'If the page was the wrong school, review the work record.')
         subject = 'School calendar found: %s (%s dates)' % (school, total)
         sender = notify
         if sender is None:
-            from notifications import send_alert_email as sender
+            return
         sender(subject, '\n'.join(lines))
     except Exception as e:
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)

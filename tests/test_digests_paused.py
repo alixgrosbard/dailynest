@@ -39,10 +39,14 @@ def env(tmp_path, monkeypatch):
 
     alerts = []
     import notifications
-    monkeypatch.setattr(
-        notifications, 'send_alert_email',
-        lambda subject, body, recipient=None: alerts.append(
-            {'subject': subject, 'body': body}))
+    def capture_alert(subject, body, recipient=None, **kwargs):
+        alerts.append({'subject': subject, 'body': body})
+        # The production wrapper now requires a durable provider-shaped
+        # result before it records the pause marker.
+        return {'id': 'pause-receipt-1', 'durable': True,
+                'status': 'submitted'}
+
+    monkeypatch.setattr(notifications, 'send_alert_email', capture_alert)
 
     def sentinel(user_id):
         raise _CredsCalled(user_id)
@@ -129,7 +133,7 @@ def test_pause_alert_sent_once_per_day(env, monkeypatch):
 
     pa = _paused_alerts(alerts)
     assert len(pa) == 1, 'exactly ONE founder alert per day, not per user'
-    assert pa[0]['subject'] == 'DailyNest digests are PAUSED — 1 skipped today'
+    assert pa[0]['subject'] == 'DailyNest digests are PAUSED: 1 skipped today'
     # Both skips are still individually recorded as paused jobs.
     assert db.get_latest_digest_job(u1)['status'] == 'paused'
     assert db.get_latest_digest_job(u2)['status'] == 'paused'

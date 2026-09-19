@@ -5,6 +5,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import base64
 import binascii
+import hashlib
 import html
 import json
 import os
@@ -84,6 +85,8 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 app.url_map.strict_slashes = False
 
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+FOUNDER_WORK_RECORD_URL = (
+    'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4')
 
 
 class _MimeBodyUnavailable(Exception):
@@ -634,24 +637,40 @@ def _notify_new_signup(user_id: str):
         print(f"[NewSignup] alert failed for user={user_id}: {e}")
 
 
-def _send_admin_alert(subject: str, details: str):
-    """Send an alert email to the admin when something breaks."""
+def _send_admin_alert(subject: str, details: str, *, db=None, sender=None,
+                      now=None):
+    """Queue a concise founder incident notice.
+
+    Technical detail belongs in the application log and durable ops record,
+    not in a founder's overnight inbox.  The recipient gets the impact, what
+    needs attention, and the shared work record.  The durable queue owns
+    retry/idempotency and keeps the current sender seam injectable in tests.
+    """
+    print(f"[Alert] {subject}: {details}")
+    safe_subject = str(subject or 'DailyNest needs attention').strip()
+    body = (
+        f"{safe_subject}\n\n"
+        "DailyNest could not complete this operation. It needs attention.\n\n"
+        f"Work record: {FOUNDER_WORK_RECORD_URL}\n")
+    html_body = (
+        '<div style="font-family:Arial,sans-serif;padding:20px">'
+        f'<h2>{html.escape(safe_subject)}</h2>'
+        '<p>DailyNest could not complete this operation. It needs attention.</p>'
+        f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'
+        '</div>')
     try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=f"[DailyNest Alert] {subject}",
-            html_body=f"""<div style="font-family: sans-serif; padding: 20px;">
-                <h2 style="color: #E8726A;">DailyNest Alert</h2>
-                <p><strong>{subject}</strong></p>
-                <pre style="background: #f5f5f5; padding: 12px; border-radius: 6px; white-space: pre-wrap;">{details}</pre>
-                <p style="color: #888; font-size: 12px;">Sent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
-            </div>""",
-            text_body=f"DailyNest Alert: {subject}\n\n{details}",
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            f"[DailyNest Alert] {safe_subject}", body,
+            recipient=ADMIN_ALERT_EMAIL, db=db, html_body=html_body,
+            kind='incident',
+            sender=sender, now=now,
         )
-        print(f"[Alert] Sent admin alert: {subject}")
+        print(f"[Alert] Queued admin alert: {safe_subject}: {result}")
+        return result
     except Exception as e:
-        print(f"[Alert] Failed to send admin alert: {e}")
+        print(f"[Alert] Failed to queue admin alert: {e}")
+        return {'status': 'error', 'error': str(e)[:200]}
 
 
 def _run_boot_lane_queues(label='boot'):
@@ -708,6 +727,18 @@ def _run_boot_lane_queues(label='boot'):
     print(f"[boot-lane] queue run COMPLETE (lane={label}, lanes_run={ran})")
 
 
+def _ensure_horizon_empty_proof(db, marker, intended_slot):
+    """Create one success proof for one owned no-send marker and slot."""
+    hold_id = marker.get('id')
+    user_id = marker.get('user_id')
+    if not hold_id or not user_id or not intended_slot:
+        raise RuntimeError('horizon-empty proof is missing marker ownership')
+    return db.record_horizon_empty_proof(
+        user_id, proof_key=f'hold-{hold_id}',
+        intended_slot=intended_slot,
+        parent_job_id=f'held_digest:{hold_id}')
+
+
 # Start the multi-user digest scheduler in the background
 # Defined ABOVE _start_scheduler on purpose (P0 lesson, 2026-08-14):
 # _start_scheduler runs at boot and references this name directly in
@@ -749,6 +780,26 @@ def _release_expired_review_holds():
             db.list_held_digests(status='released_partial', limit=200) or [])
         rows += [row for row in partial_rows
                  if row.get('status') == 'released_partial']
+        # Terminal release failures stay terminal so a customer snapshot is
+        # never reopened or sent again. Re-notify through the durable founder
+        # queue instead; its stable hold key makes this bounded and
+        # retryable when the first enqueue/provider attempt failed.
+        for terminal_status in ('release_failed_empty',
+                                'release_failed_delivery'):
+            try:
+                terminal_rows = db.list_held_digests(
+                    status=terminal_status, limit=200) or []
+                for terminal in terminal_rows:
+                    if not _terminal_hold_needs_alert(db, terminal, now=_dt.utcnow()):
+                        continue
+                    if terminal_status == 'release_failed_empty':
+                        _alert_founder_empty_hold(terminal, db=db)
+                    else:
+                        _alert_held_delivery_failure(
+                            terminal, 'The release remains unresolved.', db=db)
+            except Exception as _terminal_alert_err:  # noqa: BLE001
+                print(f"[send-hold] terminal failure re-notify skipped: "
+                      f"{_terminal_alert_err}")
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
@@ -777,6 +828,50 @@ def _release_expired_review_holds():
                             'superseded'):
                         print(f"[freeze] founder TEST hold_id={row['id']} "
                               "retired at its slot, not mailed")
+                continue
+            if (_is_freeze
+                    and _flf.automatic_snapshot_is_no_send(reason)):
+                _marker_user = db.get_user(row.get('user_id')) or {}
+                _marker_state, _marker_slot = \
+                    _flf.horizon_empty_marker_state(
+                        reason, _marker_user, now=now)
+                if _marker_state == 'pending':
+                    continue
+                if _marker_state in ('stale', 'invalid'):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held', 'expired'):
+                        print(f"[freeze] horizon-empty marker "
+                              f"hold_id={row['id']} {_marker_state}; "
+                              "expired without service proof")
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] invalid horizon-empty marker',
+                            f"Marker {row['id']} for "
+                            f"{row.get('user_email')} was {_marker_state} "
+                            "and did not create a service proof.")
+                    continue
+                # Own the marker before writing the proof. A concurrent
+                # releaser that loses this CAS cannot suppress recovery.
+                if not db.transition_held_digest_status(
+                        row['id'], row.get('status') or 'held', 'releasing'):
+                    continue
+                try:
+                    _ensure_horizon_empty_proof(
+                        db, row, intended_slot=_marker_slot)
+                except Exception as proof_error:  # noqa: BLE001
+                    # Return ownership for an immediate next-minute retry.
+                    # A process crash instead relies on the existing stale
+                    # releasing-claim requeue at the top of this sweep.
+                    db.transition_held_digest_status(
+                        row['id'], 'releasing', 'held')
+                    print(f"[freeze] horizon-empty service proof failed; "
+                          f"marker remains held: {proof_error}")
+                    continue
+                retired = db.transition_held_digest_status(
+                    row['id'], 'releasing', 'superseded')
+                if retired:
+                    print(f"[freeze] horizon-empty marker "
+                          f"hold_id={row['id']} retired at its slot; "
+                          "no email was due")
                 continue
             if _is_freeze:
                 if (not _is_partial
@@ -841,11 +936,9 @@ def _release_expired_review_holds():
                         hold['id'], 'held', 'release_failed_empty'):
                     print(f"[freeze] hold_id={hold['id']} zero-row advance "
                           "snapshot blocked at release")
-                    _flf.alert_advance_failure(
-                        '[DailyNest Alert] zero-row advance snapshot blocked',
-                        f"Snapshot {hold['id']} for "
-                        f"{hold.get('user_email')} contained no rendered "
-                        "Digest row and was not sent.")
+                    _alert_held_delivery_failure(
+                        hold, 'The saved snapshot contained no rendered rows.',
+                        db=db)
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
@@ -855,7 +948,7 @@ def _release_expired_review_holds():
                         hold['id'], expected_status, 'release_failed_empty'):
                     print(f"[send-hold] hold_id={hold['id']} EMPTY "
                           "(no recipients or no html) - alerted, not sent")
-                    _alert_founder_empty_hold(hold)
+                    _alert_founder_empty_hold(hold, db=db)
                 continue
             release = _claim_and_release_held_digest(
                 db, hold, recipients)
@@ -1170,6 +1263,27 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Founder account-alert retry processor started (every 1 hour)")
+
+        # Founder operational alerts have their own durable queue.  Retry it
+        # independently of customer lifecycle flags and the slower account
+        # alert lane, so an incident does not wait an hour after a transient
+        # provider failure.
+        def _process_founder_ops_retries():
+            try:
+                from founder_ops import process_founder_ops_retries
+                result = process_founder_ops_retries(Database())
+                print(f"[Scheduler] Founder ops retries: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] Founder ops retry failed (non-fatal): {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_process_founder_ops_retries, 'founder_ops_retries'),
+            trigger=IntervalTrigger(minutes=5),
+            id='founder_ops_retry_processor',
+            name='Founder operational-alert retries',
+            replace_existing=True,
+        )
+        print("[Scheduler] Founder operational-alert retries started (every 5 min)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -1499,51 +1613,68 @@ def _start_scheduler():
         except Exception as _plr_err:  # noqa: BLE001
             print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
 
-        # ============ MORNING QA REPORT ============
-        # The founder's ONE merged morning email: what the evening spot-check
-        # found and what the overnight fixer handled (Production Log). Runs
-        # daily at 10:45 UTC — after the
-        # 23:45 UTC evening sweep persisted findings and the overnight fixer
-        # logged its work. Threaded like every other interval/cron job so the
-        # assembly + Notion read + Resend send never hold APScheduler's
-        # max_instances=1 slot (see the scheduler-resilience comment above).
-        # The SEND is gated on MORNING_REPORT_ENABLED (default OFF, read at
-        # call time) so nothing emails until the founder flips it; the job
-        # otherwise assembles and no-ops.
+        # ============ MORNING BUSINESS REPORT ============
+        # Prepare delivered-letter quality evidence in small read-only passes
+        # before the report window. The quality worker owns its own bounded
+        # provider/model budget and persists only review facts.
+        def _business_report_quality_prepare_tick():
+            enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+            if enabled not in ('1', 'true', 'yes', 'on'):
+                return
+            prepare_now = datetime.now(pytz.timezone('America/New_York'))
+            if prepare_now.hour == 0 and prepare_now.minute == 0:
+                return
+            try:
+                from business_report_prepare import run_business_quality_tick
+                run_business_quality_tick(Database())
+            except Exception as _e:
+                print(f"[Scheduler] business report quality preparation failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_business_report_quality_prepare_tick, 'business_report_quality_prepare'),
+            trigger=CronTrigger(hour='0,1', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
+            id='business_report_quality_prepare',
+            name='Prepare delivered Digest quality for morning report',
+            replace_existing=True,
+        )
+        print("[Scheduler] Business report quality preparation started (00:15-01:45 ET, gated)")
+
+        # The existing job id is retained so deploys replace the former QA
+        # sender in place. It runs every 15 minutes through 08:45 ET; the
+        # time gate below makes 06:45 ET the primary send and later ticks
+        # same-morning retries only.
         def _morning_qa_report_tick():
+            now_et = datetime.now(pytz.timezone('America/New_York'))
+            if (now_et.hour, now_et.minute) < (6, 45) or now_et.hour >= 9:
+                return
             enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
             if enabled not in ('1', 'true', 'yes', 'on'):
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import (build_morning_report,
-                                            should_send_morning_report)
+                from business_report import send_business_report
                 notion = None
                 try:
                     from notion_api import NotionClient
                     notion = NotionClient()
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
-                subject, html, text = build_morning_report(Database(), notion)
-                if not should_send_morning_report(subject):
-                    print("[Scheduler] morning QA report quiet (all clear)")
-                    return
-                from email_service import send_email
-                to = (os.environ.get('NOTIFY_EMAIL')
-                      or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-                send_email(to, subject, html, text_body=text)
-                print(f"[Scheduler] morning QA report sent to {to}")
+                result = send_business_report(Database(), notion_client=notion,
+                                              now=now_et)
+                print(f"[Scheduler] morning business report {result.get('status')}")
             except Exception as _e:
-                print(f"[Scheduler] morning QA report failed: {_e}")
+                print(f"[Scheduler] morning business report failed: {_e}")
 
         scheduler.scheduler.add_job(
             func=_threaded(_morning_qa_report_tick, 'morning_qa_report'),
-            trigger=CronTrigger(hour=10, minute=45, timezone=pytz.utc),
+            trigger=CronTrigger(hour='6,7,8', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
             id='morning_qa_report',
-            name='Morning QA merged report (found + handled + waiting)',
+            name='Morning business report (previous ET day)',
             replace_existing=True,
         )
-        print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
+        print("[Scheduler] Morning business report started (06:45 ET plus 15-minute retries; gated on MORNING_REPORT_ENABLED)")
 
         # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
         # August), so the report can say who actually got a briefing.
@@ -1643,7 +1774,8 @@ def _start_scheduler():
                         return
                 elif not coverage_sweep.claim_today():
                     return
-                result = coverage_sweep.send_coverage_sweep(Database())
+                # Routine diagnostic checks do not need a founder email.
+                result = coverage_sweep.send_coverage_sweep(Database(), notify=False)
                 print(f"[Scheduler] coverage sweep: "
                       f"{(result or {}).get('subject')}")
             except Exception as _e:
@@ -13742,7 +13874,8 @@ def _email_unavailable(reason, status=503, sign_in=False):
 def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
     """Resolve only the signed user's exact saved item, never a subject match."""
     from source_email_links import (authorized_mailbox, native_gmail_id,
-                                    owned_source_row, signed_item_email_url)
+                                    owned_source_row, signed_item_email_url,
+                                    signed_item_upload_url)
     from digest_sender import signed_email_url
     try:
         db = Database()
@@ -13751,6 +13884,9 @@ def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
             return ''
         source = str(row.get('source_email_id') or '').strip()
         mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if source.startswith('upload-'):
+            return signed_item_upload_url(request.host_url.rstrip('/'), user_id,
+                                          kind, item_id, source)
         if source.startswith('fwd-'):
             # Forward submissions belong to the state owner, not a Gmail
             # mailbox. The viewer checks the exact retained source record.
@@ -13806,13 +13942,277 @@ def view_item_email(kind, item_id):
             # Only this verified item capability may supply a different state
             # owner from the mailbox. Neither value is accepted from query data.
             return view_email(current, _archive_owner_id=user_id,
-                              _archive_mailbox_id=mailbox)
+                              _archive_mailbox_id=mailbox,
+                              _archive_kind=kind, _archive_item_id=item_id,
+                              _archive_source_id=current)
     except Exception:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     destination = _current_item_email_destination(user_id, kind, item_id)
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
+
+
+@app.route('/upload/source/<kind>/<item_id>')
+def download_uploaded_source(kind, item_id):
+    """Download an owner- and item-bound uploaded calendar artifact."""
+    from source_email_links import (verify_item_upload_token,
+                                    owned_source_row)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_upload_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This source link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This source is unavailable.', 404)
+        payload = db.get_uploaded_source(user_id, source)
+        if not payload or not isinstance(payload.get('data'), bytes):
+            return _email_unavailable('This source is unavailable.', 404)
+        filename = str(payload.get('filename') or 'uploaded-calendar')
+        filename = re.sub(r'[\x00-\x1f\x7f\r\n"\\/]+', '_', filename)
+        filename = filename.strip(' .')[:160] or 'uploaded-calendar'
+        response = Response(payload['data'], mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{filename}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception:
+        return _email_unavailable('This source is temporarily unavailable.', 503)
+
+
+MAX_SOURCE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_SOURCE_MIME_DEPTH = 32
+MAX_SOURCE_MIME_PARTS = 1000
+
+
+def _gmail_attachment_parts(part, *, _depth=0, _state=None):
+    """Yield downloadable MIME parts, rejecting pathological MIME trees."""
+    if _state is None:
+        _state = {'parts': 0, 'attachment_ids': set()}
+    if _depth > MAX_SOURCE_MIME_DEPTH:
+        raise ValueError('MIME tree is too deeply nested')
+    if not isinstance(part, dict):
+        raise ValueError('MIME part is malformed')
+    _state['parts'] += 1
+    if _state['parts'] > MAX_SOURCE_MIME_PARTS:
+        raise ValueError('MIME tree contains too many parts')
+    if _mime_attachment(part):
+        attachment_id = str((part.get('body') or {}).get('attachmentId') or '').strip()
+        if attachment_id:
+            if attachment_id in _state['attachment_ids']:
+                raise ValueError('MIME tree contains duplicate attachment IDs')
+            _state['attachment_ids'].add(attachment_id)
+            yield part
+    children = part.get('parts') or []
+    if not isinstance(children, list):
+        raise ValueError('MIME children are malformed')
+    for child in children:
+        yield from _gmail_attachment_parts(child, _depth=_depth + 1,
+                                            _state=_state)
+
+
+def _attachment_filename(part, attachment_id):
+    raw = str(part.get('filename') or '').replace('\\', '/').split('/')[-1]
+    raw = re.sub(r'[\x00-\x1f\x7f\r\n"]+', '_', raw).strip(' .')
+    raw = raw.encode('ascii', errors='ignore').decode('ascii')
+    return raw[:180] or 'attachment.bin'
+
+
+def _gmail_attachment_part_for_download(message, attachment_id):
+    """Find and size-check one attachment before downloading its bytes."""
+    attachment_parts = list(_gmail_attachment_parts(message.get('payload') or {}))
+    matching_parts = [candidate for candidate in attachment_parts
+                      if str((candidate.get('body') or {}).get(
+                          'attachmentId') or '') == attachment_id]
+    if len(matching_parts) != 1:
+        raise ValueError('attachment is not uniquely present in message')
+    part = matching_parts[0]
+    declared_size = int((part.get('body') or {}).get('size') or 0)
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_part_for_part_id(message, part_locator):
+    """Select exactly one MIME part by Gmail's stable partId.
+
+    ``__root__`` represents Gmail's valid empty root partId.  No filename,
+    array position, or old ephemeral attachmentId is used as a fallback.
+    """
+    wanted = '' if part_locator == '__root__' else str(part_locator or '')
+    if not part_locator and part_locator != '__root__':
+        raise ValueError('MIME part identity is missing')
+    matches = []
+    for candidate in _gmail_attachment_parts(message.get('payload') or {}):
+        raw = candidate.get('partId')
+        if raw is None:
+            continue
+        if str(raw) == wanted:
+            matches.append(candidate)
+    if len(matches) != 1:
+        raise ValueError('MIME part identity is not uniquely present')
+    part = matches[0]
+    body = part.get('body') or {}
+    attachment_id = str(body.get('attachmentId') or '').strip()
+    if not attachment_id:
+        raise ValueError('MIME part has no downloadable attachment')
+    try:
+        declared_size = int(body.get('size') or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('attachment size is invalid') from exc
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_id_for_part_id(message, part_locator):
+    return str((_gmail_attachment_part_for_part_id(message, part_locator)
+                .get('body') or {}).get('attachmentId') or '').strip()
+
+
+def _validate_gmail_attachment(message, attachment_id, decoded):
+    """Validate one already-fetched attachment against its source MIME tree."""
+    part = _gmail_attachment_part_for_download(message, attachment_id)
+    if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part, decoded
+
+
+@app.route('/email/item/<kind>/<item_id>/attachment/<attachment_id>')
+def download_item_email_attachment(kind, item_id, attachment_id):
+    """Download one attachment from the exact authorized source message."""
+    from source_email_links import (verify_item_attachment_token,
+                                    owned_source_row, authorized_mailbox,
+                                    native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
+    token = (request.args.get('t') or '').strip()
+    if ((stable_part is None and query_attachment != attachment_id)
+            or (stable_part is not None and stable_part != attachment_id)
+            or not verify_item_attachment_token(
+                user_id, kind, item_id, source, attachment_id, token,
+                part_id=stable_part)):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This attachment is unavailable.', 404)
+        mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if (not native_gmail_id(source) or not mailbox
+                or not authorized_mailbox(db, user_id, mailbox)):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(mailbox, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, source, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
+
+
+@app.route('/email/<message_id>/attachment/<attachment_id>')
+def download_email_attachment(message_id, attachment_id):
+    """Download an attachment from a directly authorized source message."""
+    from source_email_links import (verify_email_attachment_token,
+                                    authorized_mailbox, native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
+    token = (request.args.get('t') or '').strip()
+    if (((stable_part is None and query_attachment != attachment_id)
+         or (stable_part is not None and stable_part != attachment_id))
+            or not verify_email_attachment_token(
+                user_id, message_id, attachment_id, token,
+                part_id=stable_part)):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        if not native_gmail_id(message_id) or not authorized_mailbox(
+                db, user_id, user_id):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(user_id, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, message_id, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
 
 
 def _saved_native_source_page(owner_id, mailbox_id, message_id):
@@ -14006,7 +14406,9 @@ def _render_mime_part(part, body_loader=None):
 
 
 @app.route('/email/<message_id>')
-def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
+               _archive_kind=None, _archive_item_id=None,
+               _archive_source_id=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14074,52 +14476,124 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     if not native_gmail_id(message_id):
         return _email_unavailable('The original email for this item is unavailable.', 404)
 
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        fetch_message_with_inline_attachments, run_provider_phase,
+    )
     if resolved_user_id:
         try:
-            creds = get_user_credentials(resolved_user_id)
-            if not creds:
-                saved_page = _saved_native_source_page(
-                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
-                if saved_page is not None:
-                    return saved_page
-                return _email_unavailable(
-                    "Your inbox connection is unavailable. Open DailyNest to "
-                    "reconnect your inbox, then try this email again.")
-            if creds:
-                from googleapiclient.discovery import build as gbuild
-                service = gbuild('gmail', 'v1', credentials=creds)
-                msg = service.users().messages().get(userId='me', id=message_id, format='full').execute()
+            def render_provider_body(message, load_inline_body):
+                def body_loader(part):
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    try:
+                        return load_inline_body(attachment_id)
+                    except Exception as exc:
+                        raise _MimeBodyUnavailable from exc
+                return _render_mime_part(
+                    message.get('payload', {}), body_loader=body_loader)
 
-                # Extract headers
-                headers = msg.get('payload', {}).get('headers', [])
-                subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
-                sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
-                date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
+            def provider_phase():
+                return fetch_message_with_inline_attachments(
+                    lambda mailbox_id: get_user_credentials(
+                        mailbox_id, refresh_timeout_seconds=3),
+                    resolved_user_id,
+                    message_id,
+                    lambda message: (),
+                    max_inline=2,
+                    render_message=render_provider_body,
+                )
 
-                # Extract the body using the MIME tree. A multipart/mixed
-                # message may have a real plain body followed by an HTML
-                # signature; flattening all descendants into one html/plain
-                # slot loses the real body.
-                payload = msg.get('payload', {})
+            msg, _inline_data, rendered_body = run_provider_phase(provider_phase)
 
-                def load_inline_body(part):
-                    attachment_id = (part.get('body') or {}).get('attachmentId')
-                    attachment = service.users().messages().attachments().get(
-                        userId='me', messageId=message_id, id=attachment_id
-                    ).execute()
-                    return (attachment or {}).get('data', '')
+            # Extract headers
+            headers = msg.get('payload', {}).get('headers', [])
+            subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
+            sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
+            date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
 
-                body_content, body_kind = _render_mime_part(
-                    payload, body_loader=load_inline_body)
-                body_html = body_kind == 'html'
-                body_text = body_content if not body_html else ''
-                # Make every link in the email body open in a new tab
-                # instead of trying to navigate the iframe itself. Combined
-                # with sandbox="allow-popups", this is what makes "click
-                # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + body_content if body_html else ''
+            # Extract the body using the MIME tree. A multipart/mixed
+            # message may have a real plain body followed by an HTML
+            # signature; flattening all descendants into one html/plain
+            # slot loses the real body.
+            payload = msg.get('payload', {})
+            attachments = []
+            attachment_issues = []
+            direct_attachment_user_id = None
+            if not (_archive_owner_id and _archive_kind and _archive_item_id):
+                try:
+                    from source_email_links import authorized_mailbox
+                    if authorized_mailbox(Database(), resolved_user_id,
+                                          resolved_user_id):
+                        direct_attachment_user_id = resolved_user_id
+                except Exception:
+                    direct_attachment_user_id = None
+            if ((_archive_owner_id and _archive_kind and _archive_item_id)
+                    or direct_attachment_user_id):
+                from source_email_links import (signed_email_attachment_url,
+                                                signed_item_attachment_url)
+                try:
+                    attachment_parts = list(_gmail_attachment_parts(payload))
+                except ValueError:
+                    attachment_parts = []
+                    attachment_issues.append(
+                        'Attachments are unavailable for this email.')
+                for part in attachment_parts:
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    if not attachment_id:
+                        continue
+                    # Gmail attachmentIds rotate.  When the provider supplies
+                    # an immutable MIME partId, sign that identity instead;
+                    # retain the old capability format only for legacy
+                    # payloads that cannot provide one.
+                    part_id = part.get('partId')
+                    try:
+                        declared_size = int((part.get('body') or {}).get('size') or 0)
+                    except (TypeError, ValueError):
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size < 0:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Too large to download.',
+                        })
+                        continue
+                    if direct_attachment_user_id:
+                        attachment_url = signed_email_attachment_url(
+                            request.host_url.rstrip('/'),
+                            direct_attachment_user_id, message_id,
+                            attachment_id, part_id=part_id)
+                    else:
+                        attachment_url = signed_item_attachment_url(
+                            request.host_url.rstrip('/'), _archive_owner_id,
+                            _archive_kind, _archive_item_id,
+                            _archive_source_id or message_id, attachment_id,
+                            part_id=part_id)
+                    attachments.append({
+                        'filename': _attachment_filename(part, attachment_id),
+                        'url': attachment_url,
+                    })
 
-                return render_template_string("""
+            body_content, body_kind = rendered_body
+            body_html = body_kind == 'html'
+            body_text = body_content if not body_html else ''
+            # Make every link in the email body open in a new tab
+            # instead of trying to navigate the iframe itself. Combined
+            # with sandbox="allow-popups", this is what makes "click
+            # HERE to sign up" actually work for the user.
+            content = '<base target="_blank">' + body_content if body_html else ''
+
+            return render_template_string("""
 <!DOCTYPE html>
 <html>
 <head>
@@ -14175,16 +14649,37 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
     {% endif %}
+    {% if attachments or attachment_issues %}
+    <div style="padding: 0 20px 20px;">
+      <strong>Attachments</strong>
+      <ul>{% for attachment in attachments %}
+        <li>{% if attachment.url %}<a href="{{ attachment.url }}" download>{{ attachment.filename }}</a>{% else %}{{ attachment.filename }} ({{ attachment.reason }}){% endif %}</li>
+      {% endfor %}</ul>
+      {% for issue in attachment_issues %}<p>{{ issue }}</p>{% endfor %}
+    </div>
+    {% endif %}
 </body>
 </html>""", subject=subject, sender=sender, date=date,
-                    message_id=message_id,
-                    has_html=bool(body_html),
-                    content_escaped=html.escape(content) if body_html else '',
-                    content_raw=body_text)
+                message_id=message_id,
+                has_html=bool(body_html),
+                content_escaped=html.escape(content) if body_html else '',
+                content_raw=body_text, attachments=attachments,
+                attachment_issues=attachment_issues)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
             status = getattr(getattr(e, 'resp', None), 'status', None)
-            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+            if isinstance(e, ProviderCredentialsMissing):
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
+                return _email_unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
+            if (status in (401, 403, 404)
+                    or type(e).__name__ == 'RefreshError'
+                    or isinstance(e, (ProviderBusy, ProviderCredentialsMissing,
+                                      ProviderTimedOut))):
                 saved_page = _saved_native_source_page(
                     _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
                 if saved_page is not None:
@@ -26977,8 +27472,7 @@ def admin_regression_checks_run_and_alert():
 
     # At least one check is failing — send an alert email.
     notify_email = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip()
-    base_url = 'https://dailynest.io'
-    dashboard_url = f'{base_url}/admin/regression-checks?key={admin_key}'
+    dashboard_url = FOUNDER_WORK_RECORD_URL
 
     rows_html = []
     for c in checks:
@@ -27012,7 +27506,7 @@ def admin_regression_checks_run_and_alert():
     <tbody>{''.join(rows_html)}</tbody>
   </table>
   <p style="margin:20px 0 0;font-size:14px;">
-    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the full dashboard &rarr;</a>
+    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the work record &rarr;</a>
   </p>
 </div>
 </body></html>"""
@@ -27023,18 +27517,24 @@ def admin_regression_checks_run_and_alert():
             f"  - {c['title']}: {c['count'] if c['count'] is not None else '(error)'}"
             for c in checks if not c['healthy']
         )
-        + f"\n\nDashboard: {dashboard_url}\nRun at: {run_at}\n"
+        + f"\n\nWork record: {dashboard_url}\nRun at: {run_at}\n"
     )
 
     try:
-        from email_service import send_email
-        send_email(
-            to=notify_email,
-            subject=f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
-            html_body=html_body,
-            text_body=text_body,
-        )
+        import hashlib as _hashlib
+        failing_identity = '|'.join(sorted(
+            str(c.get('title') or '') for c in checks if not c['healthy']))
+        identity = _hashlib.sha256(failing_identity.encode('utf-8')).hexdigest()[:16]
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
+            text_body, recipient=notify_email, db=Database(),
+            html_body=html_body, kind='regression_failure',
+            incident_key='regression-checks:{}:{}'.format(
+                run_at[:10], identity))
         payload['alerted_to'] = notify_email
+        if isinstance(outcome, dict):
+            payload['alert_status'] = outcome.get('status')
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -27170,8 +27670,14 @@ def admin_qa_spot_check():
             return None
 
     def _send(subject, body):
-        from notifications import send_alert_email
-        send_alert_email(f"[DailyNest] {subject}", body)
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {subject}", body, db=Database(),
+            kind='qa_spot_check',
+            incident_key='qa-spot-check:' + today_iso)
+        if isinstance(outcome, dict) and outcome.get('status') == 'failed':
+            print(f"[admin/qa] founder report queue failed: {outcome}")
+        return outcome
 
     def _regression_summary():
         # Bundle the daily system self-checks into the SAME email, so the
@@ -27314,7 +27820,7 @@ def admin_qa_morning_report():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
-    from morning_report import build_morning_report
+    from business_report import build_business_report, send_business_report
 
     def _notion():
         try:
@@ -27325,7 +27831,10 @@ def admin_qa_morning_report():
             return None
 
     try:
-        subject, html, text = build_morning_report(Database(), _notion())
+        db = Database()
+        notion = _notion()
+        report_now = datetime.now(pytz.timezone('America/New_York'))
+        subject, html, text = build_business_report(db, notion, now=report_now)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -27333,15 +27842,13 @@ def admin_qa_morning_report():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            result = send_business_report(db, notion_client=notion,
+                                          now=report_now, allow_manual=True)
+            return {'status': result.get('status'), 'subject': subject}, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
-    return {'status': 'ok', 'subject': subject, 'text': text}, 200
+    return {'status': 'ok', 'subject': subject, 'html': html, 'text': text}, 200
 
 
 @app.route('/admin/digest-policy-gate', methods=['GET', 'POST'])
@@ -27437,11 +27944,10 @@ def admin_oneshot_qa():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            from oneshot_qa import send_oneshot_qa_report
+            result = send_oneshot_qa_report(
+                Database(), explicit=True, sender=None)
+            return result, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
@@ -27537,14 +28043,12 @@ def admin_dress_rehearsal():
 def admin_coverage_sweep():
     """Coverage sweep, on demand (see coverage_sweep.py).
 
-    Answers "is that provider's mail actually missing?" by searching the
-    family's own Gmail over a year, one family at a time.
+    Read-only search of matching activity mail, one family at a time.
+    Search results do not establish whether a delivered briefing missed it.
 
     Usage: /admin/coverage-sweep?key=...             (who would be swept)
-           /admin/coverage-sweep?key=...&run=1       (search, report, act
-                                                      only if the execute
-                                                      flag is on)
-           optional &execute=1  act on this run whatever the flag says
+           /admin/coverage-sweep?key=...&run=1       (search and email report)
+           optional &execute=1  accepted for compatibility; ignored
                     &days=N     inbox window (30-730, default 365)
                     &force=1    ignore the quiet-window refusal
     """
@@ -27574,13 +28078,15 @@ def admin_coverage_sweep():
             'days': days,
             'scheduled_run_gated_on': 'COVERAGE_SWEEP_ENABLED',
             'sweep_flag_on_now': coverage_sweep.coverage_sweep_enabled(),
-            'acts_gated_on': 'COVERAGE_SWEEP_EXECUTE',
+            'acts_gated_on': None,
+            'will_act': False,
+            'read_only': True,
             'execute_flag_on_now': coverage_sweep.execute_enabled(),
             'quiet_window_ok_now': allowed,
             'quiet_window_reason': reason,
             'note': ('add &run=1 to search those inboxes now and email the '
-                     'report. Without &execute=1 it reports what it would '
-                     'do and changes nothing. &force=1 ignores the '
+                     'report. This is read-only; execute requests and the legacy '
+                     'execute flag cannot enable changes. &force=1 ignores the '
                      'quiet-window refusal.'),
         }, 200
 
@@ -27597,8 +28103,10 @@ def admin_coverage_sweep():
     return {
         'status': 'started',
         'days': days,
-        'will_act': bool(execute) or coverage_sweep.execute_enabled(),
-        'note': 'the report will be emailed when it finishes',
+        'will_act': False,
+        'read_only': True,
+        'note': ('Read-only check started; a report will be emailed if there are '
+                 'results. Execute requests and the legacy execute flag are ignored.'),
     }, 200
 
 
@@ -37338,6 +37846,33 @@ def admin_freeze_edit():
     if (not hold or hold.get('status') != 'held'
             or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
         return {'error': 'not a reviewable frozen letter'}, 409
+    # The operator is editing the exact bytes the releaser will send. Validate
+    # those bytes before the CAS so a raw Gmail or malformed source control
+    # cannot be persisted into a reviewable hold.
+    _source_diagnostics = []
+    try:
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=hold.get('user_id'), db=db,
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except Exception as contract_error:
+        if _source_diagnostics:
+            from source_delivery_contract import source_control_diagnostic_counts
+            print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+                  f"{source_control_diagnostic_counts(_source_diagnostics)}")
+        from source_delivery_contract import SourceControlViolation
+        if isinstance(contract_error, SourceControlViolation):
+            print(f"[freeze] hold_id={hold_id} source contract rejected: "
+                  f"{contract_error.reason}")
+            return {'error': 'source controls invalid',
+                    'reason': contract_error.reason}, 409
+        print(f"[freeze] hold_id={hold_id} source contract unavailable")
+        return {'error': 'source controls unavailable',
+                'reason': 'validation_failed_closed'}, 409
+    if _source_diagnostics:
+        from source_delivery_contract import source_control_diagnostic_counts
+        print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+              f"{source_control_diagnostic_counts(_source_diagnostics)}")
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -37608,7 +38143,7 @@ def admin_parked_review():
     db = Database()
     if request.args.get('send') == '1':
         try:
-            return jsonify(_plr.send_report(db)), 200
+            return jsonify(_plr.send_report(db, explicit=True)), 200
         except Exception as e:  # noqa: BLE001
             return jsonify({'sent': False, 'error': str(e)}), 500
     report = _plr.build_report(db)
@@ -37994,24 +38529,18 @@ def _write_history_for_released_hold(db, hold, delivery_state=None):
         return False
 
 
-def _alert_founder_empty_hold(hold):
+def _alert_founder_empty_hold(hold, *, db=None, sender=None, now=None):
     """Review fix 2026-08-14 (edge): a hold with no recipients or no HTML
-    used to be marked released silently - a silent drop. Alert instead."""
-    try:
-        import email_service
-        notify = os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com'
-        email_service.send_email(
-            to=notify,
-            subject=f"[DailyNest Alert] send-hold {hold.get('id')} is empty",
-            html_body=(f"<p>Held digest {hold.get('id')} for "
-                       f"{hold.get('user_email')} has no recipients or no "
-                       f"HTML snapshot and could not be released. It is "
-                       f"marked release_failed_empty and needs a manual "
-                       f"look.</p>"),
-            text_body=None,
-        )
-    except Exception as e:  # noqa: BLE001
-        print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
+    used to be marked released silently - a silent drop. Alert instead.
+
+    Keep the same hold-specific incident identity as the zero-row release
+    path. A terminal sweep can see either failure shape on the next tick, and
+    must retry the durable row without creating a second founder notice.
+    """
+    return _alert_held_delivery_failure(
+        hold,
+        'The saved recipients or HTML snapshot is missing.',
+        db=db, sender=sender, now=now)
 
 
 @app.route('/admin/send-hold')
@@ -38023,6 +38552,7 @@ def admin_send_hold_list():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
+    import digest_safety_gate as _digest_gate
     rows = db.list_held_digests(status='held', limit=200) or []
     out = []
     for r in rows:
@@ -38035,9 +38565,8 @@ def admin_send_hold_list():
             'created_at': str(r.get('created_at')),
             'first_digest': reason.split('|', 1)[0].endswith(':first'),
             'subject': r.get('subject'),
-            'release_url': (f"{request.url_root.rstrip('/')}"
-                            f"/admin/digest-gate/release?key=YOUR_KEY"
-                            f"&hold_id={r.get('id')}"),
+            'release_url': _digest_gate.signed_release_url(
+                request.url_root.rstrip('/'), r.get('id'), r.get('user_id')),
         })
     return jsonify({'held': out, 'count': len(out)})
 
@@ -38063,17 +38592,45 @@ def _held_digest_recipients(hold):
     return out
 
 
-def _send_held_digest_snapshot(hold, recipients):
+def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print(f"{prefix} nonblocking diagnostics="
+          f"{source_control_diagnostic_counts(diagnostics)}")
+
+
+def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
     class _SentRecipients(list):
         pass
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    # Defense in depth for callers that bypass the release state machine. This
+    # runs before recipient lookup or any provider call and contains only a
+    # bounded reason, never the signed URL or its token.
+    _source_diagnostics = []
+    try:
+        assert_source_controls(
+            hold.get('html') or '', owner_id=hold.get('user_id'),
+            db=(db if db is not None else Database()),
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except SourceControlViolation as contract_error:
+        _log_source_contract_diagnostics(_source_diagnostics)
+        return sent, [{'to': '', 'error': 'source controls invalid: '
+                       + contract_error.reason}]
+    except Exception:
+        _log_source_contract_diagnostics(_source_diagnostics)
+        return sent, [{'to': '', 'error': 'source controls unavailable: '
+                       'validation_failed_closed'}]
+    _log_source_contract_diagnostics(_source_diagnostics)
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -38085,46 +38642,80 @@ def _send_held_digest_snapshot(hold, recipients):
     holder = (hold.get('user_email') or '').strip().lower()
     recipient_id_by_email = {}
     try:
-        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+        recipient_db = db if db is not None else Database()
+        for r in (recipient_db.get_user_recipients(hold.get('user_id')) or []):
             em = (r.get('email') or '').strip().lower()
             if em and r.get('id'):
                 recipient_id_by_email[em] = r['id']
     except Exception as e:  # noqa: BLE001
         print(f"[held-send] recipient map skipped (non-fatal): {e}")
-    for recipient in recipients:
-        recipient_key = hashlib.sha256(
-            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
-        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
-        html_to_send = hold['html']
-        text_to_send = hold.get('text_body') or None
-        extra_headers = None
-        try:
-            addr = (recipient or '').strip().lower()
-            rid = None if addr == holder else recipient_id_by_email.get(addr)
-            if rid:
-                from digest_sender import (apply_recipient_unsubscribe_footer,
-                                           strip_holder_cancel_footer)
-                base_url = 'https://dailynest.io'
-                unsub = email_service.signed_recipient_unsubscribe_url(
-                    rid, base_url)
-                if unsub:
-                    if email_service.recipient_unsubscribe_enabled():
-                        html_to_send, text_to_send = (
-                            apply_recipient_unsubscribe_footer(
-                                html_to_send, text_to_send, base_url, unsub))
-                    extra_headers = {
-                        'List-Unsubscribe': f'<{unsub}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    }
-                # Always, even with the footer flag off: a co-parent must
-                # not get the holder's Cancel link.
-                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
-        except Exception as e:  # noqa: BLE001
-            print(f"[held-send] recipient footer skipped for {recipient} "
-                  f"(non-fatal): {e}")
+    # Build and validate every personalized envelope before the first provider
+    # call. A later recipient must never discover a source-contract failure
+    # after an earlier recipient already received the letter.
+    envelopes = []
+    _prepared = hold.get('_prepared_envelopes')
+    if isinstance(_prepared, list):
+        wanted = {str(x or '').strip().lower() for x in recipients}
+        envelopes = [item for item in _prepared
+                     if str(item[0] or '').strip().lower() in wanted]
+    else:
+        for recipient in recipients:
+            recipient_key = hashlib.sha256(
+                str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+            idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
             html_to_send = hold['html']
             text_to_send = hold.get('text_body') or None
             extra_headers = None
+            try:
+                addr = (recipient or '').strip().lower()
+                rid = None if addr == holder else recipient_id_by_email.get(addr)
+                if rid:
+                    from digest_sender import (apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    unsub = email_service.signed_recipient_unsubscribe_url(
+                        rid, base_url)
+                    if unsub:
+                        if email_service.recipient_unsubscribe_enabled():
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, unsub))
+                        extra_headers = {
+                            'List-Unsubscribe': f'<{unsub}>',
+                            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                        }
+                    # Always, even with the footer flag off: a co-parent must
+                    # not get the holder's Cancel link.
+                    html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+            except Exception as e:  # noqa: BLE001
+                print(f"[held-send] recipient footer skipped for {recipient} "
+                      f"(non-fatal): {e}")
+                html_to_send = hold['html']
+                text_to_send = hold.get('text_body') or None
+                extra_headers = None
+            try:
+                _preflight_diagnostics = []
+                assert_source_controls(
+                    html_to_send, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io', diagnostics=_preflight_diagnostics)
+            except SourceControlViolation as exc:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls invalid: ' + exc.reason}]
+            except Exception:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls unavailable: validation_failed_closed'}]
+            envelopes.append((recipient, idempotency_key, html_to_send,
+                              text_to_send, extra_headers))
+
+    if preflight_only or hold.get('_source_preflight_only'):
+        sent.envelopes = list(envelopes)
+        return sent, errors
+    for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
             provider_result = email_service.send_email(
                 to=recipient,
@@ -38145,8 +38736,7 @@ def _send_held_digest_snapshot(hold, recipients):
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
-            # Treat provider idempotency as delivery proof so a crash-retry can
-            # finish the local lifecycle without sending a second copy.
+            # Treat provider idempotency as delivery proof.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
@@ -38156,6 +38746,7 @@ def _send_held_digest_snapshot(hold, recipients):
 _HELD_RECIPIENT_RETRY_MINUTES = 5
 _HELD_RECIPIENT_MAX_ATTEMPTS = 5
 _HELD_PROVIDER_SAFE_RETRY_HOURS = 12
+_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS = 48
 
 
 def _delivery_time(value):
@@ -38168,6 +38759,88 @@ def _delivery_time(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=_tz.utc)
     return parsed.astimezone(_tz.utc)
+
+
+def _terminal_hold_needs_alert(db, hold, now=None):
+    """Bound re-notification to a live unresolved hold incident.
+
+    Terminal holds are retained for audit, so scanning every historical row
+    would replay old failures after a later digest succeeded. Keep the retry
+    window short and suppress a hold only after a later customer delivery is
+    proven by both its provider receipt and a matching recipient event. This
+    only controls founder re-notification; it never reopens or resends a
+    customer snapshot.
+    """
+    from datetime import timedelta as _td
+    created = _delivery_time(hold.get('created_at'))
+    current = _delivery_time(now) if now is not None else _delivery_time(
+        datetime.now().astimezone())
+    if created is None or current is None:
+        return False
+    age = current - created
+    if age < _td(0) or age > _td(hours=_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS):
+        return False
+    user_id = hold.get('user_id')
+    if not user_id:
+        return True
+
+    expected_recipient = str(hold.get('user_email') or '').strip().lower()
+    if not expected_recipient:
+        try:
+            raw_recipients = hold.get('recipients') or '[]'
+            recipients = (json.loads(raw_recipients)
+                          if isinstance(raw_recipients, str)
+                          else raw_recipients)
+            if isinstance(recipients, (list, tuple)) and recipients:
+                expected_recipient = str(recipients[0] or '').strip().lower()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            expected_recipient = ''
+
+    try:
+        for history in db.get_user_digest_history(user_id, limit=50) or []:
+            state = str(history.get('digest_state') or '').strip().lower()
+            if state in {'shadow', 'preview', 'no_send', 'no-send',
+                         'dry_run', 'dry-run', 'manual_preview'}:
+                continue
+            provider_id = str(history.get('resend_message_id') or '').strip()
+            if not provider_id or not expected_recipient:
+                continue
+
+            # A digest_history timestamp by itself can describe a preview,
+            # shadow, or a send that never reached a customer. Require the
+            # exact provider receipt and the matching delivered recipient
+            # event. If a webhook attached an event to another digest or user,
+            # it cannot supersede this hold.
+            with db._connection() as conn:
+                import sqlite3 as _sqlite3
+                conn.row_factory = _sqlite3.Row
+                events = conn.execute(
+                    """SELECT occurred_at, user_id, digest_history_id,
+                              recipient_email
+                         FROM email_events
+                        WHERE event_type = 'email.delivered'
+                          AND resend_message_id = ?
+                          AND LOWER(recipient_email) = ?
+                        ORDER BY occurred_at DESC, id DESC""",
+                    (provider_id, expected_recipient),
+                ).fetchall()
+            history_id = history.get('id')
+            sent = _delivery_time(history.get('sent_at'))
+            for event in events:
+                event_user = event['user_id']
+                if event_user and str(event_user) != str(user_id):
+                    continue
+                event_history_id = event['digest_history_id']
+                if (event_history_id is not None and history_id is not None
+                        and str(event_history_id) != str(history_id)):
+                    continue
+                delivered_at = (_delivery_time(event['occurred_at'])
+                                or sent)
+                if delivered_at is not None and delivered_at > created:
+                    return False
+    except Exception as exc:  # noqa: BLE001
+        print(f"[send-hold] later-digest check skipped: {exc}")
+    return True
 
 
 def _held_delivery_state(hold, recipients):
@@ -38223,23 +38896,28 @@ def _persist_held_delivery_state(db, hold_id, state, claim_status):
         raise RuntimeError('release owner lost while saving delivery progress')
 
 
-def _alert_held_delivery_failure(hold, detail):
+def _alert_held_delivery_failure(hold, detail, *, db=None, sender=None,
+                                 now=None):
     subject = (f"[DailyNest Alert] held digest {hold.get('id')} "
                "has an unresolved delivery")
+    # Keep the raw provider/exception detail in the server log and durable
+    # incident record, while the inbox copy stays readable and actionable.
+    print(f"[send-hold] unresolved delivery {hold.get('id')}: {detail}")
     body = (f"Snapshot {hold.get('id')} for {hold.get('user_email')} was not "
-            f"automatically retried because doing so could duplicate a "
-            f"delivery. {detail}")
+            "automatically retried because doing so could duplicate a "
+            "delivery. It needs a manual look.")
     try:
-        import first_letter_freeze as _flf
-        if str(hold.get('reasons') or '').startswith(
-                _flf.ADVANCE_SNAPSHOT_PREFIX):
-            return _flf.alert_advance_failure(subject, body)
-    except Exception:
-        pass
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return True
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body + f"\n\nWork record: {FOUNDER_WORK_RECORD_URL}",
+            recipient=(os.environ.get('NOTIFY_EMAIL')
+                       or 'alixgrosbard@gmail.com'),
+            db=db, html_body=(
+                '<p>' + html.escape(body) + '</p>'
+                f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'),
+            kind='incident', incident_key='held-delivery:' + str(hold.get('id')),
+            sender=sender, now=now)
+        return result
     except Exception as err:  # noqa: BLE001
         print(f"[send-hold] delivery alert failed (non-fatal): {err}")
         return False
@@ -38273,7 +38951,85 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
+
+    def _source_contract_error(snapshot):
+        _source_diagnostics = []
+        try:
+            assert_source_controls(
+                snapshot.get('html') or '', owner_id=snapshot.get('user_id'),
+                db=db, base_url='https://dailynest.io',
+                diagnostics=_source_diagnostics)
+        except SourceControlViolation as contract_error:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls invalid: ' + contract_error.reason
+        except Exception:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls unavailable: validation_failed_closed'
+        _log_source_contract_diagnostics(_source_diagnostics,
+                                         prefix='[held-release]')
+        return None
+
+    # Validate the stored legacy bytes before reserving any release state. A
+    # failed check returns the row to `held`, keeping it reviewable and
+    # preventing an invalid snapshot from consuming an attempt.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
     state = _held_delivery_state(claimed, recipients)
+    # Source-only repair is allowed once, before any recipient attempt.  The
+    # parked rows snapshot and current owned row must agree on every
+    # non-source fact; retries reuse the atomically frozen bytes and marker.
+    if not state.get('source_control_freeze') and all(
+            str((p or {}).get('status') or 'pending') == 'pending'
+            and not int((p or {}).get('attempts') or 0)
+            for p in (state.get('recipients') or {}).values()):
+        try:
+            import parked_letter_edit as _ple
+            from held_source_refresh import patch as _patch_source_controls
+            _saved = _ple.load_rows(hold_id)
+            _calendar_builder = None
+            try:
+                from digest_sender import DigestSender as _HeldDigestSender
+                _held_sender = _HeldDigestSender(
+                    None, 'https://dailynest.io', db, claimed.get('user_id'))
+                _calendar_builder = lambda _owner, _kind, _item_id, current, _saved_row: (  # noqa: E731
+                    _held_sender._v2_school_calendar_source_url(current))
+            except Exception:
+                _calendar_builder = None
+            if isinstance(_saved, dict):
+                _patched, _patch_stats = _patch_source_controls(
+                    claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                    db=db, parsed=_saved.get('parsed') or {},
+                    calendar_builder=_calendar_builder)
+                if _patch_stats.get('patched'):
+                    # Validate candidate bytes before making the durable
+                    # source freeze visible to the releaser.
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        _patched, owner_id=claimed.get('user_id'), db=db,
+                        base_url='https://dailynest.io')
+                    state['source_control_freeze'] = {
+                        'version': 1,
+                        'sha256': _patch_stats['sha256'],
+                        'patched': int(_patch_stats['patched']),
+                    }
+                    if not db.freeze_held_digest_change_notices(
+                            hold_id, _patched, claimed.get('text_body'),
+                            state, claim_status):
+                        raise RuntimeError('source freeze owner lost')
+                    claimed['html'] = _patched
+        except Exception as _source_freeze_err:
+            print(f'[held-source-freeze] aborted: {_source_freeze_err}')
+            db.transition_held_digest_status(hold_id, claim_status, 'held')
+            result['errors'].append({
+                'to': '', 'error': 'source freeze failed closed'})
+            return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
@@ -38309,6 +39065,23 @@ def _claim_and_release_held_digest(db, hold, recipients):
             except Exception:
                 pass
             print(f'[briefing-changes] held reservation suppressed: {exc}')
+    # The notice reservation above can replace the HTML. Validate the final
+    # immutable envelope again immediately before the recipient loop.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
+    # Preflight all personalized envelopes before any recipient attempt.
+    claimed['_source_preflight_only'] = True
+    _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
+        claimed, recipients, db=db, preflight_only=True)
+    claimed.pop('_source_preflight_only', None)
+    if _preflight_errors:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].extend(_preflight_errors)
+        return result
+    claimed['_prepared_envelopes'] = getattr(_preflight_sent, 'envelopes', [])
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
@@ -38336,7 +39109,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                 db, hold_id, state, claim_status)
             _alert_held_delivery_failure(
                 claimed, f"Recipient {progress.get('address')} has an "
-                "uncertain provider outcome.")
+                "uncertain provider outcome.", db=db)
             continue
         if status == 'failed' and attempted:
             if attempts >= _HELD_RECIPIENT_MAX_ATTEMPTS:
@@ -38345,7 +39118,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                     db, hold_id, state, claim_status)
                 _alert_held_delivery_failure(
                     claimed, f"Recipient {progress.get('address')} exhausted "
-                    f"{attempts} duplicate-safe attempts.")
+                    f"{attempts} duplicate-safe attempts.", db=db)
                 continue
             if now - attempted < _td(
                     minutes=_HELD_RECIPIENT_RETRY_MINUTES):
@@ -38364,7 +39137,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
         _persist_held_delivery_state(db, hold_id, state, claim_status)
 
         sent, errors = _send_held_digest_snapshot(
-            claimed, [progress.get('address')])
+            claimed, [progress.get('address')], db=db)
         if sent:
             progress['status'] = 'sent'
             receipt = getattr(sent, 'receipts', {}).get(key) or {}
@@ -39458,9 +40231,12 @@ def admin_notify():
     body = body[:8000]
 
     try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return {'status': 'sent'}
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body, recipient=ADMIN_ALERT_EMAIL, db=Database(),
+            kind='incident')
+        return {'status': (result or {}).get('status', 'queued'),
+                'result': result}
     except Exception as e:
         # Logged but not raised — caller (cron) shouldn't fail because
         # the alert path itself failed; Render UI will still show the
@@ -44101,6 +44877,16 @@ def upload_calendar():
         )
 
     import upload_jobs
+    # Multipart framing and the small form fields add bounded overhead. This
+    # early check avoids touching request.files for obviously oversized bodies;
+    # requests without Content-Length still receive the bounded read below.
+    multipart_overhead = 256 * 1024
+    if (request.content_length
+            and request.content_length > upload_jobs.MAX_UPLOAD_BYTES + multipart_overhead):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That file is over 10 MB. Try a smaller photo or splitting the PDF.",
+        )
     f = request.files.get('file') or request.files.get('pdf')
     if f is None:
         return render_template('upload.html', user=user, children=children,
@@ -44111,7 +44897,7 @@ def upload_calendar():
         return render_template('upload.html', user=user, children=children,
                                error="No file selected. Pick a PDF or a photo and try again.")
 
-    file_bytes = f.read()
+    file_bytes = f.read(upload_jobs.MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
                                error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
@@ -44170,11 +44956,11 @@ def upload_working(job_id):
             ),
         )
     events = list(job.get('events') or [])
-    events.sort(key=lambda e: (e.get('date') or ''))
     return render_template(
         'upload_review.html',
         user=user,
         children=children,
+        job_id=job_id,
         events=events,
         events_json=_json.dumps(events),
         calendar_label=job.get('calendar_label') or job.get('filename') or '',
@@ -44188,18 +44974,23 @@ def upload_working(job_id):
 def upload_calendar_confirm():
     """User submitted the review form — write selected events to
     pending_events and redirect to dashboard with a success flash."""
-    import json as _json
-    import uuid as _uuid
-
     db = Database()
-    user_id = session['user_id']
+    submitter_id = session['user_id']
+    state_owner_id = _resolve_state_owner_uid(
+        db, db.get_user(submitter_id)) or submitter_id
 
-    events_json = request.form.get('events_json') or '[]'
-    try:
-        all_events = _json.loads(events_json)
-    except Exception:
-        flash("Something went wrong reading your selections — try uploading again.", "error")
+    import upload_jobs
+    job_id = (request.form.get('job_id') or '').strip()
+    job = upload_jobs.get_job(job_id, submitter_id, include_bytes=True)
+    if not job or job.get('status') != 'done' or not isinstance(job.get('events'), list):
+        flash("That upload expired. Try dropping the file in again.", "error")
         return redirect(url_for('upload_calendar'))
+    all_events = list(job.get('events') or [])
+    file_bytes = job.get('file_bytes')
+    if not isinstance(file_bytes, (bytes, bytearray)):
+        flash("That upload is no longer available. Try dropping the file in again.", "error")
+        return redirect(url_for('upload_calendar'))
+    source_id = 'upload-' + job_id
 
     # Selected indices come in as a list under "keep" (one entry per
     # checked checkbox). Plus per-event title/date overrides.
@@ -44213,6 +45004,16 @@ def upload_calendar_confirm():
     if not keep_indices:
         flash("No events selected — nothing was added.", "info")
         return redirect(url_for('dashboard'))
+
+    try:
+        db.save_uploaded_source(
+            state_owner_id, submitter_id, source_id,
+            job.get('filename') or 'uploaded-calendar',
+            job.get('content_type') or '', file_bytes)
+    except Exception as e:
+        print(f"[upload] source retention failed closed: {type(e).__name__}: {e}")
+        flash("We couldn't safely retain that upload. Try uploading it again.", "error")
+        return redirect(url_for('upload_calendar'))
 
     today_str = datetime.now().strftime('%Y-%m-%d')
     saved = 0
@@ -44246,19 +45047,30 @@ def upload_calendar_confirm():
             except ValueError:
                 pass
         kid = ev.get('child') or 'Family'
+        # The server-owned source and parsed index form a stable per-event
+        # identity. A retry after a partial save skips only the exact event
+        # already written, leaving other selected events eligible.
+        event_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, f'{state_owner_id}:{source_id}:{idx}'))
+        existing = db.get_pending_event(event_id)
+        if existing:
+            if str(existing.get('user_id') or '') != state_owner_id:
+                print(f"[upload] refusing colliding event identity {event_id}")
+                continue
+            continue
         try:
             db.add_pending_event(
-                event_id=str(_uuid.uuid4()),
+                event_id=event_id,
                 title=title,
                 start_time=start_time,
                 end_time=end_date,
                 description=ev.get('description') or '',
                 all_day=all_day,
                 child_name=kid,
-                source_email_id='',           # no source email for uploads
-                source_subject=f"Uploaded calendar — {request.form.get('calendar_label', '')}",
+                source_email_id=source_id,
+                source_subject=f"Uploaded calendar — {job.get('calendar_label') or job.get('filename') or ''}",
                 source_sender='upload@dailynest.io',
-                user_id=user_id,
+                user_id=state_owner_id,
                 memory_type='durable',
             )
             saved += 1

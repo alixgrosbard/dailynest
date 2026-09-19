@@ -48,6 +48,8 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from digest_qa_checks import (   # the graduation seam's shared shape
     FINAL_BYTE_BUDGET,
@@ -101,7 +103,7 @@ HOLD_EXPIRE_AFTER_HOURS = 48
 # its own fix (heather.n.soffer hold 91: reminder 14:02, auto-released 14:06).
 HOLD_RERUN_INFLIGHT_MIN = 10
 # A hold that releases within this window AFTER its reminder gets one short
-# 'Resolved itself' founder follow-up.
+# Cleared-hold founder follow-up.
 HOLD_RESOLVED_FOLLOWUP_MIN = 30
 
 FOUNDER_EMAIL = 'alixgrosbard@gmail.com'
@@ -2209,13 +2211,17 @@ def _reason_lines(findings):
     return [f'- [{f.severity.upper()}] {f.check_id}: {f.message}' for f in findings]
 
 
-def _send_founder_alert(subject, body):
-    """Via notifications.send_alert_email (Resend lives on the web service).
-    Import inside the fn so tests can patch notifications.send_alert_email
-    and so an import problem can't take the gate down."""
+def _send_founder_alert(subject, body, *, db=None, kind='incident',
+                        incident_key=None, now=None):
+    """Queue one founder alert before any legacy throttle marker is stamped."""
     try:
         import notifications
-        notifications.send_alert_email(subject, body)
+        result = notifications.send_alert_email(
+            subject, body, db=db, kind=kind, incident_key=incident_key,
+            now=now)
+        if isinstance(result, dict):
+            return bool(result.get('durable') and result.get('status') in
+                        ('queued', 'submitted'))
         return True
     except Exception as e:
         print(f'[safety-gate] founder alert failed (non-fatal): {e}')
@@ -2240,21 +2246,24 @@ def record_pause_skip(db, user_id, user_email):
             n = db.count_paused_digest_jobs_today()
         except Exception:
             n = 1
-        db.record_pause_alert()
-        _send_founder_alert(
-            f'DailyNest digests are PAUSED — {n} skipped today',
+        day = datetime.now(timezone.utc).astimezone(
+            ZoneInfo('America/New_York')).date().isoformat()
+        queued = _send_founder_alert(
+            f'DailyNest digests are PAUSED: {n} skipped today',
             '\n'.join([
-                'DIGESTS_PAUSED is on: scheduled digests are being skipped '
-                'for every non-test-bed account.',
+                'A DailyNest digest was paused today and needs a founder '
+                'check.',
                 '',
                 f'First skip today: {user_email or user_id}. '
-                f'{n} skipped so far; every further skip today is logged '
-                "('[digests-paused]' lines) but not emailed.",
+                f'{n} customer digest(s) have been skipped so far; further '
+                'skips are recorded without sending another alert.',
                 '',
-                'Founder/test-bed digests still send so quality can be '
-                'verified. To resume everyone: unset DIGESTS_PAUSED in the '
-                'Render env vars (read at call time, no redeploy needed).',
-            ]))
+                'Review the affected account and use the DailyNest work record '
+                'to coordinate resuming delivery: '
+                'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4',
+            ]), db=db, kind='pause', incident_key=f'pause:{day}')
+        if queued:
+            db.record_pause_alert()
     except Exception as e:
         print(f'[digests-paused] pause alert failed (non-fatal): {e}')
 
@@ -2434,26 +2443,20 @@ def _still_held_reminder_body(h) -> str:
     the held render's byte size (the [digest-bytes] figure) and the reasons
     of the last failed attempt (the dedup path refreshes them)."""
     lines = [
-        f"The automatic re-render for {h.get('user_email')} did not produce "
-        f"a passing digest. Hold {h['id']} needs a manual look.",
+        f"The DailyNest digest for {h.get('user_email')} is still on hold "
+        f"after its latest safety check. Hold {h['id']} needs a manual look.",
         '',
     ]
-    try:
-        hb = int(h.get('html_bytes') or 0)
-        if hb:
-            lines.append(f'Held render size: {hb:,} bytes (the [digest-bytes] '
-                         f'figure; raw HTML over {GMAIL_CLIP_HTML_BYTES:,} '
-                         'arrives clipped).')
-            lines.append('')
-    except Exception:
-        pass
     try:
         reasons = json.loads(h.get('reasons') or '[]')
     except Exception:
         reasons = [str(h.get('reasons') or '')]
     if reasons:
-        lines.append("Last attempt's reasons:")
+        lines.append("Latest safety-check reasons:")
         lines.extend(f'- {r}' for r in reasons if r)
+    lines.extend([
+        '', 'Review the work record: '
+        'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4'])
     return '\n'.join(lines)
 
 
@@ -2482,14 +2485,24 @@ def _ts_within_minutes(ts, minutes: float) -> bool:
 
 
 def _resolved_followup_body(h) -> str:
-    """One-line 'resolved itself' follow-up (no em-dashes)."""
-    when = str(h.get('released_at') or '').strip() + ' UTC'
-    return (f"The held digest for {h.get('user_email')} re-rendered clean and "
-            f"was sent at {when}. No action needed.")
+    """Explain that the hold cleared, without claiming delivery."""
+    raw_when = str(h.get('released_at') or '').strip()
+    try:
+        parsed = datetime.fromisoformat(raw_when.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        when = parsed.astimezone(ZoneInfo('America/New_York')).strftime(
+            '%Y-%m-%d %I:%M %p ET')
+    except Exception:
+        when = raw_when or 'an unknown time'
+    return (f"The safety hold for {h.get('user_email')} was cleared at "
+            f"{when}. This confirms the hold status only; delivery is not "
+            "confirmed. Review the work record if needed: "
+            "https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4")
 
 
 def _process_resolved_followups(db):
-    """Send the ONE 'Resolved itself' founder follow-up for each hold that
+    """Send one cleared-hold founder follow-up for each hold that
     released within HOLD_RESOLVED_FOLLOWUP_MIN after its reminder. The stamp is
     claimed atomically so concurrent sweeps never double-send. Never raises."""
     try:
@@ -2500,10 +2513,12 @@ def _process_resolved_followups(db):
         return
     for h in due or []:
         try:
-            if db.mark_hold_resolved_followup_sent(h['id']):
-                _send_founder_alert(
-                    f"Resolved itself: {h.get('user_email')} (hold {h['id']})",
-                    _resolved_followup_body(h))
+            queued = _send_founder_alert(
+                    f"Digest hold cleared: {h.get('user_email')} (hold {h['id']})",
+                    _resolved_followup_body(h), db=db, kind='hold_resolved',
+                    incident_key=f"hold:{h['id']}:resolved")
+            if queued:
+                db.mark_hold_resolved_followup_sent(h['id'])
                 print(f"[safety-gate] hold_id={h['id']} resolved-followup sent "
                       f"user={h.get('user_email')}")
         except Exception as e:
@@ -2595,11 +2610,13 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                               f"in-flight (<{HOLD_RERUN_INFLIGHT_MIN}m) — "
                               f"STILL-HELD reminder deferred to next pass")
                         continue
-                    db.mark_hold_reminder_sent(h['id'])
-                    _send_founder_alert(
+                    queued = _send_founder_alert(
                         f"DailyNest digest STILL HELD: {h.get('user_email')} "
                         f"(hold {h['id']})",
-                        _still_held_reminder_body(h))
+                        _still_held_reminder_body(h), db=db, kind='hold_still',
+                        incident_key=f"hold:{h['id']}:still-held")
+                    if queued:
+                        db.mark_hold_reminder_sent(h['id'])
                 continue
             db.mark_hold_rerun_attempted(h['id'], commit=commit)
             print(f"[safety-gate] hold_id={h['id']} attempting one fresh "

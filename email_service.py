@@ -238,9 +238,10 @@ def _resend_throttle():
 class ResendDuplicateBlockedError(RuntimeError):
     """Resend returned 409 invalid_idempotent_request.
 
-    The first send for this idempotency key went through successfully;
-    this retry was correctly blocked as a duplicate. The customer received
-    their email. Callers should treat this as an FYI, not a hard failure.
+    Resend uses this response when the same idempotency key is presented with
+    a different payload. It is not proof that the first request delivered.
+    Callers must keep the incident visible for review rather than treating it
+    as a successful or harmless duplicate.
     (2026-07-10 postmortem item d: reclassify blocked duplicates.)
     """
 
@@ -248,7 +249,8 @@ class ResendDuplicateBlockedError(RuntimeError):
 def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                extra_headers: dict = None,
                from_email: str = None, from_name: str = None,
-               idempotency_key: str = None):
+               idempotency_key: str = None, reply_to: str = None,
+               retry_max_wait_seconds: float = None):
     """Send an email via Resend API.
 
     Raises an exception if the send fails so callers can handle/log it.
@@ -285,7 +287,7 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
         'to': [to],
         'subject': subject,
         'html': html_body,
-        'reply_to': 'hi@dailynest.io',
+        'reply_to': (reply_to or 'hi@dailynest.io').strip(),
     }
 
     if text_body:
@@ -340,6 +342,11 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
             if wait <= 0:
                 # Exponential backoff: 1s, 2s, 4s, 8s
                 wait = 2 ** (attempt - 1)
+            if retry_max_wait_seconds is not None:
+                try:
+                    wait = min(wait, max(0.0, float(retry_max_wait_seconds)))
+                except (TypeError, ValueError):
+                    pass
             print(
                 f"[Resend] {response.status_code} on attempt {attempt}/{max_attempts} "
                 f"for {to}; sleeping {wait}s before retry"
@@ -348,8 +355,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                 time.sleep(wait)
                 continue
 
-        # 409 with invalid_idempotent_request = blocked duplicate.
-        # The first send for this key succeeded; treat as FYI, not hard failure.
+        # 409 with invalid_idempotent_request means the idempotency key was
+        # reused with a different payload. It is not delivery evidence.
         if response.status_code == 409:
             try:
                 err_name = response.json().get('name', '')
@@ -357,7 +364,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                 err_name = ''
             if err_name == 'invalid_idempotent_request':
                 raise ResendDuplicateBlockedError(
-                    f"Resend 409 duplicate-blocked (first send succeeded): {response.text}"
+                    f"Resend 409 duplicate-blocked payload mismatch "
+                    f"(delivery unproven): {response.text}"
                 )
         raise RuntimeError(
             f"Resend API error {response.status_code}: {response.text}"

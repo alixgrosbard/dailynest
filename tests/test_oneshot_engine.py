@@ -1306,6 +1306,140 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeyp
     assert captured['html'] in saved[0].read_text(encoding='utf-8')
 
 
+def test_send_shadow_blocks_raw_gmail_source_before_provider_call(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    provider_calls = []
+
+    def _fake_send(*args, **kwargs):
+        provider_calls.append((args, kwargs))
+        return {'id': 'unexpected'}
+
+    invalid_html = (
+        '<a href="https://mail.google.com/mail/u/0/#all/'
+        'abcdef0123456789">See email</a>')
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=(invalid_html, 'brief', 'Subject')), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'beckykatzdavis@gmail.com',
+            client=client, emails=EMAILS)
+
+    assert not provider_calls
+    assert 'raw_gmail_destination' in result['error']
+
+
+def test_send_shadow_delivers_valid_canonical_source_unchanged(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    db = _oneshot_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    captured = {}
+    from digest_sender import signed_email_url
+    message_id = 'abcdef0123456789abcdef0123456789'
+    canonical = signed_email_url('https://dailynest.io', 'u1', message_id)
+    valid_html = f'<a href="{canonical}">See email</a>'
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured.update(to=to, subject=subject, html=html, text_body=text_body)
+        return {'id': 're_test'}
+
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=(valid_html, 'brief', 'Subject')), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'beckykatzdavis@gmail.com',
+            client=client, emails=EMAILS)
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert captured['html'].endswith(valid_html)
+    assert captured['html'].startswith('<div style=')
+
+
+def test_send_shadow_real_renderer_emits_owned_canonical_source(
+        tmp_path, monkeypatch):
+    """The send boundary validates the URL produced by the live renderer."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
+    from datetime import date, timedelta
+    from database import Database
+    from html import unescape
+    from urllib.parse import parse_qs, urlsplit
+
+    shadow_email = 'shadow-source-fixture@example.com'
+    event_date = (date.today() + timedelta(days=3)).isoformat()
+    db = Database(db_path=str(tmp_path / 'dailynest.db'))
+    user_id = db.create_user(shadow_email, 'g-shadow-real',
+                             'Becky')
+    source_id = 'abcdef0123456789abcdef0123456789'
+    event_id = 'event-shadow-real'
+    db.add_pending_event(
+        event_id,
+        title='School picture day',
+        description='Wear uniforms.',
+        start_time=event_date,
+        user_id=user_id,
+        child_name='Family',
+        source_email_id=source_id,
+        source_subject='Picture Day',
+        source_mailbox_user_id=user_id,
+    )
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_email_count': 1,
+        'summary': 'School picture day is coming up.',
+        'events': [{
+            'event_id': event_id,
+            'title': 'School picture day',
+            'date': event_date,
+            'time': '',
+            'child': 'Family',
+            'description': 'Wear uniforms.',
+            'location': '',
+            'source_subject': 'Picture Day',
+            'source_email_id': source_id,
+            'source_mailbox_user_id': user_id,
+        }],
+        'action_items': [],
+        'coming_up': [],
+        'schedule_changes': [],
+        'items_to_bring': [],
+    }
+    before = db.get_pending_event(event_id)
+    captured = {}
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured.update(to=to, subject=subject, html=html,
+                        text_body=text_body)
+        return {'id': 're_real_renderer'}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *args, **kwargs: dict(parsed))
+    with patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, user_id, shadow_email, emails=[])
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert 'mail.google.com' not in captured['html']
+    assert 'See email' in captured['html']
+    import re
+    match = re.search(r'<a href="([^"]+)"[^>]*>See email</a>',
+                      captured['html'])
+    assert match
+    href = unescape(match.group(1))
+    assert urlsplit(href).path == f'/email/{source_id}'
+    query = parse_qs(urlsplit(href).query)
+    assert query['u'] == [user_id]
+    assert query['t'] and len(query['t'][0]) == 32
+    assert db.get_pending_event(event_id) == before
+
+
 def test_resolve_oneshot_model_allowlist():
     assert oneshot_digest.resolve_oneshot_model('') is None
     assert oneshot_digest.resolve_oneshot_model(None) is None

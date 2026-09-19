@@ -10,7 +10,7 @@ import html
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 WHY_PREFIX = 'Why this emailed you: '
@@ -55,7 +55,22 @@ def with_why(body, reason):
 # use a separate campaign from customer lifecycle mail: no customer
 # unsubscribe footer, no customer flags, and no customer resend on retry.
 ACCOUNT_ALERT_CAMPAIGN = 'founder_account_alert'
-ADMIN_URL = 'https://dailynest.io/admin'
+ADMIN_URL = 'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4'
+# Leave a 15-minute safety margin before the provider's 24-hour idempotency
+# horizon, matching the founder-ops queue.
+ACCOUNT_ALERT_RETRY_HOURS = 23.75
+# A lifecycle 'sent' result records provider acceptance, not delivery.
+_RECOVERY_SUBMITTED_ACTION = (
+    'DailyNest requested the customer reminder. Delivery is unconfirmed.')
+_RECOVERY_SUBMITTED_NEXT = (
+    'Delivery has not been confirmed. This notice does not establish '
+    'that the customer needs a follow-up.')
+_RECOVERY_UNKNOWN_ACTION = (
+    'We could not confirm whether the reminder went out. DailyNest kept the '
+    'customer reminder closed so it would not send twice.')
+_RECOVERY_SUPPRESSED_ACTION = (
+    'The email service blocked the customer reminder. DailyNest kept it closed '
+    'and will not send it again automatically.')
 from zoneinfo import ZoneInfo
 _ET = ZoneInfo('America/New_York')
 
@@ -149,10 +164,10 @@ def recovery_plan(db, user, status):
                 break
         sent = [_status(row) == 'sent' for _, row in rows]
         if history is None and sent[1]:
-            history = ('The first and second Gmail setup reminders were sent; '
+            history = ('The first and second Gmail setup reminders were submitted; '
                        'automatic setup reminders have stopped.')
         elif history is None and sent[0]:
-            history = 'The first Gmail setup reminder was sent.'
+            history = 'The first Gmail setup reminder was submitted.'
         if history:
             if enabled and sent[0] and not sent[1]:
                 history += ' The second reminder remains due if Gmail is still not connected.'
@@ -161,11 +176,13 @@ def recovery_plan(db, user, status):
             elif history.endswith('needs attention.'):
                 history += (' DailyNest will retry it.' if enabled else
                             ' Further Gmail setup reminders are disabled.')
+            if any(sent):
+                history += ' Delivery is unconfirmed for submitted reminders.'
             return history
         if enabled:
             return ('Gmail setup reminders are enabled. The first reminder is '
-                    'due after two hours; no reminder has been sent yet.')
-        return 'Gmail setup reminders are disabled. No recovery email has been sent.'
+                    'due after two hours; no reminder has been submitted yet.')
+        return 'Gmail setup reminders are disabled. No recovery email has been submitted.'
 
     def _reconnect_plan(setup=False):
         import lifecycle
@@ -197,7 +214,7 @@ def recovery_plan(db, user, status):
             policy = f'{automatic.capitalize()} reminders are enabled for this account.'
         history = None
         if not money_on and user.get('reauth_email_sent_at'):
-            history = f'A {label.lower()} reminder was sent.'
+            history = f'A {label.lower()} reminder was submitted.'
         for step, row in rows:
             state = _status(row)
             if history is None and state in ('failed', 'claimed', 'queued'):
@@ -210,11 +227,11 @@ def recovery_plan(db, user, status):
                 break
         sent = [_status(row) == 'sent' for _, row in rows]
         if history is None and sent[2]:
-            history = f'The first, second, and final {label.lower()} reminders were sent.'
+            history = f'The first, second, and final {label.lower()} reminders were submitted.'
         elif history is None and sent[1]:
-            history = f'The first and second {label.lower()} reminders were sent.'
+            history = f'The first and second {label.lower()} reminders were submitted.'
         elif history is None and sent[0]:
-            history = f'The first {label.lower()} reminder was sent.'
+            history = f'The first {label.lower()} reminder was submitted.'
         if history:
             terminal = sent[2] or (not money_on and user.get('reauth_email_sent_at'))
             if history.endswith('needs attention.'):
@@ -228,8 +245,10 @@ def recovery_plan(db, user, status):
                 history += f' The final {label.lower()} reminder will follow if Gmail is {still}.'
             elif not enabled:
                 history += f' Further {automatic} reminders are disabled.'
+            if any(sent) or (not money_on and user.get('reauth_email_sent_at')):
+                history += ' Delivery is unconfirmed for submitted reminders.'
             return history if terminal else history + ' ' + policy
-        return policy + f' No {label.lower()} reminder has been sent yet.'
+        return policy + f' No {label.lower()} reminder has been submitted yet.'
 
     if status == 'pending_never_connected':
         # A paused account keeps its reconnect episode, even if its original
@@ -295,14 +314,36 @@ def build_account_alert(payload):
     else:
         step = p.get('recovery_step') or 'recovery email'
         result = p.get('result') or 'unknown'
-        subject = f"DailyNest: {step} {'sent' if result == 'sent' else 'failed'} for {email}"
-        happened = f"The {step} for {email} was {result}."
+        # The lifecycle ledger calls provider acceptance 'sent'. Keep that
+        # storage contract and the existing dedup identity, but do not present
+        # it as delivery evidence to the founder. Frozen queued bodies remain
+        # unchanged in _deliver.
+        label = {'sent': 'submitted', 'unknown': 'not confirmed',
+                 'suppressed': 'blocked'}.get(
+                     result,
+                     'could not be delivered' if p.get('delivery_status') else 'failed')
+        subject = f"DailyNest: {step} {label} for {email}"
+        reported_result = 'submitted' if result == 'sent' else label
+        happened = f"The {step} for {email} was {reported_result}."
         if p.get('customer_subject'):
             happened += f" Customer subject: {p['customer_subject']}."
-        did = p.get('action') or 'DailyNest kept the customer recovery record unchanged.'
-        next_step = p.get('next_step') or 'Review the account in Admin.'
+        did = (_RECOVERY_SUBMITTED_ACTION if result == 'sent' else
+               _RECOVERY_UNKNOWN_ACTION if result == 'unknown' else
+               _RECOVERY_SUPPRESSED_ACTION if result == 'suppressed' else
+               p.get('action') or 'DailyNest kept the customer recovery record unchanged.')
+        next_step = (_RECOVERY_SUBMITTED_NEXT if result == 'sent' else
+                     'Review the email result before taking any customer action.'
+                     if result in ('unknown', 'suppressed') else
+                     p.get('next_step') or 'Review the account in Admin.')
         title = 'Gmail recovery'
         extra = [('Customer subject', p.get('customer_subject') or 'unknown')]
+        if p.get('delivery_status'):
+            extra.append(('Email status', {
+                'unknown': 'We could not confirm whether it went out.',
+                'suppressed': 'The email service blocked it.',
+                'bounced': 'The email service reported that it did not reach the customer.',
+                'failed': 'The email service reported that it did not reach the customer.',
+            }.get(p.get('delivery_status'), 'Needs review.')))
     lines = [
         f"What happened: {happened}",
         f"What DailyNest did: {did}",
@@ -310,7 +351,7 @@ def build_account_alert(payload):
         f"Customer email: {email}",
         f"When: {when}",
         f"What you need to do: {next_step}",
-        f"Admin: {ADMIN_URL}",
+        f"Work record: {ADMIN_URL}",
     ]
     if kind == 'signup':
         lines.insert(3, f"Kids: {p.get('kids') or 'none recorded'}")
@@ -329,7 +370,7 @@ def build_account_alert(payload):
         f'color:#E8726A;margin:0 0 10px">{_safe(title)}</p>'
         f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F">{_safe(subject)}</h2>'
         f'<table style="font-size:15px;color:#2A2A33;border-collapse:collapse">{rows}</table>'
-        f'<p style="margin-top:20px"><a href="{_safe(ADMIN_URL)}">Open Admin</a></p></div>'
+        f'<p style="margin-top:20px"><a href="{_safe(ADMIN_URL)}">Open work record</a></p></div>'
     )
     return subject, html_body, text
 
@@ -338,17 +379,92 @@ def _payload_json(payload):
     return json.dumps(payload or {}, sort_keys=True, separators=(',', ':'))
 
 
+def _parse_utc(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except Exception:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _mark_retry_expired(db, row, payload, now):
+    retry_until = _parse_utc(payload.get('retry_until'))
+    marker = str(row.get('suppression_reason') or '')
+    if retry_until is None:
+        if marker.startswith('retry_until:'):
+            retry_until = _parse_utc(marker.split(':', 1)[1])
+    status = row.get('send_status') or ''
+    if status == 'claimed':
+        claimed_at = _parse_utc(row.get('created_at'))
+        if claimed_at and (now - claimed_at).total_seconds() < 15 * 60:
+            return False
+    if retry_until is None and not marker.startswith('retry_until:') and not all(
+            payload.get(key) for key in ('_recipient', '_subject', '_html_body', '_text_body')):
+        if status in {'queued', 'failed', 'claimed'}:
+            with db._connection() as conn:
+                cursor = conn.execute(
+                    "UPDATE lifecycle_sends SET send_status = ?, suppression_reason = ? "
+                    "WHERE user_id = ? AND campaign = ? AND step = ? AND episode_id = ? "
+                    "AND send_status = ? AND COALESCE(created_at, '') = ?",
+                    ('needs_attention', 'retry_window_unverified', row.get('user_id'),
+                     ACCOUNT_ALERT_CAMPAIGN, row.get('step'), row.get('episode_id') or '',
+                     status, row.get('created_at') or ''))
+                conn.commit()
+                return cursor.rowcount == 1
+        return status == 'needs_attention'
+    if retry_until is None:
+        # A legacy row without a persisted deadline cannot establish the age
+        # of the original request from mutable created_at. Stop safely.
+        if status in {'queued', 'failed', 'claimed'}:
+            with db._connection() as conn:
+                cursor = conn.execute(
+                    "UPDATE lifecycle_sends SET send_status = ?, suppression_reason = ? "
+                    "WHERE user_id = ? AND campaign = ? AND step = ? AND episode_id = ? "
+                    "AND send_status = ? AND COALESCE(created_at, '') = ?",
+                    ('needs_attention', 'retry_window_unverified', row.get('user_id'),
+                     ACCOUNT_ALERT_CAMPAIGN, row.get('step'), row.get('episode_id') or '',
+                     status, row.get('created_at') or ''))
+                conn.commit()
+                return cursor.rowcount == 1
+        return status == 'needs_attention'
+    if now < retry_until:
+        return False
+    if status not in {'queued', 'failed', 'claimed'}:
+        return status == 'needs_attention'
+    with db._connection() as conn:
+        cursor = conn.execute(
+            "UPDATE lifecycle_sends SET send_status = ?, suppression_reason = ? "
+            "WHERE user_id = ? AND campaign = ? AND step = ? AND episode_id = ? "
+            "AND send_status = ? AND COALESCE(created_at, '') = ?",
+            ('needs_attention', 'retry_window_expired', row.get('user_id'),
+             ACCOUNT_ALERT_CAMPAIGN, row.get('step'), row.get('episode_id') or '',
+             status, row.get('created_at') or ''))
+        conn.commit()
+        return cursor.rowcount == 1
+
+
 def _deliver(db, row, sender=None):
+    from recovery_delivery import (persist_send_status, provider_message_id,
+                                   send_exception_status, send_result_status)
     try:
         payload = json.loads(row.get('eligibility') or '{}')
     except Exception:
         payload = {}
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    now_dt = _parse_utc(now)
+    if _mark_retry_expired(db, row, payload, now_dt):
+        return 'needs_attention'
+    claim_marker = row.get('suppression_reason') or None
     # Reclaim queued/failed rows atomically through the existing CAS ledger.
     claimed = db.insert_lifecycle_send(
         id=str(uuid.uuid4()), user_id=row['user_id'], campaign=ACCOUNT_ALERT_CAMPAIGN,
         step=row['step'], trigger=row.get('trigger'),
         template_version='account-alerts-1', eligibility=row.get('eligibility'),
+        suppression_reason=claim_marker,
         send_status='claimed', episode_id=row.get('episode_id') or '', created_at=now)
     if not claimed:
         return 'duplicate'
@@ -358,34 +474,72 @@ def _deliver(db, row, sender=None):
     text_body = payload.get('_text_body') or text_body
     sender = sender or _default_sender
     try:
-        result = sender(to=payload.get('_recipient') or
-                           os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com'),
-                        subject=subject, html_body=html_body, text_body=text_body,
-                        idempotency_key=f"founder:{row['user_id']}:{row['step']}:{row.get('episode_id') or ''}")
-        provider_id = result.get('id') if isinstance(result, dict) else None
-        db.update_lifecycle_send_status(row['user_id'], ACCOUNT_ALERT_CAMPAIGN,
-                                         row['step'], row.get('episode_id') or '',
-                                         'sent', provider_id)
-        return 'sent'
+        send_kwargs = {
+            'to': payload.get('_recipient') or
+                  os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com'),
+            'subject': subject, 'html_body': html_body, 'text_body': text_body,
+            'idempotency_key':
+                f"founder:{row['user_id']}:{row['step']}:{row.get('episode_id') or ''}",
+        }
+        if payload.get('_from_email'):
+            send_kwargs['from_email'] = payload['_from_email']
+        if payload.get('_from_name'):
+            send_kwargs['from_name'] = payload['_from_name']
+        if payload.get('_reply_to'):
+            send_kwargs['reply_to'] = payload['_reply_to']
+        result = sender(**send_kwargs)
+        provider_id = provider_message_id(result)
+        if send_result_status(result) == 'suppressed':
+            persist_send_status(
+                db, user_id=row['user_id'], campaign=ACCOUNT_ALERT_CAMPAIGN,
+                step=row['step'], episode_id=row.get('episode_id') or '',
+                send_status='suppressed', provider_message_id=provider_id,
+                expected_created_at=now)
+            return 'suppressed'
+        if not provider_id:
+            persist_send_status(
+                db, user_id=row['user_id'], campaign=ACCOUNT_ALERT_CAMPAIGN,
+                step=row['step'], episode_id=row.get('episode_id') or '',
+                send_status='unknown', expected_created_at=now)
+            return 'unknown'
+        persisted = persist_send_status(
+            db, user_id=row['user_id'], campaign=ACCOUNT_ALERT_CAMPAIGN,
+            step=row['step'], episode_id=row.get('episode_id') or '',
+            send_status='sent', provider_message_id=provider_id,
+            expected_created_at=now)
+        return 'sent' if persisted else 'unknown'
     except Exception as exc:
-        db.update_lifecycle_send_status(row['user_id'], ACCOUNT_ALERT_CAMPAIGN,
-                                         row['step'], row.get('episode_id') or '', 'failed')
+        status = send_exception_status(exc, ambiguous_unknown=False)
+        persist_send_status(
+            db, user_id=row['user_id'], campaign=ACCOUNT_ALERT_CAMPAIGN,
+            step=row['step'], episode_id=row.get('episode_id') or '',
+            send_status=status, expected_created_at=now)
         print(f'[founder-notify] account alert failed: {exc}')
-        return 'failed'
+        return status
 
 
 def _default_sender(**kwargs):
     from email_service import send_email
+    kwargs.setdefault('retry_max_wait_seconds', 10)
     return send_email(**kwargs)
 
 
-def enqueue_account_alert(db, payload, *, step, episode_id, trigger, sender=None):
-    """Persist, then best-effort deliver one frozen founder alert."""
+def enqueue_account_alert(db, payload, *, step, episode_id, trigger, sender=None,
+                          deliver=True):
+    """Persist one frozen founder alert and optionally deliver it now."""
     payload = dict(payload or {})
     payload.setdefault('occurred_at_et', _et_stamp())
+    payload.setdefault(
+        'retry_until',
+        (datetime.now(timezone.utc) + timedelta(hours=ACCOUNT_ALERT_RETRY_HOURS)).isoformat(),
+    )
     subject, html_body, text_body = build_account_alert(payload)
     payload.setdefault('_recipient', os.environ.get('ADMIN_ALERT_EMAIL',
                                                     'alixgrosbard@gmail.com'))
+    payload.setdefault('_from_email', os.environ.get('FROM_EMAIL',
+                                                     'digest@dailynest.io'))
+    payload.setdefault('_from_name', os.environ.get('FROM_NAME', 'DailyNest'))
+    payload.setdefault('_reply_to', os.environ.get('FOUNDER_REPLY_TO', 'hi@dailynest.io'))
     payload.setdefault('_subject', subject)
     payload.setdefault('_html_body', html_body)
     payload.setdefault('_text_body', text_body)
@@ -405,6 +559,8 @@ def enqueue_account_alert(db, payload, *, step, episode_id, trigger, sender=None
         row = db.get_lifecycle_send(uid, ACCOUNT_ALERT_CAMPAIGN, step, episode_id or '')
     if not row:
         return 'queued' if inserted else 'failed'
+    if not deliver:
+        return 'queued'
     return _deliver(db, row, sender=sender)
 
 
@@ -457,7 +613,10 @@ def queue_gmail_status_alert(db, user, *, status=None, action=None,
 
 
 def queue_recovery_alert(db, user, *, recovery_step, subject, result='sent',
-                         next_step=None, now=None, sender=None, event_step=None):
+                         next_step=None, now=None, sender=None, event_step=None,
+                         delivery_status=None, provider_message_id=None,
+                         delivery_event_type=None, delivery_event_key=None,
+                         action=None, deliver=True):
     user = user or {}
     status = gmail_state(db, user)
     event_step = event_step or recovery_step
@@ -474,19 +633,71 @@ def queue_recovery_alert(db, user, *, recovery_step, subject, result='sent',
         'display_name': user.get('display_name') or '', 'gmail_status': status,
         'recovery_step': recovery_step, 'customer_subject': subject,
         'result': result,
-        'action': ('DailyNest sent the customer recovery email.' if result == 'sent'
-                   else 'The customer recovery email failed; it remains eligible for retry.'),
-        'next_step': next_step or ('Wait for the next recovery step.' if result == 'sent'
-                                   else 'Check the provider error and retry the customer send.'),
+        'action': (action or (_RECOVERY_SUBMITTED_ACTION if result == 'sent'
+                   else 'The customer recovery email failed; it remains eligible for retry.')),
+        'next_step': (_RECOVERY_SUBMITTED_NEXT if result == 'sent' else
+                      next_step or 'Check the provider error and retry the customer send.'),
         'occurred_at_et': _et_stamp(now),
     }
-    suffix = 'sent' if result == 'sent' else 'failed'
+    if delivery_status:
+        payload.update({
+            'delivery_status': delivery_status,
+            'provider_message_id': provider_message_id,
+            'delivery_event_type': delivery_event_type,
+            'delivery_event_key': delivery_event_key,
+        })
+    suffix = {'sent': 'sent', 'unknown': 'unknown',
+              'suppressed': 'suppressed'}.get(result, 'failed')
     return enqueue_account_alert(db, payload, step=f'recovery_{event_step}_{suffix}',
                                  episode_id=str(user.get('reconnect_episode_id') or 'signup'),
-                                 trigger='customer_recovery_result', sender=sender)
+                                 trigger='customer_recovery_result', sender=sender,
+                                 deliver=deliver)
+
+
+def queue_delivery_failure_alert(db, row, evidence, event_key):
+    """Queue one founder notice for one confirmed provider terminal failure."""
+    user = dict(db.get_user(row.get('user_id')) or {
+        'id': row.get('user_id'), 'email': evidence.get('recipient_email') or ''})
+    # Keep the material notice tied to the address that the provider actually
+    # reported, even if the account email changed after this send.
+    if evidence.get('recipient_email'):
+        user['email'] = evidence['recipient_email']
+    status = evidence.get('status') or 'failed'
+    campaign = row.get('campaign') or 'recovery'
+    raw_step = str(row.get('step') or 'reminder')
+    number = raw_step.rsplit('_', 1)[-1] if raw_step.rsplit('_', 1)[-1].isdigit() else ''
+    family = 'Gmail reconnect' if campaign == 'reconnect' else 'Gmail setup'
+    step = f"{family} reminder {number}".strip()
+    result = status if status in ('unknown', 'suppressed') else 'failed'
+    return queue_recovery_alert(
+        db, user, recovery_step=f'{step} email',
+        subject=f'{step} email', result=result,
+        next_step=('Review the email result before deciding whether the '
+                   'customer needs personal help.'),
+        action=({
+            'unknown': 'We could not confirm whether the reminder went out. '
+                       'DailyNest did not send it again automatically.',
+            'suppressed': 'The email service blocked the reminder. DailyNest '
+                          'did not send it again automatically.',
+        }.get(status) or
+                'The email service reported that this reminder did not reach '
+                'the customer. DailyNest did not send it again automatically.'),
+        event_step=(f"{row.get('campaign')}_{row.get('step')}_delivery_"
+                    f"{status}_{event_key}"),
+        delivery_status=status,
+        provider_message_id=evidence.get('provider_message_id'),
+        delivery_event_type=evidence.get('event_type'),
+        delivery_event_key=event_key, deliver=False)
 
 
 def process_account_alert_retries(db, sender=None):
+    try:
+        from recovery_delivery import reconcile_customer_deliveries
+        reconcile_customer_deliveries(db, queue_failure=True)
+    except Exception as exc:
+        # A missing webhook read must remain unknown; it must not block
+        # retries for founder notices already queued.
+        print(f'[founder-notify] delivery reconciliation unavailable: {exc}')
     rows = db.list_lifecycle_sends_for_campaign(
         ACCOUNT_ALERT_CAMPAIGN, statuses=('queued', 'failed', 'claimed'))
     counts = {}
