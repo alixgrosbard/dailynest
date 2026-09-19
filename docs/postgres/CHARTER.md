@@ -29,7 +29,15 @@ swap is the means; zero-downtime deploys are the goal.
    repo script ON Render, triggered by Alix, after checkpoint approval.
 3. Dual-write (Phase 3) does not start before the fall capture window closes
    (hub target: after the September class audit is green, realistically
-   October). Build it dark; do not enable it.
+   October). Build it dark; do not enable it. **Stale-reference note
+   (2026-09-19, restore session):** `september_class_audit.py` and
+   `sim_september.py` were deleted 2026-09-16 as part of retiring Digest
+   1.0 infrastructure (Digest 2.0 / the one-brain engine is now the only
+   customer letter path). The rule itself — dual-write waits for hub
+   sign-off, not a calendar date — is unchanged; ask the hub/Alix what the
+   current equivalent quality gate is (the letter ledger shadow engine and
+   `/admin/oneshot-qa` are the closest living instruments as of this date)
+   rather than treating "September class audit" as still-runnable.
 4. Deploys are manual (autoDeploy off). Nothing you merge is live until Alix
    deploys. Say "needs deploy" in reports when it matters.
 5. A measurement counts only if it runs against real production-shaped data

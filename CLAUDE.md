@@ -78,7 +78,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 ## Tech stack
 
 - **Web framework:** Flask (single file: `web_server.py`)
-- **Database:** SQLite on Render persistent disk (`/var/data/dailynest.db`). No Supabase, no Postgres.
+- **Database:** SQLite on Render persistent disk (`/var/data/dailynest.db`) is the live, authoritative database. No Supabase. A dark, parallel Postgres migration twin (`database_pg.py`, Alembic migrations under `migrations/`) exists for future cutover — see `docs/postgres/CHARTER.md` — but nothing in production reads or writes it; dual-write is off and stays off until a founder-approved Checkpoint 3.
 - **Scheduling:** APScheduler in-process inside the web service, plus one Render cron job for the briefing system.
 - **Email send:** Resend API (`email_service.py`). Function name `sendgrid_send` is a misleading alias — it's Resend.
 - **AI:** Customer letters use Digest 2.0 (`oneshot_digest.py`) for raw-mail gather, writing, checking, repair, and persistence. The 1.0 parser, scanner, replay graders, and their maintenance routes were deleted on 2026-09-16. The Chief of Staff briefing uses `claude-opus-4-7`.
