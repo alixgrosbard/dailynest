@@ -227,6 +227,17 @@ def _check_forwarded_source(db, owner_id, source_id):
                 and source.get("source_kind") == "forwarded_email")
 
 
+def _safe_gmail_search(parsed):
+    """Accept only Gmail's fixed mailbox-search destination, never a message URL."""
+    if ((parsed.hostname or "").lower().rstrip(".") != "mail.google.com"
+            or parsed.scheme != "https" or parsed.path != "/mail/u/0/"
+            or parsed.query or not parsed.fragment.startswith("search/")):
+        return False
+    query = unquote(parsed.fragment[len("search/"):])
+    return bool(query and len(query) <= 1000
+                and not any(ord(char) < 32 for char in query))
+
+
 def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
                          _depth=0):
     if _depth > 1:
@@ -248,7 +259,8 @@ def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
         return [_violation("malformed_viewer_url", index)]
     host = (parsed.hostname or "").lower().rstrip(".")
     if host == "mail.google.com" or host == "gmail.com" or host.endswith(".gmail.com"):
-        return [_violation("raw_gmail_destination", index)]
+        return ([] if _safe_gmail_search(parsed)
+                else [_violation("raw_gmail_destination", index)])
     if parsed.scheme != "https" or not _allowed_host(host, base_url):
         return [_violation("non_dailynest_viewer", index)]
     query = _parse_query(parsed)

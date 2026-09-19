@@ -69,11 +69,41 @@ def test_preview_does_not_offer_dashboard_as_working_hide(sender):
     assert 'Hide' not in links
 
 
-def test_missing_source_is_visible_without_a_fake_email_link(sender):
+def test_missing_source_falls_back_to_a_gmail_search(sender):
     rendered = sender._v2_one_brain_row(
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
-    assert 'Original email unavailable' in rendered
-    assert 'See email' not in dict(_links(rendered))
+    assert 'Original email unavailable' not in rendered
+    assert urlparse(dict(_links(rendered))['See email']).netloc == 'mail.google.com'
+
+
+def test_email_row_without_exact_source_uses_subject_search(sender):
+    rendered = sender._v2_one_brain_row(
+        _row(gmail_id='', source_email_id='',
+             source_subject='School picnic information'), 'event')
+    links = dict(_links(rendered))
+    source = urlparse(links['See email'])
+    assert source.scheme == 'https'
+    assert source.netloc == 'mail.google.com'
+    assert source.path == '/mail/u/0/'
+    assert source.fragment.startswith('search/')
+    assert 'School%20picnic%20information' in source.fragment
+    assert 'aria-disabled="true"[^>]*>See email' not in rendered
+
+
+def test_email_row_without_source_metadata_searches_visible_title(sender):
+    rendered = sender._v2_one_brain_row(
+        _row(gmail_id='', source_email_id='', source_subject=''), 'event')
+    source = urlparse(dict(_links(rendered))['See email'])
+    assert source.netloc == 'mail.google.com'
+    assert 'School+picnic' in source.fragment
+
+
+def test_text_row_never_invents_an_email_search(sender):
+    rendered = sender._v2_one_brain_row(
+        _row(gmail_id='', source_email_id='', source_subject='',
+             source_kind='text'), 'event')
+    assert 'See email' not in rendered
+    assert 'mail.google.com' not in rendered
 
 
 def test_canonical_source_id_wins_over_stale_gmail_alias(sender):
@@ -88,11 +118,12 @@ def test_shared_source_helper_uses_canonical_id_for_legacy_callers(sender):
     assert urlparse(url).path == '/email/actual-message'
 
 
-def test_missing_source_preserves_disabled_control_with_explanation(sender):
+def test_missing_source_preserves_a_working_email_control(sender):
     rendered = sender._v2_one_brain_row(
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
-    assert re.search(r'<span[^>]*aria-disabled="true"[^>]*>See email</span>', rendered)
-    assert 'Original email unavailable' in rendered
+    assert not re.search(r'<span[^>]*aria-disabled="true"[^>]*>See email</span>', rendered)
+    assert dict(_links(rendered))['See email'].startswith(
+        'https://mail.google.com/mail/u/0/#search/')
 
 
 def test_missing_storage_preserves_disabled_hide_control(sender):
@@ -114,8 +145,8 @@ def test_unavailable_controls_do_not_count_as_working_actions(sender):
     rendered = sender._v2_one_brain_row(
         _row(_ledger_id='', gmail_id='', source_email_id='', source_subject=''),
         'event')
-    assert len(_links(rendered)) == 1
-    assert '<!--dn-acts:1-->' in rendered
+    assert len(_links(rendered)) == 2
+    assert '<!--dn-acts:2-->' in rendered
 
 
 def test_disabled_controls_remain_muted_without_embedded_styles(sender):
@@ -123,36 +154,36 @@ def test_disabled_controls_remain_muted_without_embedded_styles(sender):
     rendered = sender._v2_one_brain_row(
         _row(_ledger_id='', gmail_id='', source_email_id='', source_subject=''), 'event')
     controls = BeautifulSoup(rendered, 'html.parser').select('[aria-disabled="true"]')
-    assert [control.get_text() for control in controls] == ['See email', 'Hide']
+    assert [control.get_text() for control in controls] == ['Hide']
     for control in controls:
         assert 'color:' in control.get('style', '')
         assert control.get('title')
         assert not control.has_attr('href')
 
 
-def test_all_unavailable_active_row_keeps_only_three_disabled_controls(sender, monkeypatch):
+def test_calendar_failure_still_keeps_the_email_search_working(sender, monkeypatch):
     import digest_sender
     def unavailable_calendar(*args, **kwargs):
         raise ValueError('Calendar creation failed')
     monkeypatch.setattr(digest_sender, '_gcal_url', unavailable_calendar)
     rendered = sender._v2_one_brain_row(
         _row(_ledger_id='', gmail_id='', source_email_id='', source_subject=''), 'event')
-    assert _links(rendered) == []
-    assert '<!--dn-acts:0-->' in rendered
+    assert [label for label, _ in _links(rendered)] == ['See email']
+    assert '<!--dn-acts:1-->' in rendered
     assert 'Open Dashboard' not in rendered
     assert '+Calendar</span>' in rendered
-    assert 'See email</span>' in rendered
+    assert 'See email</span>' not in rendered
     assert 'Hide</span>' in rendered
 
 
 @pytest.mark.parametrize('state', ['completed', 'canceled'])
-def test_terminal_row_does_not_invent_actions_when_source_is_unavailable(sender, monkeypatch, state):
+def test_terminal_row_keeps_only_its_source_search_working(sender, monkeypatch, state):
     monkeypatch.setattr(sender, '_briefing_upgrades_enabled', lambda: True)
     rendered = sender._v2_one_brain_row(
         _row(_state_status=state, gmail_id='', source_email_id='', source_subject=''), 'event')
-    assert _links(rendered) == []
-    assert '<!--dn-acts:0-->' in rendered
-    assert 'See email</span>' in rendered
+    assert [label for label, _ in _links(rendered)] == ['See email']
+    assert '<!--dn-acts:1-->' in rendered
+    assert 'See email</span>' not in rendered
     assert 'Hide</span>' in rendered
     assert '+Calendar</span>' in rendered
     assert 'Open Dashboard' not in rendered

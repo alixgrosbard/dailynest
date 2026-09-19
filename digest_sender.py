@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
-from urllib.parse import quote as url_quote
+from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
 
@@ -9958,6 +9958,29 @@ class DigestSender:
                 str((item or {}).get('source_subject') or ''), item):
             return 'See source'
         return 'See email'
+
+    @staticmethod
+    def _v2_gmail_search_url(item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived."""
+        if not isinstance(item, dict):
+            return ''
+        source_id = str(
+            item.get('source_email_id') or item.get('gmail_id') or '').strip()
+        source_kind = str(item.get('source_kind') or '').strip().casefold()
+        if source_id.startswith('sms-') or source_kind == 'text':
+            return ''
+        subject = str(item.get('source_subject') or '').strip()
+        visible_title = str(
+            item.get('title') or item.get('task') or '').strip()
+        if subject:
+            query = f'subject:({subject})'
+            encoded_query = url_quote(query, safe='')
+        elif visible_title:
+            encoded_query = url_quote_plus(visible_title, safe='')
+        else:
+            return ''
+        return ('https://mail.google.com/mail/u/0/#search/'
+                + encoded_query)
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -26028,6 +26051,8 @@ class DigestSender:
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
             str(item.get('source_subject') or ''), item=item)
         source_label = self._v2_source_link_label(item)
+        if not source_url and source_label == 'See email':
+            source_url = self._v2_gmail_search_url(item)
         if source_url and source_label:
             links.append((source_label, source_url))
         elif source_label:
@@ -26076,7 +26101,7 @@ class DigestSender:
             'See email': 'Original email unavailable',
             'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
-                     if terminal_status else 'Hide unavailable: not saved'),
+                     if terminal_status else 'Hide unavailable'),
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'
