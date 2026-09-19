@@ -367,6 +367,27 @@ def _row_signature(row, day_field):
             'source_mailbox_user_id', '_source_binding_ref')]
 
 
+def _signature_matches_row(stored, row, day_field):
+    """Accept the pre-clock-stamp event form without hiding fact changes."""
+    expected = _row_signature(row, day_field)
+    if stored == expected:
+        return True
+    if day_field != 'date' or not isinstance(stored, list):
+        return False
+    raw_date = _clean(row.get('date'))
+    stamped_clock = _clock_signature(raw_date)
+    time_clock = _clock_signature(row.get('time'))
+    if stamped_clock and stamped_clock != time_clock:
+        return False
+    legacy = list(expected)
+    legacy[1] = raw_date
+    if stored == legacy:
+        return True
+    day = raw_date[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', raw_date) else raw_date
+    legacy[1] = day
+    return stored == legacy
+
+
 def _fallback_source_proof(row):
     """Return source identity only for a row with the normal source control."""
     if not isinstance(row, dict):
@@ -464,7 +485,8 @@ def collect_highlights(parsed, visible, today_iso):
                     or _clean(row.get(day_field))[:10] != str(today_iso)[:10]):
                 reject('target_day')
                 continue
-            if note.get('_validated_row_signature') != _row_signature(row, day_field):
+            if not _signature_matches_row(
+                    note.get('_validated_row_signature'), row, day_field):
                 reject('signature')
                 continue
             if (_clean(note.get('_source_gmail_id'))
