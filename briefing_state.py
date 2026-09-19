@@ -60,6 +60,7 @@ def _source_map(current_sources):
                                   source.get('received_at'))
         if source_id and timestamp:
             out[source_id] = {
+                'source_email_id': source_id,
                 'timestamp': timestamp,
                 'source_series_key': source.get('source_series_key'),
                 'body': str(source.get('body') or ''),
@@ -67,6 +68,8 @@ def _source_map(current_sources):
                     source.get('source_mailbox_user_id') or '').strip(),
                 'subject': str(source.get('subject') or '').strip(),
                 'sender': str(source.get('sender') or '').strip(),
+                'truncated': bool(source.get('truncated')),
+                'body_truncated': bool(source.get('body_truncated')),
             }
     return out
 
@@ -145,15 +148,65 @@ def _valid_link(conn, user_id, action, event_id):
             _date(action['deadline']) == _date(event['start_time']))
 
 
+def _bound_context_for_amendment(target, source_id, source, source_timestamp,
+                                 old_value, old_clock, new_value, previous,
+                                 all_sources):
+    """Re-derive a school expansion from the exact original source only."""
+    try:
+        from bound_school_context import derive_bound_school_context
+        mailbox = str(target['source_mailbox_user_id'] or '').strip()
+        if not mailbox or mailbox != str(source.get('mailbox_user_id') or '').strip():
+            return None
+        origin = {}
+        if previous is not None:
+            provenance = json.loads(previous['provenance_json'] or '{}')
+            origin = provenance.get('amendment_identity_origin') or {}
+        if origin:
+            canonical = ((json.loads(previous['provenance_json'] or '{}').get(
+                'schedule_fields') or {}).get('start_time') or {})
+            if (not isinstance(origin, dict) or
+                    str(origin.get('source_mailbox_user_id') or '') != mailbox or
+                    str(origin.get('old_value') or '') != old_value or
+                    str(origin.get('target_title') or '') != str(target['title'] or '') or
+                    str(canonical.get('value') or '') != new_value or
+                    str(target['source_email_id'] or '') != source_id):
+                return None
+            original_id = str(origin.get('source_email_id') or '').strip()
+        else:
+            original_id = str(target['source_email_id'] or '').strip()
+            if not original_id or original_id == source_id:
+                return None
+        original = (all_sources or {}).get(original_id)
+        if original is None:
+            return None
+        raw_original = {
+            'gmail_id': original_id,
+            'source_mailbox_user_id': original.get('mailbox_user_id'),
+            'source_timestamp': original.get('timestamp'),
+            'subject': original.get('subject'),
+            'body': original.get('body'),
+            'truncated': bool(original.get('truncated')),
+            'body_truncated': bool(original.get('body_truncated')),
+        }
+        return derive_bound_school_context(
+            str(target['title'] or ''), old_value[:10], old_clock, raw_original,
+            expected_source_id=original_id, expected_mailbox=mailbox,
+            amendment_timestamp=source_timestamp)
+    except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def _self_contained_amendment_ok(update, target, source, source_timestamp,
-                                 previous=None):
+                                 previous=None, all_sources=None):
     """Validate the exceptional old-to-new source statement at write time."""
     try:
         from source_backed_amendments import (
             SOURCE_BACKED_AMENDMENT_PROOF, explicit_old_to_new,
-            has_all_identity_tokens, has_identity_phrase, names_day)
+            amendment_identity_matches, names_day)
         claim = update.get('_source_backed_amendment') or {}
         if claim.get('proof') is not SOURCE_BACKED_AMENDMENT_PROOF:
+            return False
+        if source.get('truncated') or source.get('body_truncated'):
             return False
         values = update.get('values') or {}
         if set(values) != {'start_time'}:
@@ -172,15 +225,21 @@ def _self_contained_amendment_ok(update, target, source, source_timestamp,
         old_clock, new_clock, body = amended
         old_value = _normalized_schedule_value('start_time', target['start_time'])
         new_value = _normalized_schedule_value('start_time', values.get('start_time'))
+        bound_context = _bound_context_for_amendment(
+            target, str(source.get('source_email_id') or ''), source,
+            source_timestamp, old_value, old_clock, new_value, previous,
+            all_sources)
         if (not old_value or not new_value or old_value == new_value or
                 old_value[:10] != new_value[:10] or
                 claim.get('old_value') != old_value or
                 claim.get('new_value') != new_value or
                 old_value[11:16] != old_clock or new_value[11:16] != new_clock or
                 not names_day(body, old_value[:10]) or
-                not has_all_identity_tokens(target['title'], body) or
-                not has_identity_phrase(target['title'], body)):
+                not amendment_identity_matches(
+                    target['title'], source.get('body'), old_value[:10],
+                    new_clock, bound_context)):
             return False
+        claim['_derived_bound_context'] = bound_context
         prior = _clock_value(source_timestamp)
         old_timestamp = _clock_value(
             previous['source_timestamp'] if previous is not None else
@@ -194,21 +253,23 @@ def _self_contained_amendment_ok(update, target, source, source_timestamp,
         return False
 
 
-def _source_backed_activity_detail(body):
+def _source_backed_activity_detail(title, body, day, new_clock,
+                                   bound_context=None):
     """Return one explicitly labelled companion activity, if unambiguous.
 
     An amendment can mention a separately timed pre-event activity.  Keep it
     as context, never as a second schedule change or inferred event clock.
     """
     try:
-        from source_backed_amendments import explicit_old_to_new
-        amended = explicit_old_to_new(body)
-        if not amended:
+        from source_backed_amendments import amendment_identity_context
+        context = amendment_identity_context(
+            title, body, day, new_clock, bound_context)
+        if not context:
             return ''
         matches = list(re.finditer(
             r'\b(?:events?|activities?)\s+start\s+at\s+'
             r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
-            amended[2], re.I))
+            context, re.I))
         return matches[0].group(0).strip() if len(matches) == 1 else ''
     except (AttributeError, TypeError, ValueError):
         return ''
@@ -455,7 +516,8 @@ def apply_state_updates(conn, user_id, updates, current_sources,
             'AND item_kind=? AND item_id=?', (user_id, kind, item_id)).fetchone()
         self_contained_amendment = bool(
             schedule_only and _self_contained_amendment_ok(
-                update, target, sources[source_id], source_timestamp, previous))
+                update, target, {**sources[source_id], 'source_email_id': source_id},
+                source_timestamp, previous, sources))
         if (schedule_only and update.get('_source_backed_amendment') and
                 not self_contained_amendment):
             _skip(result['skipped'], update, 'unproven_self_contained_amendment')
@@ -573,7 +635,11 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                         'source_subject': sources[source_id]['subject'],
                         'source_sender': sources[source_id]['sender'],
                     })
-                    activity_detail = _source_backed_activity_detail(source_body)
+                    activity_detail = _source_backed_activity_detail(
+                        target['title'], source_body, new_value[:10],
+                        new_value[11:16],
+                        (update.get('_source_backed_amendment') or {}).get(
+                            '_derived_bound_context'))
                     prior_description = str(target['description'] or '').strip()
                     if (activity_detail and activity_detail.casefold() not in
                             prior_description.casefold()):
@@ -613,6 +679,19 @@ def apply_state_updates(conn, user_id, updates, current_sources,
                 for field, _old_value, new_value, field_quote, _change_id
                 in accepted_schedule})
             provenance_row['schedule_fields'] = schedule_provenance
+            bound_context = ((update.get('_source_backed_amendment') or {}).get(
+                '_derived_bound_context'))
+            if self_contained_amendment and isinstance(bound_context, dict):
+                provenance_row['amendment_identity_origin'] = {
+                    'source_email_id': str(
+                        bound_context.get('source_email_id') or ''),
+                    'source_mailbox_user_id': str(
+                        bound_context.get('source_mailbox_user_id') or ''),
+                    'source_timestamp': str(
+                        bound_context.get('source_timestamp') or ''),
+                    'old_value': str(bound_context.get('old_value') or ''),
+                    'target_title': str(bound_context.get('target_title') or ''),
+                }
         provenance = json.dumps(provenance_row, sort_keys=True)
         conn.execute('''
             INSERT INTO briefing_item_state
@@ -724,5 +803,8 @@ def build_remember_state(conn, user_id):
             remembered['end_time'] = end_time
         if provenance.get('schedule_fields'):
             remembered['schedule_fields'] = provenance['schedule_fields']
+        if isinstance(provenance.get('amendment_identity_origin'), dict):
+            remembered['amendment_identity_origin'] = dict(
+                provenance['amendment_identity_origin'])
         out.append(remembered)
     return out
