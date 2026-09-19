@@ -107,6 +107,132 @@ def test_exact_existing_blank_source_is_authoritative_over_stale_writer_source(a
     assert rendered['source_mailbox_user_id'] == ''
 
 
+def test_exact_control_does_not_erase_proven_source_fields_when_store_is_blank(
+        account, monkeypatch):
+    """A proven writer row remains intact when a legacy store omits fields.
+
+    Exact control persistence is authoritative for durable parent state, but
+    older action rows and legacy event rows may not carry every source field.
+    A blank field from that store must not erase a source identity already
+    proven by the current message binding.
+    """
+    db, uid = account
+    source = {
+        'gmail_id': '1a23456789abcdef',
+        'subject': 'Synthetic source notice',
+        'sender': 'School <school@example.org>',
+        'mailbox': 'mailbox-controls',
+    }
+    existing = db.add_pending_event(
+        'proven-source-event', 'Pickup meeting', '2026-09-17 16:00',
+        user_id=uid, child_name='Jack', source_email_id=source['gmail_id'])
+    original_store = db.persist_digest_control_row
+
+    def legacy_store(user_id, kind, row, proposed_id):
+        stored = original_store(user_id, kind, row, proposed_id)
+        stored = dict(stored)
+        stored.update(source_subject='', source_sender='',
+                      source_mailbox_user_id='')
+        return stored
+
+    monkeypatch.setattr(db, 'persist_digest_control_row', legacy_store)
+    row = {
+        'title': 'Pickup meeting', 'date': '2026-09-17', 'time': '4:00 PM',
+        'child': 'Jack', 'gmail_id': source['gmail_id'],
+        'source_email_id': source['gmail_id'],
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_mailbox_user_id': source['mailbox'],
+        '_source_binding_ref': 'osrc_synthetic',
+        '_source_quote_proof': _SOURCE_QUOTE_PROOF,
+        '_source_quote_proof_source': (
+            source['gmail_id'], source['subject'], source['sender'],
+            source['mailbox']),
+    }
+
+    rendered = persist_one_brain_letter(
+        db, uid, {'events': [row]}, 'https://dailynest.io')['events'][0]
+
+    assert rendered['event_id'] == existing
+    assert {field: rendered[field] for field in (
+        'source_subject', 'source_sender', 'source_mailbox_user_id')} == {
+            'source_subject': source['subject'],
+            'source_sender': source['sender'],
+            'source_mailbox_user_id': source['mailbox'],
+        }
+
+
+def test_exact_control_does_not_erase_proven_source_id_when_store_is_blank(
+        account, monkeypatch):
+    db, uid = account
+    source = {
+        'gmail_id': '1a23456789abcdef',
+        'subject': 'Synthetic source notice',
+        'sender': 'School <school@example.org>',
+        'mailbox': 'mailbox-controls',
+    }
+    existing = db.add_pending_event(
+        'proven-source-id-event', 'Pickup meeting', '2026-09-17 16:00',
+        user_id=uid, child_name='Jack', source_email_id=source['gmail_id'])
+    original_store = db.persist_digest_control_row
+
+    def legacy_store(user_id, kind, row, proposed_id):
+        stored = dict(original_store(user_id, kind, row, proposed_id))
+        stored['source_email_id'] = ''
+        return stored
+
+    monkeypatch.setattr(db, 'persist_digest_control_row', legacy_store)
+    rendered = persist_one_brain_letter(db, uid, {'events': [{
+        'title': 'Pickup meeting', 'date': '2026-09-17', 'time': '4:00 PM',
+        'child': 'Jack', 'gmail_id': source['gmail_id'],
+        'source_email_id': source['gmail_id'],
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_mailbox_user_id': source['mailbox'],
+        '_source_binding_ref': 'osrc_synthetic',
+        '_source_quote_proof': _SOURCE_QUOTE_PROOF,
+        '_source_quote_proof_source': (
+            source['gmail_id'], source['subject'], source['sender'],
+            source['mailbox']),
+    }]}, 'https://dailynest.io')['events'][0]
+
+    assert rendered['event_id'] == existing
+    assert rendered['gmail_id'] == source['gmail_id']
+    assert rendered['source_email_id'] == source['gmail_id']
+
+
+def test_exact_control_carries_nonblank_authoritative_stored_source_fields(
+        account, monkeypatch):
+    db, uid = account
+    existing = db.add_pending_event(
+        'stored-authority-event', 'Pickup meeting', '2026-09-17 16:00',
+        user_id=uid, child_name='Jack', source_email_id='stored-source')
+    original_store = db.persist_digest_control_row
+    authoritative = {
+        'source_subject': 'Authoritative stored notice',
+        'source_sender': 'Stored School <stored@example.org>',
+        'source_mailbox_user_id': 'stored-mailbox',
+    }
+
+    def authoritative_store(user_id, kind, row, proposed_id):
+        stored = dict(original_store(user_id, kind, row, proposed_id))
+        stored.update(authoritative)
+        return stored
+
+    monkeypatch.setattr(db, 'persist_digest_control_row', authoritative_store)
+    rendered = persist_one_brain_letter(db, uid, {'events': [{
+        'title': 'Pickup meeting', 'date': '2026-09-17', 'time': '4:00 PM',
+        'child': 'Jack', 'gmail_id': 'stored-source',
+        'source_email_id': 'stored-source',
+        'source_subject': 'Writer notice',
+        'source_sender': 'Writer School <writer@example.org>',
+        'source_mailbox_user_id': 'writer-mailbox',
+    }]}, 'https://dailynest.io')['events'][0]
+
+    assert rendered['event_id'] == existing
+    assert {field: rendered[field] for field in authoritative} == authoritative
+
+
 def test_recovered_source_persists_and_mints_item_email_url(account):
     from digest_sender import DigestSender
     db, uid = account

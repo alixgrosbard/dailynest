@@ -1120,6 +1120,15 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
             list(accounting.get("unaccounted") or []) +
             [ref for ref in affected_refs if ref]))
 
+    source_accounting = parsed.get('_memory_source_accounting') or {}
+    if source_accounting.get('incomplete'):
+        missing = source_accounting.get('missing') or []
+        accounting.setdefault('unaccounted', []).extend(
+            item.get('source_email_id') or
+            f"email-{item.get('email_num')}" for item in missing)
+        accounting['unaccounted'] = list(dict.fromkeys(
+            accounting['unaccounted']))
+
     # The validators intentionally know about broader memory wire formats.
     # This private stage only applies context and supported event schedule
     # updates, so accepted values outside that contract stay visible.
@@ -1208,6 +1217,8 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
         "reviewed_refs": list(accounting.get("reviewed_refs") or []),
         "incomplete": bool(rejected or accounting.get("unaccounted") or
                             source_admissions["incomplete"]),
+        "source_accounting_incomplete": bool(
+            source_accounting.get('incomplete')),
     }
     if composition_chains:
         application["composition_chains"] = composition_chains
@@ -1312,6 +1323,24 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
             raise ValueError("unsupported typed event/action memory mutation")
     snapshot = copy.deepcopy(input_payload["snapshot"])
     application = response_payload["application"]
+    if application.get("source_accounting_incomplete"):
+        return {
+            "parsed": response_payload["parsed"],
+            "memory": {
+                "applied": [], "reused": [],
+                "rejected": list(application.get("rejected") or []) + [{
+                    "reason": "source_accounting_incomplete",
+                }],
+                "recovery": {"applied": [], "reused": [],
+                              "unresolved": []},
+                "composition": {"applied": [], "reused": [],
+                                 "rejected": [], "remaining": []},
+                "unaccounted": list(application.get("unaccounted") or []),
+                "reviewed_refs": list(application.get("reviewed_refs") or []),
+                "incomplete": True,
+                "source_accounting_incomplete": True,
+            },
+        }
     applied, reused, rejected = [], [], list(application.get("rejected") or [])
     admission_refs = list(application.get("admission_refs") or [])
     admission_keys = {ref["decision_key"] for ref in admission_refs}
@@ -1380,6 +1409,8 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         "unaccounted": list(application.get("unaccounted") or []),
         "reviewed_refs": list(application.get("reviewed_refs") or []),
         "incomplete": incomplete,
+        "source_accounting_incomplete": bool(
+            application.get("source_accounting_incomplete")),
     }
     # Display rows are a post-application server binding.  Never carry
     # provider-supplied rows through the frozen response; only the explicit

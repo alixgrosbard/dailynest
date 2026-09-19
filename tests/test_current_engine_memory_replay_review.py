@@ -9,6 +9,7 @@ import pytest
 from current_engine_memory_replay import (
     _day_incomplete_reasons,
     _persist_operational,
+    _restore_replay_source_proofs,
     _source_coverage,
     run_offline_replay,
 )
@@ -44,17 +45,28 @@ def _fixture(payload=None):
 
 
 def _event_payload():
+    from oneshot_source_binding import _ref
+    source_ref = _ref(
+        "replay-review@example.com", "mail-1", "gmail", 0,
+        "Maya soccer practice is Tuesday at 4 PM.")
     return {
         "summary": "Maya has soccer practice.",
-        "events": [{
-            "title": "Soccer practice",
-            "date": "2026-09-15",
-            "time": "",
-            "child": "Maya",
-            "gmail_id": "mail-1",
-            "source_kind": "email",
-            "source_ref": "mail-1",
-            "source_quote": "Maya soccer practice is Tuesday at 4 PM.",
+        "events": [],
+        "source_groups": [{
+            "source_ref": source_ref,
+            "events": [{
+                "title": "Soccer practice",
+                "date": "2026-09-15",
+                "time": "",
+                "child": "Maya",
+                "source_kind": "email",
+                "source_evidence": {
+                    "identity": "Maya soccer practice",
+                    "date": "Tuesday",
+                    "time": "4 PM",
+                },
+            }],
+            "action_items": [],
         }],
         "action_items": [],
         "schedule_changes": [],
@@ -79,6 +91,61 @@ def _cleanup_replay(root):
 def _task_root(prefix):
     return (Path(tempfile.gettempdir()).resolve() /
             f"{prefix}-{uuid.uuid4().hex}")
+
+
+def _checkpoint_event_row(source, source_ref):
+    return {
+        'title': 'Soccer practice', 'date': '2026-09-15', 'time': '4 PM',
+        'source_kind': 'email', 'source_ref': source_ref,
+        'source_email_id': source['gmail_id'],
+        'source_subject': source['subject'], 'source_sender': '',
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        '_source_binding_ref': source_ref, 'source_quote': source['body'],
+        'source_evidence': {
+            'identity': 'Soccer practice is on 2026-09-15',
+            'date': '2026-09-15', 'time': '4 PM',
+        },
+    }
+
+
+def test_replay_proof_restore_rebinds_against_current_source_registry():
+    from oneshot_source_binding import _ref
+
+    source = _source(body='Soccer practice is on 2026-09-15 at 4 PM.')
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    parsed = {'events': [_checkpoint_event_row(source, source_ref)],
+              'action_items': []}
+
+    restored = _restore_replay_source_proofs(
+        parsed, [source], account_scope='replay-review@example.com',
+        mailbox_user_id='mailbox-a')
+
+    assert restored['events'][0].get('_source_quote_proof') is not None
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('source_subject', 'Tampered subject'),
+    ('source_sender', 'attacker@example.org'),
+    ('source_quote', 'Tampered quote'),
+    ('date', '2026-09-16'),
+    ('source_ref', 'osrc_tampered'),
+])
+def test_replay_proof_restore_fails_closed_for_tampered_source_metadata(
+        field, value):
+    from oneshot_source_binding import _ref
+
+    source = _source(body='Soccer practice is on 2026-09-15 at 4 PM.')
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    row = _checkpoint_event_row(source, source_ref)
+    row[field] = value
+
+    restored = _restore_replay_source_proofs(
+        {'events': [row], 'action_items': []}, [source],
+        account_scope='replay-review@example.com', mailbox_user_id='mailbox-a')
+
+    assert '_source_quote_proof' not in restored['events'][0]
 
 
 def test_normalized_memory_event_update_is_rejected_before_coordinator_write(
@@ -280,6 +347,103 @@ def test_current_source_metadata_without_trusted_receipt_is_not_complete(
     assert coverage["status"] != "complete", case
     assert coverage["missing"] or coverage["unmeasured"], case
 
+
+def test_published_preset_calendar_row_is_authoritative_without_gmail_source():
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Maya", "school": "ECFS"}], "2026-08-23")
+    assert any("Yom Kippur" in event["title"]
+               for event in parsed["events"])
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage == {
+        "status": "complete", "missing": [], "unmeasured": [],
+        "row_count": 3,
+    }
+
+
+def test_altered_preset_calendar_row_is_held_without_gmail_source():
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Maya", "school": "ECFS"}], "2026-08-23")
+    row = next(event for event in parsed["events"]
+               if "Yom Kippur" in event["title"])
+    row["date"] = "2026-09-22"
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"] == [{
+        "kind": "event",
+        "source_id": "",
+        "reason": "invalid_school_calendar_provenance",
+    }]
+
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("title", "Invented closure"),
+    ("end_date", "2026-09-22"),
+    ("description", "Invented description"),
+    ("location", "Invented school"),
+    ("child", "Other child"),
+    ("time", "9:00 AM"),
+    ("gmail_id", "forged-mail"),
+])
+def test_calendar_provenance_holds_visible_or_authority_mutations(field, value):
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Maya", "school": "ECFS"}], "2026-08-23")
+    row = next(event for event in parsed["events"]
+               if "Yom Kippur" in event["title"])
+    row[field] = value
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage["status"] == "incomplete"
+    assert any(item["reason"] == "invalid_school_calendar_provenance"
+               for item in coverage["missing"])
+
+
+def test_calendar_authority_does_not_bypass_action_item_source_gate():
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Maya", "school": "ECFS"}], "2026-08-23")
+    row = next(event for event in parsed["events"]
+               if "Yom Kippur" in event["title"])
+    parsed["events"] = []
+    parsed["action_items"] = [dict(row, task=row["title"])]
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"][0]["reason"] == "invalid_school_calendar_provenance"
+
+
+def test_calendar_provenance_rejects_conflicting_calendar_keys():
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Maya", "school": "ECFS"}], "2026-08-23")
+    row = next(event for event in parsed["events"]
+               if "Yom Kippur" in event["title"])
+    row["school_calendar_key"] = "another-school"
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage["status"] == "incomplete"
+    assert any(item["reason"] == "invalid_school_calendar_provenance"
+               for item in coverage["missing"])
 
 def test_replay_marks_html_text_accounting_mismatch_incomplete(
         tmp_path, monkeypatch):

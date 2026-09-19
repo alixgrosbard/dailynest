@@ -17,6 +17,15 @@ def test_window_merge_keeps_same_gmail_id_from_distinct_mailboxes():
     assert od._merge_window_emails(recent, older) == [recent[0], older[0]]
 
 
+def test_window_reconstruction_stamps_fetch_mailbox_user_when_details_omit_it():
+    row = od._window_email_from_details(
+        'gmail-1', {'sender': 'School <school@example.org>',
+                    'subject': 'Update', 'body': 'A real update.'},
+        user_id='mailbox-user-1')
+
+    assert row['source_mailbox_user_id'] == 'mailbox-user-1'
+
+
 def _emails():
     return [{
         'gmail_id': 'gmail-root-1',

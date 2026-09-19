@@ -135,6 +135,10 @@ def _payload_for(spec, arm, day, snapshot, sources):
                 "child": "Maya", "source_email_num": 1,
                 "source_quote": quote,
             }] if sources else []),
+            # The harness fallback is intentionally untrusted synthetic data.
+            # Mark its source as reviewed so it cannot masquerade as a
+            # provider-backed source-bound candidate.
+            "ignored_email_nums": ([1] if sources else []),
             "action_items": [], "schedule_changes": [],
             "items_to_bring": [], "coming_up": [],
         }
@@ -459,6 +463,80 @@ def _trusted_source_receipts(parsed, sources):
     return receipts
 
 
+def _restore_replay_source_proofs(parsed, sources, *, account_scope,
+                                  mailbox_user_id):
+    """Revalidate checkpoint rows before restoring process-local proof.
+
+    Checkpoint JSON is untrusted. Rebind each current-email row against a
+    registry built from the immutable source list and the replay account, then
+    restore the singleton proof only when the serialized source metadata still
+    agrees with that registry and the cited evidence.
+    """
+    import oneshot_digest
+    from oneshot_source_binding import (SourceBindingError, bind_parsed_rows,
+                                        build_registry)
+
+    registry = build_registry(
+        sources or [], account_scope, mailbox_user_id=mailbox_user_id)
+
+    def _normal(value):
+        return re.sub(r'\s+', ' ', str(value or '').strip()).casefold()
+
+    def _explicit_dates(value):
+        return set(re.findall(r'\b20\d{2}-\d{2}-\d{2}\b',
+                              str(value or '')))
+
+    for kind in ('events', 'action_items'):
+        for row in parsed.get(kind) or []:
+            if not isinstance(row, dict):
+                continue
+            row.pop('_source_quote_proof', None)
+            row.pop('_source_quote_proof_source', None)
+            binding_ref = str(row.get('_source_binding_ref') or '').strip()
+            source_ref = str(row.get('source_ref') or '').strip()
+            entry = registry.by_ref.get(source_ref)
+            try:
+                if not binding_ref or not source_ref or binding_ref != source_ref:
+                    raise SourceBindingError('checkpoint source ref mismatch')
+                if entry is None:
+                    raise SourceBindingError('checkpoint source ref unknown')
+                expected = {
+                    'source_email_id': entry.root_gmail_id,
+                    'gmail_id': entry.root_gmail_id,
+                    'source_subject': entry.subject,
+                    'source_sender': entry.sender,
+                    'source_mailbox_user_id': entry.mailbox_user_id,
+                }
+                for field, expected_value in expected.items():
+                    if (field in row and
+                            str(row.get(field) or '').strip() !=
+                            str(expected_value or '').strip()):
+                        raise SourceBindingError(
+                            f'checkpoint {field} does not match source')
+                quote = str(row.get('source_quote') or '').strip()
+                if quote and _normal(quote) not in _normal(
+                        '\n'.join((entry.subject, entry.body))):
+                    raise SourceBindingError('checkpoint source quote mismatch')
+                evidence = row.get('source_evidence')
+                if not isinstance(evidence, dict):
+                    raise SourceBindingError('checkpoint source evidence missing')
+                row_dates = _explicit_dates(row.get('date') or
+                                             row.get('deadline'))
+                evidence_dates = _explicit_dates(evidence.get('date'))
+                if evidence_dates and row_dates and not evidence_dates <= row_dates:
+                    raise SourceBindingError('checkpoint date mismatch')
+                candidate = copy.deepcopy(row)
+                bind_parsed_rows({kind: [candidate]}, registry,
+                                 require_groups=False)
+            except (SourceBindingError, TypeError, ValueError):
+                continue
+            row['_source_quote_proof'] = oneshot_digest._SOURCE_QUOTE_PROOF
+            row['_source_quote_proof_source'] = (
+                entry.root_gmail_id, entry.subject, entry.sender,
+                entry.mailbox_user_id)
+    return parsed
+
+
 def _source_receipt_matches(kind, row, sources, receipts):
     source_id = str(row.get("gmail_id") or row.get("source_email_id") or "").strip()
     source_matches = [source for source in sources
@@ -477,6 +555,67 @@ def _source_receipt_matches(kind, row, sources, receipts):
         receipt.get("source_body_digest") == source_body_digest
         for receipt in receipts
     )
+
+
+def _published_preset_calendar_row(row):
+    """Return whether a calendar row matches a known published preset.
+
+    Calendar rows do not have Gmail ids. The marker is only a hint because a
+    replay fixture can forge it, so the row must also match the canonical
+    preset key, date, title, end date, and kind.
+    """
+    if not isinstance(row, dict) or row.get("_school_calendar") is not True:
+        return False
+    if str(row.get("source") or "").strip() != "school_calendar":
+        return False
+    if str(row.get("gmail_id") or row.get("source_email_id") or "").strip():
+        return False
+    stamped_key = str(row.get("_school_calendar_key") or "").strip()
+    public_key = str(row.get("school_calendar_key") or "").strip()
+    if stamped_key and public_key and stamped_key != public_key:
+        return False
+    key = stamped_key or public_key
+    date = str(row.get("date") or "")[:10]
+    end_date = str(row.get("end_date") or "")[:10]
+    title = str(row.get("title") or "").strip()
+    kind = str(row.get("_school_calendar_kind") or "").strip()
+    children = row.get("_school_calendar_children")
+    if (not key or not date or not title or not kind or
+            not isinstance(children, list) or not children or
+            not all(isinstance(child, str) and child.strip() for child in children)):
+        return False
+    expected_child = children[0].strip() if len(children) == 1 else "Family"
+    if (str(row.get("description") or "").strip() !=
+            "Published school calendar" or
+            not str(row.get("location") or "").strip() or
+            str(row.get("child") or "").strip() != expected_child or
+            str(row.get("time") or "").strip()):
+        return False
+    try:
+        import school_calendar
+        presets = school_calendar.PRESETS.values()
+        for preset in presets:
+            preset_key = school_calendar.school_key(
+                preset.get("school_key") or preset.get("school_name"))
+            if preset_key != key:
+                continue
+            school_name = str(preset.get("school_name") or "").strip()
+            if str(row.get("location") or "").strip() != school_name:
+                return False
+            for published in preset.get("dates") or ():
+                if not isinstance(published, dict):
+                    continue
+                published_end = str(published.get("end_date") or "")[:10]
+                if (str(published.get("date") or "")[:10] == date and
+                        str(published.get("title") or "").strip() == title and
+                        published_end == end_date and
+                        str(published.get("kind") or
+                            school_calendar.classify(published.get("title"))) == kind):
+                    return True
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return False
+
 
 
 def _source_coverage(parsed, sources, trusted_receipts=None):
@@ -502,10 +641,19 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
                               receipt.get("source_id") == source_id]
         receipt_match = _source_receipt_matches(
             kind, row, sources, trusted_receipts)
+        calendar_provenance = (kind == "event" and
+                               _published_preset_calendar_row(row))
         authoritative_proof = (
+            calendar_provenance or
             verified_source_update(row) is not None or
             receipt_match)
-        if receipt_candidates and not receipt_match:
+        if (row.get("_school_calendar") is True and
+                not calendar_provenance):
+            missing.append({"kind": kind, "source_id": source_id,
+                            "reason": "invalid_school_calendar_provenance"})
+        elif calendar_provenance:
+            continue
+        elif receipt_candidates and not receipt_match:
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "source_proof_changed"})
         elif not source_id or (not quote and not authoritative_proof):
@@ -707,11 +855,28 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
             effective_timezone = initial_state["user"].get("timezone")
             if not effective_timezone:
                 raise OfflineReplayError("fixture timezone did not persist")
+            # Keep immutable source receipts across a no-new-mail continuation.
+            receipt_sources = []
+            receipt_source_keys = set()
+            receipt_ledger = []
             for day_info in days:
                 day = day_info["as_of"]
                 sources = day_info["sources"]
                 provider_snapshot = {"value": {}}
                 trusted_source_receipts = []
+                for source in sources:
+                    if not isinstance(source, dict):
+                        continue
+                    source_key = (
+                        str(source.get("gmail_id") or source.get("id") or "").strip(),
+                        str(source.get("source_mailbox_user_id") or
+                            source.get("mailbox_user_id") or "").strip(),
+                        str(source.get("source_timestamp") or
+                            source.get("received_at") or source.get("date") or "").strip(),
+                    )
+                    if source_key not in receipt_source_keys:
+                        receipt_source_keys.add(source_key)
+                        receipt_sources.append(copy.deepcopy(source))
 
                 def payload_factory(attempt, call):
                     if provider_factory is not None:
@@ -775,8 +940,6 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         if _typed_event_updates(result):
                             raise UnsupportedOwnershipError(
                                 "unsupported_ownership: typed event update")
-                        trusted_source_receipts[:] = _trusted_source_receipts(
-                            result, frozen_sources)
                         return result or {
                             "summary": "", "events": [], "action_items": [],
                             "schedule_changes": [], "items_to_bring": [],
@@ -791,6 +954,25 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             acceptance_time=f"{day} 12:00:00")
                         parsed = stage["parsed"]
                         memory = stage["memory"]
+                        parsed = _restore_replay_source_proofs(
+                            parsed, sources, account_scope=email,
+                            mailbox_user_id=user_id)
+                        from oneshot_digest import (
+                            _validate_memory_source_accounting)
+                        source_accounting = (
+                            _validate_memory_source_accounting(parsed, sources))
+                        parsed['_memory_source_accounting'] = source_accounting
+                        if source_accounting.get('incomplete'):
+                            memory['source_accounting_incomplete'] = True
+                            memory['incomplete'] = True
+                            memory.setdefault('unaccounted', []).extend(
+                                item['source_email_id'] or
+                                f"email-{item['email_num']}"
+                                for item in source_accounting['missing'])
+                            memory['unaccounted'] = list(dict.fromkeys(
+                                memory['unaccounted']))
+                            memory.setdefault('rejected', []).append({
+                                'reason': 'source_accounting_incomplete'})
                     except Exception as exc:
                         errors.append(f"{type(exc).__name__}: {exc}")
                         parsed = {"summary": "", "events": [],
@@ -810,6 +992,9 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             else "writer_failure")
                     else:
                         writer_phase = "completed"
+                    if memory.get("source_accounting_incomplete"):
+                        writer_phase = "failed"
+                        writer_failure_kind = "source_accounting_incomplete"
                     if memory.get("rejected"):
                         memory["incomplete"] = True
 
@@ -845,6 +1030,15 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                             writer_failure_kind = "writer_failure"
 
                 parsed = parsed if isinstance(parsed, dict) else {}
+                # The normal route may add canonical binding fields or reshape
+                # rows. Recompute after that route, then carry exact receipts
+                # into later no-new-mail coverage checks.
+                if writer_phase == "completed":
+                    trusted_source_receipts = _trusted_source_receipts(
+                        parsed, sources)
+                    receipt_ledger.extend(
+                        item for item in trusted_source_receipts
+                        if item not in receipt_ledger)
                 if writer_phase == "failed":
                     persistence = {
                         "attempted": False, "completed": False,
@@ -939,7 +1133,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         evidence["provider_status"][
                             "aggregate_accounting"] = aggregate_status
                 evidence["source_coverage"] = _source_coverage(
-                    parsed, sources, trusted_source_receipts)
+                    parsed, receipt_sources, receipt_ledger)
                 # Persist each evidence item independently. If a renderer or
                 # persistence phase failed, the diagnostic artifacts still
                 # survive and identify the missing phase.

@@ -320,6 +320,19 @@ def test_authoritative_bound_source_proof_counts_without_quote_text():
     }
 
 
+def test_deepcopied_bound_source_proof_survives_normal_route():
+    import copy
+    import oneshot_digest
+
+    row = _bound_source_row(oneshot_digest._SOURCE_QUOTE_PROOF)
+    copied = copy.deepcopy(row)
+
+    assert oneshot_digest.verified_source_update(copied) is None
+    restored = oneshot_digest._restore_source_quote_proof_identity(
+        {'events': [copied], 'action_items': []})['events'][0]
+    assert oneshot_digest.verified_source_update(restored) is not None
+
+
 def _bound_source_row(proof):
     import oneshot_digest
 
@@ -481,10 +494,11 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
     })
     first["source_groups"] = [{
         "source_ref": "mail-1",
-        "events": [{
-            "title": "Soccer practice", "date": "2026-09-15",
-            "time": "4:00 PM", "child": "Maya",
-            "source_evidence": {
+            "events": [{
+                "title": "Soccer practice", "date": "2026-09-15",
+                "time": "4:00 PM", "child": "Maya",
+                "source_kind": "email",
+                "source_evidence": {
                 "identity": "Maya soccer practice",
                 "date": "Tuesday", "time": "4 PM",
             },
@@ -569,6 +583,235 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
         assert "Aunt Maya may pick up Maya" in day2_result[
             "parsed"]["_memory_context_rows"][0]["fields"]["instructions"]
         assert result["mode"] == "offline_provider_double"
+    finally:
+        _cleanup_replay(root)
+
+
+def test_replay_holds_memory_when_a_current_source_is_unaccounted():
+    root = _task_root()
+    fixture = _fixture()
+    fixture['days'][0]['sources'] = [
+        _source('mail-1', 'Maya soccer practice is Tuesday at 4 PM.'),
+        _source('mail-2', 'The office is closed Friday.'),
+    ]
+
+    def provider_factory(**request):
+        if request['day'] == '2026-09-16':
+            return {'summary': '', 'events': [], 'action_items': [],
+                    'schedule_changes': [], 'items_to_bring': [],
+                    'coming_up': []}
+        return {
+            'summary': 'Maya has soccer practice.',
+            'events': [{
+                'title': 'Soccer practice', 'date': '2026-09-15',
+                'time': '4:00 PM', 'child': 'Maya',
+                'source_email_num': 1,
+                'source_kind': 'email',
+                'source_quote': 'Maya soccer practice is Tuesday at 4 PM.',
+            }],
+            'action_items': [], 'schedule_changes': [],
+            'items_to_bring': [], 'coming_up': [],
+        }
+
+    try:
+        result = run_offline_replay(
+            fixture, task_root=root, provider_factory=provider_factory,
+            _portable_root=True)
+        memory_day = result['arms']['memory']['days']['2026-09-15']
+
+        assert memory_day['memory']['incomplete'] is True
+        assert memory_day['evidence']['writer_failure_kind'] == (
+            'source_accounting_incomplete')
+        assert memory_day['persistence']['completed'] is False
+        assert all(value == 0 for value in
+                   memory_day['persistence']['after']['counts'].values())
+        assert memory_day['parsed']['_memory_source_accounting']['missing']
+    finally:
+        _cleanup_replay(root)
+
+
+def test_replay_accepts_explicitly_ignored_current_source():
+    root = _task_root()
+    fixture = _fixture()
+    fixture['days'][0]['sources'] = [
+        _source('mail-1', 'Maya soccer practice is Tuesday at 4 PM.'),
+        _source('mail-2', 'The office is closed Friday.'),
+    ]
+
+    def provider_factory(**request):
+        if request['day'] == '2026-09-16':
+            return {'summary': '', 'events': [], 'action_items': [],
+                    'schedule_changes': [], 'items_to_bring': [],
+                    'coming_up': []}
+        prompt = '\n'.join(
+            str(message.get('content') or '')
+            for message in (request['call'].get('messages') or [])
+            if isinstance(message, dict))
+        source_refs = re.findall(
+            r'Source ref: (osrc_[A-Za-z0-9]+)', prompt)
+        return {
+            'summary': 'Maya has soccer practice.',
+            'events': [],
+            'action_items': [], 'schedule_changes': [],
+            'items_to_bring': [], 'coming_up': [],
+            'ignored_email_nums': [2],
+            'source_groups': [{
+                'source_ref': source_refs[0],
+                    'events': [{
+                        'title': 'Soccer practice', 'date': '2026-09-15',
+                        'time': '4:00 PM', 'child': 'Maya',
+                        'source_evidence': {
+                            'identity': 'Maya soccer practice',
+                            'date': 'Tuesday', 'time': '4 PM',
+                        },
+                    }],
+                'action_items': [],
+            }, {
+                'source_ref': source_refs[1],
+                'events': [], 'action_items': [],
+            }],
+        }
+
+    try:
+        result = run_offline_replay(
+            fixture, task_root=root, provider_factory=provider_factory,
+            _portable_root=True)
+        memory_day = result['arms']['memory']['days']['2026-09-15']
+
+        assert memory_day['memory']['incomplete'] is False
+        assert memory_day['parsed']['_memory_source_accounting'] == {
+            'incomplete': False, 'missing': [], 'accounted': [1, 2],
+            'ignored_email_nums': [2],
+        }
+    finally:
+        _cleanup_replay(root)
+
+
+def test_synthetic_bundle_replay_has_auditable_bplus_quality_gate():
+    """Exercise the local writer seam with analogous event/action/context facts.
+
+    The score is deliberately hand-derived from this synthetic fixture. It is
+    not a production quality claim and contains no founder fixture facts.
+    """
+    root = _task_root()
+    fixture = _fixture()
+    fixture["days"][0]["sources"] = [
+        _source("mail-event", "Maya soccer practice is Tuesday at 4 PM."),
+        _source("mail-action", "Return the library book by Friday."),
+        _source("mail-context", "Aunt May picks up Maya at side door."),
+    ]
+
+    expected = {
+        "event_persisted": False,
+        "action_persisted": False,
+        "context_admitted": False,
+        "event_source_bound": False,
+        "action_source_bound": False,
+        "context_source_bound": False,
+        "source_accounting_complete": False,
+        "no_unaccounted": False,
+        "no_duplicate_operational_rows": False,
+        "deadline_exact": False,
+    }
+
+    def provider_factory(**request):
+        prompt = "\n".join(
+            str(message.get("content") or "")
+            for message in (request["call"].get("messages") or [])
+            if isinstance(message, dict))
+        source_refs = re.findall(
+            r"Source ref: (osrc_[A-Za-z0-9]+)", prompt)
+        if request["day"] == "2026-09-16":
+            memory_refs = list(dict.fromkeys(re.findall(
+                r'"memory_ref"\s*:\s*"(mem_[^"]+)', prompt)))
+            display_ref = memory_refs[0] if memory_refs else ""
+            return {
+                "summary": "The pickup policy remains active.",
+                "events": [], "action_items": [],
+                "schedule_changes": [], "items_to_bring": [],
+                "coming_up": [],
+                "memory_decisions": {
+                    "reviewed_refs": memory_refs,
+                    "context_display_requests": ([{
+                        "section": "Today", "memory_ref": display_ref,
+                        "revision": 0, "title": "Pickup policy",
+                        "fields": {"instructions":
+                                   "Aunt May picks up Maya at side door."},
+                    }] if display_ref else []),
+                },
+            }
+        return {
+            "summary": "Soccer and library reminders.",
+            "events": [], "action_items": [],
+            "schedule_changes": [], "items_to_bring": [],
+            "coming_up": [],
+            "source_groups": [{
+                "source_ref": source_refs[0],
+                "events": [{
+                    "title": "Soccer practice", "date": "2026-09-15",
+                    "time": "4:00 PM", "child": "Maya",
+                    "source_evidence": {"identity": "soccer practice",
+                                        "date": "Tuesday", "time": "4 PM"},
+                }], "action_items": [],
+            }, {
+                "source_ref": source_refs[1], "events": [],
+                "action_items": [{
+                    "task": "Return library book", "deadline": "2026-09-18",
+                    "child": "Maya",
+                    "source_evidence": {"identity": "library book",
+                                        "date": "Friday"},
+                }],
+            }, {
+                "source_ref": source_refs[2], "events": [], "action_items": [],
+            }],
+            "new_context_proposals": [{
+                "response_ref": "pickup-policy",
+                "reason": "Remember this pickup policy.",
+                "fields": {"instructions":
+                           "Aunt May picks up Maya at side door."},
+                "source_email_id": "mail-context",
+                "source_mailbox_user_id": "mailbox-a",
+                "source_timestamp": "2026-09-15 08:00:00",
+                "evidence_quote": "Aunt May picks up Maya at side door.",
+                "field_quotes": {"instructions":
+                                 "Aunt May picks up Maya at side door."},
+            }],
+        }
+
+    try:
+        result = run_offline_replay(
+            fixture, task_root=root, provider_factory=provider_factory,
+            _portable_root=True)
+        day1 = result["arms"]["memory"]["days"]["2026-09-15"]
+        day2 = result["arms"]["memory"]["days"]["2026-09-16"]
+        rows = day1["persistence"]["after"]["rows"]
+        event = rows["pending_events"][0]
+        action = rows["action_items"][0]
+        applied = day1["memory"]["applied"]
+        expected.update({
+            "event_persisted": len(rows["pending_events"]) == 1,
+            "action_persisted": len(rows["action_items"]) == 1,
+            "context_admitted": any(item.get("action") == "create"
+                                     for item in applied),
+            "event_source_bound": event.get("source_email_id") == "mail-event",
+            "action_source_bound": action.get("source_email_id") == "mail-action",
+            "context_source_bound": any(item.get("source_email_id") ==
+                                         "mail-context" for item in applied),
+            "source_accounting_complete": (
+                day1["parsed"]["_memory_source_accounting"]["incomplete"]
+                is False),
+            "no_unaccounted": not day1["memory"].get("unaccounted") and
+                              not day2["memory"].get("unaccounted"),
+            "no_duplicate_operational_rows": (
+                day2["persistence"]["after"]["counts"]["pending_events"] == 1
+                and day2["persistence"]["after"]["counts"]["action_items"] == 1),
+            "deadline_exact": action.get("deadline", "")[:10] == "2026-09-18",
+        })
+        score = sum(expected.values()) / len(expected)
+        assert score >= 0.90, {"score": score, "facts": expected}
+        assert result["arms"]["memory"]["external_effects"] == {
+            "customer_db": False, "provider": False, "delivery": False,
+        }
     finally:
         _cleanup_replay(root)
 

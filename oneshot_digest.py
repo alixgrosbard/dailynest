@@ -1657,6 +1657,12 @@ def _typed_memory_block(snapshot):
             'A current source may support remembering a pickup policy, '
             'contact, or instruction as private context without inventing a '
             'date, event, task, or customer-visible row.' if empty else ''))
+    contract += (
+        ' When a current source contains standing instructions, a contact, or '
+        'policy that does not belong in events or action_items, emit a '
+        'source-bound new_context_proposals entry for it. On a no-new-email '
+        'day, reviewed_refs must include every exact memory_ref on this page; '
+        'do not silently omit a stored fact.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
@@ -1729,31 +1735,8 @@ def _memory_pages(snapshot, page_size=24):
         return []
     facts = [fact for fact in snapshot.get('facts') or []
              if isinstance(fact, dict) and fact.get('memory_ref')]
-    if not facts:
-        # An explicitly supplied empty snapshot is a meaningful first
-        # admission pass.  Keep one empty page so the writer receives the
-        # context contract and can propose a source-backed fact.
-        page = dict(snapshot)
-        manifest = dict(snapshot.get('manifest') or {})
-        manifest.update({'page_index': 0, 'page_count': 1,
-                         'page_refs': [],
-                         'supplied_refs': list(manifest.get('supplied_refs') or [])})
-        page['facts'] = []
-        page['_memory_index'] = []
-        page['manifest'] = manifest
-        page['_memory_index_capacity'] = {
-            'status': 'complete', 'chars': 2, 'max_chars': 16000, 'refs': 0}
-        serialized_chars = len(json.dumps(
-            page, sort_keys=True, default=str, separators=(',', ':')))
-        page['_memory_capacity'] = {
-            'status': ('complete' if serialized_chars <= 32768 else 'exceeded'),
-            'chars': serialized_chars, 'max_chars': 32768,
-            'index_status': 'complete'}
-        if serialized_chars > 32768:
-            page['_memory_capacity_error'] = True
-        return [page]
+    page_capacity = 32768
     size = max(1, int(page_size or 24))
-    pages = [facts[i:i + size] for i in range(0, len(facts), size)]
     refs = [str(fact['memory_ref']) for fact in facts]
     memory_index = [{
         'memory_ref': str(fact.get('memory_ref') or ''),
@@ -1773,38 +1756,110 @@ def _memory_pages(snapshot, page_size=24):
     } for fact in facts]
     index_json = json.dumps(memory_index, sort_keys=True, default=str,
                             separators=(',', ':'))
-    # The index is a compact identity/context bridge for later source chunks,
-    # not a second copy of the memory page.  Keep a finite budget and report
-    # overflow explicitly rather than silently dropping arbitrary refs.
-    index_capacity = 16000
-    index_ok = len(index_json) <= index_capacity
-    page_capacity = 32768
-    result = []
-    for page_index, page_facts in enumerate(pages):
-        page = dict(snapshot)
+    index_chars = len(index_json)
+
+    # The identity index is deliberately complete on every page. It is the
+    # bridge that lets a later source page update a fact that appeared on an
+    # earlier page. A large index is a genuine unsplittable failure, unlike a
+    # large collection of facts, which can be paginated.
+    index_ok = index_chars <= page_capacity
+
+    # Do not copy page-local bookkeeping from an already prepared page into a
+    # new page. This keeps the serialized budget about the actual payload and
+    # avoids recursively carrying an old capacity error forward.
+    page_base = {key: value for key, value in snapshot.items()
+                 if key not in {'_memory_index', '_memory_index_capacity',
+                                '_memory_capacity', '_memory_capacity_error'}}
+
+    def _page(page_facts, page_index, page_count, capacity_error=False):
+        page = dict(page_base)
         page['facts'] = page_facts
         page['_memory_index'] = list(memory_index) if index_ok else []
         page['_memory_index_capacity'] = {
             'status': 'complete' if index_ok else 'exceeded',
-            'chars': len(index_json), 'max_chars': index_capacity,
+            'chars': index_chars, 'max_chars': page_capacity,
             'refs': len(memory_index) if index_ok else 0,
         }
         page_manifest = dict(snapshot.get('manifest') or {})
         page_manifest.update({
-            'page_index': page_index, 'page_count': len(pages),
+            'page_index': page_index, 'page_count': page_count,
             'page_refs': [str(fact['memory_ref']) for fact in page_facts],
             'supplied_refs': refs,
         })
         page['manifest'] = page_manifest
-        serialized_chars = len(json.dumps(
-            page, sort_keys=True, default=str, separators=(',', ':')))
         page['_memory_capacity'] = {
-            'status': ('complete' if index_ok and
-                       serialized_chars <= page_capacity else 'exceeded'),
-            'chars': serialized_chars, 'max_chars': page_capacity,
+            'status': 'complete', 'chars': 0, 'max_chars': page_capacity,
             'index_status': 'complete' if index_ok else 'exceeded',
         }
-        if not index_ok or serialized_chars > page_capacity:
+        if capacity_error or not index_ok:
+            page['_memory_capacity_error'] = True
+        # The recorded size is part of the serialized payload, so measure
+        # once more after storing it. The number of digits is stable after a
+        # small fixed-point loop and the final returned page is what we test.
+        serialized_chars = 0
+        for _ in range(4):
+            serialized_chars = len(json.dumps(
+                page, sort_keys=True, default=str, separators=(',', ':')))
+            if page['_memory_capacity']['chars'] == serialized_chars:
+                break
+            page['_memory_capacity']['chars'] = serialized_chars
+        return page, serialized_chars
+
+    if not facts:
+        # An explicitly supplied empty snapshot is a meaningful first
+        # admission pass. Keep one empty page so the writer receives the
+        # context contract and can propose a source-backed fact.
+        page, serialized_chars = _page([], 0, 1)
+        if serialized_chars > page_capacity:
+            page['_memory_capacity']['status'] = 'exceeded'
+            page['_memory_capacity_error'] = True
+        return [page]
+
+    def _partition(page_count):
+        pages = []
+        current = []
+        for fact in facts:
+            if len(current) >= size:
+                pages.append(current)
+                current = []
+            candidate, serialized_chars = _page(
+                current + [fact], len(pages), page_count)
+            if serialized_chars <= page_capacity:
+                current.append(fact)
+                continue
+            if not current:
+                # One fact plus the complete identity index cannot fit. Do
+                # not drop it or silently mark it accounted.
+                page, _ = _page([fact], len(pages), page_count,
+                                capacity_error=True)
+                page['_memory_capacity']['status'] = 'exceeded'
+                return None, page
+            pages.append(current)
+            current = [fact]
+        if current:
+            pages.append(current)
+        return pages, None
+
+    # Page count is part of the serialized manifest. Iterate until the count
+    # used for measuring each candidate matches the resulting count.
+    page_count = max(1, -(-len(facts) // size))
+    for _ in range(len(facts) + 1):
+        pages, error_page = _partition(page_count)
+        if error_page is not None:
+            return [error_page]
+        if len(pages) == page_count:
+            break
+        page_count = len(pages)
+
+    result = []
+    for page_index, page_facts in enumerate(pages):
+        page, serialized_chars = _page(
+            page_facts, page_index, len(pages))
+        if serialized_chars > page_capacity:
+            # This should only happen if the manifest page count grew during
+            # the final rebuild. Return an explicit fail-closed page rather
+            # than emitting a page whose refs cannot be trusted.
+            page['_memory_capacity']['status'] = 'exceeded'
             page['_memory_capacity_error'] = True
         result.append(page)
     return result
@@ -2069,6 +2124,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     evidence_rule_split = ''
     source_rule_split = ''
     briefing_email_lists = ''
+    if memory_snapshot is not None:
+        # The private memory pass must account for the complete current source
+        # window even when capture did not attach ledger metadata. The normal
+        # prompt remains unchanged because this is only enabled for the typed
+        # memory route.
+        decision_mail_nums = list(range(1, len(emails or []) + 1))
     if one_brain and decision_mail_nums:
         window_schema += ''',
   "ignored_email_nums": [int]'''
@@ -2117,6 +2178,17 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     changes, gear, and supplies stay. Never omit a source fact silently. If
     THIS BRIEFING lists none, ignored_source_email_nums is [].\n'''
     schema_rest = ''
+    memory_schema = ''
+    if memory_snapshot is not None:
+        memory_schema = ''',
+  "memory_decisions": {"reviewed_refs": [str], "mutations": [{"memory_ref": str,
+    "revision": int, "action": "keep|update", "reason": str,
+    "values": {}, "source_email_id": str, "source_mailbox_user_id": str,
+    "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}]},
+  "new_context_proposals": [{"response_ref": str, "reason": str,
+    "fields": {"context_type|title|name|description|instructions|policy|contact|audience|school|program|child": str},
+    "source_email_id": str, "source_mailbox_user_id": str,
+    "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}]'''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
     from digest_controls_config import enabled as _digest_controls_v2
@@ -2463,7 +2535,7 @@ its body -- it proves the link; never paraphrase.
                        'in THIS BRIEFING',
                        "today's date in THIS BRIEFING",
                        evidence_rule_split, source_rule_split,
-                       schema_extra + window_schema_split + schema_rest))
+                       schema_extra + window_schema_split + memory_schema + schema_rest))
         briefing = ("THIS BRIEFING\n"
                     f"{today_line} You work for {parent_first}. Kids on file:\n"
                     f"{kids_block}\n{calendar_block}\n"
@@ -2471,7 +2543,7 @@ its body -- it proves the link; never paraphrase.
     else:
         out = head + _core(child_values, today_iso, evidence_rule,
                            source_rule,
-                           schema_extra + window_schema + schema_rest) + tail
+                           schema_extra + window_schema + memory_schema + schema_rest) + tail
         briefing = None
 
     if one_brain:
@@ -5185,7 +5257,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     return parsed, resp, data, used_lean
 
 
-def _window_email_from_details(mid, details):
+def _window_email_from_details(mid, details, user_id=None):
     """Rebuild one gathered email. Live Gmail always sets `ics_prose`
     (empty = no invite file). Copy that key so calendar facts do not
     scan HTML notes for the attachment marker. Do not invent the key
@@ -5208,7 +5280,7 @@ def _window_email_from_details(mid, details):
         'body': details.get('body', ''),
         'raw_html': details.get('raw_html', ''),
         'source_mailbox_user_id': str(
-            details.get('source_mailbox_user_id') or '').strip(),
+            details.get('source_mailbox_user_id') or user_id or '').strip(),
     }
     # These are server-created intake fields. Keep the original message
     # separate from the augmented writer body so selected-source retention
@@ -5392,7 +5464,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             checkpoint_context.save(
                 f'gmail-source-status:{mid}', source_inputs,
                 {'status': 'complete'})
-        return _window_email_from_details(mid, details)
+        return _window_email_from_details(mid, details, user_id=user_id)
 
     def _process_known():
         nonlocal processed, excluded, scanned
@@ -10835,6 +10907,22 @@ class _SourceQuoteProof(str):
 _SOURCE_QUOTE_PROOF = _SourceQuoteProof('verified-source-quote')
 
 
+def _restore_source_quote_proof_identity(parsed):
+    """Reattach the singleton after a normal-route deepcopy.
+
+    A deepcopy keeps the private proof type but creates a different object,
+    which is intentionally not accepted by the identity gate. The type can
+    only originate from this process, so restoring the singleton here keeps
+    the source proof intact without accepting provider-supplied strings.
+    """
+    for row in ((parsed or {}).get('events') or []) + \
+            ((parsed or {}).get('action_items') or []):
+        if isinstance(row, dict) and isinstance(
+                row.get('_source_quote_proof'), _SourceQuoteProof):
+            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+    return parsed
+
+
 class _StoredControlProof(str):
     """Process-local identity token for one validated durable row."""
 
@@ -12585,12 +12673,28 @@ def persist_one_brain_letter(db, user_id, parsed, base_url, *, strict=False):
         """
         if not isinstance(stored, dict):
             return
+        # Check the writer row before replacing its source identity with the
+        # durable row. Legacy stores can omit the source id entirely, while a
+        # server-verified current source still has a safe identity to carry.
+        proven_source = verified_source_update(item) is not None
+        item_source_id = str(item.get('source_email_id') or
+                             item.get('gmail_id') or '').strip()
         source_id = str(stored.get('source_email_id') or '').strip()
+        if not source_id and proven_source:
+            source_id = item_source_id
         item['gmail_id'] = source_id
         item['source_email_id'] = source_id
+        # The exact store is authoritative when it has a nonblank value, but
+        # older rows can legitimately omit source fields (notably action rows
+        # have no source_sender column). A server-verified source correction
+        # on the current item remains authoritative over that absence. This
+        # preserves the anti-tamper boundary while preventing persistence
+        # from erasing a proven See-email identity.
         for field in ('source_subject', 'source_sender',
                       'source_mailbox_user_id'):
-            item[field] = str(stored.get(field) or '').strip()
+            stored_value = str(stored.get(field) or '').strip()
+            if stored_value or not proven_source:
+                item[field] = stored_value
 
     control_days = Counter(control_day_key(row, kind)
         for kind, key in (('event', 'events'), ('action', 'action_items'))
@@ -13146,7 +13250,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         if parsed is not None:
             import copy
-            parsed = copy.deepcopy(parsed)
+            parsed = _restore_source_quote_proof_identity(
+                copy.deepcopy(parsed))
             if calendar_live:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso,
@@ -14739,6 +14844,7 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         input_tokens = 0
         output_tokens = 0
         ignored_email_ids = []
+        ignored_email_nums = []
         ignored_source_ids = []
         state_updates = []
         already_handled = []
@@ -14889,6 +14995,13 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             for gid in parsed.get('_ignored_email_ids') or []:
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
+            for value in parsed.get('_ignored_email_nums') or []:
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if value > 0 and value not in ignored_email_nums:
+                    ignored_email_nums.append(value)
             for gid in parsed.get('_ignored_source_ids') or []:
                 if gid and gid not in ignored_source_ids:
                     ignored_source_ids.append(gid)
@@ -14932,6 +15045,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 memory_context_display_conflicts
         if ignored_email_ids:
             combined['_ignored_email_ids'] = ignored_email_ids
+        if ignored_email_nums:
+            combined['_ignored_email_nums'] = ignored_email_nums
         if ignored_source_ids:
             combined['_ignored_source_ids'] = ignored_source_ids
         if handled_coverage is not None:
@@ -14973,6 +15088,92 @@ def _empty_parsed(model=''):
         'summary': '', 'events': [], 'action_items': [],
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
         '_email_count': 0, '_model': model,
+    }
+
+
+def _validate_memory_source_accounting(parsed, current_sources):
+    """Account for every current source on the typed-memory writer path.
+
+    A source is covered only by a server-bound operational row, a proposal
+    that passed source admission, or an explicit ignored_email_nums entry.
+    Provider claims such as source ids or quotes do not count on their own.
+    """
+    sources = list(current_sources or [])
+    ignored = set()
+    ignored_ids = {
+        str(value or '').strip() for value in
+        (parsed.get('_ignored_email_ids') or []) if str(value or '').strip()
+    }
+    ignored_ids.update(
+        str(value or '').strip() for value in
+        (parsed.get('_ignored_source_ids') or []) if str(value or '').strip())
+    for value in parsed.get('_ignored_email_nums') or []:
+        try:
+            index = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= index <= len(sources):
+            ignored.add(index)
+
+    def identity(source):
+        return (str(source.get('gmail_id') or source.get('id') or
+                   source.get('source_email_id') or '').strip(),
+                str(source.get('source_mailbox_user_id') or
+                    source.get('mailbox_user_id') or '').strip())
+
+    source_keys = [identity(source) for source in sources]
+    source_id_positions = {}
+    for index, key in enumerate(source_keys, 1):
+        if key[0]:
+            source_id_positions.setdefault(key[0], []).append(index)
+    # IDs are accepted only when the server-derived ID identifies exactly one
+    # current source. A bare model number is never used to identify a source
+    # after chunking; split remapping must have produced this ID first.
+    for source_id in ignored_ids:
+        positions = source_id_positions.get(source_id) or []
+        if len(positions) == 1:
+            ignored.add(positions[0])
+    bound = set()
+    for kind in ('events', 'action_items'):
+        for row in parsed.get(kind) or []:
+            if not isinstance(row, dict) or not row.get('_source_binding_ref'):
+                continue
+            key = (str(row.get('source_email_id') or
+                       row.get('gmail_id') or '').strip(),
+                   str(row.get('source_mailbox_user_id') or '').strip())
+            if key in source_keys:
+                bound.add(key)
+
+    admitted = set()
+    admission = parsed.get('_memory_admission_accounting') or {}
+    for bucket in ('accepted', 'pending'):
+        for proposal in admission.get(bucket) or []:
+            if not isinstance(proposal, dict):
+                continue
+            key = (str(proposal.get('source_email_id') or '').strip(),
+                   str(proposal.get('source_mailbox_user_id') or '').strip())
+            if key in source_keys:
+                admitted.add(key)
+    missing = []
+    accounted = []
+    for index, (source, key) in enumerate(zip(sources, source_keys), 1):
+        if index in ignored:
+            accounted.append(index)
+            continue
+        if key[0] and (key in bound or key in admitted):
+            accounted.append(index)
+            continue
+        missing.append({
+            'email_num': index,
+            'source_email_id': key[0],
+            'source_mailbox_user_id': key[1],
+            'reason': 'source_not_accounted',
+        })
+    return {
+        'incomplete': bool(missing),
+        'missing': missing,
+        'accounted': accounted,
+        'ignored_email_nums': sorted(ignored),
     }
 
 
@@ -15032,6 +15233,17 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
                     existing.add(key)
         if proposal_conflicts or proposal_errors:
             admission['incomplete'] = True
+    source_accounting = _validate_memory_source_accounting(
+        parsed, current_sources)
+    parsed['_memory_source_accounting'] = source_accounting
+    if source_accounting['incomplete']:
+        accounting = parsed.setdefault('_memory_accounting', {})
+        accounting['incomplete'] = True
+        accounting.setdefault('unaccounted', []).extend(
+            item['source_email_id'] or f"email-{item['email_num']}"
+            for item in source_accounting['missing'])
+        accounting['unaccounted'] = list(dict.fromkeys(
+            accounting['unaccounted']))
     return parsed
 
 
@@ -15615,12 +15827,20 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             rb = _CHUNK_TAIL_REMEMBER
         source_chunk = emails[i * n:(i + 1) * n]
         memory_page = _memory_context_for_chunk(memory_pages, i)
+
+        def _mark_source_span(result, start, count):
+            if isinstance(result, dict):
+                result['_writer_source_start'] = start
+                result['_writer_source_count'] = count
+            return result
+
         try:
-            return _brief_chunk(
+            result = _brief_chunk(
                 user, children, source_chunk, today_iso, client, model,
                 user_id, caller=caller, remember_block=rb,
                 one_brain=one_brain, checkpoint_context=checkpoint_context,
                 memory_snapshot=memory_page)
+            return _mark_source_span(result, i * n, len(source_chunk))
         except Exception as exc:
             recoverable = (
                 isinstance(exc, json.JSONDecodeError)
@@ -15646,7 +15866,11 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 memory_snapshot=memory_page)
             if left is None or right is None:
                 raise ValueError('split writer child returned no parsed data')
-            return [left, right]
+            return [
+                _mark_source_span(left, i * n, midpoint),
+                _mark_source_span(
+                    right, i * n + midpoint, len(source_chunk) - midpoint),
+            ]
 
     chunk_count = max(-(-len(emails) // n), len(memory_pages))
     chunk_starts = list(range(chunk_count))
@@ -15661,14 +15885,68 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             chunks.extend(result)
         else:
             chunks.append(result)
+    # Source numbers are local to each prompt chunk. Preserve exact server
+    # identities before union so a later chunk's ``ignored_email_nums: [1]``
+    # cannot be mistaken for the first chunk's source. A recoverable split
+    # produces more result dictionaries than original chunks, so each result
+    # carries its source span from `_one` instead of relying on result order.
+    for index, chunk in enumerate(chunks):
+        if not isinstance(chunk, dict):
+            continue
+        source_start = chunk.pop('_writer_source_start', index * n)
+        source_count = chunk.pop('_writer_source_count', None)
+        try:
+            source_start = int(source_start)
+        except (TypeError, ValueError):
+            source_start = index * n
+        try:
+            source_count = int(source_count)
+        except (TypeError, ValueError):
+            source_count = n
+        source_chunk = emails[source_start:source_start + max(0, source_count)]
+        ignored_ids = list(chunk.get('_ignored_email_ids') or [])
+        global_ignored_nums = []
+        for value in chunk.get('_ignored_email_nums') or []:
+            try:
+                local_index = int(value) - 1
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= local_index < len(source_chunk):
+                continue
+            source = source_chunk[local_index]
+            source_id = str(source.get('gmail_id') or
+                            source.get('id') or '').strip()
+            if source_id and source_id not in ignored_ids:
+                ignored_ids.append(source_id)
+            global_index = source_start + local_index + 1
+            if global_index not in global_ignored_nums:
+                global_ignored_nums.append(global_index)
+        global_ignored_source_ids = list(
+            chunk.get('_ignored_source_ids') or [])
+        for value in chunk.get('_ignored_source_email_nums') or []:
+            try:
+                local_index = int(value) - 1
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= local_index < len(source_chunk):
+                continue
+            source = source_chunk[local_index]
+            source_id = str(source.get('gmail_id') or
+                            source.get('id') or '').strip()
+            if (source_id and source_id not in global_ignored_source_ids):
+                global_ignored_source_ids.append(source_id)
+        if ignored_ids:
+            chunk['_ignored_email_ids'] = ignored_ids
+        if global_ignored_nums:
+            chunk['_ignored_email_nums'] = global_ignored_nums
+        if global_ignored_source_ids:
+            chunk['_ignored_source_ids'] = global_ignored_source_ids
+        chunk.pop('_ignored_source_email_nums', None)
     parsed = _union_parsed(
         chunks,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
-    if checkpoint_context is not None:
-        checkpoint_context.save(
-            'writer-gathered', checkpoint_inputs, {'parsed': parsed})
     if supplement_after < supplement_before:
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_input_cap',
@@ -15677,6 +15955,15 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_chunk_partial',
             'cap': len(chunk_results)}
+    if one_brain and memory_snapshot is not None:
+        # Validate only after the union and all partial-input markers exist.
+        # The coordinator calls _brief_gathered directly, so this is the
+        # fail-closed boundary before a checkpoint can be frozen.
+        parsed = _validate_memory_accounting(
+            parsed, memory_snapshot, emails)
+    if checkpoint_context is not None:
+        checkpoint_context.save(
+            'writer-gathered', checkpoint_inputs, {'parsed': parsed})
     return parsed
 
 

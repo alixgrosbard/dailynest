@@ -104,6 +104,63 @@ def test_invented_source_quote_is_rejected_without_promoting_legacy_proof():
     assert result['rejected'][0]['reason'] == 'source_quote_not_found'
 
 
+def test_email_quote_marker_and_folded_whitespace_are_admitted_for_both_quotes():
+    source = _source(body=(
+        'Hi Jack,\r\n'
+        '> The school trip is Tuesday at 9:00 AM.\r\n'
+        '> Please send the signed form with Jack.\r\n'
+        'Thanks,\r\n'
+        'Maya'))
+    snapshot = _snapshot(_fact())
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'The quoted email confirms the schedule.',
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': ('The school trip is Tuesday at 9:00 AM. '
+                          'Please send the signed form with Jack.'),
+        'values': {'title': 'School trip'},
+        'field_quotes': {
+            'title': ('The school trip is Tuesday at 9:00 AM. '
+                      'Please send the signed form with Jack.'),
+        },
+    }
+
+    result = validate_memory_decisions(snapshot, [decision], [source])
+
+    assert [item['memory_ref'] for item in result['accepted']] == ['mem_event']
+    assert result['rejected'] == []
+
+
+def test_email_quote_normalization_does_not_admit_a_near_match():
+    source = _source(body=(
+        'Hi Jack,\r\n'
+        '> The school trip is Tuesday at 9:00 AM.\r\n'
+        'Thanks,\r\n'
+        'Maya'))
+    snapshot = _snapshot(_fact())
+    decision = {
+        'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
+        'reason': 'The quoted email confirms the schedule.',
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': ('The school trip is Wednesday at 9:00 AM. '
+                          'Please send the signed form with Jack.'),
+        'values': {'title': 'School trip'},
+        'field_quotes': {
+            'title': ('The school trip is Wednesday at 9:00 AM. '
+                      'Please send the signed form with Jack.'),
+        },
+    }
+
+    result = validate_memory_decisions(snapshot, [decision], [source])
+
+    assert result['accepted'] == []
+    assert result['rejected'][0]['reason'] == 'source_quote_not_found'
+
+
 def test_parent_hidden_item_cannot_be_mutated():
     snapshot = _snapshot(_fact(status='hidden'))
     decision = {'memory_ref': 'mem_event', 'revision': 3, 'action': 'update',
@@ -857,6 +914,202 @@ def test_private_memory_schema_includes_source_clock_for_mutations():
     assert '"source_timestamp": str' in mutation_schema
 
 
+def test_private_memory_schema_embeds_memory_contract_in_root_json_shape():
+    import oneshot_digest
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [], '2026-09-14',
+        memory_snapshot=_snapshot(owner='u1'), one_brain_override=True)
+    shape = prompt.split('Return STRICT JSON, nothing else, exactly this shape:', 1)[1]
+    shape = shape.split('Rules:', 1)[0]
+
+    assert '"memory_decisions"' in shape
+    assert '"new_context_proposals"' in shape
+
+
+def test_private_memory_prompt_accounts_for_every_current_source_without_flags():
+    import oneshot_digest
+
+    source = {
+        'gmail_id': 'captured-mail-1',
+        'source_mailbox_user_id': 'captured-mailbox',
+        'source_timestamp': '2026-09-15T13:45:00+00:00',
+        'sender': 'school@example.com', 'subject': 'Pickup policy',
+        'date': 'Mon, 15 Sep 2026 13:45:00 +0000',
+        'body': 'Ronnie picks up Jack on Mondays.',
+    }
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
+        '2026-09-15', memory_snapshot=_snapshot(owner='u1'),
+        one_brain_override=True)
+
+    assert 'Every EMAIL above must receive your explicit decision' in prompt
+    assert '"ignored_email_nums": [int]' in prompt
+    assert 'standing instructions' in prompt.lower()
+
+
+def test_private_memory_source_accounting_rejects_unaccounted_current_source():
+    import oneshot_digest
+
+    source = _source(gmail_id='unreviewed-mail')
+    parsed = {'events': [], 'action_items': [],
+              '_memory_new_context_proposals': [],
+              '_ignored_email_nums': []}
+
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        parsed, [source])
+
+    assert accounting['incomplete'] is True
+    assert accounting['missing'][0]['source_email_id'] == 'unreviewed-mail'
+
+
+def test_private_memory_source_accounting_accepts_explicit_ignored_source():
+    import oneshot_digest
+
+    source = _source(gmail_id='irrelevant-mail')
+    parsed = {'events': [], 'action_items': [],
+              '_memory_new_context_proposals': [],
+              '_ignored_email_nums': [1]}
+
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        parsed, [source])
+
+    assert accounting == {
+        'incomplete': False, 'missing': [], 'accounted': [1],
+        'ignored_email_nums': [1],
+    }
+
+
+def test_private_memory_source_accounting_accepts_server_derived_source_ignore_id():
+    import oneshot_digest
+
+    sources = [_source(gmail_id='ignored-mail')]
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        {'events': [], 'action_items': [],
+         '_ignored_source_ids': ['ignored-mail']}, sources)
+
+    assert accounting == {
+        'incomplete': False, 'missing': [], 'accounted': [1],
+        'ignored_email_nums': [1],
+    }
+
+
+def test_private_memory_source_accounting_does_not_credit_ambiguous_ignore_id():
+    import oneshot_digest
+
+    sources = [
+        _source(gmail_id="duplicate-mail", mailbox="mailbox-a"),
+        _source(gmail_id="duplicate-mail", mailbox="mailbox-b"),
+    ]
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        {"events": [], "action_items": [],
+         "_ignored_source_ids": ["duplicate-mail"]}, sources)
+
+    assert accounting["incomplete"] is True
+    assert accounting["accounted"] == []
+    assert [item["email_num"] for item in accounting["missing"]] == [1, 2]
+
+
+def test_split_retry_maps_local_source_ignore_numbers_to_server_source_ids(
+        monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('ONESHOT_BRIEF_CHUNK_WORKERS', '1')
+    sources = [_source(gmail_id=f'source-{index}') for index in range(1, 5)]
+
+    def fake_chunk(_user, _children, emails, *_args, **_kwargs):
+        if len(emails) == 4:
+            raise json.JSONDecodeError('split this response', 'writer', 0)
+        return {
+            'summary': '', 'events': [], 'action_items': [],
+            '_ignored_source_email_nums': [1],
+        }
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], sources,
+        '2026-09-15', object(), 'model', 'u1', caller='writer.split',
+        one_brain=True, chunk_size=4, require_all=True)
+
+    assert result['_ignored_source_ids'] == ['source-1', 'source-3']
+    assert '_ignored_source_email_nums' not in result
+
+
+def test_private_memory_source_accounting_rechecks_all_prompt_chunks(
+        monkeypatch):
+    import oneshot_digest
+
+    sources = [
+        _source(gmail_id='chunk-one'),
+        _source(gmail_id='chunk-two'),
+    ]
+    snapshot = _snapshot(owner='u1')
+
+    def fake_chunk(_user, _children, emails, *_args, **_kwargs):
+        source = emails[0]
+        if source['gmail_id'] == 'chunk-one':
+            return {'summary': '', 'events': [{
+                'title': 'Soccer', 'date': '2026-09-15',
+                '_source_binding_ref': 'server-bound-chunk-one',
+                'source_email_id': 'chunk-one',
+                'source_mailbox_user_id': 'mailbox-a',
+            }], 'action_items': []}
+        return {'summary': '', 'events': [], 'action_items': [],
+                '_ignored_email_nums': [1]}
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], sources,
+        '2026-09-15', object(), 'model', 'u1', caller='writer.split',
+        one_brain=True, chunk_size=1, require_all=True,
+        memory_snapshot=snapshot)
+
+    assert result['_memory_source_accounting'] == {
+        'incomplete': False, 'missing': [], 'accounted': [1, 2],
+        'ignored_email_nums': [2],
+    }
+
+
+def test_split_retry_remaps_local_ignored_numbers_to_global_sources(
+        monkeypatch):
+    import oneshot_digest
+
+    monkeypatch.setenv('ONESHOT_BRIEF_CHUNK_WORKERS', '1')
+    sources = [
+        _source(gmail_id=f'split-source-{index}')
+        for index in range(1, 5)
+    ]
+    calls = []
+
+    def fake_chunk(_user, _children, emails, *_args, **_kwargs):
+        calls.append([item['gmail_id'] for item in emails])
+        if len(emails) == 4:
+            raise json.JSONDecodeError('split this response', 'writer', 0)
+        # Each retry half returns local source numbers. The first half ignores
+        # its second source and the second half ignores its first source.
+        return {
+            'summary': '', 'events': [], 'action_items': [],
+            '_ignored_email_nums': [2 if emails[0]['gmail_id'] ==
+                                    'split-source-1' else 1],
+        }
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], sources,
+        '2026-09-15', object(), 'model', 'u1', caller='writer.split',
+        one_brain=True, chunk_size=4, require_all=True)
+
+    assert calls == [
+        ['split-source-1', 'split-source-2', 'split-source-3',
+         'split-source-4'],
+        ['split-source-1', 'split-source-2'],
+        ['split-source-3', 'split-source-4'],
+    ]
+    assert result['_ignored_email_nums'] == [2, 3]
+    assert result['_ignored_email_ids'] == [
+        'split-source-2', 'split-source-3']
+
+
 def test_split_retry_union_preserves_same_local_ref_in_distinct_server_scopes(
         monkeypatch):
     import oneshot_digest
@@ -1131,6 +1384,79 @@ def test_huge_empty_snapshot_metadata_still_fails_closed_before_writer(
             {'email': 'p@example.com'}, [], [], '2026-09-14', object(),
             'model', 'u1', memory_snapshot=snapshot, one_brain=True)
     assert called == []
+
+
+def test_memory_pages_adapt_to_serialized_budget_and_keep_full_identity_index():
+    import oneshot_digest
+
+    facts = []
+    for index in range(22):
+        fact = _fact('mem-large-%d' % index, title='Fact %d' % index)
+        fact['fields']['description'] = 'fact-%d ' % index + ('x' * 2200)
+        facts.append(fact)
+    snapshot = _snapshot(*facts)
+    refs = [fact['memory_ref'] for fact in facts]
+
+    pages = oneshot_digest._memory_pages(snapshot)
+
+    assert len(pages) > 1
+    page_refs = [ref for page in pages for ref in page['manifest']['page_refs']]
+    assert page_refs == refs
+    assert len(page_refs) == len(set(page_refs))
+    for page in pages:
+        serialized = json.dumps(page, sort_keys=True, default=str,
+                                separators=(',', ':'))
+        assert len(serialized) <= 32768
+        assert page['_memory_capacity']['status'] == 'complete'
+        assert page['_memory_index_capacity']['status'] == 'complete'
+        assert [row['memory_ref'] for row in page['_memory_index']] == refs
+
+
+def test_memory_pages_fail_closed_when_identity_index_exceeds_capacity():
+    import oneshot_digest
+
+    facts = [_fact("oversized-index-%d" % index,
+                   title="x" * 17000) for index in range(2)]
+
+    pages = oneshot_digest._memory_pages(_snapshot(*facts), page_size=1)
+
+    assert pages
+    assert all(page.get("_memory_capacity_error") is True for page in pages)
+    assert all(page["_memory_index_capacity"]["status"] == "exceeded"
+               for page in pages)
+
+
+def test_brief_gathered_accepts_adaptive_memory_pages_without_source_emails(
+        monkeypatch):
+    import oneshot_digest
+
+    facts = []
+    for index in range(22):
+        fact = _fact('mem-large-%d' % index, title='Fact %d' % index)
+        fact['fields']['description'] = 'fact-%d ' % index + ('x' * 2200)
+        facts.append(fact)
+    snapshot = _snapshot(*facts)
+    seen_pages = []
+
+    def fake_chunk(user, children, emails, today, client, model, uid, **kwargs):
+        page = kwargs['memory_snapshot']
+        seen_pages.append(page)
+        refs = [fact['memory_ref'] for fact in page.get('facts') or []]
+        return {
+            'summary': '', 'events': [], 'action_items': [],
+            '_memory_decisions': {'reviewed_refs': refs, 'mutations': []},
+        }
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+    result = oneshot_digest._brief_gathered(
+        {'email': 'p@example.com'}, [], [], '2026-09-14', object(),
+        'model', 'u1', one_brain=True, memory_snapshot=snapshot)
+
+    assert len(seen_pages) > 1
+    assert all(not page.get('_memory_capacity_error') for page in seen_pages)
+    assert result['_memory_accounting']['unaccounted'] == []
+    assert result['_memory_decisions']['reviewed_refs'] == [
+        fact['memory_ref'] for fact in facts]
 
 
 def test_new_context_proposal_requires_frozen_server_binding_and_exact_source():

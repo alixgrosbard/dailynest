@@ -511,6 +511,7 @@ def test_actual_gathered_provider_union_binds_and_renders_artifact(tmp_path):
                         request["owner_id"] = "provider-payload-must-not-survive"
                     payload = {"summary": "Pickup is covered.", "events": [],
                                "action_items": [], "context_display_requests": [request],
+                               "ignored_email_nums": [1],
                                "memory_decisions": {
                                    "reviewed_refs": [ref], "mutations": []}}
                     return types.SimpleNamespace(content=[types.SimpleNamespace(
@@ -655,6 +656,7 @@ def test_actual_gathered_provider_double_admits_and_displays_new_context(tmp_pat
                     payload = {
                         "summary": "Pickup is covered.", "events": [],
                         "action_items": [],
+                        "ignored_email_nums": [1],
                         "memory_decisions": {"reviewed_refs": [], "mutations": []},
                     }
                     if outer.calls == 1:

@@ -1335,8 +1335,21 @@ _MEMORY_KEEP_FIELDS = frozenset({"show_today", "remember_only"})
 _MEMORY_TIME_FIELDS = frozenset({"time", "start_time", "end_time"})
 
 
+_EMAIL_QUOTE_PREFIX_RE = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)+")
+
+
 def _normalized_quote(value):
-    return " ".join(str(value or "").casefold().split())
+    """Normalize exact email evidence without changing its punctuation.
+
+    Email replies commonly put a ``>`` quote marker at the start of each
+    quoted line.  The writer may copy the same contiguous passage as folded
+    prose, so those markers and transport line endings must not interrupt the
+    containment check.  Only line-leading quote markers are removed.  We do
+    not strip punctuation or perform fuzzy matching.
+    """
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _EMAIL_QUOTE_PREFIX_RE.sub("", text)
+    return " ".join(text.casefold().split())
 
 
 def _decision_list(decisions):
@@ -1885,7 +1898,16 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
             # Source admission is deliberately not application admission.
             # Ignore even a caller-supplied mapping until a frozen build ID
             # and stable application timestamp are present.
-            pending.append(dict(base, reason="pending_frozen_binding"))
+            source_identity = _context_source_identity(source[0])
+            pending.append(dict(
+                base,
+                reason="pending_frozen_binding",
+                source_email_id=source_identity[0],
+                source_mailbox_user_id=source_identity[1],
+                source_timestamp=source[1],
+                source_version=source[3],
+                evidence_quote=source[2],
+            ))
             continue
         binding = _frozen_mapping_entry(frozen_mapping, scope, response_ref)
         if (scope, response_ref) in ambiguous:
