@@ -134,6 +134,29 @@ def test_restored_memory_highlight_requires_exact_original_source_proof():
         row, [_restored_memory_source()])
 
 
+def test_restored_memory_highlight_uses_exact_context_when_quote_is_paraphrase():
+    row = _restored_memory_highlight_row()
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    row['time'] = '3:00 PM'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_rejects_paraphrase_without_proven_clock():
+    row = _restored_memory_highlight_row()
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    row['time'] = ''
+    assert 'day_highlight' not in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_keeps_verbatim_quote_with_unparseable_time():
+    row = _restored_memory_highlight_row()
+    row['time'] = 'after lunch'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
 def test_restored_memory_highlight_accepts_org_prefix_on_row_title():
     row = _restored_memory_highlight_row(title='PS 267: Pizza in the Park')
     assert 'day_highlight' in _run_restored_memory_validation(
