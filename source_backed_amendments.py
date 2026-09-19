@@ -307,14 +307,27 @@ def _bridge_clause_is_certain(clause):
 
 
 def _opponent_tokens(text):
-    """Extract distinctive opponent words from a plainly stated vs clause."""
+    """Extract one ordered opponent name from a plainly stated vs clause."""
     match = re.search(
         r'\b(?:vs\.?|versus)\s+(.+?)(?=\b(?:game|has|amended|changed|'
         r'moved|plays?|at|kick\s*-?\s*off|kickoff)\b|[.,;!]|$)',
         str(text or ''), re.I)
     if not match:
-        return set()
-    return set(_identity_tokens(match.group(1)))
+        return ()
+    opponent = match.group(1).strip()
+    # A bounded conference-description preamble is not part of the school
+    # name.  Do not trim arbitrary leading or trailing words as a guessed
+    # mascot/organization split.
+    opponent = re.sub(
+        r'^[A-Z]{2,}\s+(?:powerhouse|champions?)\s+', '', opponent)
+    return tuple(_identity_tokens(opponent))
+
+
+def _is_ordered_opponent_prefix(short_name, full_name):
+    """A short name may omit only a trailing suffix, preserving every word."""
+    short_name, full_name = tuple(short_name), tuple(full_name)
+    return bool(short_name and len(short_name) < len(full_name) and
+                full_name[:len(short_name)] == short_name)
 
 
 def _following_activity_after_amendment(body, day, new_clock):
@@ -449,7 +462,8 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock,
         # competing organization, not an alias we can infer.
         return ''
     amendment_opponent = _opponent_tokens(proposition)
-    if not amendment_opponent:
+    original_opponent = tuple(bound_context.get('opponent_tokens') or [])
+    if not amendment_opponent or not original_opponent:
         return ''
     statements = re.split(r'(?<=[.!?])\s+|\n+', strip_quoted_tail(body))
     candidates = []
@@ -465,7 +479,7 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock,
                     not _bridge_clause_is_certain(clause)):
                 continue
             bridge_opponent = _opponent_tokens(clause)
-            if amendment_opponent <= bridge_opponent:
+            if bridge_opponent == original_opponent:
                 candidates.append((index, clause_index, clause))
     if len(candidates) != 1:
         return ''
@@ -478,8 +492,11 @@ def _current_acronym_bridge(title, body, proposition, day, new_clock,
             statement_tokens = set(re.findall(r'[a-z0-9]+', clause.casefold()))
             statement_clocks = {clock(value) for value in re.findall(
                 r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)', clause, re.I)}
+            competing_opponent = _opponent_tokens(clause)
             if (statement_clocks == {new_clock} and names_day(clause, day) and
-                    amendment_opponent <= _opponent_tokens(clause) and
+                    (competing_opponent == original_opponent or
+                     _is_ordered_opponent_prefix(
+                         amendment_opponent, competing_opponent)) and
                     len(core_tokens & statement_tokens) >= 2):
                 # A second same-day/time/opponent context can be another team's
                 # occurrence.  Without a real acronym expansion, that ambiguity
@@ -534,13 +551,19 @@ def amendment_identity_context(title, body, day, new_clock, bound_context=None):
             not _ordered_amendment_subject_matches(expanded_title, proposition)):
         return ''
     amendment_opponent = _opponent_tokens(proposition)
-    original_opponent = set(bound_context.get('opponent_tokens') or []) \
-        if isinstance(bound_context, dict) else set()
+    original_opponent = tuple(bound_context.get('opponent_tokens') or []) \
+        if isinstance(bound_context, dict) else ()
     if (not amendment_opponent or not original_opponent or
-            not amendment_opponent <= original_opponent):
+            (amendment_opponent != original_opponent and
+             not _is_ordered_opponent_prefix(
+                 amendment_opponent, original_opponent))):
         return ''
     bridge = _current_acronym_bridge(
         title, body, proposition, day, new_clock, bound_context)
+    if (amendment_opponent != original_opponent and not bridge):
+        # A shortened current name is an alias only when this same current
+        # target independently repeats the exact full original opponent.
+        return ''
     if not _direct_day_is_associated(body, proposition, day, new_clock) and not bridge:
         return ''
     return (proposition + '\n' + bridge) if bridge else proposition

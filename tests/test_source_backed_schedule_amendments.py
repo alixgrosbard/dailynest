@@ -20,7 +20,7 @@ ALIAS_AMENDMENT = (
     'Youth Soccer Families - due to weather tomorrows Harbor Girls Varsity '
     'Soccer Youth Appreciation Night vs Bayside game has an amended kick off '
     'time of 5pm - not 7pm as originally scheduled. Support HHS Girls Varsity '
-    'Soccer Team vs Bayside at 5pm on 9/18. Activities start at 4:30pm.'
+    'Soccer Team vs Bayside Tigers at 5pm on 9/18. Activities start at 4:30pm.'
 )
 
 ALIAS_ORIGINAL = {
@@ -537,6 +537,84 @@ def test_bound_alias_context_survives_multi_row_projection_and_durable_replay(
         state_by_event_id=state)
     assert len(replay['events']) == 1
     assert replay['events'][0]['_state_item_id'] == 'alias-game'
+
+
+@pytest.mark.parametrize('case', [
+    'leading_geographic_word_loss',
+    'word_order_change',
+    'ambiguous_short_prefix',
+    'short_prefix_without_full_bridge',
+])
+def test_bound_alias_opponent_mismatch_cannot_project_or_write(
+        temp_db, case):
+    """The projector and durable validator must enforce the same opponent."""
+    import oneshot_digest
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+
+    original = deepcopy(ALIAS_ORIGINAL)
+    current_body = ALIAS_AMENDMENT
+    parsed = _alias_parsed()
+    if case == 'leading_geographic_word_loss':
+        original['body'] = original['body'].replace(
+            'Bayside Tigers', 'South Bayside Tigers')
+    elif case == 'word_order_change':
+        original['body'] = original['body'].replace(
+            'Bayside Tigers', 'North Bayside')
+        current_body = current_body.replace(
+            'vs Bayside game', 'vs Bayside North game').replace(
+            'vs Bayside Tigers at', 'vs North Bayside at')
+        parsed['events'][1]['title'] = (
+            'HHS Girls Varsity Soccer: Youth Appreciation Night vs Bayside North')
+    elif case == 'ambiguous_short_prefix':
+        original['body'] = original['body'].replace(
+            'Bayside Tigers', 'Ridgefield Tigers')
+        current_body = current_body.replace('Bayside', 'Ridgefield')
+        current_body += (
+            ' HHS Girls Varsity Soccer Team vs Ridgefield Rams at 5pm on 9/18.')
+        parsed['events'][1]['title'] = (
+            'HHS Girls Varsity Soccer: Youth Appreciation Night vs Ridgefield')
+    else:
+        original['body'] = original['body'].replace(
+            'Bayside Tigers', 'Ridgefield Tigers')
+        current_body = current_body.replace(
+            'Bayside Tigers', 'Ridgefield').replace('Bayside', 'Ridgefield')
+        parsed['events'][1]['title'] = (
+            'HHS Girls Varsity Soccer: Youth Appreciation Night vs Ridgefield')
+
+    sources = _alias_sources(original)
+    sources[0]['body'] = current_body
+    projected = oneshot_digest.reconcile_source_backed_schedule_amendments(
+        parsed, _alias_stored(), sources, '2026-09-17')
+    assert len(projected['events']) == 2
+    assert not projected.get('_source_backed_schedule_updates')
+
+    uid = temp_db.create_user(
+        f'alias-{case}@example.test', 'mailbox-1', 'Pat')
+    temp_db.add_pending_event(
+        'alias-game', 'HHS Girls Soccer: Youth Appreciation Night',
+        '2026-09-18 19:00:00', user_id=uid, child_name='Unknown',
+        source_email_id='alias-original', source_mailbox_user_id='mailbox-1')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET created_at='2026-09-14 08:00:00' "
+                     "WHERE event_id='alias-game'")
+        conn.commit()
+    forged = {
+        'kind': 'event', 'item_id': 'alias-game', 'confirmed': True,
+        'values': {'start_time': '2026-09-18 17:00:00'},
+        'field_quotes': {'start_time': current_body},
+        'evidence_quote': current_body,
+        'source_email_ids': ['alias-correction'],
+        '_source_backed_amendment': {
+            'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+            'old_value': '2026-09-18 19:00:00',
+            'new_value': '2026-09-18 17:00:00',
+        },
+    }
+    result = temp_db.apply_briefing_state_updates(
+        uid, [forged], sources, schedule_only=True)
+    assert not result['accepted']
+    assert temp_db.get_pending_event('alias-game')['start_time'] == \
+        '2026-09-18 19:00:00'
 
 
 @pytest.mark.parametrize('original', [

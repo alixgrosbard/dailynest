@@ -9,7 +9,7 @@ AMENDMENT = (
 BOUND_HARBOR_CONTEXT = {
     'acronym': 'HHS',
     'organization_name': 'Harbor',
-    'opponent_tokens': ['bayside'],
+    'opponent_tokens': ['bayside', 'tigers'],
 }
 
 
@@ -179,7 +179,7 @@ def test_acronym_bridge_requires_current_statement_with_new_clock_and_day():
     body = (
         'Harbor Girls Varsity Soccer Youth Appreciation Night vs Bayside '
         'amended kickoff to 5pm - instead of 7pm. '
-        'HHS Girls Varsity Soccer Team vs Bayside United plays at 5pm on 9/18.'
+        'HHS Girls Varsity Soccer Team vs Bayside Tigers plays at 5pm on 9/18.'
     )
     assert not amendment_identity_matches(
         'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
@@ -273,6 +273,88 @@ def test_acronym_bridge_requires_full_amendment_opponent_identity():
     )
     assert not amendment_identity_matches(
         'HHS Girls Soccer Youth Appreciation Night', body, '2026-09-18', '17:00')
+
+
+def test_bound_opponent_cannot_drop_a_leading_geographic_word():
+    from source_backed_amendments import amendment_identity_matches
+
+    context = {**BOUND_HARBOR_CONTEXT,
+               'opponent_tokens': ['south', 'bayside', 'tigers']}
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Bayside '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Girls Varsity Soccer Team vs Bayside Tigers plays at 5pm on 9/18.'
+    )
+
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body,
+        '2026-09-18', '17:00', context)
+
+
+def test_bound_opponent_identity_preserves_word_order():
+    from source_backed_amendments import amendment_identity_matches
+
+    context = {**BOUND_HARBOR_CONTEXT,
+               'opponent_tokens': ['north', 'bayside']}
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Bayside North '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Girls Varsity Soccer Team vs North Bayside plays at 5pm on 9/18.'
+    )
+
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body,
+        '2026-09-18', '17:00', context)
+
+
+def test_short_opponent_requires_one_unambiguous_full_current_bridge():
+    from source_backed_amendments import amendment_identity_matches
+
+    context = {**BOUND_HARBOR_CONTEXT,
+               'opponent_tokens': ['ridgefield', 'tigers']}
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Ridgefield '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Girls Varsity Soccer Team vs Ridgefield Tigers plays at 5pm on 9/18. '
+        'HHS Girls Varsity Soccer Team vs Ridgefield Rams plays at 5pm on 9/18.'
+    )
+
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body,
+        '2026-09-18', '17:00', context)
+
+
+def test_short_opponent_without_a_full_current_bridge_is_not_an_alias():
+    from source_backed_amendments import amendment_identity_matches
+
+    context = {**BOUND_HARBOR_CONTEXT,
+               'opponent_tokens': ['ridgefield', 'tigers']}
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Ridgefield '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'HHS Girls Varsity Soccer Team vs Ridgefield plays at 5pm on 9/18.'
+    )
+
+    assert not amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body,
+        '2026-09-18', '17:00', context)
+
+
+def test_short_opponent_is_proved_by_exact_full_current_target_bridge():
+    from source_backed_amendments import amendment_identity_matches
+
+    context = {**BOUND_HARBOR_CONTEXT,
+               'opponent_tokens': ['ridgefield', 'tigers']}
+    body = (
+        'Harbor Girls Varsity Soccer Youth Appreciation Night vs Ridgefield '
+        'amended kickoff to 5pm - instead of 7pm. '
+        'Support HHS Girls Varsity Soccer Team vs FCIAC powerhouse Ridgefield '
+        'Tigers at 5pm on 9/18.'
+    )
+
+    assert amendment_identity_matches(
+        'HHS Girls Soccer Youth Appreciation Night', body,
+        '2026-09-18', '17:00', context)
 
 
 def test_acronym_bridge_cannot_borrow_new_clock_from_sibling_clause():

@@ -5,13 +5,18 @@ fetcher in the live gather path; previews and tests omit it and never touch a
 provider.
 """
 
+import base64
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import html
+import re
+from urllib.parse import quote
 
 from source_backed_amendments import clock, explicit_old_to_new, names_day
 
 
 MAX_ORIGINAL_SOURCE_FETCHES = 8
+ORIGINAL_SOURCE_TIMEOUT_SECONDS = 15.0
 
 
 def _text(value):
@@ -24,6 +29,8 @@ def _source_id(row):
 
 def _source_timestamp(row):
     return _text((row or {}).get('source_timestamp') or
+                 (row or {}).get('internalDate') or
+                 (row or {}).get('internal_date') or
                  (row or {}).get('received_at') or (row or {}).get('date'))
 
 
@@ -31,6 +38,16 @@ def _parsed_timestamp(value):
     raw = _text(value)
     if not raw:
         return None
+    if raw.lstrip('+-').isdigit():
+        try:
+            numeric = int(raw)
+            # Gmail internalDate is milliseconds since the epoch. Supporting
+            # seconds as well keeps this parser compatible with stored rows.
+            if abs(numeric) >= 100_000_000_000:
+                numeric /= 1000
+            return datetime.fromtimestamp(numeric, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     try:
         parsed = parsedate_to_datetime(raw)
     except (TypeError, ValueError, OverflowError):
@@ -188,31 +205,160 @@ def fetch_original_source(mailbox_user_id, source_id):
         return None
     try:
         from auth import get_user_credentials
-        from gmail_client import GmailClient
-        credentials = get_user_credentials(mailbox)
-        if not credentials:
+        import requests
+        credentials = get_user_credentials(
+            mailbox, refresh_timeout_seconds=ORIGINAL_SOURCE_TIMEOUT_SECONDS)
+        token = _text(getattr(credentials, 'token', ''))
+        if not token:
             return None
-        details = GmailClient(credentials=credentials)._get_email_details(
-            requested_id, include_source_parts=False)
+        response = requests.get(
+            'https://gmail.googleapis.com/gmail/v1/users/me/messages/' +
+            quote(requested_id, safe=''),
+            params={'format': 'full'},
+            headers={'Authorization': f'Bearer {token}'},
+            timeout=ORIGINAL_SOURCE_TIMEOUT_SECONDS)
+        if getattr(response, 'status_code', 0) != 200:
+            return None
+        message = response.json()
     except Exception:
         return None
-    if (not isinstance(details, dict) or _source_id(details) != requested_id or
-            details.get('truncated') or details.get('body_truncated')):
+    try:
+        if (not isinstance(message, dict) or
+                _text(message.get('id')) != requested_id or
+                message.get('truncated') or message.get('body_truncated')):
+            return None
+        payload = message.get('payload') or {}
+        if not isinstance(payload, dict):
+            return None
+        body, raw_html = _body_only(payload)
+        received_at = _text(message.get('internalDate'))
+        timestamp = _normalized_timestamp(received_at)
+        if not _text(body) or _parsed_timestamp(timestamp) is None:
+            return None
+        headers = _headers(payload)
+        return {
+            'gmail_id': requested_id,
+            'source_mailbox_user_id': mailbox,
+            'source_timestamp': timestamp,
+            'date': headers['date'],
+            'received_at': received_at,
+            'subject': headers['subject'],
+            'sender': headers['sender'],
+            'body': str(body),
+            'raw_html': raw_html,
+        }
+    except Exception:
         return None
-    body = details.get('_source_archive_body')
-    if body is None:
-        body = details.get('body')
-    timestamp = _source_timestamp(details)
-    if not _text(body) or _parsed_timestamp(timestamp) is None:
-        return None
-    return {
-        'gmail_id': requested_id,
-        'source_mailbox_user_id': mailbox,
-        'source_timestamp': timestamp,
-        'date': _text(details.get('date')),
-        'received_at': _text(details.get('received_at')),
-        'subject': _text(details.get('subject')),
-        'sender': _text(details.get('sender')),
-        'body': str(body),
-        'raw_html': str(details.get('raw_html') or ''),
-    }
+
+
+def _headers(payload):
+    values = {'subject': '', 'sender': '', 'date': ''}
+    names = {'subject': 'subject', 'from': 'sender', 'date': 'date'}
+    header_rows = payload.get('headers') or []
+    if not isinstance(header_rows, (list, tuple)):
+        return values
+    for header in header_rows:
+        if not isinstance(header, dict):
+            continue
+        name = names.get(_text(header.get('name')).lower())
+        if name and not values[name]:
+            values[name] = _text(header.get('value'))
+    return values
+
+
+def _decode_part(body):
+    data = (body or {}).get('data') if isinstance(body, dict) else None
+    if not data:
+        return ''
+    try:
+        encoded = _text(data)
+        encoded += '=' * (-len(encoded) % 4)
+        return base64.urlsafe_b64decode(encoded).decode('utf-8', 'replace')
+    except (TypeError, ValueError, UnicodeError):
+        return ''
+
+
+def _body_only(payload):
+    """Decode inline text MIME parts without reading attachments or links."""
+    plain = []
+    html = []
+    incomplete = False
+
+    def attachment_part(part):
+        if _text(part.get('filename')):
+            return True
+        header_rows = part.get('headers') or []
+        if not isinstance(header_rows, (list, tuple)):
+            return False
+        for header in header_rows:
+            if (isinstance(header, dict) and
+                    _text(header.get('name')).lower() == 'content-disposition' and
+                    'attachment' in _text(header.get('value')).lower()):
+                return True
+        return False
+
+    def visit(part):
+        nonlocal plain, html, incomplete
+        if not isinstance(part, dict):
+            return
+        mime = _text(part.get('mimeType')).lower()
+        if mime == 'message/rfc822' or attachment_part(part):
+            return
+        part_body = part.get('body') if isinstance(part.get('body'), dict) else {}
+        if (mime in ('text/plain', 'text/html') and
+                part_body.get('attachmentId') and not part_body.get('data')):
+            incomplete = True
+            return
+        decoded = _decode_part(part.get('body'))
+        if mime == 'text/plain' and decoded:
+            plain.append(decoded)
+        elif mime == 'text/html' and decoded:
+            html.append(decoded)
+        children = part.get('parts') or []
+        if not isinstance(children, (list, tuple)):
+            incomplete = True
+            return
+        for child in children:
+            visit(child)
+
+    visit(payload)
+    if incomplete:
+        return '', ''
+    raw_html = _html_without_quoted_tail('\n\n'.join(html))
+    readable_html = _html_to_readable_text(raw_html)
+    return (readable_html or '\n\n'.join(plain)).strip(), raw_html
+
+
+def _html_without_quoted_tail(value):
+    """Discard quoted HTML reply history before it can support an amendment."""
+    raw = _text(value)
+    quote = re.search(r'<blockquote\b', raw, re.I)
+    return raw[:quote.start()] if quote else raw
+
+
+def _html_to_readable_text(value):
+    """Flatten HTML body text while retaining semantic paragraph boundaries."""
+    text = html.unescape(_text(value))
+    if not text:
+        return ''
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.I)
+    text = re.sub(r'</?(?:p|li|div|tr|h[1-6])\b[^>]*>', '\n\n', text,
+                  flags=re.I)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    lines = []
+    previous_blank = True
+    for line in text.replace('\xa0', ' ').splitlines():
+        cleaned = re.sub(r'[ \t]+', ' ', line).strip()
+        if not cleaned:
+            if not previous_blank:
+                lines.append('')
+            previous_blank = True
+            continue
+        lines.append(cleaned)
+        previous_blank = False
+    return '\n'.join(lines).strip()
+
+
+def _normalized_timestamp(value):
+    parsed = _parsed_timestamp(value)
+    return parsed.isoformat() if parsed is not None else ''
