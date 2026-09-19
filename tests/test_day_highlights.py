@@ -91,6 +91,111 @@ def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch)
     assert dh.enabled_for(FOUNDER, SUNDAY) is False
 
 
+def _restored_memory_highlight_row(**changes):
+    row = {
+        'title': 'Pizza in the Park', 'date': '2026-09-18', 'time': '',
+        'child': 'Jordan', 'source_kind': 'memory',
+        '_state_item_id': 'event-1', '_stored_control_id': 'event-1',
+        '_stored_control_proof': oneshot_digest._STORED_CONTROL_PROOF,
+        'source_email_id': 'original', 'gmail_id': 'original',
+        'source_subject': 'Family calendar',
+        'source_mailbox_user_id': 'box-a',
+        'day_highlight': {
+            'category': 'one_time_event', 'as_of': '2026-09-18',
+            'confidence': 'high',
+            'evidence_quote': 'Pizza in the Park: Friday, September 18th',
+        },
+    }
+    row.update(changes)
+    return row
+
+
+def _restored_memory_source(body=('Pizza in the Park: Friday, September 18th\n'
+                                  'Pizza in the Park Celebration! Friday, Sept. 18th, 3:00-5:00pm')):
+    return {'gmail_id': 'original', 'subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a', 'body': body}
+
+
+def _run_restored_memory_validation(row, sources):
+    proof = lambda _row, _kind: {
+        'control_id': 'event-1', 'source_email_id': 'original',
+        'source_subject': 'Family calendar', 'source_mailbox_user_id': 'box-a',
+        'source': sources[0] if sources else None,
+    } if sources else None
+    return dh.validate_restored_memory_highlights(
+        {'events': [row], 'action_items': []}, sources, '2026-09-18',
+        mailbox_user_id='box-a', source_proof=proof)['events'][0]
+
+
+def test_restored_memory_highlight_requires_exact_original_source_proof():
+    row = _restored_memory_highlight_row()
+    row['time'] = '3:00 PM'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_accepts_org_prefix_on_row_title():
+    row = _restored_memory_highlight_row(title='PS 267: Pizza in the Park')
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_rejects_same_title_wrong_date_source():
+    row = _restored_memory_highlight_row()
+    source = _restored_memory_source(
+        'Pizza in the Park: Saturday, September 19th')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_date_on_unrelated_source_line():
+    row = _restored_memory_highlight_row()
+    source = _restored_memory_source(
+        'Pizza in the Park\nFriday, September 18th')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_wrong_source_swap():
+    row = _restored_memory_highlight_row()
+    source = dict(_restored_memory_source(), gmail_id='newer')
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [source])
+
+
+def test_restored_memory_highlight_rejects_unavailable_source():
+    row = _restored_memory_highlight_row()
+    assert 'day_highlight' not in _run_restored_memory_validation(row, [])
+
+
+def test_restored_memory_validation_skips_untagged_and_off_day_rows():
+    calls = []
+    rows = [
+        _restored_memory_highlight_row(day_highlight=None),
+        _restored_memory_highlight_row(date='2026-09-19'),
+    ]
+    dh.validate_restored_memory_highlights(
+        {'events': rows, 'action_items': []}, [], '2026-09-18',
+        mailbox_user_id='box-a',
+        source_proof=lambda *_args: calls.append(True))
+    assert calls == []
+
+
+def test_validated_memory_top_copy_keeps_original_after_body_source_swap():
+    row = _restored_memory_highlight_row()
+    parsed = {'events': [row], 'action_items': []}
+    dh.validate_restored_memory_highlights(
+        parsed, [_restored_memory_source()], '2026-09-18',
+        mailbox_user_id='box-a', source_proof=lambda _row, _kind: {
+            'control_id': 'event-1', 'source_email_id': 'original',
+            'source_subject': 'Family calendar',
+            'source_mailbox_user_id': 'box-a',
+            'source': _restored_memory_source(),
+        })
+    row['source_email_id'] = row['gmail_id'] = 'newer'
+    row['source_subject'] = 'Newer linked message'
+    selected = dh.collect_highlights(parsed, lambda _row: True, '2026-09-18')
+    assert selected[0][1]['source_email_id'] == 'original'
+    assert row['source_email_id'] == 'newer'
+
+
 def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     temporary = {
