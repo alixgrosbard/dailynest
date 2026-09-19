@@ -960,7 +960,10 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                         from oneshot_digest import (
                             _validate_memory_source_accounting)
                         source_accounting = (
-                            _validate_memory_source_accounting(parsed, sources))
+                            _validate_memory_source_accounting(
+                                parsed, sources,
+                                snapshot=db.get_briefing_memory_snapshot(
+                                    user_id, day)))
                         parsed['_memory_source_accounting'] = source_accounting
                         if source_accounting.get('incomplete'):
                             memory['source_accounting_incomplete'] = True

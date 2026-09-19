@@ -16360,7 +16360,7 @@ def _empty_parsed(model=''):
     }
 
 
-def _validate_memory_source_accounting(parsed, current_sources):
+def _validate_memory_source_accounting(parsed, current_sources, snapshot=None):
     """Account for every current source on the typed-memory writer path.
 
     A source is covered only by a server-bound operational row, a proposal
@@ -16403,6 +16403,61 @@ def _validate_memory_source_accounting(parsed, current_sources):
         if len(positions) == 1:
             ignored.add(positions[0])
     bound = set()
+    # A display request is a source-bearing operational row once its memory
+    # reference resolves to a server snapshot fact whose exact source is in
+    # the current input.  Provider text alone never earns this credit: the
+    # reference and source identity must both be present in the frozen
+    # snapshot, and duplicate current identities remain unaccounted.
+    source_positions = {}
+    for index, key in enumerate(source_keys, 1):
+        source_positions.setdefault(key, []).append(index)
+    snapshot_facts = {}
+    for fact in list((snapshot or {}).get('facts') or []) + list(
+            (snapshot or {}).get('_memory_index') or []):
+        if not isinstance(fact, dict):
+            continue
+        memory_ref = str(fact.get('memory_ref') or '').strip()
+        if memory_ref:
+            snapshot_facts.setdefault(memory_ref, []).append(fact)
+    # Display credit must match the same checks used by the final binding
+    # boundary.  This is deliberately a narrow duplicate of those checks,
+    # because source accounting runs before application and cannot call the
+    # renderer binding without changing its output contract.
+    from briefing_memory_display import _hidden as _display_hidden
+    from briefing_memory_display import _revision as _display_revision
+    from briefing_memory_display import _words as _display_words
+    for request in parsed.get('_memory_context_display_requests') or []:
+        if not isinstance(request, dict):
+            continue
+        memory_ref = str(request.get('memory_ref') or '').strip()
+        facts = [fact for fact in snapshot_facts.get(memory_ref, [])
+                 if fact.get('kind') == 'context']
+        if len(facts) != 1:
+            continue
+        fact = facts[0]
+        snapshot_owner = (snapshot or {}).get('owner_id')
+        if (fact.get('owner_id') is not None and
+                fact.get('owner_id') != snapshot_owner):
+            continue
+        safe_words, word_error = _display_words(request)
+        del safe_words
+        if word_error or _display_hidden(fact):
+            continue
+        if _display_revision(request.get('revision')) != _display_revision(
+                fact.get('revision')):
+            continue
+        context_id = str(fact.get('item_id') or '').strip()
+        if not context_id:
+            continue
+        source = fact.get('source') or {}
+        if not isinstance(source, dict):
+            continue
+        key = (str(source.get('source_id') or
+                   source.get('source_email_id') or '').strip(),
+               str(source.get('source_mailbox_user_id') or
+                   source.get('mailbox_user_id') or '').strip())
+        if key[0] and key[1] and len(source_positions.get(key) or []) == 1:
+            bound.add(key)
     for kind in ('events', 'action_items'):
         for row in parsed.get(kind) or []:
             if not isinstance(row, dict) or not row.get('_source_binding_ref'):
@@ -16503,7 +16558,7 @@ def _validate_memory_accounting(parsed, snapshot, current_sources):
         if proposal_conflicts or proposal_errors:
             admission['incomplete'] = True
     source_accounting = _validate_memory_source_accounting(
-        parsed, current_sources)
+        parsed, current_sources, snapshot=snapshot)
     parsed['_memory_source_accounting'] = source_accounting
     if source_accounting['incomplete']:
         accounting = parsed.setdefault('_memory_accounting', {})

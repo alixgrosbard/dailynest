@@ -1010,6 +1010,73 @@ def test_private_memory_source_accounting_does_not_credit_ambiguous_ignore_id():
     assert [item["email_num"] for item in accounting["missing"]] == [1, 2]
 
 
+def test_private_memory_source_accounting_credits_verified_context_display():
+    import oneshot_digest
+
+    source = _source(gmail_id="pickup-mail")
+    snapshot = {
+        "facts": [{
+            "kind": "context", "memory_ref": "mem-pickup",
+            "item_id": "ctx-pickup", "revision": 0, "status": "active",
+            "parent_decision": [],
+            "source": {
+                "source_id": "pickup-mail",
+                "source_mailbox_user_id": "mailbox-a",
+            },
+        }],
+    }
+    parsed = {
+        "events": [], "action_items": [],
+        "_memory_context_display_requests": [{
+            "memory_ref": "mem-pickup", "revision": 0,
+            "section": "Today", "title": "Pickup plan",
+        }],
+    }
+
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        parsed, [source], snapshot=snapshot)
+
+    assert accounting == {
+        "incomplete": False, "missing": [], "accounted": [1],
+        "ignored_email_nums": [],
+    }
+
+
+@pytest.mark.parametrize("request_patch, fact_patch", [
+    ({"revision": 1}, {}),
+    ({}, {"status": "hidden"}),
+    ({"fields": {"forged": "word"}}, {}),
+    ({"item_id": "ctx-other"}, {}),
+    ({}, {"owner_id": "other-owner"}),
+])
+def test_private_memory_source_accounting_rejects_invalid_context_display(
+        request_patch, fact_patch):
+    import oneshot_digest
+
+    source = _source(gmail_id="pickup-mail")
+    fact = {
+        "kind": "context", "memory_ref": "mem-pickup",
+        "item_id": "ctx-pickup", "revision": 0, "status": "active",
+        "parent_decision": [], "source": {
+            "source_id": "pickup-mail",
+            "source_mailbox_user_id": "mailbox-a",
+        },
+    }
+    fact.update(fact_patch)
+    request = {
+        "memory_ref": "mem-pickup", "revision": 0,
+        "section": "Today", "title": "Pickup plan",
+    }
+    request.update(request_patch)
+    accounting = oneshot_digest._validate_memory_source_accounting(
+        {"events": [], "action_items": [],
+         "_memory_context_display_requests": [request]},
+        [source], snapshot={"facts": [fact]})
+
+    assert accounting["incomplete"] is True
+    assert accounting["missing"][0]["source_email_id"] == "pickup-mail"
+
+
 def test_split_retry_maps_local_source_ignore_numbers_to_server_source_ids(
         monkeypatch):
     import oneshot_digest

@@ -481,8 +481,22 @@ def test_fixture_timezone_and_effective_initial_state_are_recorded():
         _cleanup_replay(root)
 
 
-def test_injected_provider_factory_selects_public_json_from_actual_prompt():
+def test_injected_provider_factory_selects_public_json_from_actual_prompt(
+        monkeypatch):
     root = _task_root()
+    import oneshot_digest
+    display_accounting_snapshots = []
+    original_source_accounting = (
+        oneshot_digest._validate_memory_source_accounting)
+
+    def capture_display_snapshot(parsed, sources, snapshot=None):
+        if parsed.get("_memory_context_display_requests"):
+            display_accounting_snapshots.append(snapshot)
+        return original_source_accounting(parsed, sources, snapshot=snapshot)
+
+    monkeypatch.setattr(
+        oneshot_digest, "_validate_memory_source_accounting",
+        capture_display_snapshot)
     fixture = _fixture()
     fixture["days"][0]["sources"][0]["body"] = (
         "Maya soccer practice is Tuesday at 4 PM. Pickup policy: Aunt Maya "
@@ -582,6 +596,9 @@ def test_injected_provider_factory_selects_public_json_from_actual_prompt():
         assert day2_result["parsed"]["_memory_context_rows"]
         assert "Aunt Maya may pick up Maya" in day2_result[
             "parsed"]["_memory_context_rows"][0]["fields"]["instructions"]
+        assert display_accounting_snapshots
+        assert all(snapshot is not None
+                   for snapshot in display_accounting_snapshots)
         assert result["mode"] == "offline_provider_double"
     finally:
         _cleanup_replay(root)
