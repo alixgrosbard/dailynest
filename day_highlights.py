@@ -418,10 +418,21 @@ def validate_restored_memory_highlights(parsed, emails, today_iso,
                             if kind == 'event' and _clean(row.get('time')):
                                 clock = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?',
                                                    _clean(row.get('time')), re.I)
+                                if not clock:
+                                    clock24 = re.fullmatch(
+                                        r'\s*(\d{1,2}):(\d{2})\s*',
+                                        _clean(row.get('time')))
+                                    if clock24:
+                                        hour24 = int(clock24.group(1))
+                                        if 0 <= hour24 <= 23:
+                                            hour12 = hour24 % 12 or 12
+                                            clock = (hour12, clock24.group(2),
+                                                     'a' if hour24 < 12 else 'p')
                                 if clock and not re.search(
                                         r'\b%s(?::%s)?(?:\s*[-–]\s*\d{1,2}:\d{2})?\s*%s\.?m\.?\b' %
-                                        (int(clock.group(1)), clock.group(2) or '00',
-                                         clock.group(3)), candidate, re.I):
+                                        (int(clock.group(1)) if not isinstance(clock, tuple) else clock[0],
+                                         (clock.group(2) or '00') if not isinstance(clock, tuple) else clock[1],
+                                         clock.group(3) if not isinstance(clock, tuple) else clock[2]), candidate, re.I):
                                     continue
                                 if clock:
                                     clock_proven = True

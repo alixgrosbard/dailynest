@@ -142,6 +142,22 @@ def test_restored_memory_highlight_uses_exact_context_when_quote_is_paraphrase()
         row, [_restored_memory_source()])
 
 
+def test_restored_memory_highlight_accepts_24_hour_stored_clock():
+    row = _restored_memory_highlight_row()
+    row['time'] = '15:00'
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    assert 'day_highlight' in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
+def test_restored_memory_highlight_rejects_mismatched_24_hour_clock():
+    row = _restored_memory_highlight_row()
+    row['time'] = '16:00'
+    row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
+    assert 'day_highlight' not in _run_restored_memory_validation(
+        row, [_restored_memory_source()])
+
+
 def test_restored_memory_highlight_rejects_paraphrase_without_proven_clock():
     row = _restored_memory_highlight_row()
     row['day_highlight']['evidence_quote'] = 'Jordan has pizza at the park Friday.'
