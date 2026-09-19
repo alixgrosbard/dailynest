@@ -32,6 +32,17 @@ def test_nested_label_entities_and_case_are_source_controls():
     assert "raw_gmail_destination" in _codes(raw)
 
 
+def test_fixed_gmail_search_is_allowed_but_other_gmail_pages_are_rejected():
+    search = (
+        "https://mail.google.com/mail/u/0/#search/"
+        "subject%3A%28School%20picnic%20information%29")
+    assert _codes(f'<a href="{search}">See email</a>') == []
+    assert "raw_gmail_destination" in _codes(
+        '<a href="https://mail.google.com/mail/u/0/#all/x">See email</a>')
+    assert "raw_gmail_destination" in _codes(
+        '<a href="https://mail.google.com/private">See email</a>')
+
+
 def test_standalone_gray_email_controls_are_rejected_but_prose_is_not():
     assert "inert_email_control" in _codes(
         '<div><span style="color:#8a8a94"><b>See</b> email</span></div>')

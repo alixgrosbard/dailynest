@@ -9959,6 +9959,28 @@ class DigestSender:
             return 'See source'
         return 'See email'
 
+    @staticmethod
+    def _v2_gmail_search_url(item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived."""
+        if not isinstance(item, dict):
+            return ''
+        source_id = str(
+            item.get('source_email_id') or item.get('gmail_id') or '').strip()
+        source_kind = str(item.get('source_kind') or '').strip().casefold()
+        if source_id.startswith('sms-') or source_kind == 'text':
+            return ''
+        subject = str(item.get('source_subject') or '').strip()
+        visible_title = str(
+            item.get('title') or item.get('task') or '').strip()
+        if subject:
+            query = f'subject:({subject})'
+        elif visible_title:
+            query = f'"{visible_title}"'
+        else:
+            return ''
+        return ('https://mail.google.com/mail/u/0/#search/'
+                + url_quote(query, safe=''))
+
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
         all survivors one tier, 11px / 600 / #8a8a94)."""
@@ -26028,6 +26050,8 @@ class DigestSender:
             str(item.get('gmail_id') or item.get('source_email_id') or ''),
             str(item.get('source_subject') or ''), item=item)
         source_label = self._v2_source_link_label(item)
+        if not source_url and source_label == 'See email':
+            source_url = self._v2_gmail_search_url(item)
         if source_url and source_label:
             links.append((source_label, source_url))
         elif source_label:
