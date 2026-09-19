@@ -391,6 +391,7 @@ def validate_restored_memory_highlights(parsed, emails, today_iso,
                 else:
                     quote = _norm(note.get('evidence_quote'))
                     title = _norm(row.get('title') if kind == 'event' else row.get('task'))
+                    clock_proven = False
                     # The quote must be present, while the exact source body
                     # must contain one same-context item/date sentence.
                     try:
@@ -422,12 +423,18 @@ def validate_restored_memory_highlights(parsed, emails, today_iso,
                                         (int(clock.group(1)), clock.group(2) or '00',
                                          clock.group(3)), candidate, re.I):
                                     continue
+                                if clock:
+                                    clock_proven = True
                             context_match = candidate
                             break
                     except (TypeError, ValueError):
                         context_match = None
-                    valid = bool(quote and quote in _norm(body) and
-                                 title and context_match)
+                    # The source context itself is authoritative once exact
+                    # durable identity and untruncated body proof pass. A
+                    # model paraphrase may fail verbatim quote matching, but
+                    # it cannot pass without the same title/day/clock line.
+                    valid = bool(title and context_match and
+                                 (clock_proven or (quote and quote in _norm(body))))
             if not valid:
                 row.pop('day_highlight', None)
                 record_rejection('source_binding')
