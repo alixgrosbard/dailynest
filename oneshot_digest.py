@@ -10335,6 +10335,272 @@ def verified_source_update(row):
     return update
 
 
+def reconcile_source_backed_schedule_amendments(
+        parsed, open_events, emails, today_iso, state_by_event_id=None,
+        parented_event_ids=None):
+    """Project one explicit, source-owned time amendment onto its event.
+
+    This is intentionally narrower than ordinary title matching.  It admits
+    only an email that states one old-to-new kickoff/start pair, names one
+    calendar day, and identifies every meaningful token of one stored title.
+    It is pure: preview callers get the same safe projection without a write;
+    the state store independently validates the process-local proof later.
+    """
+    from briefing_state import _clock_value, _source_clock
+    from source_backed_amendments import (
+        SOURCE_BACKED_AMENDMENT_PROOF, clock, explicit_old_to_new,
+        amendment_identity_context, amendment_identity_matches, names_day)
+
+    parsed = parsed or {}
+    events = [row for row in (parsed.get('events') or [])
+              if isinstance(row, dict)]
+    state_by_event_id = state_by_event_id or {}
+    parented_event_ids = {str(value) for value in (parented_event_ids or [])}
+
+    def _day(row):
+        return _normalize_date(str(row.get('date') or row.get('start_time') or '')[:10])
+
+    def _clock(row):
+        value = row.get('time')
+        if not value:
+            value = str(row.get('date') or row.get('start_time') or '')[11:16]
+        return clock(value)
+
+    def _generic(child):
+        return str(child or '').strip().casefold() in {'', 'unknown', 'family', 'both'}
+
+    def _same_audience(current, stored):
+        left, right = str(current or '').strip(), str(stored or '').strip()
+        if _generic(left) or _generic(right):
+            return _generic(left) and _generic(right)
+        return left.casefold() == right.casefold()
+
+    def _fresh(source, stored, state):
+        source_text = _source_clock(
+            source.get('source_timestamp') or source.get('date') or
+            source.get('received_at'))
+        source_stamp = _clock_value(source_text)
+        old_stamp = _clock_value(_source_clock(
+            (state or {}).get('source_timestamp') or stored.get('created_at')))
+        try:
+            source_day = datetime.fromisoformat(source_text).date()
+            occurrence_day = datetime.strptime(
+                str(stored.get('start_time') or '')[:10], '%Y-%m-%d').date()
+        except ValueError:
+            return False
+        return bool(source_stamp is not None and old_stamp is not None and
+                    source_stamp > old_stamp and
+                    abs((source_day - occurrence_day).days) <= 31)
+
+    def _source_id(source):
+        return str((source or {}).get('gmail_id') or
+                   (source or {}).get('id') or '').strip()
+
+    def _source_by_pointer(source_id, mailbox):
+        matches = [source for source in (emails or [])
+                   if isinstance(source, dict) and
+                   _source_id(source) == source_id and
+                   str(source.get('source_mailbox_user_id') or '').strip() == mailbox]
+        return matches[0] if len(matches) == 1 else None
+
+    def _bound_school_context(stored, state, source, day, old_clock,
+                              new_clock):
+        """Re-derive the one original-school proof from a raw exact message."""
+        try:
+            from bound_school_context import derive_bound_school_context
+        except ImportError:
+            return None
+        mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+        origin = (state or {}).get('amendment_identity_origin') or {}
+        if origin:
+            canonical = ((state or {}).get('schedule_fields') or {}).get(
+                'start_time') or {}
+            old_value = f'{day} {old_clock}:00'
+            if (not isinstance(origin, dict) or
+                    str(origin.get('source_mailbox_user_id') or '') != mailbox or
+                    str(origin.get('old_value') or '') != old_value or
+                    str(origin.get('target_title') or '') !=
+                    str(stored.get('title') or '') or
+                    str(canonical.get('value') or '') !=
+                    f'{day} {new_clock}:00' or
+                    str(stored.get('source_email_id') or '') != _source_id(source)):
+                return None
+            original_id = str(origin.get('source_email_id') or '').strip()
+        else:
+            original_id = str(stored.get('source_email_id') or '').strip()
+            if (not original_id or original_id == _source_id(source) or
+                    _clock(stored) != old_clock):
+                return None
+        original = _source_by_pointer(original_id, mailbox)
+        if original is None:
+            return None
+        return derive_bound_school_context(
+            str(stored.get('title') or ''), day, old_clock, original,
+            expected_source_id=original_id, expected_mailbox=mailbox,
+            amendment_timestamp=(source.get('source_timestamp') or
+                                 source.get('date') or source.get('received_at')))
+
+    resolved_ids = set()
+    survivors = {}
+    updates = list(parsed.get('_source_backed_schedule_updates') or [])
+    for row in list(events):
+        day, stated_new = _day(row), _clock(row)
+        if not day or not stated_new:
+            continue
+        source_matches = []
+        for source in emails or []:
+            if not isinstance(source, dict):
+                continue
+            if source.get('truncated') or source.get('body_truncated'):
+                continue
+            body = str(source.get('body') or '')
+            amended = explicit_old_to_new(body)
+            if (not amended or amended[1] != stated_new or
+                    not names_day(amended[2], day)):
+                continue
+            source_matches.append((source, amended))
+        if len(source_matches) != 1:
+            continue
+        source, (old_clock, new_clock, body) = source_matches[0]
+        source_mailbox = str(source.get('source_mailbox_user_id') or '').strip()
+        source_id = str(source.get('gmail_id') or source.get('id') or '').strip()
+        if not source_mailbox or not source_id:
+            continue
+        matches = []
+        for stored in open_events or []:
+            if not isinstance(stored, dict):
+                continue
+            event_id = str(stored.get('event_id') or stored.get('id') or '').strip()
+            state = state_by_event_id.get(event_id) or {}
+            stored_mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+            stored_clock = _clock(stored)
+            bound_context = _bound_school_context(
+                stored, state, source, day, old_clock, new_clock)
+            canonical = ((state.get('schedule_fields') or {}).get('start_time') or {})
+            source_stamp = _source_clock(
+                source.get('source_timestamp') or source.get('date') or
+                source.get('received_at'))
+            canonical_stamp = _source_clock(
+                canonical.get('source_timestamp') or
+                state.get('source_timestamp'))
+            already_accepted = (stored_clock == new_clock and
+                                canonical.get('value') ==
+                                f'{day} {new_clock}:00' and
+                                str(canonical.get('source_email_id') or '') ==
+                                source_id and canonical_stamp == source_stamp and
+                                str(stored.get('source_email_id') or '') ==
+                                source_id and stored_mailbox == source_mailbox)
+            try:
+                proposed_start = datetime.strptime(
+                    f'{day} {new_clock}', '%Y-%m-%d %H:%M')
+                stored_end = str(stored.get('end_time') or '')
+                end_value = datetime.fromisoformat(stored_end.replace('Z', '+00:00')) \
+                    if stored_end else None
+                invalid_range = bool(end_value and end_value.tzinfo is None and
+                                     end_value <= proposed_start)
+            except ValueError:
+                invalid_range = True
+            if (not event_id or event_id in parented_event_ids or
+                    stored.get('dismissed_at') or stored.get('hidden_at') or
+                    state.get('canceled') or invalid_range or
+                    not _same_audience(row.get('child'), stored.get('child_name')) or
+                    _day(stored) != day or stored_mailbox != source_mailbox or
+                    not amendment_identity_matches(
+                        stored.get('title'), str(source.get('body') or ''),
+                        day, new_clock, bound_context) or
+                    not amendment_identity_matches(
+                        row.get('title'), str(source.get('body') or ''),
+                        day, new_clock, bound_context) or
+                    (stored_clock != old_clock and not already_accepted) or
+                    (not already_accepted and not _fresh(source, stored, state))):
+                continue
+            matches.append((stored, event_id, already_accepted,
+                            bound_context))
+        if len(matches) != 1:
+            continue
+        stored, event_id, already_accepted, bound_context = matches[0]
+        proof_tuple = (source_id, str(source.get('subject') or ''),
+                       str(source.get('sender') or ''), source_mailbox)
+        for key in ('_source_binding_ref', '_source_field_refs',
+                    '_source_archive_token', 'source_ref',
+                    'source_evidence'):
+            row.pop(key, None)
+        row['source_kind'] = 'email'
+        row['gmail_id'] = row['source_email_id'] = source_id
+        row['source_subject'] = proof_tuple[1]
+        row['source_sender'] = proof_tuple[2]
+        row['source_mailbox_user_id'] = source_mailbox
+        row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+        row['_source_quote_proof_source'] = proof_tuple
+        row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
+        # This process-local marker is set only after the raw current source
+        # has proved the complete old-to-new amendment.  It lets the durable
+        # state result later grant this row the normal stored-control proof;
+        # a writer JSON value cannot recreate the identity token.
+        row['_source_backed_amendment_proof'] = SOURCE_BACKED_AMENDMENT_PROOF
+        row['_state_item_id'] = event_id
+        row['date'] = day
+        row['time'] = datetime.strptime(new_clock, '%H:%M').strftime('%-I:%M %p')
+        row['_source_backed_amendment_clock'] = new_clock
+        aliases = list(row.get('_context_event_titles') or [])
+        old_title = str(stored.get('title') or '').strip()
+        if old_title and old_title not in aliases:
+            aliases.append(old_title)
+        if aliases:
+            row['_context_event_titles'] = aliases
+        identity_context = amendment_identity_context(
+            stored.get('title'), str(source.get('body') or ''), day, new_clock,
+            bound_context)
+        detail = re.search(r'\b(?:events?|activities?)\s+start\s+at\s+'
+                           r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
+                           identity_context, re.I)
+        if detail:
+            activity_detail = detail.group(0).strip()
+            existing_description = str(row.get('description') or '').strip()
+            if activity_detail.casefold() not in existing_description.casefold():
+                row['description'] = ' '.join(part for part in (
+                    existing_description, activity_detail) if part)
+        if not already_accepted:
+            raw_evidence = str(source.get('body') or '')
+            update = {
+                'kind': 'event', 'item_id': event_id, 'confirmed': True,
+                'values': {'start_time': f'{day} {new_clock}:00'},
+                'field_quotes': {'start_time': raw_evidence},
+                'evidence_quote': raw_evidence,
+                'source_email_ids': [source_id],
+                'source_mailbox_user_ids': [source_mailbox],
+                '_source_backed_amendment': {
+                    'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+                    'old_value': f'{day} {old_clock}:00',
+                    'new_value': f'{day} {new_clock}:00',
+                    },
+                }
+            if isinstance(bound_context, dict):
+                update['_source_backed_amendment'][
+                    'amendment_identity_origin'] = {
+                        'source_email_id': str(
+                            bound_context.get('source_email_id') or ''),
+                        'source_mailbox_user_id': str(
+                            bound_context.get('source_mailbox_user_id') or ''),
+                        'source_timestamp': str(
+                            bound_context.get('source_timestamp') or ''),
+                        'old_value': f'{day} {old_clock}:00',
+                        'target_title': str(stored.get('title') or ''),
+                    }
+            updates.append(update)
+            parsed.setdefault('_state_updates', []).append(update)
+        resolved_ids.add(event_id)
+        survivors[event_id] = row
+    if resolved_ids:
+        parsed['events'] = [row for row in events
+                            if (str(row.get('_state_item_id') or '')
+                                not in resolved_ids)
+                            or survivors.get(str(row.get('_state_item_id'))) is row]
+    if updates:
+        parsed['_source_backed_schedule_updates'] = updates
+    return parsed
+
+
 def _is_synthetic_school_calendar_row(item):
     """Published calendar evidence has its own source, not an email match."""
     return (isinstance(item, dict)
@@ -12482,8 +12748,19 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 proposed_id = (item.get('_state_item_id')
                                if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
                 from digest_controls_config import enabled as _controls_v2
+                # A source-backed amendment earns this exact durable identity
+                # only after the state store has accepted the correction and
+                # stamped its process-local proof.  It must not depend on the
+                # optional controls rollout, or the normal insertion path can
+                # recreate the just-corrected event as a sibling.
+                from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+                has_verified_control = bool(
+                    verified_stored_control_id(item, 'event')) and \
+                    item.get('_source_backed_amendment_proof') is \
+                    SOURCE_BACKED_AMENDMENT_PROOF
                 exact_store = (getattr(db, 'persist_digest_control_row', None)
-                               if _controls_v2() and not _school_calendar_persist_scope(item) else None)
+                               if (_controls_v2() or has_verified_control) and
+                               not _school_calendar_persist_scope(item) else None)
                 control_item = dict(item, _digest_unique_day=(
                     control_days[control_day_key(item, 'event')] == 1))
                 exact = (exact_store(user_id, 'event', control_item, proposed_id)
@@ -12694,6 +12971,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                                         'skipped': [dict(update,
                                             reason='ambiguous_source_mailbox')]})
                         continue
+                    # The correction remains the sole evidence ID.  A
+                    # source-backed amendment may additionally need its exact
+                    # earlier invitation so the state boundary can re-derive
+                    # a school-name expansion from raw mail, never from the
+                    # writer's serializable claim.
+                    origin = ((update.get('_source_backed_amendment') or {}).get(
+                        'amendment_identity_origin') or {})
+                    if schedule_only and isinstance(origin, dict):
+                        origin_key = (
+                            str(origin.get('source_mailbox_user_id') or ''),
+                            str(origin.get('source_email_id') or ''))
+                        original = sources.get(origin_key)
+                        if (original is not None and
+                                not original.get('truncated') and
+                                not original.get('body_truncated')):
+                            selected.append(original)
                     results.append(db.apply_briefing_state_updates(
                         user_id, [update], selected,
                         **({'schedule_only': True} if schedule_only else {})))
@@ -12719,6 +13012,21 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     conflicts = {(x.get('kind'), x.get('item_id')) for x in
                  (parsed.get('_state_update_result') or {}).get('conflicts', [])}
     reconciled = accepted | conflicts
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+    amendment_update_ids = {
+        str(update.get('item_id') or '') for update in (parsed.get('_state_updates') or [])
+        if isinstance(update, dict) and
+        (update.get('_source_backed_amendment') or {}).get('proof') is
+        SOURCE_BACKED_AMENDMENT_PROOF
+    }
+    # A failed state-store call can return only a generic error, with no item
+    # id.  Every current-process amendment that did not receive acceptance
+    # must therefore roll back to its stored projection before persistence.
+    # Acceptance wins when a checkpoint carried an older serialized proposal
+    # for the same item alongside the current accepted update.
+    rejected_amendments = (amendment_update_ids -
+                           {str(item_id or '') for kind, item_id in accepted
+                            if kind == 'event'}) if apply_updates else set()
     # Once an exact event ID has accepted source-owned state, that canonical
     # occurrence remains authoritative on later writer rerenders. Reconcile it
     # before persistence so stale source wording cannot create a duplicate at
@@ -12749,19 +13057,90 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 continue
         kept_actions.append(row)
     parsed['action_items'] = kept_actions
+    failed_amendment_rows = set()
     for row in parsed.get('events') or []:
         item_id = row.get('event_id') or row.get('_state_item_id')
+        # Do not turn a rejected projected amendment into a new event.  The
+        # current durable row remains the only safe preview and persistence
+        # candidate after a parent decision, source mismatch, or race rejects
+        # the proposed correction.
+        if (str(item_id or '') in rejected_amendments and
+                row.get('_source_backed_amendment_proof') is
+                SOURCE_BACKED_AMENDMENT_PROOF):
+            stored = db.get_pending_event(item_id) or {}
+            if stored:
+                row['title'] = stored.get('title') or row.get('title')
+                row['description'] = stored.get('description') or ''
+                row['date'] = stored.get('start_time') or row.get('date')
+                start_clock = str(stored.get('start_time') or '')[11:16]
+                row['time'] = (datetime.strptime(start_clock, '%H:%M').strftime('%-I:%M %p')
+                               if re.match(r'^\d{2}:\d{2}$', start_clock) else '')
+                row['end_time'] = stored.get('end_time') or row.get('end_time')
+                row['end_date'] = stored.get('end_time') or row.get('end_date')
+                row['child'] = stored.get('child_name')
+                for field in ('source_email_id', 'source_mailbox_user_id',
+                              'source_subject', 'source_sender'):
+                    row[field] = stored.get(field) or ''
+                row['gmail_id'] = row.get('source_email_id') or ''
+                for field in ('_source_quote_proof',
+                              '_source_quote_proof_source',
+                              '_source_mailbox_proof',
+                              '_source_backed_amendment_proof',
+                              '_source_backed_amendment_clock',
+                              '_stored_control_proof', '_stored_control_snapshot',
+                              '_stored_control_id', '_state_id_accepted'):
+                    row.pop(field, None)
+            else:
+                # The exact target disappeared after projection.  Keeping the
+                # projected row would recreate it under a new ID, so omit it.
+                failed_amendment_rows.add(id(row))
+            continue
         if ('event', item_id) not in reconciled:
             continue
         stored = db.get_pending_event(item_id) or {}
         if stored.get('start_time'):
             row['date'] = stored['start_time']
             row['time'] = ''
+            amendment_clock = str(
+                row.get('_source_backed_amendment_clock') or '')
+            if (re.match(r'^\d{2}:\d{2}$', amendment_clock) and
+                    str(stored.get('start_time') or '')[11:16] == amendment_clock):
+                row['date'] = str(stored['start_time'])[:10]
+                row['time'] = datetime.strptime(
+                    amendment_clock, '%H:%M').strftime('%-I:%M %p')
         if stored.get('end_time'):
             row['end_time'] = stored['end_time']
             row['end_date'] = stored['end_time']
         if stored.get('child_name') is not None:
             row['child'] = stored['child_name']
+        # An accepted, source-backed amendment can use the ordinary exact
+        # control path even when the new source gives the event a fuller
+        # title.  Stamp this only after the stored occurrence itself has the
+        # accepted clock and source.  The marker was created from raw source
+        # in this process, so model output cannot grant itself this authority.
+        try:
+            from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+            amendment_clock = str(row.get('_source_backed_amendment_clock') or '')
+            source_update = verified_source_update(row)
+            exact_occurrence = _day_and_clock(row.get('date'), row.get('time'))
+            same_occurrence = (str(exact_occurrence or '').replace('T', ' ')[:16] ==
+                               str(stored.get('start_time') or '').replace('T', ' ')[:16])
+            if (row.get('_source_backed_amendment_proof') is
+                    SOURCE_BACKED_AMENDMENT_PROOF and
+                    row.get('_state_id_accepted') and source_update and
+                    amendment_clock and
+                    str(stored.get('start_time') or '')[11:16] == amendment_clock and
+                    same_occurrence and
+                    source_update.get('source_email_id') ==
+                    str(stored.get('source_email_id') or '') and
+                    source_update.get('source_mailbox_user_id') ==
+                    str(stored.get('source_mailbox_user_id') or '')):
+                row['_stored_control_id'] = item_id
+                row['_stored_control_proof'] = _STORED_CONTROL_PROOF
+                row['_stored_control_snapshot'] = _stored_control_snapshot(
+                    row, 'event', item_id)
+        except Exception as exc:
+            print(f'[briefing-state] amendment control proof skipped: {exc}')
         try:
             state = next(x for x in db.get_briefing_remember_state(user_id)
                          if x.get('kind') == 'event' and
@@ -12772,6 +13151,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 row['_state_status'] = 'active'
         except (StopIteration, AttributeError, TypeError):
             pass
+    if failed_amendment_rows:
+        parsed['events'] = [row for row in (parsed.get('events') or [])
+                            if id(row) not in failed_amendment_rows]
     return parsed
 
 
@@ -12911,6 +13293,39 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed['_model'] = model
                     return parsed
                 parsed = validate_source_series_metadata(parsed, emails or [])
+                # Pregraded payloads crossed a checkpoint boundary, so run
+                # the same raw-source reconciliation used by the normal
+                # writer path before their first finalize/persist cycle.
+                try:
+                    from briefing_upgrades import changes_enabled_for_user
+                    pregraded_schedule_state = changes_enabled_for_user(db, user_id)
+                except Exception:
+                    pregraded_schedule_state = False
+                if pregraded_schedule_state:
+                    try:
+                        states = {str(row.get('item_id') or ''): row for row in
+                                  (db.get_briefing_remember_state(user_id) or [])
+                                  if row.get('kind') == 'event'}
+                        facts = [{'kind': 'event',
+                                  'gmail_id': str(row.get('source_email_id') or ''),
+                                  'title': str(row.get('title') or ''),
+                                  'child': row.get('child_name'),
+                                  'date': row.get('start_time')}
+                                 for row in open_events]
+                        parented = {str(row.get('item_id') or '') for row in
+                                    db.get_parent_decisions_for_facts(user_id, facts)
+                                    if (row.get('values') or {}).get('date') is not None}
+                        from amendment_source_context import \
+                            supplement_amendment_original_sources
+                        emails = supplement_amendment_original_sources(
+                            open_events, states, emails or [])
+                        parsed = reconcile_source_backed_schedule_amendments(
+                            parsed, open_events, emails or [], today_iso,
+                            state_by_event_id=states,
+                            parented_event_ids=parented)
+                    except Exception as pregraded_amendment_error:
+                        print('[briefing-state] pregraded amendment read '
+                              f'skipped: {pregraded_amendment_error}')
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
@@ -13064,6 +13479,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
+        parent_state = schedule_state = False
         try:
             from briefing_upgrades import enabled_for_user, changes_enabled_for_user
             parent_state = enabled_for_user(db, user_id)
@@ -13239,6 +13655,37 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, emails, require_subject_proof=True)
             parsed = _gate_source_links(parsed, emails)
             parsed = validate_source_series_metadata(parsed, emails)
+            if schedule_state:
+                states = {}
+                parented = set()
+                amendment_read_ok = True
+                try:
+                    states = {str(row.get('item_id') or ''): row for row in
+                              (db.get_briefing_remember_state(user_id) or [])
+                              if row.get('kind') == 'event'}
+                    facts = [{'kind': 'event',
+                              'gmail_id': str(row.get('source_email_id') or ''),
+                              'title': str(row.get('title') or ''),
+                              'child': row.get('child_name'),
+                              'date': row.get('start_time')}
+                             for row in open_events]
+                    parented = {str(row.get('item_id') or '') for row in
+                                db.get_parent_decisions_for_facts(user_id, facts)
+                                if (row.get('values') or {}).get('date') is not None}
+                    from amendment_source_context import (
+                        fetch_original_source,
+                        supplement_amendment_original_sources)
+                    emails = supplement_amendment_original_sources(
+                        open_events, states, emails,
+                        fetch_source=None if emails_injected else
+                        fetch_original_source)
+                except Exception as exc:
+                    print(f'[briefing-state] amendment read skipped: {exc}')
+                    amendment_read_ok = False
+                if amendment_read_ok:
+                    parsed = reconcile_source_backed_schedule_amendments(
+                        parsed, open_events, emails, today_iso,
+                        state_by_event_id=states, parented_event_ids=parented)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             # The second read of a family's opening letters (founder
@@ -13268,6 +13715,37 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                 {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
+            # Checkpoint restoration serializes parsed data and therefore
+            # cannot retain the process-local amendment proof.  Rebuild it
+            # from the fetched source and current stored state before any
+            # live write; a failed read leaves the rows untouched.
+            if schedule_state and persist and first_double_check:
+                try:
+                    states = {str(row.get('item_id') or ''): row for row in
+                              (db.get_briefing_remember_state(user_id) or [])
+                              if row.get('kind') == 'event'}
+                    facts = [{'kind': 'event',
+                              'gmail_id': str(row.get('source_email_id') or ''),
+                              'title': str(row.get('title') or ''),
+                              'child': row.get('child_name'),
+                              'date': row.get('start_time')}
+                             for row in (db.get_week_ahead_events(
+                                 user_id, as_of=today_iso) or [])]
+                    parented = {str(row.get('item_id') or '') for row in
+                                db.get_parent_decisions_for_facts(user_id, facts)
+                                if (row.get('values') or {}).get('date') is not None}
+                    from amendment_source_context import \
+                        supplement_amendment_original_sources
+                    emails = supplement_amendment_original_sources(
+                        db.get_week_ahead_events(user_id, as_of=today_iso),
+                        states, emails)
+                    parsed = reconcile_source_backed_schedule_amendments(
+                        parsed, db.get_week_ahead_events(user_id, as_of=today_iso),
+                        emails, today_iso, state_by_event_id=states,
+                        parented_event_ids=parented)
+                except Exception as _amendment_reread_error:
+                    print('[briefing-state] amendment checkpoint re-read '
+                          f'skipped: {_amendment_reread_error}')
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
