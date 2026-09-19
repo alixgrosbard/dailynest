@@ -23,6 +23,8 @@ Same shape as the freeze bug shipped six hours earlier: a setting widened
 at some call sites and not others. One number, read the same way
 everywhere, or it is not a setting.
 
+Both backends are pinned because database_pg is a dark twin of this
+behaviour and a drift here is invisible until it costs somebody a letter.
 """
 
 import re
@@ -43,8 +45,8 @@ def db(tmp_path):
 class TestNoBareSweepCalls:
     """The regression, caught in source rather than by luck."""
 
-    def test_no_call_site_relies_on_the_default(self):
-        path = 'database.py'
+    @pytest.mark.parametrize('path', ['database.py', 'database_pg.py'])
+    def test_no_call_site_relies_on_the_default(self, path):
         src = open(path).read()
         bare = re.findall(r'expire_stale_digest_jobs\(\s*\)', src)
         assert not bare, (
@@ -52,6 +54,16 @@ class TestNoBareSweepCalls:
             f'it uses the module default ({database.STALE_DIGEST_JOB_MINUTES}) '
             'and ignores STALE_DIGEST_JOB_MINUTES. That is what killed '
             "Becky's 45-minute letter on 2026-09-01.")
+
+    def test_both_backends_share_one_reader(self):
+        """Measurement parity: database_pg imports the function, it does
+        not re-implement the env parsing."""
+        src = open('database_pg.py').read()
+        assert 'stale_job_minutes,' in src, (
+            'database_pg must IMPORT stale_job_minutes from database')
+        assert "environ.get('STALE_DIGEST_JOB_MINUTES'" not in src, (
+            'database_pg must not parse the env var itself')
+
 
 class TestTheKnobIsHonoured:
     def test_lookup_respects_a_raised_setting(self, db, monkeypatch):

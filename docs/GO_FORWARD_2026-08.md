@@ -1,10 +1,6 @@
 # DailyNest go-forward — August 13, 2026
 
-> **Historical plan. Do not execute its Postgres work.** DailyNest continues
-> to use SQLite on its Render persistent disk. The current company queue is the
-> Notion Codebase Cleanup project. This file remains only as decision history.
-
-**This was the governing plan for company order of work** (Postgres, CRM,
+**This is the governing plan for company order of work** (Postgres, CRM,
 deploys). **Digest architecture is now
 `docs/DIGEST_THAT_WORKS_2026-08-14.md`.** If a session wants to add a
 scanner filter, a render fold, or a 219th flag, it is reading the wrong

@@ -1,8 +1,5 @@
 # September Readiness Plan
 
-> **Historical plan.** Its Postgres tasks were retired on September 15, 2026.
-> Use the Notion Codebase Cleanup project for current work.
-
 Written 2026-07-18 by the advisor hub at Alix's direction: "build a plan to
 make sure we're set up for success when school emails start rolling in. that
 is the moment to spare NO cost in perfecting our product."

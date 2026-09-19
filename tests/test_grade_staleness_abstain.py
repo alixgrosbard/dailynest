@@ -100,7 +100,9 @@ def test_unparseable_stamp_counts_as_stale():
 
 
 def test_stamp_parser_accepts_every_shape_the_db_layers_return():
-    """The parser accepts SQLite text plus real datetime/date objects."""
+    """SQLite hands back TEXT; the Postgres path (database_pg.get_user_children,
+    also SELECT *) hands back real datetime/date objects. Both must parse or
+    every kid silently reads as stale on one of the two backends."""
     from datetime import date
     assert grade_utils._parse_stamp('2026-08-21 07:30:15') == datetime(2026, 8, 21, 7, 30, 15)
     assert grade_utils._parse_stamp('2026-08-21') == datetime(2026, 8, 21)

@@ -137,7 +137,7 @@ def _digest_jobs(db, uid):
 
 class TestSingleDefinition:
     def test_predicate_text_is_generated_not_hardcoded(self):
-        sql = entitlement.entitled_sql('u')
+        sql = entitlement.entitled_sql('u', 'sqlite')
         assert 'u.stripe_subscription_id IS NOT NULL' in sql
         assert 'u.grandfathered = 1' in sql
         assert 'u.trial_ends_at IS NOT NULL' in sql
@@ -147,19 +147,30 @@ class TestSingleDefinition:
     def test_alias_is_honored(self):
         assert 'users.grandfathered = 1' in entitlement.entitled_sql('users')
 
-    def test_no_second_copy_of_the_predicate_survives(self):
+    def test_postgres_dialect_differs_only_in_the_clock(self):
+        lite = entitlement.entitled_sql('u', 'sqlite')
+        pg = entitlement.entitled_sql('u', 'postgres')
+        assert lite.replace("datetime('now')", "(NOW() AT TIME ZONE 'UTC')") == pg
+
+    def test_unknown_dialect_raises_rather_than_guessing(self):
+        with pytest.raises(ValueError):
+            entitlement.entitled_sql('u', 'mysql')
+
+    @pytest.mark.parametrize('module_name', ['database', 'database_pg'])
+    def test_no_second_copy_of_the_predicate_survives(self, module_name):
         """The whole point of the extraction: the send path and the win-back
         segment must not be able to drift. The template's OUTPUT never appears
-        in the database source (it's f-string interpolated), so a literal
+        in either backend's source (it's f-string interpolated), so a literal
         trial/grandfathered test in the SQL there is a hand-written second
         copy. A future one fails here."""
-        import database
-        src = open(database.__file__).read()
+        import importlib
+        mod = importlib.import_module(module_name)
+        src = open(mod.__file__).read()
         for copied in ("OR grandfathered = 1", "OR u.grandfathered = 1",
                        "trial_ends_at > datetime('now')",
                        "trial_ends_at > (NOW() AT TIME ZONE 'UTC')"):
             assert copied not in src, (
-                "database.py hardcodes the entitlement predicate "
+                f"{module_name}.py hardcodes the entitlement predicate "
                 f"({copied!r}) — build it from entitlement.entitled_sql()")
 
 
