@@ -103,7 +103,7 @@ def _run_cleanup(*args, **kwargs):
     """
     kwargs.setdefault(
         'budget',
-        slc.Budget(clock=lambda: datetime.datetime.datetime.utcnow().replace(
+        slc.Budget(clock=lambda: datetime.datetime.utcnow().replace(
             hour=3, minute=0, second=0, microsecond=0)))
     return slc.run_cleanup(*args, **kwargs)
 
@@ -201,7 +201,7 @@ def test_one_family_cannot_spend_the_whole_night():
     budget = slc.Budget(
         max_calls=3,
         max_seconds=600,
-        clock=lambda: datetime.datetime.datetime.utcnow().replace(
+        clock=lambda: datetime.datetime.utcnow().replace(
             hour=3, minute=0, second=0, microsecond=0),
     )
 
