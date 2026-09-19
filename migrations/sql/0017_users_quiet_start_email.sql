@@ -1,0 +1,27 @@
+-- 0017_users_quiet_start_email
+--
+-- The quiet-start email (2026-08-01): the email that REPLACES a first
+-- briefing with nothing in it. It happened to the founder in July. Summer is
+-- quiet, the 30-day catch-up came back empty, and a blank digest as a first
+-- impression reads as a product that does not work rather than a school
+-- calendar that has not started yet.
+--
+-- One send-once stamp, same idiom as signup_confirmation_email_sent_at
+-- (0016): nullable timestamp, claimed with an atomic
+-- UPDATE ... WHERE ... IS NULL before the send.
+--
+--   quiet_start_email_sent_at
+--
+-- The claim carries more weight here than in 0016. The quiet-start path
+-- deliberately writes NO digest_history row, so "has she ever had a digest"
+-- stays false until a real one ships; without the stamp, every empty run over
+-- the following days would look like a first briefing and re-send this.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+--
+-- Additive + nullable: existing rows unaffected, no backfill. Every existing
+-- customer reads as "not yet sent", which is correct and harmless, because
+-- the only path that reads it also requires an empty first-ever digest and
+-- every existing customer has digest history.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS quiet_start_email_sent_at TIMESTAMP;

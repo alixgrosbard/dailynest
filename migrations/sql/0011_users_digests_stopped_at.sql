@@ -1,0 +1,24 @@
+-- 0011_users_digests_stopped_at
+--
+-- Holder unsubscribe ladder unblocked (2026-07-30). "Stop my daily digests"
+-- used to set users.is_active = 0 — the same column that means "account
+-- deactivated" (admin pause, Stripe cancel webhook). The remember-cookie
+-- session restore refuses deactivated accounts, so a customer who stopped
+-- their digests was trapped out of the one-click undo: "Start digests again"
+-- bounced to /auth/login and did nothing.
+--
+--   digests_stopped_at -- when the ACCOUNT HOLDER pressed "stop my digests"
+--                         (NULL = not stopped). Stored on the household's
+--                         state-owner (primary) row, same as pause_until.
+--
+-- Send paths (scheduler, catch-up, run_digest_for_household, missed-digest
+-- watchdog) skip when set; auth paths never consult it, so a stopped user
+-- keeps their session and can undo. is_active keeps its exact old meaning
+-- for real deactivations.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+--
+-- Additive + nullable: existing rows unaffected, no backfill. IF NOT EXISTS
+-- keeps this idempotent if re-applied.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS digests_stopped_at TIMESTAMP;

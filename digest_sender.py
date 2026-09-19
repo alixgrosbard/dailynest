@@ -20391,8 +20391,9 @@ class DigestSender:
         out: dict = {}
         try:
             # 2026-09-09: was inline SQL against a raw SQLite handle (a
-            # SQLite-only sqlite3.Row row factory + date('now', ?)); now a
-            # real database method.
+            # SQLite-only sqlite3.Row row factory + date('now', ?), which
+            # has no Postgres equivalent by that name); now a real method
+            # on both backends.
             pairs = self.db.get_pending_events_sender_cohort_raw(
                 self.user_id, COHORT_LOOKBACK_DAYS)
             for child_name, source_sender in pairs:

@@ -332,7 +332,8 @@ def test_user_local_as_of_fails_open_on_a_broken_timezone(monkeypatch):
     # Far-future years overflow SQLite's date arithmetic: date('9999-11-01',
     # '+61 days') is NULL (past 9999-12-31), which NULLs the upper bound and
     # drops the ENTIRE result set — measured: as_of='9999-10-31' returns rows,
-    # '9999-11-01' returns zero, so normalize_as_of clamps the year.
+    # '9999-11-01' returns zero. SQLite-only (Postgres computes 10000-01-01
+    # fine); normalize_as_of clamps the year on both backends for parity.
     '9999-11-01', '9999-12-31', '9001-01-01', '1899-12-31',
 ])
 def test_malformed_as_of_falls_back_to_the_server_day(temp_db, bad):
@@ -484,3 +485,20 @@ def test_safety_net_flag_off_keeps_legacy_call_shape(monkeypatch):
     s = _net_sender(LegacyOnlyDB(), 'u1')
     te, _ta, added = s._v2_today_safety_net('2026-08-02', [], [], _NET_EMPTY)
     assert added == 1 and te[0]['title'] == 'Legacy event'
+
+
+# --------------------------------------------------------------------------
+# 7. Signature parity with the Postgres twin
+# --------------------------------------------------------------------------
+
+def test_postgres_twin_accepts_as_of():
+    """The digest call sites pass as_of=; a backend cutover with only the
+    SQLite side updated would TypeError on every digest."""
+    import inspect
+    import database
+    import database_pg
+    for name in ('get_week_ahead_events', 'get_open_action_items'):
+        lite = inspect.signature(getattr(database.Database, name)).parameters
+        pg = inspect.signature(getattr(database_pg.PostgresDatabase, name)).parameters
+        assert 'as_of' in lite and 'as_of' in pg
+        assert lite['as_of'].default is None and pg['as_of'].default is None

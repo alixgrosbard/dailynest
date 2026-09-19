@@ -441,9 +441,11 @@ class TestStrengthConstants:
 
 class TestParseEvidenceDate:
     """smart_scanner.py and family_ledger_lookback.py both used to pass a
-    Gmail message's raw Date header straight into evidence_date. SQLite stores
-    the raw value, but strict timestamp parsers reject the trailing zone-name
-    suffix ('(UTC)', '(EDT)', ...) that RFC 2822 allows."""
+    Gmail message's raw Date header straight into evidence_date. SQLite's
+    dynamic typing stored it silently; found 2026-08-11 as 140 rows a
+    Postgres rehearsal backfill couldn't insert -- a real TIMESTAMP column
+    rejects the trailing zone-name suffix ('(UTC)', '(EDT)', ...) that
+    RFC 2822 allows."""
 
     def test_parses_the_four_real_failing_specimens(self):
         cases = {
