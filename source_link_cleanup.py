@@ -221,7 +221,7 @@ def claim_today(now_utc=None) -> bool:
 
 
 def read_cursor(executing=False):
-    """{'done': [user_id, ...], 'completed_at': iso, 'executed': bool}
+    """Read fleet progress, including sources already checked in large families.
 
     `executing` is what THIS run is allowed to do. A family read by a
     report-only pass has had nothing fixed, so it must not count as done
@@ -235,17 +235,24 @@ def read_cursor(executing=False):
             data = json.load(f)
         if isinstance(data, dict):
             done = data.get('done')
+            seen = data.get('seen')
             was_executed = bool(data.get('executed'))
             if executing and not was_executed:
-                return {'done': [], 'completed_at': '', 'executed': False}
+                return {'done': [], 'completed_at': '', 'executed': False,
+                        'seen': {}}
             return {
                 'done': [str(u) for u in done] if isinstance(done, list) else [],
                 'completed_at': str(data.get('completed_at') or ''),
                 'executed': was_executed,
+                'seen': {
+                    str(user_id): [str(marker) for marker in markers]
+                    for user_id, markers in seen.items()
+                    if isinstance(markers, list)
+                } if isinstance(seen, dict) else {},
             }
     except Exception:
         pass
-    return {'done': [], 'completed_at': '', 'executed': False}
+    return {'done': [], 'completed_at': '', 'executed': False, 'seen': {}}
 
 
 def write_cursor(cursor) -> bool:
@@ -259,7 +266,8 @@ def write_cursor(cursor) -> bool:
 
 def reset_cursor() -> bool:
     """Start a fresh pass over the fleet."""
-    return write_cursor({'done': [], 'completed_at': '', 'executed': False})
+    return write_cursor({'done': [], 'completed_at': '', 'executed': False,
+                         'seen': {}})
 
 
 # ---------------------------------------------------------------------------
@@ -390,8 +398,13 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
 # one family
 # ---------------------------------------------------------------------------
 
+def _source_marker(source_id):
+    """Persist progress without writing Gmail message IDs to the cursor."""
+    return hashlib.sha256(str(source_id or '').encode('utf-8')).hexdigest()[:24]
+
+
 def clean_user(db, user, body_reader, budget, execute=False,
-               max_ids=None, days=LOOKBACK_DAYS):
+               max_ids=None, days=LOOKBACK_DAYS, seen=None):
     """Read one family's linked emails and clear what they do not support.
 
     `body_reader(user_id)` returns a `body_for(gmail_id) -> (subject,
@@ -409,10 +422,14 @@ def clean_user(db, user, body_reader, budget, execute=False,
         'rows': 0, 'checked': 0, 'supported': 0, 'unsupported': 0,
         'insufficient': 0, 'unreadable': 0, 'left_for_next_time': 0,
         'cleared': 0, 'examples': [], 'skipped': '', 'complete': False,
+        'seen': list(seen or []),
     }
 
-    rows = linked_rows(db, user['user_id'], days=days)
-    out['rows'] = len(rows)
+    all_rows = linked_rows(db, user['user_id'], days=days)
+    out['rows'] = len(all_rows)
+    seen_markers = set(str(marker) for marker in (seen or []))
+    rows = [row for row in all_rows
+            if _source_marker(row.get('source_email_id')) not in seen_markers]
     if not rows:
         out['complete'] = True
         return out
@@ -434,6 +451,7 @@ def clean_user(db, user, body_reader, budget, execute=False,
         return out
 
     starved = []
+    attempted = []
 
     def _budgeted(gid):
         # plan_content_repairs catches everything its reader raises and
@@ -444,6 +462,7 @@ def clean_user(db, user, body_reader, budget, execute=False,
             starved.append(gid)
             return None
         budget.spend()
+        attempted.append(gid)
         return reader(gid)
 
     cap = max_ids or _env_int('SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER',
@@ -456,6 +475,8 @@ def clean_user(db, user, body_reader, budget, execute=False,
     out['insufficient'] = stats.get('insufficient', 0)
     out['unreadable'] = stats.get('unreadable', 0)
     out['left_for_next_time'] = stats.get('out_of_scope', 0)
+    seen_markers.update(_source_marker(gid) for gid in attempted)
+    out['seen'] = sorted(seen_markers)
 
     acting = [a for a in actions if a.get('verdict') in slr.ACTING_VERDICTS]
     out['cleared'] = len(acting)
@@ -522,18 +543,24 @@ def run_cleanup(db, body_reader, execute=None, accounts=None,
         return result
 
     done = list(cursor.get('done') or [])
+    seen_by_user = dict(cursor.get('seen') or {})
     for user in targets:
         if not budget.can_spend():
             break
         row = clean_user(db, user, body_reader, budget, execute=execute,
-                         max_ids=max_ids, days=days)
+                         max_ids=max_ids, days=days,
+                         seen=seen_by_user.get(user['user_id']))
         result['families'].append(row)
         if row.get('complete'):
             done.append(user['user_id'])
+            seen_by_user.pop(user['user_id'], None)
+        else:
+            seen_by_user[user['user_id']] = list(row.get('seen') or [])
         if budget.exhausted():
             break
 
     cursor['done'] = done
+    cursor['seen'] = seen_by_user
     if save_cursor:
         write_cursor(cursor)
 

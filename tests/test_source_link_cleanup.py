@@ -218,6 +218,28 @@ def test_a_family_cut_off_by_its_own_cap_stays_in_the_queue(monkeypatch):
     assert cursor['done'] == []
 
 
+def test_a_large_family_advances_to_the_next_source_on_the_next_run(monkeypatch):
+    monkeypatch.setenv('SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER', '1')
+    db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
+                {'u1': [_row(1, 'Alpha headline words', 'g1'),
+                        _row(2, 'Beta headline words', 'g2')]})
+    mailbox = {'g1': _mail('Alpha headline words', 'Alpha headline words here'),
+               'g2': _mail('Beta headline words', 'Beta headline words here')}
+    cursor = {'done': [], 'completed_at': '', 'seen': {}}
+    log = []
+
+    first = slc.run_cleanup(db, _reader(mailbox, log), cursor=cursor,
+                            save_cursor=False)
+    assert first['fleet_complete'] is False
+    assert log == [('u1', 'g1')]
+
+    second = slc.run_cleanup(db, _reader(mailbox, log), cursor=cursor,
+                             save_cursor=False)
+    assert second['fleet_complete'] is True
+    assert log == [('u1', 'g1'), ('u1', 'g2')]
+    assert cursor['done'] == ['u1']
+
+
 # ---------------------------------------------------------------------------
 # resuming
 # ---------------------------------------------------------------------------
@@ -469,15 +491,19 @@ def test_a_report_only_pass_does_not_count_as_done_for_a_real_one(tmp_path):
     skips everyone the report already covered and their wrong links
     survive forever."""
     slc.write_cursor({'done': ['u1', 'u2'], 'completed_at': '',
-                      'executed': False})
+                      'executed': False, 'seen': {'u3': ['source-hash']}})
     assert slc.read_cursor(executing=False)['done'] == ['u1', 'u2']
-    assert slc.read_cursor(executing=True)['done'] == []
+    assert slc.read_cursor(executing=False)['seen'] == {'u3': ['source-hash']}
+    assert slc.read_cursor(executing=True) == {
+        'done': [], 'completed_at': '', 'executed': False, 'seen': {}}
 
 
 def test_an_executed_pass_stays_done(tmp_path):
-    slc.write_cursor({'done': ['u1'], 'completed_at': '', 'executed': True})
+    slc.write_cursor({'done': ['u1'], 'completed_at': '', 'executed': True,
+                      'seen': {'u2': ['source-hash']}})
     assert slc.read_cursor(executing=True)['done'] == ['u1']
     assert slc.read_cursor(executing=False)['done'] == ['u1']
+    assert slc.read_cursor(executing=True)['seen'] == {'u2': ['source-hash']}
 
 
 def test_a_run_that_acts_stamps_the_cursor(monkeypatch):
