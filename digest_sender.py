@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
-from urllib.parse import quote as url_quote
+from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
 
@@ -9974,12 +9974,13 @@ class DigestSender:
             item.get('title') or item.get('task') or '').strip()
         if subject:
             query = f'subject:({subject})'
+            encoded_query = url_quote(query, safe='')
         elif visible_title:
-            query = f'"{visible_title}"'
+            encoded_query = url_quote_plus(visible_title, safe='')
         else:
             return ''
         return ('https://mail.google.com/mail/u/0/#search/'
-                + url_quote(query, safe=''))
+                + encoded_query)
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -26100,7 +26101,7 @@ class DigestSender:
             'See email': 'Original email unavailable',
             'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
-                     if terminal_status else 'Hide unavailable: not saved'),
+                     if terminal_status else 'Hide unavailable'),
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'

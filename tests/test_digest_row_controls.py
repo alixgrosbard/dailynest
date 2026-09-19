@@ -95,7 +95,7 @@ def test_email_row_without_source_metadata_searches_visible_title(sender):
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
     source = urlparse(dict(_links(rendered))['See email'])
     assert source.netloc == 'mail.google.com'
-    assert 'School%20picnic' in source.fragment
+    assert 'School+picnic' in source.fragment
 
 
 def test_text_row_never_invents_an_email_search(sender):
