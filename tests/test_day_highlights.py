@@ -358,6 +358,35 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     assert 'WORTH KNOWING.' in text
 
 
+def test_live_renderer_keeps_legacy_date_only_signature_after_finalize(monkeypatch):
+    """A stored date-only signature survives the renderer's clock stamp."""
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    row = _source_backed_row(
+        'Friday Play Club',
+        tag={'category': 'one_time_event', 'as_of': '2026-09-18',
+             'confidence': 'high', 'evidence_quote': 'Friday Play Club'})
+    # This is the durable shape from before event clocks were folded into the
+    # date field.  Finalization leaves the row facts and source proof intact.
+    row['day_highlight']['_validated_row_signature'][1] = '2026-09-18'
+    parsed = {'_one_brain_two_layer': True, 'events': [row],
+              'action_items': []}
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-18')
+
+    folder = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(folder, 'render.db'))
+        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        assert db.update_user(user_id, digest_time='12:00')
+        html, _text, _subject = oneshot_digest.render_oneshot_html(
+            db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    assert '<!--dn-day-highlights-->' in html
+    assert 'Friday Play Club' in html
+
+
 @pytest.mark.parametrize('time_value', ['3:30 PM', '3:30 p.m.', '15:30:00'])
 def test_clock_signature_matches_each_renderer_time_format(time_value):
     row = {'title': 'Friday Play Club', 'date': '2026-09-18',
@@ -385,7 +414,12 @@ def test_clock_stamping_rejects_an_actual_clock_change():
     stamped = oneshot_digest._stamp_parsed_clocks({'events': [row], 'action_items': []})
 
     assert dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+    stamped['events'][0]['day_highlight']['_validated_row_signature'][1] = (
+        '2026-09-18')
     stamped['events'][0]['date'] = '2026-09-18 17:00'
+    assert not dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
+    stamped['events'][0]['day_highlight']['_validated_row_signature'][1] = (
+        '2026-09-18 15:30')
     assert not dh.collect_highlights(stamped, lambda _row: True, '2026-09-18')
 
 
