@@ -15,7 +15,19 @@
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
-> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). **Every Notion card, row, page or event is named in plain English**, e.g. "Updated agent directions for using Notion" (founder 2026-09-06). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
+> **Notion work record (mandatory, every session; DailyNest and Verbatim only).**
+> 1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
+> 2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
+> 3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
+> 4. Record every merge to main in the Production Log the same day, in the existing row if one exists.
+> 5. Merged is not live. State "merged" and "live / verified" as separate labelled facts. Never imply a merged change is already available to customers.
+> 6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
+> 7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
+> 8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
+>
+> When an update is warranted, follow the `notion-project-maintenance` skill: `.claude/skills/notion-project-maintenance/SKILL.md` (procedure) and `references/dailynest-boards.md` next to it (links, IDs, field mappings). Simple questions and read-only checks with no new finding create no record.
+>
+> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). **Every Notion card, row, page or event is named in plain English**, e.g. "Updated agent directions for using Notion" (founder 2026-09-06). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`); it follows the `notion-project-maintenance` skill. Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
 >
 > **Grade the letter she actually got (2026-08-25):** Resend **HTML** (Gmail). Never the plain-text part of the same send, never `digest_history`, never a local preview. If Resend HTML is missing, say you could not see what shipped. Founder has had to repeat this. Rule file: `.cursor/rules/grade-shipped-letters.mdc`. Same line in `AGENTS.md`.
 >
@@ -614,7 +626,7 @@ first.
 
 None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. The writer is `.cursor/agents/board-writer.md`. Keep those copies in sync.
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. The writer is `.cursor/agents/board-writer.md`. The step-by-step procedure every tool follows (find the record, write, read it back) is the `notion-project-maintenance` skill in `.claude/skills/notion-project-maintenance/`. Keep those copies in sync.
 
 ### Cursor Tasks
 
@@ -672,7 +684,7 @@ WIP on a branch is not a skip once it merges or goes live. Write the row that sa
 - `What` — title Alix can read in the table. Words you’d say to a friend. No flag names. No file paths.
 - `date:Date:start` — today (ISO `YYYY-MM-DD`)
 - `Type` — per above
-- `Status` — `Shipped` (deployed + working) / `Verifying` (deployed, watching) / `Verified` (confirmed in prod) / `Reverted` / `Insight`
+- `Status` — `Shipped` (merged to main, not confirmed live; `AI Summary` starts "Merged, not live.") / `Verifying` (deployed, checks running) / `Verified` (live and checked) / `Reverted` / `Insight` (closed diagnosis). Merged and live are separate facts; never let a title or summary imply customers already have a merged change.
 - `Commit` — git SHA(s); concat with ` + ` if multiple
 - `Theme` — JSON array, one or more of `["Discovery mechanism", "Classification", "Routing", "Data model", "Scheduler", "Onboarding", "Admin tools", "Methodology", "Dedup"]`
 - `AI Summary` — 1-2 sentences, plain English: why it matters, what a parent would notice, what is still not done. Not how. No flag names.

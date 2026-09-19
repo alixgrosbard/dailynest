@@ -46,14 +46,26 @@ Every database links back to the DailyNest page. If two sources disagree, code p
 
 ## 4. Keep the boards true (every session, without being asked)
 
-Write the row **when the thing happens**, not at the end. Search first; update the existing row. Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`).
+**Notion work record (mandatory, every session; DailyNest and Verbatim only).**
+1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
+2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
+3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
+4. Record every merge to main in the Production Log the same day, in the existing row if one exists.
+5. Merged is not live. State "merged" and "live / verified" as separate labelled facts. Never imply a merged change is already available to customers.
+6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
+7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
+8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
+
+When an update is warranted, follow the `notion-project-maintenance` skill: `.claude/skills/notion-project-maintenance/SKILL.md` (procedure) and `references/dailynest-boards.md` next to it (links, IDs, field mappings). Simple questions and read-only checks with no new finding create no record.
+
+Write the row **when the thing happens**, not at the end. Search first; update the existing row. Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`); it follows the same skill.
 
 | Moment | Cursor Tasks | Production Log | Roadmap |
 |---|---|---|---|
 | Starting work | Create or claim the card **before code**. Column `In progress`. **Set `Who's on it` to your tool** (`Cursor` / `Codex` / `Claude — main account` / `Claude — second account`). Plan on the card. | — | If it is a whole Roadmap project, Status `In progress`. A piece of a project stays on the Source page |
 | PR exists | Put the PR in `Link` | — | — |
-| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship` | Write the row **the same day**, Status `Shipped` | Tick `Done` only if the **whole project** is finished |
-| Live (`/health` SHA matches) | **A sweep, not a watch.** Whoever ships next flips every `Merged — waiting to ship` card to `On the site` in one pass | Flip those rows to `Verified` | — |
+| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship` | Write the row **the same day**, Status `Shipped` = merged, not live; summary starts "Merged, not live." | Tick `Done` only if the **whole project** is finished |
+| Live (`/health` SHA matches) | **A sweep, not a watch.** Whoever ships next flips every `Merged — waiting to ship` card to `On the site` in one pass | Flip those rows to `Verifying` while checks run, then `Verified` once checked | — |
 | Named a new project (not a piece of one we already have) | — | — | Add one Roadmap row with Priority, a Source page, and a Notes line. Small work goes on that page or Cursor Tasks |
 | Blocked on Alix | Say so **on the card**, not only in chat | — | — |
 | Stopping with the card unfinished | Set `Who's on it` = `Nobody right now` and write the exact next step on the card, so any session in any tool can pick it up | — | — |
@@ -66,7 +78,7 @@ Nobody waits around for a deploy. Sessions get archived; a card must never depen
 
 **Production Log is what is DONE, not a findings list.** If anything is left to do, it belongs on that project's Source page (and a Cursor Tasks card if someone is on it) — not a new Roadmap row unless it is a new project. Docs-only, rename-only, memory files, and unmerged drafts skip the log.
 
-Full field-by-field schemas: `CLAUDE.md` → "Notion logging protocol" and "Roadmap protocol". Don't guess option values; fetch the data source.
+Full field-by-field schemas: `CLAUDE.md` → "Notion logging protocol" and "Roadmap protocol", and `.claude/skills/notion-project-maintenance/references/dailynest-boards.md`. Don't guess option values; fetch the data source.
 
 ## 5. Before you stop (the handoff)
 

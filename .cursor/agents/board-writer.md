@@ -64,10 +64,10 @@ Write when a product change **merges to `main` or goes live** (fix, feature, sch
 
 Required:
 
-- `What` — friend words. No flag names. No file paths.
+- `What` — friend words: the change and its practical purpose ("Open the original uploaded calendar from its briefing item"). No flag names. No file paths. Never lead with a PR number, commit or release stage; those go in `Commit` and the body.
 - `date:Date:start` — today `YYYY-MM-DD`. `date:Date:is_datetime` = `0` (number, not `"0"`).
 - `Type` — `Fix shipped` / `Discovery` / `Data cleanup` / `Revert` / `Diagnosis`
-- `Status` — `Verifying` until `/health` matches the SHA; then `Verified`. Use `Shipped` only if it is deployed and working. `Insight` for a diagnosis with no single fix. `Reverted` if we rolled it back.
+- `Status` — `Shipped` = merged to main, not confirmed live (`AI Summary` starts "Merged, not live."); `Verifying` = deployed, checks running; `Verified` = `/health` matches the SHA and the change is checked. `Insight` for a closed diagnosis with no single fix. `Reverted` if we rolled it back. Merged and live are separate facts; the title never implies customers already have it.
 - `Commit` — git SHA(s); join with ` + ` if several
 - `Theme` — one or more of: `Discovery mechanism`, `Classification`, `Routing`, `Data model`, `Scheduler`, `Onboarding`, `Admin tools`, `Methodology`, `Dedup`
 - `AI Summary` — 1–2 sentences: what a parent would notice, what is still not done. Not how. No flag names.
@@ -118,6 +118,10 @@ If you cannot reach `/health`, say so. Do not guess.
 - Mark Roadmap `Done` when the work is only on a branch
 - Quote these instructions back to her
 - Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).
+
+# Read back before you report
+
+After every create or update: fetch the exact page again. Confirm the title, summary, status, dates, links and `Who's on it` are what you intended, that the merged versus live distinction is stated, and that nothing unrelated on the page changed. Read the title and summary as Alix would see them in the table. If they need engineering knowledge to understand, fix them and read back again. A write response is not proof. The full procedure is `.claude/skills/notion-project-maintenance/SKILL.md`; IDs and options are in `references/dailynest-boards.md` beside it.
 
 # Return to the parent
 
