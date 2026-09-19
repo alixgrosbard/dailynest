@@ -4539,7 +4539,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
-                parsed, writer_source, today_iso, mailbox_user_id=user_id)
+                parsed, writer_source, today_iso, mailbox_user_id=user_id,
+                defer_memory=True)
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -12553,7 +12554,7 @@ def _refetch_native_source_snapshot(mailbox_user_id, source_id):
     if not credentials:
         raise _NativeSourceArchiveError('native source mailbox unavailable')
     try:
-        details = GmailClient(credentials)._get_email_details(
+        details = GmailClient(credentials=credentials)._get_email_details(
             source_id, include_source_parts=False)
     except Exception as exc:
         raise _NativeSourceArchiveError('native source refetch failed') from exc
@@ -13643,6 +13644,72 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # this never selects, hides, or injects a customer-visible row.
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
+            # MEMORY highlights are held as normalized metadata until the
+            # exact durable row has restored its source identity. Validate
+            # them against the original, untruncated Gmail body only here.
+            try:
+                from day_highlights import validate_restored_memory_highlights
+                _memory_source_cache = {}
+                def _memory_highlight_source(row, kind):
+                    control_id = verified_stored_control_id(row, kind)
+                    state_id = str(row.get('_state_item_id') or '').strip()
+                    if not control_id or control_id != state_id:
+                        return None
+                    stored_rows = open_actions if kind == 'action' else open_events
+                    matches = []
+                    for stored in stored_rows or []:
+                        stored_id = str((stored.get('item_id') if kind == 'action' else
+                                         stored.get('event_id')) or
+                                        stored.get('id') or '').strip()
+                        if stored_id == control_id:
+                            matches.append(stored)
+                    if len(matches) != 1:
+                        return None
+                    stored = matches[0]
+                    source_id = str(stored.get('source_email_id') or
+                                    stored.get('gmail_id') or '').strip()
+                    subject = str(stored.get('source_subject') or '').strip()
+                    mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+                    if not source_id or not subject or not mailbox:
+                        return None
+                    if (str(row.get('source_email_id') or row.get('gmail_id') or '').strip() != source_id
+                            or str(row.get('source_subject') or '').strip() != subject
+                            or str(row.get('source_mailbox_user_id') or '').strip() != mailbox):
+                        return None
+                    candidates = [source for source in (emails or [])
+                                  if isinstance(source, dict) and
+                                  str(source.get('gmail_id') or source.get('id') or '').strip() == source_id and
+                                  str(source.get('source_mailbox_user_id') or '').strip() == mailbox and
+                                  str(source.get('subject') or '').strip() == subject]
+                    if len(candidates) != 1:
+                        try:
+                            source = _memory_source_cache.get((mailbox, source_id))
+                            if source is None:
+                                source = _refetch_native_source_snapshot(mailbox, source_id)
+                                source = dict(source)
+                                source['gmail_id'] = source_id
+                                source['subject'] = str(
+                                    source.get('subject') or
+                                    source.get('source_subject') or '')
+                                source['source_mailbox_user_id'] = mailbox
+                                _memory_source_cache[(mailbox, source_id)] = source
+                            candidates = [source] if isinstance(source, dict) else []
+                        except Exception:
+                            candidates = []
+                    if len(candidates) != 1:
+                        return None
+                    source = candidates[0]
+                    if (str(source.get('subject') or '').strip() != subject or
+                            source.get('truncated') or source.get('body_truncated')):
+                        return None
+                    return {'control_id': control_id, 'source_email_id': source_id,
+                            'source_subject': subject,
+                            'source_mailbox_user_id': mailbox, 'source': source}
+                parsed = validate_restored_memory_highlights(
+                    parsed, emails, today_iso, mailbox_user_id=user_id,
+                    source_proof=_memory_highlight_source)
+            except Exception as _memory_highlight_error:
+                print(f'[day-highlights] restored MEMORY validation skipped: {_memory_highlight_error}')
             from digest_controls_config import enabled as _source_controls_v2
             if _source_controls_v2():
                 from oneshot_source_binding import (
@@ -15403,7 +15470,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
-                parsed, emails, today_iso, mailbox_user_id=user_id)
+                parsed, emails, today_iso, mailbox_user_id=user_id,
+                defer_memory=True)
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,

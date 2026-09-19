@@ -289,7 +289,8 @@ def _source_for(row, note, emails, mailbox_user_id=''):
     return source, None
 
 
-def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
+def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id='',
+                               defer_memory=False):
     """Drop only invalid tags; all normal Digest rows remain untouched."""
     parsed = parsed or {}
     record_validation_invocation()
@@ -302,6 +303,10 @@ def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
             if not isinstance(row, dict) or 'day_highlight' not in row:
                 continue
             note = normalize_highlight(row.get('day_highlight'))
+            if (defer_memory and note and
+                    _clean(row.get('source_kind')).casefold() == 'memory'):
+                row['day_highlight'] = note
+                continue
             try:
                 row_day = datetime.strptime(
                     str(row.get(day_field) or '')[:10], '%Y-%m-%d').date()
@@ -325,6 +330,112 @@ def validate_parsed_highlights(parsed, emails, today_iso, mailbox_user_id=''):
             note['_source_gmail_id'] = source_id
             note['_source_subject'] = subject
             note['_validated_row_signature'] = _row_signature(row, day_field)
+            row['day_highlight'] = note
+            _record('post_validation', tags=1)
+    return parsed
+
+
+def validate_restored_memory_highlights(parsed, emails, today_iso,
+                                        mailbox_user_id='', source_proof=None):
+    """Keep a MEMORY tag only after server-owned identity and source proof."""
+    parsed = parsed or {}
+    record_validation_invocation()
+    target = _clean(today_iso)[:10]
+    for key, day_field, kind in (('events', 'date', 'event'),
+                                 ('action_items', 'deadline', 'action')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or _clean(row.get('source_kind')).casefold() != 'memory':
+                continue
+            note = normalize_highlight(row.get('day_highlight'))
+            if not note:
+                continue
+            if (note.get('as_of') != target or
+                    _clean(row.get(day_field))[:10] != target):
+                row.pop('day_highlight', None)
+                record_rejection('target_day')
+                continue
+            proof = None
+            try:
+                proof = source_proof(row, kind) if callable(source_proof) else None
+            except Exception:
+                proof = None
+            valid = bool(note and target and note.get('as_of') == target and
+                         _clean(row.get(day_field))[:10] == target and
+                         isinstance(proof, dict))
+            if valid:
+                valid = (_clean(proof.get('control_id')) ==
+                         _clean(row.get('_state_item_id')) and
+                         _clean(proof.get('source_email_id')) and
+                         _clean(proof.get('source_subject')) and
+                         _clean(proof.get('source_mailbox_user_id')) ==
+                         _clean(mailbox_user_id) and
+                         _clean(row.get('source_email_id') or row.get('gmail_id')) ==
+                         _clean(proof.get('source_email_id')) and
+                         _clean(row.get('source_subject')) ==
+                         _clean(proof.get('source_subject')) and
+                         _clean(row.get('source_mailbox_user_id')) ==
+                         _clean(proof.get('source_mailbox_user_id')))
+            if valid:
+                source = proof.get('source')
+                body = str((source or {}).get('body') or '')
+                if ((source or {}).get('truncated') or
+                        (source or {}).get('body_truncated') or not body or
+                        _clean((source or {}).get('gmail_id') or
+                               (source or {}).get('id')) !=
+                        _clean(proof.get('source_email_id')) or
+                        _clean((source or {}).get('subject')) !=
+                        _clean(proof.get('source_subject')) or
+                        _clean((source or {}).get('source_mailbox_user_id')) !=
+                        _clean(proof.get('source_mailbox_user_id'))):
+                    valid = False
+                else:
+                    quote = _norm(note.get('evidence_quote'))
+                    title = _norm(row.get('title') if kind == 'event' else row.get('task'))
+                    # The quote must be present, while the exact source body
+                    # must contain one same-context item/date sentence.
+                    try:
+                        target_date = datetime.strptime(target, '%Y-%m-%d')
+                        contexts = re.split(r'[\r\n]+', body)
+                        context_match = None
+                        month = target_date.strftime('%B')
+                        month_pattern = (r'(?:' + month + r'|' + month[:3] +
+                                         (r't?' if month == 'September' else '') + r')\.?')
+                        title_variants = [title]
+                        if ':' in title:
+                            suffix = title.rsplit(':', 1)[-1].strip()
+                            if suffix and suffix not in title_variants:
+                                title_variants.append(suffix)
+                        for context in contexts:
+                            candidate = _norm(context)
+                            matched_title = next((variant for variant in title_variants
+                                                  if variant and variant in candidate), '')
+                            if not (matched_title and
+                                    re.search(r'\b%s\b' % target_date.strftime('%A'), candidate, re.I) and
+                                    re.search(r'\b%s\b[^,;:]{0,12}\b%d(?:st|nd|rd|th)?\b' %
+                                              (month_pattern, target_date.day), candidate, re.I)):
+                                continue
+                            if kind == 'event' and _clean(row.get('time')):
+                                clock = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?',
+                                                   _clean(row.get('time')), re.I)
+                                if clock and not re.search(
+                                        r'\b%s(?::%s)?(?:\s*[-–]\s*\d{1,2}:\d{2})?\s*%s\.?m\.?\b' %
+                                        (int(clock.group(1)), clock.group(2) or '00',
+                                         clock.group(3)), candidate, re.I):
+                                    continue
+                            context_match = candidate
+                            break
+                    except (TypeError, ValueError):
+                        context_match = None
+                    valid = bool(quote and quote in _norm(body) and
+                                 title and context_match)
+            if not valid:
+                row.pop('day_highlight', None)
+                record_rejection('source_binding')
+                continue
+            note['_source_gmail_id'] = _clean(proof.get('source_email_id'))
+            note['_source_subject'] = _clean(proof.get('source_subject'))
+            note['_validated_row_signature'] = _row_signature(row, day_field)
+            note['_memory_source_proof'] = True
             row['day_highlight'] = note
             _record('post_validation', tags=1)
     return parsed
@@ -485,16 +596,33 @@ def collect_highlights(parsed, visible, today_iso):
                     or _clean(row.get(day_field))[:10] != str(today_iso)[:10]):
                 reject('target_day')
                 continue
+            signature_row = row
+            if note.get('_memory_source_proof'):
+                signature_row = dict(row)
+                signature_row.update({
+                    'gmail_id': note.get('_source_gmail_id'),
+                    'source_email_id': note.get('_source_gmail_id'),
+                    'source_subject': note.get('_source_subject'),
+                })
             if not _signature_matches_row(
-                    note.get('_validated_row_signature'), row, day_field):
+                    note.get('_validated_row_signature'), signature_row, day_field):
                 reject('signature')
                 continue
             if (_clean(note.get('_source_gmail_id'))
                     and _clean(note.get('_source_gmail_id'))
-                    != _clean(row.get('source_email_id') or row.get('gmail_id'))):
+                    != _clean(row.get('source_email_id') or row.get('gmail_id'))
+                    and not note.get('_memory_source_proof')):
                 reject('render_source_identity')
                 continue
-            ranked.append((order[category], index, kind, row, note))
+            display_row = row
+            if note.get('_memory_source_proof'):
+                # Keep the normal body row's current source, but render the
+                # opening from a source-identity copy proven above.
+                display_row = dict(row)
+                display_row['gmail_id'] = note.get('_source_gmail_id')
+                display_row['source_email_id'] = note.get('_source_gmail_id')
+                display_row['source_subject'] = note.get('_source_subject')
+            ranked.append((order[category], index, kind, display_row, note))
     ranked.sort(key=lambda item: (item[0], item[1]))
     selected = [(kind, row, note) for _rank, _index, kind, row, note in ranked[:3]]
     _record_rendered_selection(len(selected), rejected)
