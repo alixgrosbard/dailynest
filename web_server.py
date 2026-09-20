@@ -23057,11 +23057,21 @@ def admin_weather_preview():
         return {'error': f'no user found for {target_email}'}, 404
 
     import weather_line
-    zip_code = weather_line.normalize_zip(
-        (request.args.get('zip') or '').strip() or user.get('zip_code'))
+    import school_location
+    children = db.get_user_children(user['id']) or []
+    forced = weather_line.normalize_zip((request.args.get('zip') or '').strip())
+    if forced:
+        zip_code, source = forced, 'query'
+    else:
+        zip_code, source = school_location.resolve_zip(user, children)
     if not zip_code:
         return {'user': target_email, 'zip_code': None, 'line': '',
-                'reason': 'no ZIP on file; add one on Digest Settings',
+                'location_source': '',
+                'schools_on_file': [c.get('school') for c in children
+                                    if c.get('school')],
+                'reason': ('no ZIP on file, and no registered school we can '
+                           'place; add a ZIP on Digest Settings or place the '
+                           'school with /admin/weather/set-school-zip'),
                 'flag_on_for_user': weather_line.enabled_for(target_email)}
 
     day_raw = (request.args.get('day') or '').strip()
@@ -23089,6 +23099,9 @@ def admin_weather_preview():
     return {
         'user': target_email,
         'zip_code': zip_code,
+        'location_source': source,
+        'schools_on_file': [c.get('school') for c in children
+                            if c.get('school')],
         'flag_on_for_user': weather_line.enabled_for(target_email),
         'letter_day': letter_day.strftime('%Y-%m-%d'),
         'evening': evening,
@@ -23099,6 +23112,45 @@ def admin_weather_preview():
         'html': weather_line.render_html(sentence),
         'text': weather_line.render_text(sentence),
     }
+
+
+@app.route('/admin/weather/set-school-zip')
+def admin_weather_set_school_zip():
+    """Place a SCHOOL on the map, so every family at it gets weather even
+    with no typed ZIP (founder 2026-09-20: "consider it home").
+
+    Usage: /admin/weather/set-school-zip?key=$ADMIN_KEY
+               &school=Ethical Culture Fieldston School&zip=10023
+           add &execute=1 to save it; dry-run by default.
+
+    Writes to a small overlay on the persistent disk, so a school can be
+    placed without shipping code. A family's own typed ZIP still wins
+    over this, always.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import school_location
+    import weather_line
+    school = (request.args.get('school') or '').strip()
+    if not school:
+        return {'error': "missing 'school' query parameter"}, 400
+    zip_code = weather_line.normalize_zip(request.args.get('zip'))
+    if not zip_code:
+        return {'error': "missing or malformed 'zip' (five US digits)"}, 400
+    canonical = school_location.canonical_name(school)
+    if not (request.args.get('execute') or '').strip() == '1':
+        return {'dry_run': True, 'school': school, 'canonical': canonical,
+                'current_zip': school_location.zip_for_school(canonical),
+                'would_set': zip_code,
+                'distinctive': school_location.is_distinctive(canonical),
+                'note': 'add &execute=1 to save'}
+    saved = school_location.remember_school_zip(canonical, zip_code)
+    if not saved:
+        return {'error': 'could not save that school'}, 500
+    return {'saved': True, 'school': canonical, 'zip_code': zip_code,
+            'forecast_point': weather_line.point_for_zip(zip_code)}
 
 
 @app.route('/admin/weather/set-zip')

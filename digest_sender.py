@@ -7314,16 +7314,26 @@ class DigestSender:
                 if email is None and self.db and self.user_id:
                     email = (self.db.get_user(self.user_id) or {}).get('email')
                 if weather_line.enabled_for(email):
-                    user = {}
+                    import school_location
+                    user, children = {}, []
                     if self.db and self.user_id:
                         user = self.db.get_user(self.user_id) or {}
+                        children = self.db.get_user_children(self.user_id) or []
+                    # A typed ZIP always wins. Falling back to a
+                    # registered school is the founder's call
+                    # (2026-09-20, "consider it home"): it is where the
+                    # kids are at drop-off and pickup, which is the
+                    # moment the line is about. See school_location.py
+                    # for what it refuses to place.
+                    zip_code, source = school_location.resolve_zip(
+                        user, children)
                     sentence = weather_line.line_for(
-                        user.get('zip_code'),
+                        zip_code,
                         self._one_brain_letter_day(),
                         evening=self._evening_letter_active())
-                    print('[weather] %s for %s' % (
+                    print('[weather] %s for %s (location: %s)' % (
                         'line rendered' if sentence else 'no line',
-                        email or self.user_id))
+                        email or self.user_id, source or 'unknown'))
         except Exception as e:                          # noqa: BLE001
             print(f'[weather] sentence skipped (non-fatal): {e}')
             sentence = ''
