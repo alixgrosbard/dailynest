@@ -663,3 +663,54 @@ Nothing about the code is in the way of the rehearsal. What is needed is a
 quiet window (02:00-08:00 UTC, skip 07:15-07:50) and someone with Render
 access to run Step 0, then Steps 1-3 as written. No agent holds those
 credentials, per the charter.
+
+### 2026-09-20, follow-up: the guard, not just the note
+
+The readiness pass above ended with "someone must remember to reset the
+target first," which is the kind of instruction that gets skipped at 3am.
+`postgres_backfill.py` now refuses to start on either condition instead.
+
+**Guard 1 — target schema behind the repo's head.** `_check_target_schema_version`
+compares the destination's `alembic_version` against the head derived from
+`migrations/versions/` (the one revision nothing names as its
+`down_revision`, worked out by reading the files — this script runs
+standalone on Render and cannot assume alembic is importable). `--execute`
+refuses; a dry run warns and continues, since surfacing this is the dry
+run's job. Fails open: an unreadable chain or an unstamped target is
+reported, never blocked.
+
+**Guard 2 — destination rows that did not come from this source.**
+`_check_target_has_no_foreign_rows` compares primary keys, sampled at
+`FOREIGN_ROW_SAMPLE` (5,000) per table. `--execute` refuses; dry run warns.
+`--resume` is the escape hatch.
+
+The second guard's first implementation asked "is the target empty," and
+running it against a real head-0054 database immediately proved that wrong:
+migration 0040 seeds a row into `trial_experiment_meta`, and SQLite's own
+`_init_db` seeds the same key, so a freshly migrated target is never empty
+and an emptiness test would have refused every honest run. Asking whether
+the rows are FOREIGN answers the question that actually matters and needs
+no hand-maintained list of seeded tables. It also means **a genuine resume
+is never blocked** — rows a previous run of this source put there share its
+keys — so the resumability the 2026-09-01 hardening pass built is intact.
+`--resume` is only for resuming against a newer source snapshot.
+
+Both guards run before any write, and both record what they saw in the JSON
+report (`target_schema`, `target_foreign_rows`) so the checkpoint can carry
+it.
+
+**Evidence** (real local Postgres 16, schema built by the repo's own Alembic
+chain, source SQLite built by `database.py:_init_db()`):
+
+| case | expected | result |
+|---|---|---|
+| fresh target at head, `--execute` | proceeds | proceeds, `inserted=20 skipped=1`, Clean |
+| stale target at head (9 foreign users), `--execute` | refuses | refuses, exit 1, names `users=9`, zero writes |
+| target at 0028, `--execute` | refuses | refuses, exit 1, names 0028 vs 0054 |
+| target at 0028, dry run | warns, continues | warns, still prints its preview |
+| second run of same source, no `--resume` | proceeds | proceeds — keys match, correctly not foreign |
+| second run with `--resume` | proceeds | proceeds |
+
+Tests: `tests/test_postgres_backfill_preflight.py`, 12 cases, all against a
+real Postgres. Full migration-tooling suite after the change: **38 passed**
+(26 pre-existing + 12 new), ruff clean.
