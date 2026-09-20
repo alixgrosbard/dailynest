@@ -26,9 +26,9 @@ def _alembic_config(url=None):
     return config
 
 
-# The newest revision.  Bump this when a migration is added; the chain test
+# The newest revision. Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0054"
+HEAD = "0055"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -50,6 +50,8 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     # 0051 repair -> 0052 attachment_transcripts -> 0053 claude_calls.
     assert script.get_revision("0052").down_revision == "0051"
     assert script.get_revision("0053").down_revision == "0052"
+    assert script.get_revision("0054").down_revision == "0053"
+    assert script.get_revision("0055").down_revision == "0054"
 
 
 def test_reconciliation_offline_sql_is_duplicate_column_safe():

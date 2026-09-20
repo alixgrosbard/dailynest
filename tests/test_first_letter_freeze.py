@@ -1474,8 +1474,10 @@ class TestPrebuild:
         import digest_recovery
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
-        if slot > now.astimezone(slot.tzinfo):
-            now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
+        # Make the scenario deterministic regardless of whether CI runs
+        # before or after the configured morning slot. This test is
+        # specifically about a passed slot waiting for tomorrow.
+        now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
         release = datetime.fromisoformat(flf.release_at_for(user, now))
         assert (release - now).total_seconds() > 12 * 3600
 
