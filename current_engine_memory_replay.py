@@ -454,6 +454,9 @@ def _trusted_source_receipts(parsed, sources):
                               str(stored_receipt.get("source_mailbox_user_id") or "")]
                 if len(candidates) != 1:
                     continue
+                if (candidates[0].get('truncated') or
+                        candidates[0].get('body_truncated')):
+                    continue
                 if hashlib.sha256(str(candidates[0].get("body") or "").encode()).hexdigest() != \
                         stored_receipt.get("source_body_digest"):
                     continue
@@ -487,6 +490,9 @@ def _trusted_source_receipts(parsed, sources):
                               str(source.get("source_mailbox_user_id") or "") ==
                               str(row.get("source_mailbox_user_id") or ""))]
             if len(candidates) != 1:
+                continue
+            if (candidates[0].get('truncated') or
+                    candidates[0].get('body_truncated')):
                 continue
             receipts.append({
                 "kind": kind,
@@ -535,6 +541,8 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
                     raise SourceBindingError('checkpoint source ref mismatch')
                 if entry is None:
                     raise SourceBindingError('checkpoint source ref unknown')
+                if getattr(entry, 'truncated', False):
+                    raise SourceBindingError('checkpoint source body truncated')
                 expected = {
                     'source_email_id': entry.root_gmail_id,
                     'gmail_id': entry.root_gmail_id,
@@ -565,6 +573,25 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
                                  require_groups=False)
             except (SourceBindingError, TypeError, ValueError):
                 continue
+            # The grouped identity is checked against the fetched source by
+            # bind_parsed_rows above.  Use that checked text as the quote,
+            # rather than trusting the model's optional top-level quote.
+            # This also gives action rows a real source binding before they
+            # are persisted, so their durable item id can receive a receipt.
+            identity = str(evidence.get('identity') or '').strip()
+            if not identity:
+                continue
+            for field in (
+                    'gmail_id', 'source_email_id', 'source_subject',
+                    'source_sender', 'source_mailbox_user_id',
+                    '_source_binding_ref', '_source_archive_token',
+                    '_source_field_refs'):
+                if field in candidate:
+                    row[field] = candidate[field]
+            # Keep a supplied quote only after the source-content check above;
+            # when it is absent, promote the independently checked identity
+            # evidence instead.
+            row['source_quote'] = quote or identity
             row['_source_quote_proof'] = oneshot_digest._SOURCE_QUOTE_PROOF
             row['_source_quote_proof_source'] = (
                 entry.root_gmail_id, entry.subject, entry.sender,
@@ -580,6 +607,9 @@ def _source_receipt_matches(kind, row, sources, receipts):
                        str(source.get("source_mailbox_user_id") or "") ==
                        str(row.get("source_mailbox_user_id") or ""))]
     if len(source_matches) != 1:
+        return False
+    if (source_matches[0].get('truncated') or
+            source_matches[0].get('body_truncated')):
         return False
     source_body_digest = hashlib.sha256(
         str(source_matches[0].get("body") or "").encode()).hexdigest()

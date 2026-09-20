@@ -124,6 +124,113 @@ def test_replay_proof_restore_rebinds_against_current_source_registry():
     assert restored['events'][0].get('_source_quote_proof') is not None
 
 
+def test_replay_restore_derives_verified_quote_for_event_and_action_rows():
+    """Grouped source identity must become durable proof for both row kinds."""
+    from current_engine_memory_replay import _trusted_source_receipts
+    from oneshot_source_binding import _ref
+
+    source = _source(
+        body='Synthetic source confirms pickup on 2026-09-15 at 4 PM.',
+    )
+    source['sender'] = 'school@example.test'
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    evidence = {
+        'identity': 'Synthetic source confirms pickup',
+        'date': '2026-09-15',
+        'time': '4 PM',
+    }
+    parsed = {
+        'events': [{
+            'title': 'Pickup', 'date': '2026-09-15', 'time': '4 PM',
+            'source_kind': 'email', 'source_ref': source_ref,
+            '_source_binding_ref': source_ref,
+            '_source_grouped_input': True,
+            'source_evidence': evidence,
+        }],
+        'action_items': [{
+            'task': 'Confirm pickup', 'deadline': '2026-09-15',
+            'source_kind': 'email', 'source_ref': source_ref,
+            '_source_binding_ref': source_ref,
+            '_source_grouped_input': True,
+            'source_evidence': evidence,
+        }],
+    }
+
+    restored = _restore_replay_source_proofs(
+        parsed, [source], account_scope='replay-review@example.com',
+        mailbox_user_id='mailbox-a')
+
+    assert restored['events'][0]['source_quote'] == evidence['identity']
+    assert restored['action_items'][0]['source_quote'] == evidence['identity']
+    assert restored['events'][0]['source_email_id'] == 'mail-1'
+    assert restored['action_items'][0]['source_email_id'] == 'mail-1'
+    assert len(_trusted_source_receipts(restored, [source])) == 2
+
+
+def test_replay_restore_keeps_action_source_bound_through_receipt_registration(
+        tmp_path):
+    """The action must get its stored id before source receipt registration."""
+    import json
+    import oneshot_digest
+    from oneshot_source_binding import _ref
+
+    db, owner = _memory_db(tmp_path)
+    source = _source(body='Synthetic source confirms pickup on 2026-09-15.')
+    source['sender'] = 'school@example.test'
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    parsed = {
+        'events': [{
+            'title': 'Pickup', 'date': '2026-09-15', 'time': '',
+            'child': 'Maya', 'description': 'Synthetic source confirms pickup',
+            'source_kind': 'email', 'source_ref': source_ref,
+            '_source_binding_ref': source_ref, '_source_grouped_input': True,
+            'source_evidence': {'identity': 'Synthetic source confirms pickup',
+                                'date': '2026-09-15'},
+        }],
+        'action_items': [{
+            'task': 'Confirm pickup', 'deadline': '2026-09-15', 'child': 'Maya',
+            'source_kind': 'email', 'source_ref': source_ref,
+            '_source_binding_ref': source_ref, '_source_grouped_input': True,
+            'source_evidence': {'identity': 'Synthetic source confirms pickup',
+                                'date': '2026-09-15'},
+        }],
+    }
+    _restore_replay_source_proofs(
+        parsed, [source], account_scope='replay-review@example.com',
+        mailbox_user_id='mailbox-a')
+
+    oneshot_digest.persist_one_brain_letter(
+        db, owner, parsed, 'https://dailynest.test')
+    oneshot_digest.apply_writer_state_updates(
+        db, owner, parsed, [source], apply_updates=False, memory_receipts=True)
+
+    with db._connection() as conn:
+        rows = conn.execute(
+            'SELECT item_kind, provenance_json FROM briefing_item_state '
+            'WHERE user_id=? ORDER BY item_kind', (owner,)).fetchall()
+    assert {row[0] for row in rows} == {'action', 'event'}
+    assert all('source_receipt' in json.loads(row[1]) for row in rows)
+    assert parsed['action_items'][0].get('_action_id')
+    assert parsed['action_items'][0]['source_email_id'] == 'mail-1'
+
+
+def test_replay_restore_rejects_truncated_source_body():
+    from oneshot_source_binding import _ref
+
+    source = _source(body='Synthetic source confirms pickup.')
+    source['truncated'] = True
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    row = _checkpoint_event_row(source, source_ref)
+    row['source_evidence']['identity'] = 'Synthetic source confirms pickup'
+    restored = _restore_replay_source_proofs(
+        {'events': [row], 'action_items': []}, [source],
+        account_scope='replay-review@example.com', mailbox_user_id='mailbox-a')
+    assert '_source_quote_proof' not in restored['events'][0]
+
+
 @pytest.mark.parametrize(('field', 'value'), [
     ('source_subject', 'Tampered subject'),
     ('source_sender', 'attacker@example.org'),
