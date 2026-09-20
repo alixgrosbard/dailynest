@@ -71,6 +71,22 @@ with `⚠️ UNEXPECTED INSERT ERRORS` — so this is a wasted quiet window, not
 a corrupted database. But it is still a wasted window, and for a table whose
 counts happened to line up it could look clean.
 
+**As of 2026-09-20 the script enforces both of these itself.** `--execute`
+now refuses to start when the target's `alembic_version` is behind the
+repo's head, and when the target holds rows whose primary keys are not in
+the source. A dry run warns instead of refusing, so step 1 surfaces both
+before the window is spent. So this step is now about *fixing* the target
+rather than remembering to check it -- but do it first anyway, because the
+script will just stop you otherwise.
+
+(The emptiness question is asked as "are these rows foreign", not "is this
+table empty", on purpose: a freshly migrated database is not empty --
+migration 0040 seeds a row into `trial_experiment_meta` and SQLite's own
+`_init_db` seeds the same key. A genuine resume after a dropped connection
+is therefore never blocked; its rows came from this source and share its
+keys. `--resume` exists only for the case where you are resuming against a
+*newer* source snapshot.)
+
 So, before step 1:
 
 ```bash
