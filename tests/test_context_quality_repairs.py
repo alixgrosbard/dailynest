@@ -102,6 +102,34 @@ def test_bound_source_interval_is_fail_closed_for_wrong_source_or_ambiguity():
     assert parsed["action_items"][0]["deadline"] is None
 
 
+def test_other_rsvp_interval_cannot_supply_childcare_cutoff():
+    parsed = {
+        "events": [{"title": "Childcare registration event",
+                    "date": "2026-09-24"}],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24",
+            "source_email_id": "mail-mixed",
+            "gmail_id": "mail-mixed",
+            "source_mailbox_user_id": "mailbox-mixed",
+            "source_quote": "",
+            "source_evidence": {"identity": "RSVP for childcare",
+                                 "date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    sources = [{
+        "gmail_id": "mail-mixed",
+        "source_mailbox_user_id": "mailbox-mixed",
+        "body": ("Homecoming RSVP is due at least two days prior to the event. "
+                 "Childcare RSVP is listed for Thursday 9/24."),
+    }]
+
+    _derive_verified_pre_event_deadlines(parsed, sources)
+
+    assert parsed["action_items"][0]["deadline"] is None
+
 def test_date_only_childcare_evidence_clears_event_day_guess():
     parsed = {
         "events": [{"title": "Childcare registration event",

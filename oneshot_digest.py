@@ -3816,7 +3816,7 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
         matches = list(_PRE_EVENT_INTERVAL_RE.finditer(source_body))
         identity_re = re.compile(
             r'\b(?:childcare|after[- ]?school|babysitter|nanny|'
-            r'register\w*|enroll\w*|rsvp)\b', re.I)
+            r'register\w*|enroll\w*)\b', re.I)
         related_matches = []
         for candidate in matches:
             start = max(source_body.rfind('.', 0, candidate.start()),
