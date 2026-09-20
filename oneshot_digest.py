@@ -3779,6 +3779,16 @@ _PRE_EVENT_INTERVAL_RE = re.compile(
 _PRE_EVENT_INTERVAL_WORDS = {
     'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
 }
+_URL_FOR_SENTENCE_RE = re.compile(r'https?://[^\s)\]>]+')
+
+
+def _mask_url_for_sentence_boundaries(match):
+    token = match.group(0)
+    trailing = ''
+    while token and token[-1] in '.,!?;:':
+        trailing = token[-1] + trailing
+        token = token[:-1]
+    return ' ' + trailing
 
 
 def _derive_verified_pre_event_deadlines(parsed, sources=None):
@@ -3816,7 +3826,8 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
         # Embedded links can contain periods that are not sentence endings.
         # Remove complete URLs only for clause-boundary analysis, while still
         # requiring the original source itself to be complete and bound.
-        sentence_body = re.sub(r'https?://\S+', ' ', source_body)
+        sentence_body = _URL_FOR_SENTENCE_RE.sub(
+            _mask_url_for_sentence_boundaries, source_body)
         matches = list(_PRE_EVENT_INTERVAL_RE.finditer(sentence_body))
         identity_re = re.compile(
             r'\b(?:childcare|after[- ]?school|babysitter|nanny|'

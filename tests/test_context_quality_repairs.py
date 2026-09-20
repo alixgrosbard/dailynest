@@ -136,6 +136,31 @@ def test_other_rsvp_interval_cannot_supply_childcare_cutoff():
     assert parsed["action_items"][0]["deadline"] is None
 
 
+def test_url_terminal_period_keeps_unrelated_interval_in_separate_sentence():
+    parsed = {
+        "events": [{"title": "Childcare registration event",
+                    "date": "2026-09-24", "source_email_id": "mail-url",
+                    "gmail_id": "mail-url",
+                    "source_mailbox_user_id": "mailbox-url"}],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24",
+            "source_email_id": "mail-url", "gmail_id": "mail-url",
+            "source_mailbox_user_id": "mailbox-url", "source_quote": "",
+            "source_evidence": {"date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    _derive_verified_pre_event_deadlines(parsed, [{
+        "gmail_id": "mail-url", "source_mailbox_user_id": "mailbox-url",
+        "body": ("Childcare details at https://school.example/forms. "
+                 "Homecoming RSVP is at least two days prior to the event."),
+    }])
+
+    assert parsed["action_items"][0]["deadline"] is None
+
+
 def test_model_related_date_must_match_bound_event_date():
     parsed = {
         "events": [{"title": "Childcare registration event",
