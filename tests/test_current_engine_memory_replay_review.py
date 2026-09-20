@@ -236,6 +236,34 @@ def test_replay_restore_rejects_truncated_source_body():
     assert '_source_quote_proof' not in restored['events'][0]
 
 
+def test_replay_restore_accepts_identity_split_only_by_source_link():
+    from oneshot_source_binding import _ref
+
+    source = _source(
+        body='RSVP (https://school.example.test/homecoming) by Tuesday 9/22.',
+    )
+    source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                      source['body'])
+    row = {
+        'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+        'source_kind': 'email', 'source_ref': source_ref,
+        '_source_binding_ref': '', '_source_grouped_input': True,
+        'source_email_id': '', 'gmail_id': '', 'source_mailbox_user_id': '',
+        'source_evidence': {
+            'identity': 'RSVP by Tuesday 9/22',
+            'date': 'Tuesday 9/22',
+        },
+    }
+
+    restored = _restore_replay_source_proofs(
+        {'events': [], 'action_items': [row]}, [source],
+        account_scope='replay-review@example.com', mailbox_user_id='mailbox-a')
+
+    assert restored['action_items'][0]['source_quote'] == (
+        'RSVP by Tuesday 9/22')
+    assert restored['action_items'][0]['source_email_id'] == 'mail-1'
+
+
 @pytest.mark.parametrize(('field', 'value'), [
     ('source_subject', 'Tampered subject'),
     ('source_sender', 'attacker@example.org'),

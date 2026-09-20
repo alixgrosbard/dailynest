@@ -183,6 +183,19 @@ _GENERIC = {
     'more information', 'please note', 'save the date',
 }
 
+_URL_RE = re.compile(r'(?:https?://|www\.)[^\s)\]>]+', re.IGNORECASE)
+
+
+def _evidence_text(value):
+    """Normalize source text while treating an embedded link as a separator."""
+    return _norm(_URL_RE.sub(' ', str(value or '')))
+
+
+def _evidence_in_text(text, quote):
+    normalized = _norm(quote)
+    return (normalized in _norm(text) or
+            normalized in _evidence_text(text))
+
 
 def _evidence(entry, value, substantive=True):
     quote = _norm(value)
@@ -194,7 +207,8 @@ def _evidence(entry, value, substantive=True):
     identifiable = len(words) >= 2 or non_ascii_letters >= 2
     if substantive and (not identifiable or quote in _GENERIC):
         raise SourceBindingError('source evidence is not substantive')
-    if quote not in haystack:
+    if quote not in haystack and quote not in _evidence_text(
+            '\n'.join((entry.subject, entry.body))):
         raise SourceBindingError('source evidence not found in cited source')
 
 
@@ -532,8 +546,8 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
             identity = _norm(evidence.get('identity'))
             matching_roots = set()
             for candidate in registry.entries:
-                haystack = _norm('\n'.join((candidate.subject, candidate.body)))
-                if identity in haystack:
+                haystack = '\n'.join((candidate.subject, candidate.body))
+                if _evidence_in_text(haystack, identity):
                     matching_roots.add((candidate.mailbox_user_id,
                                         candidate.root_gmail_id))
             entry_identity = (entry.mailbox_user_id, entry.root_gmail_id)
