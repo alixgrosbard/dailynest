@@ -42,6 +42,28 @@ def test_verified_two_day_childcare_cutoff_precedes_event_day():
     assert parsed["action_items"][0]["deadline"] == "2026-09-22"
 
 
+def test_date_only_childcare_evidence_clears_event_day_guess():
+    parsed = {
+        "events": [{"title": "Childcare registration event",
+                    "date": "2026-09-24"}],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24",
+            "source_quote": "",
+            "source_evidence": {
+                "identity": "RSVP for childcare",
+                "date": "Thursday 9/24",
+            },
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+
+    _derive_verified_pre_event_deadlines(parsed)
+
+    assert parsed["action_items"][0]["deadline"] is None
+
+
 def test_context_type_without_a_factual_field_is_not_admitted():
     source = {
         "gmail_id": "mail-1",

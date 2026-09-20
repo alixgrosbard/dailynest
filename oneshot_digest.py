@@ -3800,11 +3800,6 @@ def _derive_verified_pre_event_deadlines(parsed):
         if isinstance(evidence, dict):
             quote += ' ' + ' '.join(str(value) for value in evidence.values())
         match = _PRE_EVENT_INTERVAL_RE.search(quote)
-        if not match:
-            continue
-        raw_count = match.group('count').lower()
-        count = int(raw_count) if raw_count.isdigit() else \
-            _PRE_EVENT_INTERVAL_WORDS[raw_count]
         related = _normalize_date(action.get('related_event_date'))
         if not related:
             tokens = _significant_tokens(task)
@@ -3815,6 +3810,19 @@ def _derive_verified_pre_event_deadlines(parsed):
         if not related:
             action['deadline'] = None
             continue
+        if not match:
+            # A date-only evidence record can identify the event, but it does
+            # not prove that registration closes that day. Clear the common
+            # model guess when it equals the related event date.
+            evidence_date = str((action.get('source_evidence') or {}).get(
+                'date') or '').strip()
+            if (str(action.get('deadline') or '')[:10] == related and
+                    evidence_date):
+                action['deadline'] = None
+            continue
+        raw_count = match.group('count').lower()
+        count = int(raw_count) if raw_count.isdigit() else \
+            _PRE_EVENT_INTERVAL_WORDS[raw_count]
         try:
             event_day = datetime.strptime(related, '%Y-%m-%d').date()
         except ValueError:

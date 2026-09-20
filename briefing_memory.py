@@ -47,8 +47,7 @@ _CONTEXT_FIELD_ALLOWLIST = frozenset({
     "policy", "contact", "audience", "school", "program", "child",
 })
 _CONTEXT_SUBSTANTIVE_FIELDS = frozenset({
-    "policy", "instructions", "contact", "description", "audience",
-    "school", "title", "name",
+    "policy", "instructions", "contact", "description", "school",
 })
 _CONTEXT_STATUSES = frozenset({"active", "inactive", "hidden", "resolved"})
 
