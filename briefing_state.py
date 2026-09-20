@@ -478,9 +478,11 @@ def _source_receipt_for_item(target, kind, item_id, source):
         if field in candidate and candidate_value != value:
             return None
     # Descriptions are editorial summaries and may paraphrase the source.
-    # Identity and quote proof above bind the row to the source; the exact
-    # persisted description is still included in the receipt fingerprint.
+    # Keep one only when the exact text is independently present. The source
+    # receipt must not make an arbitrary editorial paraphrase look sourced.
     description = str(candidate.get('description') or '').strip()
+    description_proven = bool(
+        description and _source_quote_in_body(source.get('body'), description))
     return {
         'version': 1, 'kind': kind, 'item_id': str(item_id), **values,
         'source_kind': 'email', 'source_ref': source_id,
@@ -494,7 +496,7 @@ def _source_receipt_for_item(target, kind, item_id, source):
         'source_subject': source_subject, 'source_sender': source_sender,
         'source_body_digest': hashlib.sha256(
             str(source.get('body') or '').encode()).hexdigest(),
-        **({'description': description} if description else {}),
+        **({'description': description} if description_proven else {}),
     }
 
 

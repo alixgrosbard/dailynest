@@ -290,6 +290,12 @@ def test_persisted_receipt_accepts_verified_quote_split_by_source_link():
         target, 'action', 'action-1', source)
 
     assert receipt is not None
+    source['_source_receipt']['description'] = 'Invented detail not in source.'
+    unverified_description = _source_receipt_for_item(
+        target, 'action', 'action-1', source)
+    assert unverified_description is not None
+    assert 'description' not in unverified_description
+    source['_source_receipt'].pop('description')
     source['_source_receipt']['source_quote'] = 'RSVP, by Tuesday 9/22'
     assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
     source['_source_receipt']['source_quote'] = 'RSVP by Tuesday 9/22'
