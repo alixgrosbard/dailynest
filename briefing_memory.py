@@ -444,6 +444,13 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                 except (TypeError, ValueError, json.JSONDecodeError):
                     stored_receipt = {}
                 fields = {key: row[key] for key in _FIELD_ALLOWLIST if key in row}
+                # A valid source receipt may prove the action identity while
+                # deliberately omitting an editorial description. Do not
+                # carry that unverified description into trusted day-two
+                # memory beside the receipt.
+                if (kind == "action" and stored_receipt and
+                        "description" not in stored_receipt):
+                    fields.pop("description", None)
                 for key in ("linked_event_id", "source_series_key", "provenance_json"):
                     if key in (state or {}):
                         fields[key] = state[key]

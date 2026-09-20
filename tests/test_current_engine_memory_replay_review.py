@@ -303,6 +303,64 @@ def test_persisted_receipt_accepts_verified_quote_split_by_source_link():
     assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
 
 
+def test_snapshot_drops_unverified_action_description_next_to_valid_receipt(
+        tmp_path):
+    import oneshot_digest
+    from briefing_memory import read_memory_snapshot
+
+    db, owner = _memory_db(tmp_path)
+    source = {
+        'gmail_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-15 08:00:00',
+        'subject': 'Synthetic school note', 'sender': 'school@example.test',
+        'body': 'RSVP by Tuesday 9/22.',
+        '_source_receipt': {
+            'kind': 'action', 'item_id': 'action-1',
+            'source_email_id': 'mail-1',
+            'source_mailbox_user_id': 'mailbox-a',
+            'source_subject': 'Synthetic school note',
+            'source_sender': 'school@example.test',
+            'source_quote': 'RSVP by Tuesday 9/22',
+            'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+            'child': 'Maya',
+        },
+    }
+    db.add_action_item(
+        item_id='action-1', task='RSVP for Homecoming', user_id=owner,
+        deadline='2026-09-22', child_name='Maya', source_email_id='mail-1',
+        source_mailbox_user_id='mailbox-a', source_subject=source['subject'])
+    with db._connection() as conn:
+        conn.execute('ALTER TABLE action_items ADD COLUMN description TEXT')
+        conn.execute(
+            'UPDATE action_items SET description=? WHERE item_id=?',
+            ('Invented detail not in source.', 'action-1'))
+        conn.commit()
+
+    parsed = {'events': [], 'action_items': [{
+        '_action_id': 'action-1', 'task': 'RSVP for Homecoming',
+        'deadline': '2026-09-22', 'child': 'Maya',
+        'source_email_id': 'mail-1', 'gmail_id': 'mail-1',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_quote': 'RSVP by Tuesday 9/22',
+        '_source_binding_ref': 'source-ref',
+        '_source_quote_proof': oneshot_digest._SOURCE_QUOTE_PROOF,
+        '_source_quote_proof_source': (
+            'mail-1', source['subject'], source['sender'], 'mailbox-a'),
+    }]}
+    oneshot_digest.apply_writer_state_updates(
+        db, owner, parsed, [source], apply_updates=False, memory_receipts=True)
+
+    with db._connection() as conn:
+        snapshot = read_memory_snapshot(conn, owner, '2026-09-16')
+    fact = next(fact for fact in snapshot['facts']
+                if fact['item_id'] == 'action-1')
+    assert fact['source']['stored_receipt']['task'] == 'RSVP for Homecoming'
+    assert 'description' not in fact['source']['stored_receipt']
+    assert 'description' not in fact['fields']
+
+
 @pytest.mark.parametrize(('field', 'value'), [
     ('source_subject', 'Tampered subject'),
     ('source_sender', 'attacker@example.org'),
