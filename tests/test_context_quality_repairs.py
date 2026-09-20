@@ -113,6 +113,29 @@ def test_date_only_evidence_binds_unique_source_event_with_clock():
     assert parsed["action_items"][0]["deadline"] == "2026-09-22"
 
 
+def test_generic_school_overlap_cannot_choose_unrelated_event_without_date_evidence():
+    parsed = {
+        "events": [{"title": "School closure", "date": "2026-09-21",
+                    "source_email_id": "mail-generic", "gmail_id": "mail-generic",
+                    "source_mailbox_user_id": "mailbox-generic"}],
+        "action_items": [{
+            "task": "RSVP for childcare at school",
+            "deadline": "2026-09-24",
+            "related_event_date": None,
+            "source_email_id": "mail-generic", "gmail_id": "mail-generic",
+            "source_mailbox_user_id": "mailbox-generic", "source_quote": "",
+            "source_evidence": {"identity": "RSVP for childcare"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    _derive_verified_pre_event_deadlines(parsed, [{
+        "gmail_id": "mail-generic", "source_mailbox_user_id": "mailbox-generic",
+        "body": "Childcare registration is due at least two days prior to the event.",
+    }])
+
+    assert parsed["action_items"][0]["deadline"] is None
+
+
 def test_bound_source_interval_is_fail_closed_for_wrong_source_or_ambiguity():
     def row():
         return {

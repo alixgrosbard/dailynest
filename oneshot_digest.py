@@ -3882,13 +3882,13 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
                     'related_event_title', 'related_event', 'event_title'))
                 identity_text += ' ' + ' '.join(str(evidence.get(key) or '') for key in (
                     'event_title', 'related_event_title', 'event'))
-                identity_text += ' ' + task
             identity_tokens = _significant_tokens(identity_text)
             task_identity_tokens = (_significant_tokens(task) - {
                 'childcare', 'registration', 'register', 'enrollment',
                 'enroll', 'rsvp', 'event', 'school',
             }) if not related else set()
             identity_tokens |= task_identity_tokens
+            identity_tokens -= {'school', 'event', 'registration'}
             if identity_tokens:
                 matches = [event for event in bound_events
                            if identity_tokens & _significant_tokens(
