@@ -692,6 +692,11 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         elif receipt_candidates and not receipt_match:
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "source_proof_changed"})
+        elif source_ids and source_id not in source_ids:
+            # A stored row whose source is not in this replay is unmeasured,
+            # regardless of whether it carries a durable receipt.
+            unmeasured.append({"kind": kind, "source_id": source_id,
+                               "reason": "stored_source_not_in_current_input"})
         elif (row.get("_stored_memory_identity") is True and source_id and
               not receipt_candidates):
             # A typed memory row is backed by stored identity, but without a
@@ -702,9 +707,6 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         elif not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})
-        elif source_ids and source_id not in source_ids:
-            unmeasured.append({"kind": kind, "source_id": source_id,
-                               "reason": "stored_source_not_in_current_input"})
         elif not authoritative_proof:
             unmeasured.append({"kind": kind, "source_id": source_id,
                                "reason": "writer_source_validation_not_exposed"})
