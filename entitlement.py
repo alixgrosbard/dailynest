@@ -45,13 +45,22 @@ data. It is a read-only predicate plus an append-only telemetry write.
 
 import os
 
-# The single source of truth. `{a}` is the table alias. Change the entitlement
-# rule HERE and both the win-back segment and the send-path gate move together.
+# The single source of truth. `{a}` is the table alias, `{now}` the
+# dialect's "now" expression. Change the entitlement rule HERE and both the
+# win-back segment and the send-path gate move together.
 _PREDICATE = (
     "{a}.stripe_subscription_id IS NOT NULL "
     "OR {a}.grandfathered = 1 "
-    "OR ({a}.trial_ends_at IS NOT NULL AND {a}.trial_ends_at > datetime('now'))"
+    "OR ({a}.trial_ends_at IS NOT NULL AND {a}.trial_ends_at > {now})"
 )
+
+# database.py is SQLite; database_pg.py is Postgres. Same predicate, same
+# semantics; only the clock expression differs (this mirrors the split that
+# already existed between the two copies of the win-back query).
+_NOW_SQL = {
+    'sqlite': "datetime('now')",
+    'postgres': "(NOW() AT TIME ZONE 'UTC')",
+}
 
 # digest_quality_events.kind for a deliberate entitlement skip.
 SKIP_KIND = 'digest_skipped_unentitled'
@@ -62,11 +71,14 @@ SKIP_KIND = 'digest_skipped_unentitled'
 OVERRIDE_KIND = 'digest_sent_unwarned_override'
 
 
-def entitled_sql(alias: str = 'u') -> str:
+def entitled_sql(alias: str = 'u', dialect: str = 'sqlite') -> str:
     """The parenthesized entitlement predicate for `alias`, ready to drop
     into a WHERE clause. Constant text only — no caller input is
-    interpolated (the alias comes from our own code)."""
-    return '(' + _PREDICATE.format(a=alias) + ')'
+    interpolated (alias/dialect come from our own code)."""
+    now = _NOW_SQL.get(dialect)
+    if now is None:
+        raise ValueError(f"unknown dialect {dialect!r}")
+    return '(' + _PREDICATE.format(a=alias, now=now) + ')'
 
 
 def enforcement_enabled() -> bool:
@@ -119,6 +131,13 @@ def warning_evidence(db, user_id: str, household_id=None):
     interlock KEEP sending. We would rather send one extra digest to an
     expired trial than cut off a customer who was never told.
 
+    PORTING NOTE FOR database_pg (dual_write.py Phase 3): `database_pg` has
+    no `entitlement_warning_evidence`. On that backend every account would
+    read NEVER WARNED, which with the interlock on turns the entitlement gate
+    into a total no-op — and `record_override_if_applicable` swallows its own
+    exception before writing, so it would send forever with no audit row and
+    no visible reason. The direction is the safe one, but it is a NEW SILENT
+    STATE. Port this method with the Postgres schema, not after it.
     """
     try:
         ev = db.entitlement_warning_evidence(user_id, household_id=household_id)

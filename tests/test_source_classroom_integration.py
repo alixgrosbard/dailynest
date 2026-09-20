@@ -1,6 +1,6 @@
 """Classroom delivery receipts coexist with exact saved-source identities."""
 from classroom_opening import receipt_marker
-from tests.database_fixtures import db, _make_user
+from tests.test_database_dual import db, _make_user
 
 
 def test_classroom_receipt_preserves_saved_originals(db, monkeypatch):

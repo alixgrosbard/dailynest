@@ -833,3 +833,22 @@ class TestWiring:
         window = src[max(0, start - 1500):start]
         assert 'will_skip_card' in window
         assert 'will_skip_card(user, db)' in window
+
+    def test_postgres_mirror_exists(self):
+        sql = _read('migrations/sql/0037_trial_card_experiment.sql')
+        assert 'trial_card_arm' in sql
+        assert 'trial_experiment_log' in sql
+        mig = _read('migrations/versions/0037_trial_card_experiment.py')
+        assert "revision: str = '0037'" in mig
+        assert "down_revision: Union[str, Sequence[str], None] = '0036'" in mig
+        exp = _read('migrations/sql/0039_trial_experiment_expired.sql')
+        assert 'expired_at' in exp
+        mig39 = _read('migrations/versions/0039_trial_experiment_expired.py')
+        assert "revision: str = '0039'" in mig39
+        assert "down_revision: Union[str, Sequence[str], None] = '0038'" in mig39
+        nxt = _read('migrations/sql/0040_trial_experiment_force_next.sql')
+        assert 'trial_experiment_meta' in nxt
+        assert 'forced_no_card' in nxt
+        mig40 = _read('migrations/versions/0040_trial_experiment_force_next.py')
+        assert "revision: str = '0040'" in mig40
+        assert "down_revision: Union[str, Sequence[str], None] = '0039'" in mig40

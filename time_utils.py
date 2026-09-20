@@ -78,7 +78,8 @@ def normalize_as_of(value):
         # date('9999-11-01', '+61 days') is NULL and the upper bound NULLs —
         # dropping the ENTIRE result set, the exact blackout this validator
         # exists to prevent (measured: 9999-10-31 returns rows, 9999-11-01
-        # returns zero). The clamp prevents that SQLite overflow. 1900..9000 is far
+        # returns zero). Postgres computes 10000-01-01 fine; the clamp is for
+        # the SQLite backend, applied to both for parity. 1900..9000 is far
         # wider than any real "today" and far narrower than the overflow.
         if not (1900 <= int(y) <= 9000):
             return None

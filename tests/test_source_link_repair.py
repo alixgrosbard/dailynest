@@ -264,6 +264,25 @@ def test_an_unknown_row_kind_is_refused(kind):
     assert Database().set_row_source_email_id(kind, 'r1', PARTY) is False
 
 
+def test_both_backends_expose_the_same_setter():
+    """Measurement-parity rule: SQLite and the dark Postgres twin must
+    not drift on which rows are repairable.
+
+    Grepped, not imported: psycopg2 is not installed in CI, which is why
+    every other parity test in this repo reads the source text.
+    """
+    import pathlib
+    import database
+    sqlite_src = pathlib.Path('database.py').read_text()
+    pg_src = pathlib.Path('database_pg.py').read_text()
+    for src in (sqlite_src, pg_src):
+        assert 'def set_row_source_email_id' in src
+    # The kind->table map is IMPORTED by the Postgres twin, not
+    # re-listed, so a new row kind cannot reach one backend only.
+    pg_method = pg_src.split('def set_row_source_email_id', 1)[1][:1200]
+    assert '_SOURCE_LINK_TABLES' in pg_method
+    assert 'from database import Database' in pg_method
+    assert set(database.Database._SOURCE_LINK_TABLES) == {'event', 'action'}
 
 
 # ------------------------------------------------------------- the comparer
