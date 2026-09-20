@@ -3807,10 +3807,32 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
                          and not source.get('truncated')
                          and not source.get('body_truncated')]
         if len(bound_sources) != 1:
+            if (str(action.get('deadline') or '')[:10] ==
+                    str(action.get('related_event_date') or '')[:10] and
+                    (action.get('source_evidence') or {}).get('date')):
+                action['deadline'] = None
             continue
         source_body = str(bound_sources[0].get('body') or '')
         matches = list(_PRE_EVENT_INTERVAL_RE.finditer(source_body))
-        match = matches[0] if len(matches) == 1 else None
+        identity_re = re.compile(
+            r'\b(?:childcare|after[- ]?school|babysitter|nanny|'
+            r'register\w*|enroll\w*|rsvp)\b', re.I)
+        related_matches = []
+        for candidate in matches:
+            start = max(source_body.rfind('.', 0, candidate.start()),
+                        source_body.rfind('!', 0, candidate.start()),
+                        source_body.rfind('?', 0, candidate.start())) + 1
+            end_candidates = [value for value in (
+                source_body.find('.', candidate.end()),
+                source_body.find('!', candidate.end()),
+                source_body.find('?', candidate.end())) if value >= 0]
+            end = min(end_candidates) if end_candidates else len(source_body)
+            sentence = source_body[start:end]
+            if (identity_re.search(sentence) and
+                    not re.search(r'\b(?:business|weekday|working)\b',
+                                  candidate.group(0), re.I)):
+                related_matches.append(candidate)
+        match = related_matches[0] if len(related_matches) == 1 else None
         related = _normalize_date(action.get('related_event_date'))
         if not related:
             tokens = _significant_tokens(task)

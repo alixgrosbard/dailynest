@@ -68,7 +68,7 @@ def test_bound_original_source_supplies_interval_when_model_evidence_has_date_on
     sources = [{
         "gmail_id": "mail-bound",
         "source_mailbox_user_id": "mailbox-bound",
-        "body": "Submit the childcare signup at least two business days before the event.",
+        "body": "Submit the childcare signup at least two days prior to the event.",
     }]
 
     _derive_verified_pre_event_deadlines(parsed, sources)
@@ -90,16 +90,16 @@ def test_bound_source_interval_is_fail_closed_for_wrong_source_or_ambiguity():
     wrong_source = [{"gmail_id": "other", "source_mailbox_user_id": "mailbox-bound",
                      "body": "Submit at least two business days before the event."}]
     _derive_verified_pre_event_deadlines(parsed, wrong_source)
-    assert parsed["action_items"][0]["deadline"] == "2026-09-24"
+    assert parsed["action_items"][0]["deadline"] is None
 
     parsed = {"events": [{"title": "Childcare registration event",
                            "date": "2026-09-24"}], "action_items": [row()]}
     ambiguous = [{"gmail_id": "mail-bound", "source_mailbox_user_id": "mailbox-bound",
-                  "body": "Submit at least two business days before the event."},
+                  "body": "Submit at least two days prior to the event."},
                  {"gmail_id": "mail-bound", "source_mailbox_user_id": "mailbox-bound",
-                  "body": "Submit at least three business days before the event."}]
+                  "body": "Submit at least three days prior to the event."}]
     _derive_verified_pre_event_deadlines(parsed, ambiguous)
-    assert parsed["action_items"][0]["deadline"] == "2026-09-24"
+    assert parsed["action_items"][0]["deadline"] is None
 
 
 def test_date_only_childcare_evidence_clears_event_day_guess():
