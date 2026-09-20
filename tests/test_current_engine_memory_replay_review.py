@@ -295,6 +295,26 @@ def test_persisted_receipt_accepts_verified_quote_split_by_source_link():
         target, 'action', 'action-1', source)
     assert unverified_description is not None
     assert 'description' not in unverified_description
+    source['_source_receipt'] = {
+        'kind': 'event', 'item_id': 'event-1',
+        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_quote': 'RSVP by Tuesday 9/22',
+        'title': 'Homecoming', 'date': '2026-09-22', 'time': '09:00',
+        'child': 'Maya', 'description': 'Invented event detail.',
+    }
+    event_receipt = _source_receipt_for_item(
+        {'title': 'Homecoming', 'start_time': '2026-09-22 09:00',
+         'child_name': 'Maya', 'source_email_id': 'mail-1',
+         'description': 'Invented event detail.'},
+        'event', 'event-1', source)
+    assert event_receipt is not None
+    assert 'description' not in event_receipt
+    source['_source_receipt'].update({
+        'kind': 'action', 'item_id': 'action-1', 'task': 'RSVP for Homecoming',
+        'deadline': '2026-09-22',
+    })
     source['_source_receipt'].pop('description')
     source['_source_receipt']['source_quote'] = 'RSVP, by Tuesday 9/22'
     assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
@@ -357,6 +377,57 @@ def test_snapshot_drops_unverified_action_description_next_to_valid_receipt(
     fact = next(fact for fact in snapshot['facts']
                 if fact['item_id'] == 'action-1')
     assert fact['source']['stored_receipt']['task'] == 'RSVP for Homecoming'
+    assert 'description' not in fact['source']['stored_receipt']
+    assert 'description' not in fact['fields']
+
+
+def test_snapshot_drops_unverified_event_description_next_to_valid_receipt(
+        tmp_path):
+    import oneshot_digest
+    from briefing_memory import read_memory_snapshot
+
+    db, owner = _memory_db(tmp_path)
+    source = {
+        'gmail_id': 'mail-2', 'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-15 08:00:00',
+        'subject': 'Synthetic event note', 'sender': 'school@example.test',
+        'body': 'Event is Tuesday 9/22 at 9 AM.',
+        '_source_receipt': {
+            'kind': 'event', 'item_id': 'event-1',
+            'source_email_id': 'mail-2',
+            'source_mailbox_user_id': 'mailbox-a',
+            'source_subject': 'Synthetic event note',
+            'source_sender': 'school@example.test',
+            'source_quote': 'Event is Tuesday 9/22 at 9 AM',
+            'title': 'Event', 'date': '2026-09-22', 'time': '09:00',
+            'child': 'Maya',
+        },
+    }
+    db.add_pending_event(
+        event_id='event-1', title='Event', start_time='2026-09-22 09:00',
+        description='Invented event detail.', child_name='Maya',
+        source_email_id='mail-2', source_mailbox_user_id='mailbox-a',
+        source_subject=source['subject'], user_id=owner)
+    parsed = {'events': [{
+        'event_id': 'event-1', 'title': 'Event', 'date': '2026-09-22',
+        'time': '9:00 AM', 'child': 'Maya',
+        'description': 'Invented event detail.',
+        'source_email_id': 'mail-2', 'gmail_id': 'mail-2',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_quote': source['_source_receipt']['source_quote'],
+        '_source_binding_ref': 'source-ref',
+        '_source_quote_proof': oneshot_digest._SOURCE_QUOTE_PROOF,
+        '_source_quote_proof_source': (
+            'mail-2', source['subject'], source['sender'], 'mailbox-a'),
+    }], 'action_items': []}
+    oneshot_digest.apply_writer_state_updates(
+        db, owner, parsed, [source], apply_updates=False, memory_receipts=True)
+    with db._connection() as conn:
+        snapshot = read_memory_snapshot(conn, owner, '2026-09-16')
+    fact = next(fact for fact in snapshot['facts']
+                if fact['item_id'] == 'event-1')
     assert 'description' not in fact['source']['stored_receipt']
     assert 'description' not in fact['fields']
 

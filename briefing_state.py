@@ -483,6 +483,8 @@ def _source_receipt_for_item(target, kind, item_id, source):
     description = str(candidate.get('description') or '').strip()
     description_proven = bool(
         description and _source_quote_in_body(source.get('body'), description))
+    if not description_proven:
+        values.pop('description', None)
     return {
         'version': 1, 'kind': kind, 'item_id': str(item_id), **values,
         'source_kind': 'email', 'source_ref': source_id,

@@ -448,7 +448,7 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                 # deliberately omitting an editorial description. Do not
                 # carry that unverified description into trusted day-two
                 # memory beside the receipt.
-                if (kind == "action" and stored_receipt and
+                if (kind in {"event", "action"} and stored_receipt and
                         "description" not in stored_receipt):
                     fields.pop("description", None)
                 for key in ("linked_event_id", "source_series_key", "provenance_json"):
