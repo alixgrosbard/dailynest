@@ -3773,16 +3773,18 @@ def _stamp_implied_action_deadlines(parsed):
 
 
 _PRE_EVENT_INTERVAL_RE = re.compile(
-    r'\bat\s+least\s+(?P<count>\d+|one|two|three|four|five)\s+'
-    r'days?\s+before\b', re.I)
+    r'\bat\s+least\b[^.!?\n]{0,80}?\b'
+    r'(?P<count>\d+|one|two|three|four|five)(?:\s+\w+){0,3}\s+days?\s+'
+    r'(?:before|prior)\b', re.I)
 _PRE_EVENT_INTERVAL_WORDS = {
     'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
 }
 
 
-def _derive_verified_pre_event_deadlines(parsed):
+def _derive_verified_pre_event_deadlines(parsed, sources=None):
     """Derive a care cutoff only from process-verified source language."""
     parsed = parsed or {}
+    sources = [source for source in (sources or []) if isinstance(source, dict)]
     events = [row for row in parsed.get('events') or []
               if isinstance(row, dict) and _normalize_date(row.get('date'))]
     for action in parsed.get('action_items') or []:
@@ -3795,11 +3797,20 @@ def _derive_verified_pre_event_deadlines(parsed):
                 re.search(r'\b(?:register|registration|enroll|enrollment)\b',
                           task, re.I)):
             continue
-        quote = str(action.get('source_quote') or '')
-        evidence = action.get('source_evidence') or {}
-        if isinstance(evidence, dict):
-            quote += ' ' + ' '.join(str(value) for value in evidence.values())
-        match = _PRE_EVENT_INTERVAL_RE.search(quote)
+        source_id = str(action.get('source_email_id') or
+                         action.get('gmail_id') or '').strip()
+        mailbox = str(action.get('source_mailbox_user_id') or '').strip()
+        bound_sources = [source for source in sources
+                         if str(source.get('gmail_id') or
+                                source.get('source_email_id') or '').strip() == source_id
+                         and str(source.get('source_mailbox_user_id') or '').strip() == mailbox
+                         and not source.get('truncated')
+                         and not source.get('body_truncated')]
+        if len(bound_sources) != 1:
+            continue
+        source_body = str(bound_sources[0].get('body') or '')
+        matches = list(_PRE_EVENT_INTERVAL_RE.finditer(source_body))
+        match = matches[0] if len(matches) == 1 else None
         related = _normalize_date(action.get('related_event_date'))
         if not related:
             tokens = _significant_tokens(task)
@@ -14462,7 +14473,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = _restore_source_quote_proof_identity(
                 copy.deepcopy(parsed))
-            parsed = _derive_verified_pre_event_deadlines(parsed)
+            parsed = _derive_verified_pre_event_deadlines(parsed, emails)
             if calendar_live:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso,

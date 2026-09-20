@@ -31,15 +31,75 @@ def test_verified_two_day_childcare_cutoff_precedes_event_day():
             "task": "RSVP for childcare registration",
             "deadline": "2026-09-24",
             "related_event_date": "2026-09-24",
+            "source_email_id": "mail-quote",
+            "gmail_id": "mail-quote",
+            "source_mailbox_user_id": "mailbox-quote",
             "source_quote": "Register at least two days before the event.",
             "source_evidence": {"date": "Thursday 9/24"},
             "_source_quote_proof": _SOURCE_QUOTE_PROOF,
         }],
     }
 
-    _derive_verified_pre_event_deadlines(parsed)
+    _derive_verified_pre_event_deadlines(parsed, [{
+        "gmail_id": "mail-quote", "source_mailbox_user_id": "mailbox-quote",
+        "body": "Register at least two days before the event.",
+    }])
 
     assert parsed["action_items"][0]["deadline"] == "2026-09-22"
+
+
+def test_bound_original_source_supplies_interval_when_model_evidence_has_date_only():
+    parsed = {
+        "events": [{"title": "Childcare registration event",
+                    "date": "2026-09-24"}],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24",
+            "source_email_id": "mail-bound",
+            "gmail_id": "mail-bound",
+            "source_mailbox_user_id": "mailbox-bound",
+            "source_quote": "",
+            "source_evidence": {"identity": "RSVP for childcare",
+                                 "date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    sources = [{
+        "gmail_id": "mail-bound",
+        "source_mailbox_user_id": "mailbox-bound",
+        "body": "Submit the childcare signup at least two business days before the event.",
+    }]
+
+    _derive_verified_pre_event_deadlines(parsed, sources)
+
+    assert parsed["action_items"][0]["deadline"] == "2026-09-22"
+
+
+def test_bound_source_interval_is_fail_closed_for_wrong_source_or_ambiguity():
+    def row():
+        return {
+            "task": "RSVP for childcare", "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24", "source_email_id": "mail-bound",
+            "gmail_id": "mail-bound", "source_mailbox_user_id": "mailbox-bound",
+            "source_quote": "", "source_evidence": {"date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }
+    parsed = {"events": [{"title": "Childcare registration event",
+                           "date": "2026-09-24"}], "action_items": [row()]}
+    wrong_source = [{"gmail_id": "other", "source_mailbox_user_id": "mailbox-bound",
+                     "body": "Submit at least two business days before the event."}]
+    _derive_verified_pre_event_deadlines(parsed, wrong_source)
+    assert parsed["action_items"][0]["deadline"] == "2026-09-24"
+
+    parsed = {"events": [{"title": "Childcare registration event",
+                           "date": "2026-09-24"}], "action_items": [row()]}
+    ambiguous = [{"gmail_id": "mail-bound", "source_mailbox_user_id": "mailbox-bound",
+                  "body": "Submit at least two business days before the event."},
+                 {"gmail_id": "mail-bound", "source_mailbox_user_id": "mailbox-bound",
+                  "body": "Submit at least three business days before the event."}]
+    _derive_verified_pre_event_deadlines(parsed, ambiguous)
+    assert parsed["action_items"][0]["deadline"] == "2026-09-24"
 
 
 def test_date_only_childcare_evidence_clears_event_day_guess():
@@ -50,6 +110,9 @@ def test_date_only_childcare_evidence_clears_event_day_guess():
             "task": "RSVP for childcare",
             "deadline": "2026-09-24",
             "related_event_date": "2026-09-24",
+            "source_email_id": "mail-date-only",
+            "gmail_id": "mail-date-only",
+            "source_mailbox_user_id": "mail-date-only",
             "source_quote": "",
             "source_evidence": {
                 "identity": "RSVP for childcare",
@@ -59,7 +122,11 @@ def test_date_only_childcare_evidence_clears_event_day_guess():
         }],
     }
 
-    _derive_verified_pre_event_deadlines(parsed)
+    _derive_verified_pre_event_deadlines(parsed, [{
+        "gmail_id": "mail-date-only",
+        "source_mailbox_user_id": "mail-date-only",
+        "body": "RSVP for childcare is listed for Thursday 9/24.",
+    }])
 
     assert parsed["action_items"][0]["deadline"] is None
 
