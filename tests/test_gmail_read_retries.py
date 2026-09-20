@@ -118,6 +118,32 @@ def test_execute_read_does_not_swallow_other_type_errors():
         gmail_client._execute_read(_Boom())
 
 
+def test_execute_read_does_not_swallow_num_retries_type_errors_for_another_reason():
+    """The fallback exists for test fakes whose execute() takes no
+    kwargs at all -- not for a real caller that DOES accept num_retries
+    but rejects the value for its own reason (e.g. a bad type). Both
+    messages mention 'num_retries'; only the 'unexpected keyword' one
+    means "this object doesn't take the argument."""
+    class _Picky:
+        def execute(self, **kw):
+            raise TypeError("num_retries must be int, not str")
+
+    with pytest.raises(TypeError, match="num_retries must be int"):
+        gmail_client._execute_read(_Picky())
+
+
+def test_list_retries_on_a_dropped_connection():
+    """messages().list(), reached via GmailClient.fetch_emails(), asks
+    for num_retries -- the exact call in Karyn Marciniak's failure
+    class (a list page requested right after a long picture read)."""
+    log = []
+    c = _client(_Service(log))
+    emails = c.fetch_emails(hours_back=999999)
+    assert isinstance(emails, list)
+    assert log, 'the list call must have gone through the real service'
+    assert log[0] == {'num_retries': gmail_client.GMAIL_READ_RETRIES}
+
+
 # ---- every read site goes through it --------------------------------------
 
 def test_attachment_fetch_retries_on_a_dropped_connection():
@@ -147,6 +173,62 @@ def test_no_read_site_calls_bare_execute():
     send_start = next(i for i, ln in enumerate(lines)
                       if ln.startswith('    def send_email'))
     assert bare[0] > send_start
+
+
+def _lines_of(relative_path):
+    path = os.path.join(_ROOT, relative_path)
+    with open(path, encoding='utf-8') as f:
+        return f.read().splitlines()
+
+
+def test_oneshot_digest_fetch_window_emails_list_page_goes_through_retry():
+    """The live letter's paginated gather (_fetch_window_emails) is the
+    exact site of Karyn Marciniak's failure: a Gmail list page requested
+    right after a long picture read. It must go through _execute_read,
+    never a bare .execute() on messages().list()."""
+    lines = _lines_of('oneshot_digest.py')
+    fn_start = next(i for i, ln in enumerate(lines)
+                    if ln.startswith('def _fetch_window_emails('))
+    fn_end = next(i for i, ln in enumerate(lines[fn_start + 1:], start=fn_start + 1)
+                  if ln.startswith('def ') and not ln.startswith('    '))
+    body = lines[fn_start:fn_end]
+
+    list_call_idx = [i for i, ln in enumerate(body)
+                     if 'messages().list(' in ln]
+    assert list_call_idx, '_fetch_window_emails must still page messages().list'
+    for idx in list_call_idx:
+        # The call may span a few lines before its closing .execute()/paren.
+        window = '\n'.join(body[idx:idx + 5])
+        assert '_execute_read(' in window, (
+            "the paginated list call must be wrapped in gmail_client's "
+            "_execute_read, not called bare")
+        assert not window.strip().endswith('.execute()'), (
+            'found a bare .execute() on the paginated messages().list call')
+
+    assert 'from gmail_client import' in '\n'.join(body)
+    assert '_execute_read' in '\n'.join(body)
+
+
+def test_roundup_corroboration_search_everywhere_asks_for_num_retries():
+    """search_everywhere() runs on the live letter path via
+    roundup_source and must retry a dropped connection like every other
+    Gmail read."""
+    lines = _lines_of('roundup_corroboration.py')
+    fn_start = next(i for i, ln in enumerate(lines)
+                    if ln.startswith('def search_everywhere('))
+    fn_end = next(i for i, ln in enumerate(lines[fn_start + 1:], start=fn_start + 1)
+                  if ln.startswith('def '))
+    body = '\n'.join(lines[fn_start:fn_end])
+
+    assert '_execute_read' in body, (
+        'search_everywhere must call gmail_client._execute_read')
+    assert 'includeSpamTrash=True' in body, (
+        'the fix must not have dropped includeSpamTrash while wrapping the call'
+    )
+    fn_lines = lines[fn_start:fn_end]
+    bare = [ln for ln in fn_lines if ln.strip().endswith(').execute()')]
+    assert not bare, (
+        'found a bare .execute() inside search_everywhere: %r' % bare)
 
 
 

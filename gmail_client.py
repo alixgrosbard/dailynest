@@ -59,7 +59,8 @@ def _execute_read(request):
     try:
         return request.execute(num_retries=GMAIL_READ_RETRIES)
     except TypeError as e:
-        if 'num_retries' not in str(e):
+        msg = str(e)
+        if 'num_retries' not in msg or 'unexpected keyword' not in msg:
             raise
         return request.execute()
 

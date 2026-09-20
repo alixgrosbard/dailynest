@@ -4665,7 +4665,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     older slice does not overlap the recent 30 days.
     """
     from auth import get_user_credentials
-    from gmail_client import GmailClient
+    from gmail_client import GmailClient, _execute_read
 
     gmail = gmail_client
     creds = None
@@ -4859,10 +4859,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         if max_results <= 0:
             complete = True
             break
-        resp = gmail.service.users().messages().list(
+        resp = _execute_read(gmail.service.users().messages().list(
             userId='me', q=query, maxResults=max_results,
             pageToken=page_token,
-        ).execute()
+        ))
         for message in (resp.get('messages') or []):
             mid = str(message.get('id') or '')
             if mid and mid not in seen_ids:
