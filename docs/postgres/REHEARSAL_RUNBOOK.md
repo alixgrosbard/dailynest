@@ -40,6 +40,87 @@ the run's own skip log), row-by-row content hashes, and identity sequence
 sanity. It found one more real thing today (see step 4 below) and got fixed
 on the spot.
 
+## Step 0 — reset and upgrade the target database FIRST (added 2026-09-20)
+
+**Do not skip this. As of 2026-09-20 the rehearsal would have failed without
+it, and the failure was proven locally, not guessed at.**
+
+Two things are wrong with `dailynest_dev_pg` right now, measured directly
+against it on 2026-09-20 via a read-only query:
+
+1. **It is 26 migrations behind.** `alembic_version` says `0028`; the repo's
+   head is `0054`. It has 79 tables; a database at head has 96 that the
+   backfill wants to fill. Every table added since 0028 simply is not there,
+   and the backfill would report them as "sqlite-only, not backfilled" and
+   move on — silently losing them from the rehearsal.
+2. **It still holds data from the August 3 attempts:** 76 users, 1,383
+   `digest_history` rows, 169,328 `claude_calls` rows.
+
+The second one is the dangerous one, because of how resumability works.
+`postgres_backfill.py` decides a table is already migrated when
+`dest_count >= source_count` (see the `Resumability:` comment in
+`run_backfill`). Stale rows sitting in a table make that test pass for the
+wrong reason, so the table is skipped and **nothing real gets copied into
+it**.
+
+Proven locally on 2026-09-20 against a head-0054 Postgres: seed `users`
+with 9 leftover rows, point the backfill at a SQLite holding 5 real users,
+and the run inserts **zero** users, then fails every table that has a
+foreign key into `users`. The script does not call that clean — it exits
+with `⚠️ UNEXPECTED INSERT ERRORS` — so this is a wasted quiet window, not
+a corrupted database. But it is still a wasted window, and for a table whose
+counts happened to line up it could look clean.
+
+So, before step 1:
+
+```bash
+# Confirm what you're about to wipe. Expect alembic_version = 0028 and
+# non-zero row counts if nobody has done this yet.
+psql "<the dailynest_dev_pg connection string>" -c \
+  "SELECT (SELECT version_num FROM alembic_version) AS head,
+          (SELECT count(*) FROM users) AS users,
+          (SELECT count(*) FROM digest_history) AS digests;"
+
+# Reset it. This is the DEV database -- dailynest_dev_pg -- and it holds
+# nothing but leftovers from rehearsal attempts 1-5. Read the name in the
+# connection string out loud before you run this.
+psql "<the dailynest_dev_pg connection string>" -c \
+  "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+
+# Bring it to the repo's current head.
+cd /opt/render/project/src
+DATABASE_URL="<the dailynest_dev_pg connection string>" python3 -m alembic upgrade head
+
+# Confirm: expect 0054 (or whatever `alembic heads` says today) and 0 users.
+psql "<the dailynest_dev_pg connection string>" -c \
+  "SELECT (SELECT version_num FROM alembic_version) AS head,
+          (SELECT count(*) FROM users) AS users;"
+```
+
+Verified 2026-09-20 against a local Postgres 16: the chain runs clean from
+scratch to 0054, and `0028 -> 0054` also runs clean with rows already in
+`users` and `children` and preserves them — so if you would rather upgrade
+in place than drop, the upgrade itself is safe. **The stale rows are still a
+problem either way**, so drop-and-recreate is the recommended path.
+
+## Step 0b — one read-only check against production SQLite
+
+SQLite lets a column declared `INTEGER` hold the text `"1st"`. Postgres does
+not, and the backfill will reject every such row as an unexpected insert
+error. This was hit on 2026-09-20 in local rehearsal (on `children.grade`,
+with synthetic data — the app's own `add_child` signature types `grade` as
+`int`, so production is probably fine, but "probably" is not a measurement).
+
+Run this against production SQLite before spending the window. Expect `0`:
+
+```sql
+SELECT count(*) FROM children
+ WHERE grade IS NOT NULL AND typeof(grade) NOT IN ('integer', 'null');
+```
+
+If it is not 0, decide what those rows should become **before** the run, not
+during it.
+
 ## Step 1 — dry run first, always
 
 ```bash
