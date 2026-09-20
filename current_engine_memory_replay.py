@@ -416,7 +416,7 @@ def _clock_hhmm(value):
 
 
 _SOURCE_RECEIPT_FIELDS = (
-    "title", "task", "date", "deadline", "time", "child",
+    "title", "task", "date", "deadline", "time", "child", "description",
     "source_kind", "source_ref", "source_quote", "source_evidence",
     "source_email_id", "gmail_id", "source_subject", "source_sender",
     "source_mailbox_user_id", "_source_binding_ref",
@@ -443,7 +443,42 @@ def _trusted_source_receipts(parsed, sources):
     receipts = []
     for kind, key in (("event", "events"), ("action", "action_items")):
         for row in parsed.get(key) or []:
-            if not isinstance(row, dict) or verified_source_update(row) is None:
+            if not isinstance(row, dict):
+                continue
+            stored_receipt = row.get("_memory_source_receipt")
+            if (row.get("_stored_memory_identity") is True and
+                    isinstance(stored_receipt, dict)):
+                source_id = str(stored_receipt.get("source_email_id") or "").strip()
+                candidates = [source for source in source_rows.get(source_id, [])
+                              if str(source.get("source_mailbox_user_id") or "") ==
+                              str(stored_receipt.get("source_mailbox_user_id") or "")]
+                if len(candidates) != 1:
+                    continue
+                if hashlib.sha256(str(candidates[0].get("body") or "").encode()).hexdigest() != \
+                        stored_receipt.get("source_body_digest"):
+                    continue
+                expected = {
+                    field: stored_receipt.get(field)
+                    for field in _SOURCE_RECEIPT_FIELDS
+                    if field in stored_receipt
+                }
+                expected.pop("task" if kind == "event" else "title", None)
+                expected.pop("deadline" if kind == "event" else "date", None)
+                if kind == "event":
+                    expected.pop("deadline", None)
+                else:
+                    expected.pop("time", None)
+                if any(row.get(field) != value for field, value in expected.items()
+                       if field not in {"source_email_id", "source_mailbox_user_id"}):
+                    continue
+                receipts.append({
+                    "kind": kind,
+                    "row_fingerprint": _source_row_fingerprint(kind, row),
+                    "source_id": source_id,
+                    "source_body_digest": stored_receipt["source_body_digest"],
+                })
+                continue
+            if verified_source_update(row) is None:
                 continue
             source_id = str(
                 row.get("source_email_id") or row.get("gmail_id") or "").strip()
@@ -457,8 +492,8 @@ def _trusted_source_receipts(parsed, sources):
                 "kind": kind,
                 "row_fingerprint": _source_row_fingerprint(kind, row),
                 "source_id": source_id,
-                "source_body_digest": _json_digest(
-                    str(candidates[0].get("body") or "")),
+                "source_body_digest": hashlib.sha256(
+                    str(candidates[0].get("body") or "").encode()).hexdigest(),
             })
     return receipts
 
@@ -546,7 +581,8 @@ def _source_receipt_matches(kind, row, sources, receipts):
                        str(row.get("source_mailbox_user_id") or ""))]
     if len(source_matches) != 1:
         return False
-    source_body_digest = _json_digest(str(source_matches[0].get("body") or ""))
+    source_body_digest = hashlib.sha256(
+        str(source_matches[0].get("body") or "").encode()).hexdigest()
     fingerprint = _source_row_fingerprint(kind, row)
     return any(
         receipt.get("kind") == kind and
@@ -656,6 +692,13 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         elif receipt_candidates and not receipt_match:
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "source_proof_changed"})
+        elif (row.get("_stored_memory_identity") is True and source_id and
+              not receipt_candidates):
+            # A typed memory row is backed by stored identity, but without a
+            # durable receipt the original proof cannot be recreated safely.
+            unmeasured.append({
+                "kind": kind, "source_id": source_id,
+                "reason": "stored_memory_source_receipt_not_replayed"})
         elif not source_id or (not quote and not authoritative_proof):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "unresolved_source_proof"})

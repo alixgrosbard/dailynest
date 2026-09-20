@@ -1,0 +1,274 @@
+def _source():
+    return {
+        "gmail_id": "mail-1",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-16 09:00:00",
+        "subject": "Pickup policy",
+        "body": "Pickup policy: Call Maya at the side door.",
+    }
+
+
+def test_memory_prompt_preserves_source_logistics_and_memory_identity():
+    import re
+    import oneshot_digest
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {"email": "synthetic@example.com"}, [{"name": "Jack"}],
+        [_source()], "2026-09-16", one_brain_override=True,
+        memory_snapshot={"owner_id": "u1", "facts": [],
+                         "manifest": {"supplied_refs": []}},
+    )
+
+    assert "photo request as an action" in prompt
+    assert "source-backed kid logistics" in prompt
+    assert '"item_id": "exact stored item_id or empty"' in prompt
+    assert '"memory_ref": "exact typed memory_ref or empty"' in prompt
+    assert '"memory_revision": int' in prompt
+    assert not re.search(
+        r'Skip\s+"if interested",\s+optional,\s+donate,\s+photos\.', prompt)
+
+
+def test_new_context_keeps_only_fields_with_strict_source_evidence():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _source()
+    proposal = {
+        "response_ref": "pickup-context",
+        "reason": "The current source confirms the pickup instruction.",
+        "fields": {"title": "Pickup plan", "instructions": "Call Maya"},
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"],
+        "evidence_quote": "Call Maya at the side door.",
+        "field_quotes": {"instructions": "Call Maya at the side door."},
+    }
+    result = validate_new_context_proposals(
+        {"owner_id": "u1", "facts": [], "manifest": {}}, [proposal],
+        [source],
+        {"pickup-context": {"context_id": "ctx-1", "decision_key": "key-1"}},
+        build_id="build-1", acceptance_time="2026-09-16 12:00:00",
+    )
+
+    assert result["rejected"] == []
+    assert result["validated"][0]["fields"] == {"instructions": "Call Maya"}
+    assert set(result["validated"][0]["evidence_records"]) == {"instructions"}
+
+
+def test_new_context_rejects_when_no_factual_field_has_source_evidence():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _source()
+    proposal = {
+        "response_ref": "unsupported-context",
+        "reason": "The source supports this context.",
+        "fields": {"title": "Not in the source"},
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"],
+        "evidence_quote": "Call Maya at the side door.",
+        "field_quotes": {"title": "Not in the source"},
+    }
+    result = validate_new_context_proposals(
+        {"owner_id": "u1", "facts": [], "manifest": {}}, [proposal],
+        [source],
+        {"unsupported-context": {"context_id": "ctx-2", "decision_key": "key-2"}},
+        build_id="build-1", acceptance_time="2026-09-16 12:00:00",
+    )
+
+    assert result["validated"] == []
+    assert result["rejected"][0]["reason"] == "invalid_evidence_records"
+
+
+def test_memory_rows_keep_stored_fields_when_model_paraphrases_without_new_mail():
+    import oneshot_digest
+
+    fact = {
+        "memory_ref": "mem-event", "kind": "event", "item_id": "event-1",
+        "revision": 3, "title": "School trip", "child": "Jack",
+        "date": "2026-09-20", "time": "09:00", "status": "active",
+        "fields": {"description": "Bring the signed form."},
+        "source": {"source_id": "mail-1", "source_mailbox_user_id": "mailbox-a"},
+    }
+    parsed = {"events": [{
+        "source_kind": "memory", "_memory_ref": "mem-event",
+        "_memory_revision": 3, "_state_item_id": "event-1",
+        "title": "Model paraphrase", "date": "2026-09-21",
+        "time": "10:00", "child": "Jack", "description": "Wrong detail",
+    }], "action_items": []}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, {"facts": [fact]})
+
+    row = parsed["events"][0]
+    assert row["title"] == "School trip"
+    assert row["date"] == "2026-09-20"
+    assert row["time"] == "09:00"
+    assert row["description"] == "Bring the signed form."
+
+
+def test_stored_receipt_round_trip_survives_memory_replay_without_model_proof():
+    import oneshot_digest
+    from briefing_state import _source_receipt_for_item
+    from current_engine_memory_replay import _source_coverage, _trusted_source_receipts
+
+    source = dict(_source(), sender="school@example.com")
+    source["_source_receipt"] = {
+        "kind": "event", "item_id": "event-1",
+        "source_email_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+        "source_subject": source["subject"],
+        "source_sender": source["sender"],
+        "source_quote": "Call Maya at the side door.",
+    }
+    target = {"title": "Pickup", "start_time": "2026-09-20T09:00:00",
+              "child_name": "Jack", "source_email_id": "mail-1"}
+    receipt = _source_receipt_for_item(target, "event", "event-1", source)
+    receipt["description"] = "Call Maya at the side door."
+    assert receipt["source_mailbox_user_id"] == "mailbox-a"
+
+    parsed = {"events": [{
+        "source_kind": "memory", "_memory_ref": "mem-event",
+        "_memory_revision": 3, "_state_item_id": "event-1",
+        "title": "Model wording", "date": "2026-09-21", "time": "10:00",
+        "description": "Model detail",
+    }], "action_items": []}
+    fact = {"memory_ref": "mem-event", "kind": "event", "item_id": "event-1",
+            "revision": 3, "title": "Pickup", "child": "Jack",
+            "date": "2026-09-20", "time": "09:00", "status": "active",
+            "fields": {}, "source": {"source_id": "mail-1",
+            "source_mailbox_user_id": "mailbox-a", "stored_receipt": receipt}}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, {"facts": [fact]})
+    receipts = _trusted_source_receipts(parsed, [source])
+    coverage = _source_coverage(parsed, [source], receipts)
+
+    assert coverage["status"] == "complete"
+    assert coverage["missing"] == []
+    assert receipts[0]["source_id"] == "mail-1"
+    assert parsed["events"][0]["description"] == "Call Maya at the side door."
+
+
+def test_receipt_cannot_attach_to_different_persisted_item_content():
+    from briefing_state import _source_receipt_for_item
+
+    source = dict(_source(), sender="school@example.com")
+    source["_source_receipt"] = {
+        "kind": "event", "item_id": "event-1", "source_email_id": "mail-1",
+        "source_mailbox_user_id": "mailbox-a", "source_subject": source["subject"],
+        "source_sender": source["sender"],
+        "source_quote": "Call Maya at the side door.", "title": "Other event",
+    }
+    target = {"title": "Pickup", "start_time": "2026-09-20T09:00:00",
+              "child_name": "Jack", "source_email_id": "mail-1"}
+
+    assert _source_receipt_for_item(target, "event", "event-1", source) is None
+
+
+def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
+    import oneshot_digest
+    from briefing_memory import read_memory_snapshot
+    from current_engine_memory_replay import _source_coverage, _trusted_source_receipts
+
+    user_id = temp_db.create_user("receipt@example.com", "receipt-google")
+    source = {
+        "gmail_id": "mail-receipt", "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-16 09:00:00", "subject": "Family plan",
+        "sender": "school@example.com",
+        "body": "Pickup is at 9 AM. Bring the signed form.",
+    }
+    temp_db.add_pending_event(
+        event_id="event-receipt", title="Pickup", start_time="2026-09-20 09:00:00",
+        description="Pickup is at 9 AM.", child_name="Jack",
+        source_email_id=source["gmail_id"], source_mailbox_user_id="mailbox-a",
+        source_subject=source["subject"], user_id=user_id)
+    temp_db.add_action_item(
+        item_id="action-receipt", task="Bring the signed form", user_id=user_id,
+        deadline="2026-09-20", child_name="Jack",
+        source_email_id=source["gmail_id"], source_mailbox_user_id="mailbox-a",
+        source_subject=source["subject"])
+    proof = oneshot_digest._SOURCE_QUOTE_PROOF
+    parsed = {"events": [{
+        "event_id": "event-receipt", "title": "Pickup", "date": "2026-09-20",
+        "time": "09:00", "child": "Jack", "source_kind": "email",
+        "source_email_id": source["gmail_id"], "gmail_id": source["gmail_id"],
+        "source_mailbox_user_id": "mailbox-a", "source_subject": source["subject"],
+        "source_sender": source["sender"],
+        "description": "Pickup is at 9 AM.",
+        "source_quote": "Pickup is at 9 AM.", "_source_binding_ref": source["gmail_id"],
+        "_source_quote_proof": proof,
+        "_source_quote_proof_source": (source["gmail_id"], source["subject"],
+                                        source["sender"], "mailbox-a"),
+    }], "action_items": [{
+        "_action_id": "action-receipt", "task": "Bring the signed form",
+        "deadline": "2026-09-20", "child": "Jack", "source_kind": "email",
+        "description": "Bring the signed form.",
+        "source_email_id": source["gmail_id"], "gmail_id": source["gmail_id"],
+        "source_mailbox_user_id": "mailbox-a", "source_subject": source["subject"],
+        "source_sender": source["sender"],
+        "source_quote": "Bring the signed form.", "_source_binding_ref": source["gmail_id"],
+        "_source_quote_proof": proof,
+        "_source_quote_proof_source": (source["gmail_id"], source["subject"],
+                                        source["sender"], "mailbox-a"),
+    }]}
+
+    oneshot_digest.apply_writer_state_updates(
+        temp_db, user_id, parsed, [source], apply_updates=False,
+        memory_receipts=True)
+    with temp_db._connection() as conn:
+        snapshot = read_memory_snapshot(conn, user_id, "2026-09-17")
+        state_rows = conn.execute(
+            "SELECT item_kind, provenance_json FROM briefing_item_state "
+            "WHERE user_id=? ORDER BY item_kind", (user_id,)).fetchall()
+    assert len(state_rows) == 2
+    assert all('"source_receipt"' in row[1] for row in state_rows), state_rows
+
+    day_two = {"events": [{
+        "source_kind": "memory", "_memory_ref": next(
+            f["memory_ref"] for f in snapshot["facts"] if f["kind"] == "event"),
+        "_memory_revision": next(
+            f["revision"] for f in snapshot["facts"] if f["kind"] == "event"),
+        "_state_item_id": "event-receipt", "title": "Model event",
+        "date": "2026-09-21", "time": "10:00",
+    }], "action_items": [{
+        "source_kind": "memory", "_memory_ref": next(
+            f["memory_ref"] for f in snapshot["facts"] if f["kind"] == "action"),
+        "_memory_revision": next(
+            f["revision"] for f in snapshot["facts"] if f["kind"] == "action"),
+        "_state_item_id": "action-receipt", "task": "Model action",
+        "deadline": "2026-09-21",
+        "description": "Model action detail",
+    }]}
+    oneshot_digest._bind_typed_memory_rows(day_two, snapshot)
+    receipts = _trusted_source_receipts(day_two, [source])
+    coverage = _source_coverage(day_two, [source], receipts)
+    assert coverage["status"] == "complete"
+    assert len(receipts) == 2
+    assert day_two["action_items"][0]["description"] == "Bring the signed form."
+
+
+def test_receipt_registration_stays_off_for_ordinary_calls(temp_db):
+    import oneshot_digest
+
+    user_id = temp_db.create_user("ordinary@example.com", "ordinary-google")
+    source = {"gmail_id": "mail-ordinary", "source_mailbox_user_id": "mailbox-a",
+              "source_timestamp": "2026-09-16 09:00:00", "subject": "Plan",
+              "sender": "school@example.com", "body": "Pickup is at 9 AM."}
+    temp_db.add_pending_event(
+        event_id="ordinary-event", title="Pickup", start_time="2026-09-20 09:00:00",
+        child_name="Jack", source_email_id=source["gmail_id"],
+        source_mailbox_user_id="mailbox-a", source_subject="Plan", user_id=user_id)
+    proof = oneshot_digest._SOURCE_QUOTE_PROOF
+    row = {"event_id": "ordinary-event", "title": "Pickup", "date": "2026-09-20",
+           "time": "09:00", "source_email_id": source["gmail_id"],
+           "gmail_id": source["gmail_id"], "source_mailbox_user_id": "mailbox-a",
+           "source_subject": "Plan", "source_sender": source["sender"],
+           "source_quote": "Pickup is at 9 AM.", "_source_binding_ref": source["gmail_id"],
+           "_source_quote_proof": proof,
+           "_source_quote_proof_source": (source["gmail_id"], "Plan",
+                                           source["sender"], "mailbox-a")}
+    oneshot_digest.apply_writer_state_updates(
+        temp_db, user_id, {"events": [row], "action_items": []}, [source],
+        apply_updates=False)
+    with temp_db._connection() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM briefing_item_state WHERE user_id=?",
+            (user_id,)).fetchone()[0]
+    assert count == 0

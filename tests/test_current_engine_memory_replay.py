@@ -397,6 +397,25 @@ def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
     assert coverage["missing"][0]["reason"] == "source_proof_changed"
 
 
+def test_memory_identity_does_not_fake_or_claim_changed_source_receipt():
+    row = {
+        "title": "Stored event", "source_kind": "memory",
+        "source_email_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+        "_stored_memory_identity": True,
+    }
+    receipts = [{
+        "kind": "event", "source_id": "mail-1",
+        "row_fingerprint": "old-fingerprint", "source_body_digest": "old-body",
+    }]
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []},
+        [_source("mail-1", "Current source body")], receipts)
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"][0]["reason"] == "source_proof_changed"
+
+
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():
     root = _task_root()
     db_path = root / "run.db"

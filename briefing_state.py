@@ -406,6 +406,61 @@ def _schedule_change_id(user_id, item_id, field, old_value, new_value,
     return hashlib.sha256(material.encode()).hexdigest()[:32]
 
 
+def _source_receipt_for_item(target, kind, item_id, source):
+    """Build a receipt only from an exact persisted row and fetched source."""
+    candidate = source.get('_source_receipt') if isinstance(source, dict) else None
+    if not isinstance(candidate, dict):
+        return None
+    source_id = str(source.get('gmail_id') or '').strip()
+    mailbox = str(source.get('source_mailbox_user_id') or '').strip()
+    if source.get('truncated') or source.get('body_truncated'):
+        return None
+    quote = str(candidate.get('source_quote') or '').strip()
+    if (str(candidate.get('item_id') or '').strip() != str(item_id or '').strip()
+            or str(candidate.get('kind') or '').strip() != kind
+            or str(candidate.get('source_email_id') or '').strip() != source_id
+            or str(candidate.get('source_mailbox_user_id') or '').strip() != mailbox
+            or not quote
+            or quote.casefold() not in str(source.get('body') or '').casefold()):
+        return None
+    source_subject = str(source.get('subject') or '').strip()
+    source_sender = str(source.get('sender') or '').strip()
+    if (str(candidate.get('source_subject') or '').strip() != source_subject or
+            str(candidate.get('source_sender') or '').strip() != source_sender):
+        return None
+    values = {
+        'title': str(target['title'] or '').strip() if kind == 'event' else '',
+        'task': str(target['task'] or '').strip() if kind == 'action' else '',
+        'date': str(target['start_time'] or '')[:10] if kind == 'event' else '',
+        'deadline': str(target['deadline'] or '')[:10] if kind == 'action' else '',
+        'time': str(target['start_time'] or '')[11:16] if kind == 'event' else '',
+        'child': str(target['child_name'] or '').strip(),
+    }
+    if kind == 'event' and 'description' in target.keys():
+        values['description'] = str(target['description'] or '').strip()
+    for field, value in values.items():
+        if field in candidate and str(candidate.get(field) or '') != value:
+            return None
+    description = str(candidate.get('description') or '').strip()
+    if description and description.casefold() not in str(source.get('body') or '').casefold():
+        return None
+    return {
+        'version': 1, 'kind': kind, 'item_id': str(item_id), **values,
+        'source_kind': 'email', 'source_ref': source_id,
+        '_source_binding_ref': source_id,
+        'source_quote': quote, 'source_evidence': {},
+        'source_email_id': source_id,
+        'source_mailbox_user_id': mailbox,
+        'source_timestamp': _source_clock(source.get('source_timestamp') or
+                                          source.get('date') or
+                                          source.get('received_at')),
+        'source_subject': source_subject, 'source_sender': source_sender,
+        'source_body_digest': hashlib.sha256(
+            str(source.get('body') or '').encode()).hexdigest(),
+        **({'description': description} if description else {}),
+    }
+
+
 def _register_item_source(conn, user_id, kind, item_id, source):
     """Record the original source clock before later mail may revise a row."""
     target = _locked_target(conn, kind, item_id, user_id)
@@ -413,6 +468,7 @@ def _register_item_source(conn, user_id, kind, item_id, source):
     if target is None or len(sources) != 1:
         return False
     source_id, metadata = next(iter(sources.items()))
+    receipt = _source_receipt_for_item(target, kind, item_id, source)
     target_source_id = str(target['source_email_id'] or '').strip() \
         if 'source_email_id' in target.keys() else ''
     if target_source_id and source_id != target_source_id:
@@ -420,6 +476,8 @@ def _register_item_source(conn, user_id, kind, item_id, source):
     existing = conn.execute(
         'SELECT * FROM briefing_item_state WHERE user_id=? AND item_kind=? '
         'AND item_id=?', (user_id, kind, item_id)).fetchone()
+    if receipt is not None:
+        receipt['revision'] = int(existing['revision']) if existing is not None else 0
     schedule_fields = {}
     if kind == 'event':
         evidence = source.get('_schedule_field_evidence') or {}
@@ -447,8 +505,13 @@ def _register_item_source(conn, user_id, kind, item_id, source):
             old_provenance = {}
         merged = dict(old_provenance.get('schedule_fields') or {})
         merged.update(schedule_fields)
-        if merged != (old_provenance.get('schedule_fields') or {}):
+        changed = merged != (old_provenance.get('schedule_fields') or {})
+        if changed:
             old_provenance['schedule_fields'] = merged
+        if receipt is not None:
+            old_provenance['source_receipt'] = receipt
+            changed = True
+        if changed:
             conn.execute('UPDATE briefing_item_state SET provenance_json=? '
                          'WHERE user_id=? AND item_kind=? AND item_id=?',
                          (json.dumps(old_provenance, sort_keys=True), user_id,
@@ -459,6 +522,7 @@ def _register_item_source(conn, user_id, kind, item_id, source):
         'source_email_ids': [source_id],
         'source_timestamp': metadata['timestamp'],
         'schedule_fields': schedule_fields,
+        **({'source_receipt': receipt} if receipt is not None else {}),
     }, sort_keys=True)
     conn.execute('''INSERT INTO briefing_item_state
         (user_id,item_kind,item_id,canceled,linked_event_id,source_series_key,

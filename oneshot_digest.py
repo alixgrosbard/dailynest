@@ -2046,6 +2046,43 @@ def _bind_typed_memory_rows(parsed, snapshot):
                 'source_mailbox_user_id', '')
             row['_memory_ref'] = ref
             row['_stored_memory_identity'] = True
+            stored_receipt = ((fact.get('source') or {}).get('stored_receipt')
+                              if isinstance(fact.get('source'), dict) else None)
+            if isinstance(stored_receipt, dict):
+                row['_memory_source_receipt'] = dict(stored_receipt)
+                for field in ('source_kind', 'source_ref', 'source_quote',
+                              'source_evidence', 'source_subject',
+                              'source_sender', 'source_email_id',
+                              'source_mailbox_user_id'):
+                    if stored_receipt.get(field) not in (None, ''):
+                        row[field] = stored_receipt[field]
+                row['_source_binding_ref'] = str(
+                    stored_receipt.get('source_ref') or '').strip()
+            # A memory row is a view of the stored item, not a request to
+            # rewrite it. Without a newer, separately verified source, keep
+            # source-backed values verbatim and leave parent state to the
+            # state-authority checks downstream.
+            fields = fact.get('fields') if isinstance(fact.get('fields'), dict) else {}
+            if key == 'events':
+                for field in ('title', 'child', 'date', 'time'):
+                    if fact.get(field) not in (None, ''):
+                        row[field] = fact[field]
+                if fields.get('description') not in (None, ''):
+                    row['description'] = fields['description']
+                elif (stored_receipt or {}).get('description') not in (None, ''):
+                    row['description'] = stored_receipt['description']
+            else:
+                for field in ('child',):
+                    if fact.get(field) not in (None, ''):
+                        row[field] = fact[field]
+                if fact.get('title') not in (None, ''):
+                    row['task'] = fact['title']
+                if fact.get('date') not in (None, ''):
+                    row['deadline'] = fact['date']
+                if fields.get('description') not in (None, ''):
+                    row['description'] = fields['description']
+                elif (stored_receipt or {}).get('description') not in (None, ''):
+                    row['description'] = stored_receipt['description']
     return parsed
 
 
@@ -2373,6 +2410,11 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         'remains the row origin. For MEMORY set source_kind=memory and '
         'leave source_ref/source_evidence empty. Never label inbox evidence as '
         'text.' if one_brain and controls_v2 else '')
+    memory_identity_fields = (
+        ', "item_id": "exact stored item_id or empty", '
+        '"memory_ref": "exact typed memory_ref or empty", '
+        '"memory_revision": int'
+        if memory_snapshot is not None else '')
     schema_rest = schema_rest.replace('{day_highlight_fields}',
                                       day_highlight_fields)
 
@@ -2411,6 +2453,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    not infer a child, activity, URL, or detail. Copy one supporting quote and only photo
    or gallery URLs printed in that exact email. Do not emit school-wide bulletins,
    activity-program mail, remembered state, or an update with no exact source.\n''' if _classroom_on else ''
+    memory_source_completeness_rule = '''\nMEMORY SOURCE COMPLETENESS: preserve every source-backed kid logistics fact,
+   including specific photo requests, routing, recurring pickup, daily gear,
+   intake, childcare, forms, portal follow-up, and inspection or access
+   instructions. Skip only optional offers, adult-only content, and
+   gallery-only links. Never replace a source fact with a subject-search
+   fallback or a guessed detail.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
@@ -2435,21 +2483,21 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{memory_identity_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{memory_identity_fields}{sunday_planning_fields}{day_highlight_fields},
       "source_quote": str, "description": "one short context bullet or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
-Rules:{classroom_rule}
+Rules:{classroom_rule}{memory_source_completeness_rule}
 1. Calendar first: today, tomorrow, later. Dated homework (reply, RSVP,
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
-   form, pay, schedule, watch-for). Skip "if interested", optional,
-   donate, photos. Keep "if you have not already" registration when
+   form, pay, schedule, watch-for). Skip "if interested", optional, or
+   donate. Keep "if you have not already" registration when
    that email names a registered kid. RSVP with no due date uses the
    matching event's date. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
@@ -2457,7 +2505,7 @@ Rules:{classroom_rule}
    calendar. A signup that opens in six weeks with nothing to do today
    waits, unless it is already on OPEN TO-DOS or carries a stated
    deadline or booking cutoff. A weekday briefing is
-   usually under 15 rows; cut newsletter events, never a real to-do. One
+   usually under 15 rows; cut newsletter events, never a real to-do. Keep a specific photo request as an action, but skip a gallery-only link. One
    registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
    age or grade band excludes every registered kid — keep it if ANY kid
@@ -13943,13 +13991,17 @@ def _persist_one_brain_hidden(db, user_id, parsed, *, strict=False):
 
 
 def apply_writer_state_updates(db, user_id, parsed, current_sources,
-                               apply_updates=True, *, strict=False):
+                               apply_updates=True, *, strict=False,
+                               memory_receipts=False):
     """Register new-row clocks, then accept source-proven writer updates."""
     from briefing_upgrades import enabled_for_user, changes_enabled_for_user
     parent_state_enabled = enabled_for_user(db, user_id)
     schedule_changes_enabled = changes_enabled_for_user(db, user_id)
-    if not parent_state_enabled and not schedule_changes_enabled:
+    if (not memory_receipts and not parent_state_enabled and
+            not schedule_changes_enabled):
         return parsed
+    receipt_only = (memory_receipts and not parent_state_enabled and
+                    not schedule_changes_enabled)
     source_rows = [e for e in (current_sources or []) if isinstance(e, dict)
                    and (e.get('gmail_id') or '').strip()]
     sources = {(str(e.get('source_mailbox_user_id') or user_id),
@@ -13957,10 +14009,12 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     for kind, key, id_key in (
             ('event', 'events', 'event_id'),
             ('action', 'action_items', '_action_id')):
-        if kind == 'action' and not parent_state_enabled:
+        if kind == 'action' and not parent_state_enabled and not memory_receipts:
             continue
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
+                continue
+            if receipt_only and verified_source_update(row) is None:
                 continue
             source = sources.get((str(row.get('source_mailbox_user_id') or
                                       user_id),
@@ -13969,6 +14023,30 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
             if source and item_id:
                 try:
                     source = dict(source)
+                    if (verified_source_update(row) is not None and
+                            str(row.get('source_quote') or '').strip()):
+                        source['_source_receipt'] = {
+                            'kind': kind, 'item_id': str(item_id),
+                            'source_email_id': str(
+                                row.get('source_email_id') or
+                                row.get('gmail_id') or '').strip(),
+                            'source_mailbox_user_id': str(
+                                row.get('source_mailbox_user_id') or '').strip(),
+                            'source_subject': str(
+                                row.get('source_subject') or '').strip(),
+                            'source_sender': str(
+                                row.get('source_sender') or '').strip(),
+                            'source_quote': str(
+                                row.get('source_quote') or '').strip(),
+                            'title': str(row.get('title') or '').strip(),
+                            'task': str(row.get('task') or '').strip(),
+                            'date': str(row.get('date') or '')[:10],
+                            'deadline': str(row.get('deadline') or '')[:10],
+                            'time': str(row.get('time') or '').strip(),
+                            'child': str(row.get('child') or '').strip(),
+                            'description': str(
+                                row.get('description') or '').strip(),
+                        }
                     source['_schedule_field_evidence'] = (
                         row.get('schedule_field_evidence') or {})
                     baseline_saved = db.register_briefing_item_source(
@@ -14387,12 +14465,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True,
-                        strict=memory_normal_path)
+                        strict=memory_normal_path,
+                        memory_receipts=memory_normal_path)
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url, strict=memory_normal_path)
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=False,
-                        strict=memory_normal_path)
+                        strict=memory_normal_path,
+                        memory_receipts=memory_normal_path)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -14983,12 +15063,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         {'parsed': parsed})
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=True,
-                    strict=memory_normal_path)
+                    strict=memory_normal_path,
+                    memory_receipts=memory_normal_path)
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url, strict=memory_normal_path)
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False,
-                    strict=memory_normal_path)
+                    strict=memory_normal_path,
+                    memory_receipts=memory_normal_path)
                 persisted_ok = True
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(

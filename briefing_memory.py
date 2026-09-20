@@ -421,6 +421,27 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                     "canceled", "linked_event_id", "source_series_key", "source_email_id",
                     "source_timestamp", "applied_at", "revision", "provenance_json")
                     if key in (state or {}) or key in row}
+                stored_receipt = {}
+                try:
+                    provenance = json.loads(
+                        str(actual_state.get("provenance_json") or "{}"))
+                    candidate_receipt = provenance.get("source_receipt")
+                    if (isinstance(candidate_receipt, dict) and
+                            str(candidate_receipt.get("kind") or "") == kind and
+                            str(candidate_receipt.get("item_id") or "") == item_id and
+                            str(candidate_receipt.get("source_email_id") or "") ==
+                            str(actual_state.get("source_email_id") or
+                                row.get("source_email_id") or "") and
+                            str(candidate_receipt.get("source_mailbox_user_id") or "") and
+                            (not str(row.get("source_mailbox_user_id") or "") or
+                             str(candidate_receipt.get("source_mailbox_user_id")) ==
+                             str(row.get("source_mailbox_user_id"))) and
+                            str(candidate_receipt.get("source_timestamp") or "") ==
+                            str(actual_state.get("source_timestamp") or "") and
+                            candidate_receipt.get("revision") == revision):
+                        stored_receipt = candidate_receipt
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    stored_receipt = {}
                 fields = {key: row[key] for key in _FIELD_ALLOWLIST if key in row}
                 for key in ("linked_event_id", "source_series_key", "provenance_json"):
                     if key in (state or {}):
@@ -435,6 +456,39 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                           ("done" if _truthy(row.get("done")) else
                            ("dismissed" if row.get("dismissed_at") else
                             ("hidden" if hidden else "active"))))
+                source = _source(row, state)
+                if stored_receipt:
+                    expected_title = _pick(row, *value_names, default="")
+                    expected_deadline = fact_date if kind == "action" else ""
+                    title_mismatch = (
+                        str(stored_receipt.get("title") or "") !=
+                        str(expected_title or "") if kind == "event" else
+                        str(stored_receipt.get("task") or "") !=
+                        str(expected_title or ""))
+                    date_mismatch = (kind == "event" and (
+                        str(stored_receipt.get("date") or "") !=
+                        str(fact_date or "") or
+                        str(stored_receipt.get("time") or "") !=
+                        str(fact_time or "")))
+                    child_mismatch = (
+                        str(stored_receipt.get("child") or "") !=
+                        str(row.get("child_name") or row.get("child") or ""))
+                    description_mismatch = (
+                        kind == "event" and
+                        "description" in stored_receipt and
+                        str(stored_receipt.get("description") or "") !=
+                        str(row.get("description") or ""))
+                    deadline_mismatch = (kind == "action" and
+                        str(stored_receipt.get("deadline") or "") !=
+                        str(expected_deadline or ""))
+                    if (title_mismatch or date_mismatch or child_mismatch or
+                            description_mismatch or deadline_mismatch):
+                        stored_receipt = {}
+                if stored_receipt:
+                    source["stored_receipt"] = stored_receipt
+                    source["source_mailbox_user_id"] = str(
+                        stored_receipt.get("source_mailbox_user_id") or "")
+                    source["mailbox_user_id"] = source["source_mailbox_user_id"]
                 facts.append({
                     "memory_ref": ref, "kind": kind, "item_id": item_id,
                     "revision": revision, "title": _pick(row, *value_names, default=""),
@@ -445,7 +499,7 @@ def read_memory_snapshot(conn, user_id: str, as_of: str) -> Dict[str, Any]:
                         "canceled", "linked_event_id", "source_series_key", "source_email_id",
                         "source_timestamp", "applied_at", "revision", "provenance_json")
                         if key in actual_state},
-                    "source": _source(row, state),
+                    "source": source,
                     "parent_decision": decisions.get((kind, item_id), []),
                     "relationships": [],
                 })
@@ -558,7 +612,7 @@ def _context_fields(decision):
     return {str(k): str(v).strip() for k, v in values.items()}, None
 
 
-def _context_evidence(fields, decision, source):
+def _context_evidence(fields, decision, source, *, allow_partial=False):
     supplied = decision.get("evidence_records") or decision.get("field_quotes")
     if supplied is None:
         supplied = {field: source[2] for field in fields
@@ -576,6 +630,8 @@ def _context_evidence(fields, decision, source):
         if (not isinstance(quote, str) or not quote.strip() or
                 not _source_quote_is_present(source[0], quote) or
                 _normalized_quote(value) not in _normalized_quote(quote)):
+            if allow_partial:
+                continue
             return None
         result[field] = {"value": value,
                          "source_mailbox_user_id": _context_source_identity(source[0])[1],
@@ -584,6 +640,8 @@ def _context_evidence(fields, decision, source):
                          "source_version": source[3],
                          "evidence_quote": quote.strip(),
                          "evidence_status": "verified"}
+    if allow_partial and not any(field != "context_type" for field in result):
+        return None
     return result
 
 
@@ -1892,8 +1950,16 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
             continue
         evidence = _context_evidence(fields, raw, source)
         if evidence is None:
-            rejected.append(dict(base, reason="invalid_evidence_records"))
-            continue
+            # Keep only fields whose own value is literally supported by an
+            # exact quote from this current source. A model may add a title or
+            # paraphrase one field without proof; that field is dropped, not
+            # promoted, while independently proven fields remain admissible.
+            evidence = _context_evidence(
+                fields, raw, source, allow_partial=True)
+            if evidence is None:
+                rejected.append(dict(base, reason="invalid_evidence_records"))
+                continue
+            fields = {field: fields[field] for field in evidence}
         if not require_application_binding:
             # Source admission is deliberately not application admission.
             # Ignore even a caller-supplied mapping until a frozen build ID
