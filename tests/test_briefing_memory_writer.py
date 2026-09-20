@@ -408,6 +408,36 @@ def test_typed_memory_rows_bind_same_item_id_by_exact_kind_and_ref():
                for row in rows if isinstance(row, dict))
 
 
+def test_full_fact_wins_over_lean_memory_index_for_stored_receipt():
+    import oneshot_digest
+
+    fact = _fact()
+    fact['source']['stored_receipt'] = {
+        'kind': 'event', 'item_id': 'event-1',
+        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'source_ref': 'source-ref', 'source_quote': 'School trip at nine',
+        'source_subject': 'School trip', 'source_sender': 'school@example.test',
+        'source_body_digest': 'digest',
+    }
+    snapshot = _snapshot(fact)
+    snapshot['_memory_index'] = [{
+        'memory_ref': 'mem_event', 'kind': 'event', 'item_id': 'event-1',
+        'revision': 3, 'source': {'source_id': '',
+                                  'source_mailbox_user_id': ''},
+    }]
+    parsed = {'events': [{
+        'source_kind': 'memory', '_memory_ref': 'mem_event',
+        '_state_item_id': 'event-1', '_memory_revision': 3,
+    }], 'action_items': []}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, snapshot)
+
+    row = parsed['events'][0]
+    assert row['_stored_memory_identity'] is True
+    assert row['_memory_source_receipt']['source_email_id'] == 'mail-1'
+    assert row['source_quote'] == 'School trip at nine'
+
+
 def test_invalid_memory_binding_clears_all_trusted_claims():
     import oneshot_digest
 
@@ -595,6 +625,13 @@ def test_late_source_chunk_normalizes_update_from_earlier_memory_page(monkeypatc
     facts = [_fact('mem-%d' % i, title='Trip %d' % i) for i in range(49)]
     snapshot = _snapshot(*facts)
     snapshot['facts'][0]['source']['source_id'] = 'mail-3'
+    snapshot['facts'][0]['source']['stored_receipt'] = {
+        'kind': 'event', 'item_id': 'event-1',
+        'source_email_id': 'mail-3', 'source_mailbox_user_id': 'mailbox-a',
+        'source_ref': 'source-ref', 'source_quote': 'Trip moved to September 21',
+        'source_subject': 'Update 3', 'source_sender': '',
+        'source_body_digest': 'digest',
+    }
     response = MagicMock()
     calls = []
 
@@ -645,6 +682,8 @@ def test_late_source_chunk_normalizes_update_from_earlier_memory_page(monkeypatc
     assert row['_memory_ref'] == 'mem-0'
     assert row['_stored_memory_identity'] is True
     assert row['source_email_id'] == 'mail-3'
+    assert row['_memory_source_receipt']['source_quote'] == (
+        'Trip moved to September 21')
     assert set(out['_memory_decisions']['reviewed_refs']) == {
         'mem-%d' % i for i in range(49)}
     accounting = validate_memory_decisions(

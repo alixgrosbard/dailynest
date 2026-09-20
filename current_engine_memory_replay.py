@@ -865,7 +865,8 @@ def _parity_view(snapshot):
     }
 
 
-def _persist_operational(db, user_id, parsed, sources, base_url):
+def _persist_operational(db, user_id, parsed, sources, base_url,
+                         *, memory_receipts=False):
     before = _operational_snapshot(db, user_id)
     outcome = {"attempted": False, "completed": False,
                "customer_db": False, "error": None}
@@ -879,9 +880,14 @@ def _persist_operational(db, user_id, parsed, sources, base_url):
     outcome["attempted"] = True
     try:
         from oneshot_digest import apply_writer_state_updates, persist_one_brain_letter
-        parsed = apply_writer_state_updates(db, user_id, parsed, sources, True)
-        parsed = persist_one_brain_letter(db, user_id, parsed, base_url)
-        parsed = apply_writer_state_updates(db, user_id, parsed, sources, False)
+        parsed = apply_writer_state_updates(
+            db, user_id, parsed, sources, True,
+            strict=memory_receipts, memory_receipts=memory_receipts)
+        parsed = persist_one_brain_letter(
+            db, user_id, parsed, base_url, strict=memory_receipts)
+        parsed = apply_writer_state_updates(
+            db, user_id, parsed, sources, False,
+            strict=memory_receipts, memory_receipts=memory_receipts)
         outcome["completed"] = True
     except Exception as exc:  # preserve partial local state and artifacts
         outcome["error"] = f"{type(exc).__name__}: {exc}"
@@ -1134,7 +1140,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     memory["incomplete"] = True
                 else:
                     parsed, persistence = _persist_operational(
-                        db, user_id, parsed, sources, base_url)
+                        db, user_id, parsed, sources, base_url,
+                        memory_receipts=arm == "memory")
                 if persistence.get("rejected"):
                     memory["rejected"] = list(memory.get("rejected") or []) + persistence["rejected"]
                     memory["incomplete"] = True

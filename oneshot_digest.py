@@ -2002,11 +2002,16 @@ def _memory_sources(snapshot):
 
 def _bind_typed_memory_rows(parsed, snapshot):
     """Stamp only exact stored identities; invalid claims remain readable."""
-    source_facts = list((snapshot or {}).get('facts') or [])
-    source_facts.extend((snapshot or {}).get('_memory_index') or [])
-    facts = {str(f.get('memory_ref') or '').strip(): f
-             for f in source_facts
-             if isinstance(f, dict) and f.get('memory_ref')}
+    # The compact index is prompt metadata, not an authority. A page can
+    # contain a lean index entry for a fact whose full trusted record is in
+    # ``facts``; never let the lean copy overwrite stored receipts or fields.
+    facts = {}
+    for fact in (snapshot or {}).get('_memory_index') or []:
+        if isinstance(fact, dict) and fact.get('memory_ref'):
+            facts.setdefault(str(fact['memory_ref']).strip(), fact)
+    for fact in (snapshot or {}).get('facts') or []:
+        if isinstance(fact, dict) and fact.get('memory_ref'):
+            facts[str(fact['memory_ref']).strip()] = fact
     def _clear_claims(row):
         for field in (
                 'source_kind', 'source_ref', 'source_email_id', 'source_subject',
@@ -17520,6 +17525,11 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
+    if one_brain and memory_snapshot is not None:
+        # Rebind after union against the full trusted snapshot. Each chunk
+        # may have received only a lean page index; this pass restores the
+        # authoritative item identity and receipt without enlarging prompts.
+        parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
     if supplement_after < supplement_before:
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_input_cap',

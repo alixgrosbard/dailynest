@@ -528,6 +528,35 @@ def test_keep_memory_event_is_allowed_through_persistence_seam(
     assert calls == ["before", "letter", "before"]
 
 
+def test_memory_persistence_seam_uses_receipt_mode_and_strict_checks(
+        tmp_path, monkeypatch):
+    import oneshot_digest
+
+    db, owner = _memory_db(tmp_path)
+    calls = []
+
+    def apply(*args, **kwargs):
+        calls.append(('apply', kwargs))
+        return args[2]
+
+    def persist(*args, **kwargs):
+        calls.append(('persist', kwargs))
+        return args[2]
+
+    monkeypatch.setattr(oneshot_digest, 'apply_writer_state_updates', apply)
+    monkeypatch.setattr(oneshot_digest, 'persist_one_brain_letter', persist)
+    _persist_operational(
+        db, owner, {'events': [], 'action_items': []}, [],
+        'https://dailynest.test', memory_receipts=True)
+
+    assert [kind for kind, _kwargs in calls] == ['apply', 'persist', 'apply']
+    assert calls[0][1]['memory_receipts'] is True
+    assert calls[0][1]['strict'] is True
+    assert calls[1][1]['strict'] is True
+    assert calls[2][1]['memory_receipts'] is True
+    assert calls[2][1]['strict'] is True
+
+
 def test_persistence_verifier_rejects_missing_returned_id_even_with_same_title(
         tmp_path):
     db, owner = _memory_db(tmp_path)
