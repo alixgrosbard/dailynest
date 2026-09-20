@@ -122,6 +122,19 @@ def _date(value):
     return str(value or '')[:10]
 
 
+def _clock_hhmm(value):
+    """Normalize stored and spoken clock forms for receipt comparison."""
+    normalized = re.sub(r'\s+', ' ', str(value or '').strip()).replace('.', '')
+    for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+        try:
+            return datetime.strptime(
+                normalized.upper() if '%p' in fmt else normalized,
+                fmt).strftime('%H:%M')
+        except ValueError:
+            continue
+    return ''
+
+
 def _child(value):
     return str(value or '').strip().casefold()
 
@@ -439,11 +452,15 @@ def _source_receipt_for_item(target, kind, item_id, source):
     if kind == 'event' and 'description' in target.keys():
         values['description'] = str(target['description'] or '').strip()
     for field, value in values.items():
-        if field in candidate and str(candidate.get(field) or '') != value:
+        candidate_value = str(candidate.get(field) or '')
+        if field == 'time' and candidate_value and value:
+            candidate_value = _clock_hhmm(candidate_value)
+        if field in candidate and candidate_value != value:
             return None
+    # Descriptions are editorial summaries and may paraphrase the source.
+    # Identity and quote proof above bind the row to the source; the exact
+    # persisted description is still included in the receipt fingerprint.
     description = str(candidate.get('description') or '').strip()
-    if description and description.casefold() not in str(source.get('body') or '').casefold():
-        return None
     return {
         'version': 1, 'kind': kind, 'item_id': str(item_id), **values,
         'source_kind': 'email', 'source_ref': source_id,

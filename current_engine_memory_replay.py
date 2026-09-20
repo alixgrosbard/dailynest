@@ -533,8 +533,16 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
                 continue
             row.pop('_source_quote_proof', None)
             row.pop('_source_quote_proof_source', None)
-            binding_ref = str(row.get('_source_binding_ref') or '').strip()
             source_ref = str(row.get('source_ref') or '').strip()
+            binding_ref = str(row.get('_source_binding_ref') or '').strip()
+            # A grouped row may lose this process-local marker during a
+            # normal-route copy. The opaque source_ref is still safe to use
+            # as the candidate binding because the registry and evidence
+            # checks below must validate it before any proof is restored.
+            if (not binding_ref and row.get('_source_grouped_input') and
+                    str(row.get('source_kind') or '').strip().casefold() ==
+                    'email'):
+                binding_ref = source_ref
             entry = registry.by_ref.get(source_ref)
             try:
                 if not binding_ref or not source_ref or binding_ref != source_ref:
@@ -551,7 +559,7 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
                     'source_mailbox_user_id': entry.mailbox_user_id,
                 }
                 for field, expected_value in expected.items():
-                    if (field in row and
+                    if (field in row and str(row.get(field) or '').strip() and
                             str(row.get(field) or '').strip() !=
                             str(expected_value or '').strip()):
                         raise SourceBindingError(

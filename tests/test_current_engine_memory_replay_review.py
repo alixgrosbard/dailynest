@@ -144,14 +144,16 @@ def test_replay_restore_derives_verified_quote_for_event_and_action_rows():
         'events': [{
             'title': 'Pickup', 'date': '2026-09-15', 'time': '4 PM',
             'source_kind': 'email', 'source_ref': source_ref,
-            '_source_binding_ref': source_ref,
+            '_source_binding_ref': '', 'source_email_id': '',
+            'gmail_id': '', 'source_mailbox_user_id': '',
             '_source_grouped_input': True,
             'source_evidence': evidence,
         }],
         'action_items': [{
             'task': 'Confirm pickup', 'deadline': '2026-09-15',
             'source_kind': 'email', 'source_ref': source_ref,
-            '_source_binding_ref': source_ref,
+            '_source_binding_ref': '', 'source_email_id': '',
+            'gmail_id': '', 'source_mailbox_user_id': '',
             '_source_grouped_input': True,
             'source_evidence': evidence,
         }],
@@ -176,18 +178,21 @@ def test_replay_restore_keeps_action_source_bound_through_receipt_registration(
     from oneshot_source_binding import _ref
 
     db, owner = _memory_db(tmp_path)
-    source = _source(body='Synthetic source confirms pickup on 2026-09-15.')
+    source = _source(
+        body='Synthetic source confirms pickup on 2026-09-15 at 8:45 AM.',
+    )
     source['sender'] = 'school@example.test'
     source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
                       source['body'])
     parsed = {
         'events': [{
-            'title': 'Pickup', 'date': '2026-09-15', 'time': '',
-            'child': 'Maya', 'description': 'Synthetic source confirms pickup',
+            'title': 'Pickup', 'date': '2026-09-15', 'time': '8:45 AM',
+            'child': 'Maya', 'description': 'Morning pickup is scheduled.',
             'source_kind': 'email', 'source_ref': source_ref,
             '_source_binding_ref': source_ref, '_source_grouped_input': True,
-            'source_evidence': {'identity': 'Synthetic source confirms pickup',
-                                'date': '2026-09-15'},
+            'source_evidence': {
+                'identity': 'Synthetic source confirms pickup',
+                'date': '2026-09-15', 'time': '8:45 AM'},
         }],
         'action_items': [{
             'task': 'Confirm pickup', 'deadline': '2026-09-15', 'child': 'Maya',
