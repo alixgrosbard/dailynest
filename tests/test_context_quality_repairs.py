@@ -81,6 +81,38 @@ def test_bound_original_source_supplies_interval_when_model_evidence_has_date_on
     assert parsed["action_items"][0]["deadline"] == "2026-09-22"
 
 
+def test_date_only_evidence_binds_unique_source_event_with_clock():
+    parsed = {
+        "events": [
+            {"title": "School pickup", "date": "2026-09-21",
+             "source_email_id": "mail-clock", "gmail_id": "mail-clock",
+             "source_mailbox_user_id": "mailbox-clock"},
+            {"title": "Open School Night", "date": "2026-09-24 18:00",
+             "source_email_id": "mail-clock", "gmail_id": "mail-clock",
+             "source_mailbox_user_id": "mailbox-clock"},
+            {"title": "School meeting", "date": "2026-09-26 11:30",
+             "source_email_id": "mail-clock", "gmail_id": "mail-clock",
+             "source_mailbox_user_id": "mailbox-clock"},
+        ],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": None,
+            "source_email_id": "mail-clock", "gmail_id": "mail-clock",
+            "source_mailbox_user_id": "mailbox-clock", "source_quote": "",
+            "source_evidence": {"identity": "RSVP for childcare",
+                                 "date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    _derive_verified_pre_event_deadlines(parsed, [{
+        "gmail_id": "mail-clock", "source_mailbox_user_id": "mailbox-clock",
+        "body": "Childcare registration is due at least two days prior to the event.",
+    }])
+
+    assert parsed["action_items"][0]["deadline"] == "2026-09-22"
+
+
 def test_bound_source_interval_is_fail_closed_for_wrong_source_or_ambiguity():
     def row():
         return {

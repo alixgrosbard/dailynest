@@ -3795,8 +3795,13 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
     """Derive a care cutoff only from process-verified source language."""
     parsed = parsed or {}
     sources = [source for source in (sources or []) if isinstance(source, dict)]
+    def _event_day(value):
+        raw = str(value or '').strip()
+        if re.match(r'^\d{4}-\d{2}-\d{2}[ T]', raw):
+            return _normalize_date(raw[:10])
+        return _normalize_date(raw)
     events = [row for row in parsed.get('events') or []
-              if isinstance(row, dict) and _normalize_date(row.get('date'))]
+              if isinstance(row, dict) and _event_day(row.get('date'))]
     for action in parsed.get('action_items') or []:
         if not isinstance(action, dict) or not action.get('deadline'):
             continue
@@ -3855,15 +3860,41 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
                         and str(event.get('source_mailbox_user_id') or '').strip() == mailbox]
         if related_claim:
             related_matches = [event for event in bound_events
-                               if _normalize_date(event.get('date')) == related_claim]
+                               if _event_day(event.get('date')) == related_claim]
             related = related_claim if len(related_matches) == 1 else None
         else:
             related = None
-            tokens = _significant_tokens(task)
-            matches = [event for event in bound_events if tokens & _significant_tokens(
-                event.get('title') or '')]
-            if len(matches) == 1:
-                related = _normalize_date(matches[0].get('date'))
+            evidence = action.get('source_evidence') or {}
+            evidence_date = str(evidence.get('date') or '')
+            month_day = re.search(r'\b(\d{1,2})/(\d{1,2})\b', evidence_date)
+            if month_day:
+                month, day = (int(value) for value in month_day.groups())
+                evidence_matches = [event for event in bound_events
+                                    if (_event_day(event.get('date')) and
+                                        int(_event_day(event.get('date'))[5:7]) == month and
+                                        int(_event_day(event.get('date'))[8:10]) == day)]
+                if len(evidence_matches) == 1:
+                    related = _event_day(evidence_matches[0].get('date'))
+            if related:
+                identity_text = ''
+            else:
+                identity_text = ' '.join(str(action.get(key) or '') for key in (
+                    'related_event_title', 'related_event', 'event_title'))
+                identity_text += ' ' + ' '.join(str(evidence.get(key) or '') for key in (
+                    'event_title', 'related_event_title', 'event'))
+                identity_text += ' ' + task
+            identity_tokens = _significant_tokens(identity_text)
+            task_identity_tokens = (_significant_tokens(task) - {
+                'childcare', 'registration', 'register', 'enrollment',
+                'enroll', 'rsvp', 'event', 'school',
+            }) if not related else set()
+            identity_tokens |= task_identity_tokens
+            if identity_tokens:
+                matches = [event for event in bound_events
+                           if identity_tokens & _significant_tokens(
+                               event.get('title') or '')]
+                if len(matches) == 1:
+                    related = _event_day(matches[0].get('date'))
         if not related:
             action['deadline'] = None
             continue
