@@ -33,6 +33,37 @@ SCOPES = [
 ]
 
 
+
+# Gmail READ calls (list / get / attachments.get) retry a dropped connection.
+# 2026-09-20, Karyn Marciniak's 2:22pm ET pre-build: the gather read a
+# four-page scanned PDF (four vision calls, minutes of silence on the Gmail
+# socket), Google closed the idle keep-alive connection, and the very next
+# Gmail call died with BrokenPipeError [Errno 32]. Nothing retried it, the
+# 2.0 engine failed closed, and the founder got the "could not prepare a
+# briefing" alert. The Google client already knows how to retry exactly
+# this class (EPIPE / ECONNRESET / ECONNABORTED / ETIMEDOUT, plus 5xx and
+# 429, with a short random backoff) but only when asked via num_retries.
+# Reads only: a retried SEND could double-send if the request reached
+# Google and only the response was lost, so messages.send() stays as is.
+GMAIL_READ_RETRIES = 3
+
+
+def _execute_read(request):
+    """execute() a Gmail read with the client library's own retry.
+
+    Falls back to a bare execute() when the request object does not take
+    num_retries (test fakes; same idiom as oneshot_digest._messages_create
+    dropping temperature). The real HttpRequest.execute has accepted
+    num_retries in every release this project has used.
+    """
+    try:
+        return request.execute(num_retries=GMAIL_READ_RETRIES)
+    except TypeError as e:
+        msg = str(e)
+        if 'num_retries' not in msg or 'unexpected keyword' not in msg:
+            raise
+        return request.execute()
+
 class ImageReadFailed(RuntimeError):
     """An image read that did not happen (provider / transport), raised
     only on the `_raise_errors=True` path so a checkpointed build records
@@ -129,11 +160,11 @@ class GmailClient:
             # We'll fetch recent emails and filter locally for more flexibility
             query = f"after:{after_timestamp}"
 
-            results = self.service.users().messages().list(
+            results = _execute_read(self.service.users().messages().list(
                 userId='me',
                 q=query,
                 maxResults=100  # Reasonable limit
-            ).execute()
+            ))
 
             messages = results.get('messages', [])
 
@@ -164,11 +195,11 @@ class GmailClient:
         See parser_diagnostic_2026_04_27.md, Build #1.
         """
         try:
-            message = self.service.users().messages().get(
+            message = _execute_read(self.service.users().messages().get(
                 userId='me',
                 id=message_id,
                 format='full'
-            ).execute()
+            ))
 
             headers = message.get('payload', {}).get('headers', [])
 
@@ -937,11 +968,12 @@ class GmailClient:
         last_exc = None
         for attempt in range(self._PDF_FETCH_MAX_ATTEMPTS):
             try:
-                att = self.service.users().messages().attachments().get(
-                    userId='me',
-                    messageId=message_id,
-                    id=attachment_id,
-                ).execute()
+                att = _execute_read(
+                    self.service.users().messages().attachments().get(
+                        userId='me',
+                        messageId=message_id,
+                        id=attachment_id,
+                    ))
                 data = att.get('data')
                 if checkpoint is not None and data:
                     checkpoint.save(
