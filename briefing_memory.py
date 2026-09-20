@@ -46,6 +46,10 @@ _CONTEXT_FIELD_ALLOWLIST = frozenset({
     "context_type", "title", "name", "description", "instructions",
     "policy", "contact", "audience", "school", "program", "child",
 })
+_CONTEXT_SUBSTANTIVE_FIELDS = frozenset({
+    "policy", "instructions", "contact", "description", "audience",
+    "school", "title", "name",
+})
 _CONTEXT_STATUSES = frozenset({"active", "inactive", "hidden", "resolved"})
 
 
@@ -635,9 +639,22 @@ def _context_evidence(fields, decision, source, *, allow_partial=False):
             continue
         raw = supplied.get(field)
         quote = raw.get("evidence_quote") if isinstance(raw, dict) else raw
-        if (not isinstance(quote, str) or not quote.strip() or
-                not _source_quote_is_present(source[0], quote) or
+        quote_is_source_backed = (
+            isinstance(quote, str) and quote.strip() and
+            _source_quote_is_present(source[0], quote))
+        if (not quote_is_source_backed or
                 _normalized_quote(value) not in _normalized_quote(quote)):
+            if (field in _CONTEXT_SUBSTANTIVE_FIELDS and
+                    quote_is_source_backed):
+                # Preserve the source's exact words when the model's
+                # paraphrase is unsupported. Never accept a quote from a
+                # different source or manufacture a replacement sentence.
+                value = quote.strip()
+            elif allow_partial:
+                continue
+            else:
+                return None
+        if not isinstance(value, str) or not value.strip():
             if allow_partial:
                 continue
             return None
@@ -650,7 +667,7 @@ def _context_evidence(fields, decision, source, *, allow_partial=False):
                          "evidence_status": "verified"}
     # Classification alone is not a durable fact. Require at least one
     # source-proven field before admitting a context row.
-    if not any(field != "context_type" for field in result):
+    if not any(field in _CONTEXT_SUBSTANTIVE_FIELDS for field in result):
         return None
     return result
 
@@ -1974,6 +1991,12 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
                 rejected.append(dict(base, reason="invalid_evidence_records"))
                 continue
             fields = {field: fields[field] for field in evidence}
+        # The evidence record may replace an unsupported paraphrase with the
+        # exact source quote. Persist that source-backed value, not the model's
+        # unproven wording.
+        fields = {field: (record.get("value") if field != "context_type"
+                          else fields[field])
+                  for field, record in evidence.items()}
         if not require_application_binding:
             # Source admission is deliberately not application admission.
             # Ignore even a caller-supplied mapping until a frozen build ID

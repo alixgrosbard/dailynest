@@ -3772,6 +3772,58 @@ def _stamp_implied_action_deadlines(parsed):
     return parsed
 
 
+_PRE_EVENT_INTERVAL_RE = re.compile(
+    r'\bat\s+least\s+(?P<count>\d+|one|two|three|four|five)\s+'
+    r'days?\s+before\b', re.I)
+_PRE_EVENT_INTERVAL_WORDS = {
+    'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+}
+
+
+def _derive_verified_pre_event_deadlines(parsed):
+    """Derive a care cutoff only from process-verified source language."""
+    parsed = parsed or {}
+    events = [row for row in parsed.get('events') or []
+              if isinstance(row, dict) and _normalize_date(row.get('date'))]
+    for action in parsed.get('action_items') or []:
+        if not isinstance(action, dict) or not action.get('deadline'):
+            continue
+        if action.get('_source_quote_proof') is not _SOURCE_QUOTE_PROOF:
+            continue
+        task = str(action.get('task') or '')
+        if not (_CHILDCARE_RSVP_RE.search(task) or
+                re.search(r'\b(?:register|registration|enroll|enrollment)\b',
+                          task, re.I)):
+            continue
+        quote = str(action.get('source_quote') or '')
+        evidence = action.get('source_evidence') or {}
+        if isinstance(evidence, dict):
+            quote += ' ' + ' '.join(str(value) for value in evidence.values())
+        match = _PRE_EVENT_INTERVAL_RE.search(quote)
+        if not match:
+            continue
+        raw_count = match.group('count').lower()
+        count = int(raw_count) if raw_count.isdigit() else \
+            _PRE_EVENT_INTERVAL_WORDS[raw_count]
+        related = _normalize_date(action.get('related_event_date'))
+        if not related:
+            tokens = _significant_tokens(task)
+            matches = [event for event in events if tokens & _significant_tokens(
+                event.get('title') or '')]
+            if len(matches) == 1:
+                related = _normalize_date(matches[0].get('date'))
+        if not related:
+            action['deadline'] = None
+            continue
+        try:
+            event_day = datetime.strptime(related, '%Y-%m-%d').date()
+        except ValueError:
+            action['deadline'] = None
+            continue
+        action['deadline'] = (event_day - timedelta(days=count)).isoformat()
+    return parsed
+
+
 _UNFINISHED_SIGNUP_RE = re.compile(
     r'(?:register|sign[- ]up)\s[^.]{0,120}?\bif you have not\b'
     r'|\bif you have not\b[^.]{0,80}?(?:register|signed up|signed)',
@@ -14402,6 +14454,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = _restore_source_quote_proof_identity(
                 copy.deepcopy(parsed))
+            parsed = _derive_verified_pre_event_deadlines(parsed)
             if calendar_live:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso,
