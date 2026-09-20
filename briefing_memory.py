@@ -1020,6 +1020,14 @@ def _apply_memory_decisions_impl(conn, user_id: str, snapshot: Dict[str, Any],
                 result["rejected"].append({"context_id": context_id, "reason": fields_error})
                 continue
             evidence = _context_evidence(fields, raw, source)
+            if (evidence is None and action == "update" and
+                    set(fields) == {"context_type"}):
+                # A classification-only update may advance the source
+                # metadata while retaining the prior, independently proven
+                # field receipts. It contributes no new factual proof.
+                evidence = {"context_type": {
+                    "value": fields["context_type"],
+                    "evidence_status": "metadata"}}
             if evidence is None:
                 result["rejected"].append({"context_id": context_id, "reason": "invalid_evidence_records"})
                 continue
