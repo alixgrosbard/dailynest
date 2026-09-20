@@ -114,6 +114,54 @@ def test_prompt_trims_long_bodies():
     assert '[truncated]' in prompt
 
 
+def test_one_brain_prompt_keeps_long_clean_source_tail():
+    tail = 'TAIL_FACT_7f31 ' * 700
+    email = {'sender': 'school@example.test', 'subject': 'Long notice',
+             'date': '', 'body': 'Lead-in.\n' + tail}
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.test'}, [], [email], '2026-08-14',
+        one_brain_override=True)
+
+    body = prompt.split('Body:\n', 1)[1]
+    assert 'TAIL_FACT_7f31 TAIL_FACT_7f31' in body
+    assert '[truncated]' not in body
+
+    # The source-proof matcher sees the same writer-visible body, so a fact
+    # found only in the long tail can still be proven without using the raw
+    # unbounded source archive.
+    from briefing_state import _source_quote_in_body
+    assert _source_quote_in_body(
+        body, 'TAIL_FACT_7f31 TAIL_FACT_7f31')
+
+
+def test_writer_visible_source_budget_scales_for_crowded_window():
+    emails = [{
+        'sender': 'school@example.test', 'subject': f'Notice {index}',
+        'date': '', 'body': f'HEAD_{index} ' + ('x ' * 10000),
+    } for index in range(20)]
+
+    visible = oneshot_digest._writer_visible_source_emails(
+        emails, one_brain=True)
+
+    assert len(visible) == len(emails)
+    assert max(len(email['body']) for email in visible) <= 15000
+    assert sum(len(email['body']) for email in visible) <= 300000
+    assert all(email['body'].startswith(f'HEAD_{index}')
+               for index, email in enumerate(visible))
+
+
+def test_legacy_writer_keeps_existing_body_cap():
+    email = {'sender': 'school@example.test', 'subject': 'Legacy notice',
+             'date': '', 'body': 'legacy-tail ' * 3000}
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.test'}, [], [email], '2026-08-14',
+        one_brain_override=False)
+
+    assert '[truncated]' in prompt
+
+
 def test_trim_keeps_calendar_pdf_dates_past_the_prose_cap():
     """gmail_client already read the PDF. 2.0 was cutting at 2500 chars
     and losing first day. Keep the attachment block."""

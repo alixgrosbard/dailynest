@@ -49,6 +49,11 @@ SUNDAY_HANDLED_SOURCE_QUERY = (
     '{RSVP registration "form submitted" "submission received" confirmed '
     'confirmation pending waitlist waitlisted declined canceled cancelled revoked}')
 MAX_BODY_CHARS = 2500
+# One-brain source visibility is wider for small windows so long school
+# notices do not hide useful facts in their tail.  Keep the total prose
+# budget at the old worst case (120 * 2500 characters).
+ONE_BRAIN_MAX_BODY_CHARS = 16000
+WRITER_SOURCE_PROSE_BUDGET_CHARS = MAX_EMAILS * MAX_BODY_CHARS
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
 # Year at a Glance calendar PDF never reached the writer (Danielle /
@@ -1425,6 +1430,32 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
     return (kept.rstrip() + '\n\n' + block).strip()
 
 
+def _writer_body_limit(source_count, one_brain):
+    """Choose one bounded clean-body cap for the writer and its checks."""
+    if not one_brain:
+        return MAX_BODY_CHARS
+    try:
+        count = max(1, int(source_count))
+    except (TypeError, ValueError):
+        count = 1
+    return min(ONE_BRAIN_MAX_BODY_CHARS,
+               WRITER_SOURCE_PROSE_BUDGET_CHARS // count)
+
+
+def _writer_visible_source_emails(emails, *, one_brain=False):
+    """Return exactly the clean source bodies the writer is allowed to read."""
+    source = list(emails or [])
+    limit = _writer_body_limit(len(source), one_brain)
+    if one_brain:
+        # ``trim_body`` appends a marker after a cut. Reserve that marker so
+        # the aggregate visible prose remains within the hard budget.
+        limit = max(1, limit - len(' [truncated]'))
+    return [dict(email, body=trim_body(
+        email.get('body', ''), max_chars=limit,
+        attach_chars=ATTACHMENT_BODY_CHARS))
+            for email in source]
+
+
 # --------------------------------------------------------------------------
 # Prompt
 # --------------------------------------------------------------------------
@@ -2117,6 +2148,11 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     source_one_brain = (one_brain_two_layer_enabled_for(
         user_profile.get('email')) if one_brain_override is None
         else bool(one_brain_override))
+    emails = _writer_visible_source_emails(
+        emails, one_brain=source_one_brain)
+    visible_body_limit = _writer_body_limit(len(emails), source_one_brain)
+    if source_one_brain:
+        visible_body_limit = max(1, visible_body_limit - len(' [truncated]'))
     source_controls = source_one_brain and _source_controls_enabled()
     source_registry = None
     if source_controls:
@@ -2137,7 +2173,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             f"From: {em.get('sender', '')}\n"
             f"Subject: {em.get('subject', '')}\n"
             f"Date: {em.get('date', '')}\n"
-            f"Body:\n{trim_body(em.get('body', ''))}"
+            f"Body:\n{em.get('body', '')}"
         )
         if root:
             for child in source_registry.entries:
@@ -2146,7 +2182,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
                 email_blocks.append(
                     f"--- EXTRACTED SOURCE {child.source_ref} ({child.kind}) ---\n"
                     f"Parent source ref: {root.source_ref}\n"
-                    f"Title: {child.subject}\nBody:\n{trim_body(child.body)}")
+                    f"Title: {child.subject}\nBody:\n{trim_body(
+                        child.body, max_chars=visible_body_limit)}")
     emails_block = '\n\n'.join(email_blocks) if email_blocks else '(no emails)'
 
     child_values = ', '.join(f"'{n}'" for n in kid_names) or "(none registered)"
@@ -5652,6 +5689,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
     source = _stamp_calendar_facts(source, today_iso, children)
+    writer_source = _writer_visible_source_emails(
+        source, one_brain=one_brain)
     checkpoint_extra = {'caller': caller, 'kind': 'daily'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -5662,18 +5701,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             restored = _restore_source_binding_proofs(
-                saved['parsed'], source, user_id,
+                saved['parsed'], writer_source, user_id,
                 account_scope=(user or {}).get('email') or user_id)
             return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
-    writer_source = source
     prompt = build_oneshot_prompt(
         user, children, writer_source, today_iso, remember_block=remember,
         one_brain_override=one_brain, memory_snapshot=memory_snapshot)
     used_lean = False
-    prompted_source = source
-    writer_source = [dict(em, body=trim_body(em.get('body', '')))
-                     for em in source]
+    prompted_source = writer_source
     try:
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
@@ -5690,8 +5726,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
         prompted_source = _lean_emails(source)
-        writer_source = [dict(em, body=trim_body(em.get('body', '')))
-                         for em in prompted_source]
+        writer_source = _writer_visible_source_emails(
+            prompted_source, one_brain=one_brain)
+        prompted_source = writer_source
         prompt = build_oneshot_prompt(
             user, children, prompted_source, today_iso,
             remember_block=remember, one_brain_override=one_brain,
@@ -5712,14 +5749,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, writer_source, today_iso, body_filter=trim_body,
+                parsed, writer_source, today_iso, body_filter=lambda body: body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
                 parsed, writer_source, today_iso, mailbox_user_id=user_id,
                 defer_memory=True)
             parsed = validate_parsed_receipts(
-                parsed, writer_source, today_iso, body_filter=trim_body,
+                parsed, writer_source, today_iso, body_filter=lambda body: body,
                 children=children,
                 timezone_name=(user or {}).get('timezone'))
         except Exception as e:
@@ -6184,7 +6221,9 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                     parsed, children, today_iso=today_iso)
             return parsed
 
-        prompt = build_oneshot_prompt(user, children, emails, today_iso,
+        writer_source = _writer_visible_source_emails(
+            emails, one_brain=one_brain)
+        prompt = build_oneshot_prompt(user, children, writer_source, today_iso,
                                       variant_override=variant_override)
         model = _oneshot_model(model)
 
@@ -6205,10 +6244,10 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 from sunday_planning import (
                     validate_parsed_notes, validate_parsed_receipts)
                 parsed = validate_parsed_notes(
-                    parsed, emails, today_iso, body_filter=trim_body,
+                    parsed, writer_source, today_iso, body_filter=lambda body: body,
                     timezone_name=(user or {}).get('timezone'))
                 parsed = validate_parsed_receipts(
-                    parsed, emails, today_iso, body_filter=trim_body,
+                    parsed, writer_source, today_iso, body_filter=lambda body: body,
                     children=children,
                     timezone_name=(user or {}).get('timezone'))
             except Exception as e:
@@ -6227,7 +6266,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user.get('email'))
-        parsed = attach_source_from_emails(parsed, emails)
+        parsed = attach_source_from_emails(parsed, writer_source)
         if one_brain:
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
@@ -17417,6 +17456,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if one_brain is None:
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
+    writer_source = _writer_visible_source_emails(
+        emails, one_brain=one_brain)
     checkpoint_extra = {'caller': caller, 'kind': 'chunk'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -17427,10 +17468,10 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             return _restore_source_binding_proofs(
-                saved['parsed'], emails, user_id,
+                saved['parsed'], writer_source, user_id,
                 account_scope=(user or {}).get('email') or user_id)
     prompt = build_oneshot_prompt(
-        user, children, emails, today_iso,
+        user, children, writer_source, today_iso,
         remember_block=remember_block if remember_block is not None
         else _LOOKBACK_REMEMBER,
         one_brain_override=one_brain, memory_snapshot=memory_snapshot)
@@ -17444,7 +17485,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed, resp, data = _normalize_and_bind_sources(
-        data, children, emails, user, user_id, client, model, prompt, resp,
+        data, children, writer_source, user, user_id, client, model, prompt, resp,
         caller, one_brain, remember_block if remember_block is not None
         else _LOOKBACK_REMEMBER, memory_snapshot=memory_snapshot)
     if one_brain:
@@ -17452,14 +17493,14 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, emails, today_iso, body_filter=trim_body,
+                parsed, writer_source, today_iso, body_filter=lambda body: body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
-                parsed, emails, today_iso, mailbox_user_id=user_id,
+                parsed, writer_source, today_iso, mailbox_user_id=user_id,
                 defer_memory=True)
             parsed = validate_parsed_receipts(
-                parsed, emails, today_iso, body_filter=trim_body,
+                parsed, writer_source, today_iso, body_filter=lambda body: body,
                 children=children,
                 timezone_name=(user or {}).get('timezone'))
         except Exception as e:
@@ -17477,7 +17518,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             except (TypeError, ValueError):
                 continue
             if 1 <= index <= len(emails):
-                gid = (emails[index - 1].get('gmail_id') or '').strip()
+                gid = (writer_source[index - 1].get('gmail_id') or '').strip()
                 if gid and gid not in ignored_email_ids:
                     ignored_email_ids.append(gid)
         if ignored_email_ids:
@@ -17490,7 +17531,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             except (TypeError, ValueError):
                 continue
             if 1 <= index <= len(emails):
-                gid = (emails[index - 1].get('gmail_id') or '').strip()
+                gid = (writer_source[index - 1].get('gmail_id') or '').strip()
                 if gid and gid not in ignored_source_ids:
                     ignored_source_ids.append(gid)
         if ignored_source_ids:
@@ -17511,13 +17552,13 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(
-        parsed, emails, require_subject_proof=bool(one_brain),
+        parsed, writer_source, require_subject_proof=bool(one_brain),
         clear_email_num=True)
     try:
         from classroom_opening import resolve_candidates
         parsed['_classroom_openings'] = resolve_candidates(
             parsed.pop('_classroom_opening_candidates', []),
-            [dict(em, body=trim_body(em.get('body', ''))) for em in emails],
+            writer_source,
             [c.get('name') for c in children if c.get('name')])
     except Exception as exc:
         parsed.pop('_classroom_opening_candidates', None)
@@ -17577,8 +17618,10 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
+            visible_emails = _writer_visible_source_emails(
+                emails, one_brain=one_brain)
             return _restore_source_binding_proofs(
-                saved['parsed'], emails, user_id,
+                saved['parsed'], visible_emails, user_id,
                 account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):
