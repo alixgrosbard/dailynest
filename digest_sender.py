@@ -7262,6 +7262,90 @@ class DigestSender:
             lines.append(f'{title}{(" · " + detail) if detail else ""}')
         return lines + ['']
 
+    def _one_brain_letter_day(self):
+        """The calendar day this letter LANDS on, in the family's clock.
+
+        Usually today. For a parked letter (a family's first letters, or
+        one held overnight until 6:01am) the build clock and the delivery
+        clock are different days -- a letter built at 11pm Monday for a
+        Tuesday 6am release is about Tuesday. The park already carries
+        its release stamp, which is the same fact `_evening_letter_active`
+        reads for the hour; this reads the date off it."""
+        local_now = self._v2_now_local()
+        park = getattr(self, '_freeze_park', None) or {}
+        release = park.get('release_at')
+        if release:
+            try:
+                from datetime import datetime as _dt, timezone as _tz
+                import pytz
+                stamp = _dt.fromisoformat(
+                    str(release).replace('Z', '+00:00'))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=_tz.utc)
+                tz_name = 'America/New_York'
+                if self.db and self.user_id:
+                    user = self.db.get_user(self.user_id) or {}
+                    tz_name = (user.get('timezone') or tz_name).strip()
+                return stamp.astimezone(pytz.timezone(tz_name)).date()
+            except Exception as e:                      # noqa: BLE001
+                print(f'[weather] park date unreadable (non-fatal): {e}')
+        return local_now.date()
+
+    def _one_brain_weather_sentence(self) -> str:
+        """WEATHER_LINE_ENABLED -- one line of real forecast numbers and
+        what to put the kids in. '' when off, when there is no ZIP on
+        file, or on any failure at all. See `weather_line.py`.
+
+        Computed ONCE per render and cached on self, so the HTML and the
+        plain-text twin carry the same sentence by construction rather
+        than by two matching fetches (the surface-parity rule)."""
+        if hasattr(self, '_one_brain_weather_cache'):
+            return self._one_brain_weather_cache
+        sentence = ''
+        try:
+            # A strict shadow render must make no outbound call of any
+            # kind -- it is a measurement of what WOULD ship, run beside
+            # the real letter, and a forecast fetch from it is a side
+            # effect the gate exists to forbid.
+            if (self._is_oneshot_render()
+                    and not getattr(self, '_strict_shadow_render', False)):
+                import weather_line
+                email = self._cached_user_email
+                if email is None and self.db and self.user_id:
+                    email = (self.db.get_user(self.user_id) or {}).get('email')
+                if weather_line.enabled_for(email):
+                    user = {}
+                    if self.db and self.user_id:
+                        user = self.db.get_user(self.user_id) or {}
+                    sentence = weather_line.line_for(
+                        user.get('zip_code'),
+                        self._one_brain_letter_day(),
+                        evening=self._evening_letter_active())
+                    print('[weather] %s for %s' % (
+                        'line rendered' if sentence else 'no line',
+                        email or self.user_id))
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] sentence skipped (non-fatal): {e}')
+            sentence = ''
+        self._one_brain_weather_cache = sentence
+        return sentence
+
+    def _one_brain_weather_html(self) -> str:
+        try:
+            import weather_line
+            return weather_line.render_html(self._one_brain_weather_sentence())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_weather_text(self) -> list:
+        try:
+            import weather_line
+            return weather_line.render_text(self._one_brain_weather_sentence())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
         if not self._one_brain_sunday_planning_active():
             return []
@@ -7352,6 +7436,7 @@ class DigestSender:
                    if self._one_brain_sunday_planning_active()
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
+        lines.extend(self._one_brain_weather_text())
         lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
@@ -26418,7 +26503,8 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{self._one_brain_day_highlights_html(parsed_data)}'
+            f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
             f'{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'

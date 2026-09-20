@@ -316,7 +316,8 @@ class PostgresDatabase:
                            'partner_nudge_dismissed_at', 'explainer_dismissed_at',
                            'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at',
                            'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at',
-                           'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at']
+                           'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at',
+                           'zip_code']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
