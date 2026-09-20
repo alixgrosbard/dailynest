@@ -18,6 +18,7 @@ def test_memory_prompt_preserves_source_logistics_and_memory_identity():
         memory_snapshot={"owner_id": "u1", "facts": [],
                          "manifest": {"supplied_refs": []}},
     )
+    prompt = re.sub(r"\s+", " ", prompt)
 
     assert "photo request as an action" in prompt
     assert "source-backed kid logistics" in prompt
@@ -26,6 +27,27 @@ def test_memory_prompt_preserves_source_logistics_and_memory_identity():
     assert '"memory_revision": int' in prompt
     assert not re.search(
         r'Skip\s+"if interested",\s+optional,\s+donate,\s+photos\.', prompt)
+
+
+def test_memory_prompt_requires_complete_source_obligation_accounting():
+    import re
+    import oneshot_digest
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {"email": "synthetic@example.com"}, [{"name": "Jack"}],
+        [_source()], "2026-09-16", one_brain_override=True,
+        memory_snapshot={"owner_id": "u1", "facts": [],
+                         "manifest": {"supplied_refs": []}},
+    )
+    prompt = re.sub(r"\s+", " ", prompt)
+
+    assert "each distinct household-relevant future obligation" in prompt
+    assert "separate deadlines and registration steps" in prompt
+    assert "school-day equipment" in prompt
+    assert "contact routing" in prompt
+    assert "completed confirmations" in prompt
+    assert "useful background" in prompt
+    assert "concise source-bound event, action, or context proposal" in prompt
 
 
 def test_new_context_keeps_only_fields_with_strict_source_evidence():

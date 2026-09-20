@@ -2457,7 +2457,13 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    including specific photo requests, routing, recurring pickup, daily gear,
    intake, childcare, forms, portal follow-up, and inspection or access
    instructions. Skip only optional offers, adult-only content, and
-   gallery-only links. Never replace a source fact with a subject-search
+   gallery-only links. For each current email, account for each distinct
+   household-relevant future obligation and standing instruction, including
+   separate deadlines and registration steps, school-day equipment, contact
+   routing, completed confirmations, and useful background. Classify optional
+   or unrelated notices explicitly as ignored. For retained material, emit a
+   concise source-bound event, action, or context proposal rather than only
+   today's display rows. Never replace a source fact with a subject-search
    fallback or a guessed detail.\n''' if memory_snapshot is not None else ''
 
     head = (
