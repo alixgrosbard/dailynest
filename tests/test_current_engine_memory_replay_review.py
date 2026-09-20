@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import tempfile
@@ -555,6 +556,119 @@ def test_memory_persistence_seam_uses_receipt_mode_and_strict_checks(
     assert calls[1][1]['strict'] is True
     assert calls[2][1]['memory_receipts'] is True
     assert calls[2][1]['strict'] is True
+
+
+def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
+    """A sparse day-two MEMORY row must reuse the exact day-one action."""
+    import re
+
+    from database import Database
+    import oneshot_digest
+
+    root = _task_root('dailynest-action-replay')
+    source = _source(
+        body='Please RSVP (https://school.example.test/homecoming) by Tuesday 9/22.')
+    fixture = _fixture()
+    fixture['days'][0]['sources'] = [source]
+
+    def provider_factory(**request):
+        prompt = '\n'.join(
+            str(message.get('content') or '')
+            for message in (request['call'].get('messages') or [])
+            if isinstance(message, dict))
+        if request['day'] == '2026-09-16':
+            fact = next((candidate for candidate in re.findall(
+                r'\{[^{}]*"kind"\s*:\s*"action"[^{}]*\}', prompt, re.S)
+                if 'memory_ref' in candidate), '')
+            match = re.search(
+                r'"memory_ref"\s*:\s*"(mem_[^"]+)"', fact)
+            item_match = re.search(r'"item_id"\s*:\s*"([^"]+)"', fact)
+            assert match and item_match, 'day-two prompt omitted the stored action fact'
+            return {
+                'summary': 'Homecoming RSVP remains on the list.',
+                'events': [],
+                'action_items': [{
+                    'task': 'RSVP for Homecoming',
+                    'item_id': item_match.group(1),
+                    'memory_ref': match.group(1),
+                    'memory_revision': 0,
+                    'source_kind': 'memory',
+                }],
+                'schedule_changes': [], 'items_to_bring': [],
+                'coming_up': [],
+                'memory_decisions': {
+                    'reviewed_refs': [match.group(1)], 'mutations': [],
+                },
+            }
+        refs = re.findall(r'Source ref: (osrc_[A-Za-z0-9]+)', prompt)
+        assert refs, 'day-one prompt omitted the source reference'
+        return {
+            'summary': 'Homecoming RSVP reminder.',
+            'events': [], 'action_items': [], 'schedule_changes': [],
+            'items_to_bring': [], 'coming_up': [],
+            'source_groups': [{
+                'source_ref': refs[0], 'events': [],
+                'action_items': [{
+                    'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+                    'child': 'Maya',
+                    'source_evidence': {
+                        'identity': 'RSVP by Tuesday 9/22',
+                        'date': 'Tuesday 9/22',
+                    },
+                }],
+            }],
+        }
+
+    try:
+        result = run_offline_replay(
+            fixture, task_root=root, provider_factory=provider_factory,
+            _portable_root=True)
+        memory = result['arms']['memory']
+        day1 = memory['days']['2026-09-15']
+        day2 = memory['days']['2026-09-16']
+        day1_action = day1['persistence']['after']['rows']['action_items'][0]
+        day2_action = day2['parsed']['action_items'][0]
+
+        assert day1_action['deadline'] == '2026-09-22'
+        assert day1_action['source_email_id'] == 'mail-1'
+        assert day2_action['_state_item_id'] == day1_action['item_id']
+        assert day2_action['deadline'] == '2026-09-22'
+        assert day2_action['_memory_source_receipt']['source_email_id'] == 'mail-1'
+        assert day2_action['_memory_source_receipt']['source_mailbox_user_id'] == 'mailbox-a'
+        assert day2_action['_memory_source_receipt']['source_body_digest'] == (
+            hashlib.sha256(source['body'].encode()).hexdigest())
+        assert day2['persistence']['after']['counts']['action_items'] == 1
+        letter = (Path(memory['task_root']) / 'artifacts' /
+                  '2026-09-16-letter.txt').read_text()
+        assert '2026-09-22' in letter
+
+        db = Database(str(Path(memory['task_root']) / 'run.db'))
+        with db._connection() as conn:
+            stored = conn.execute(
+                'SELECT provenance_json FROM briefing_item_state '
+                'WHERE user_id=? AND item_kind=? AND item_id=?',
+            (memory['user_id'], 'action', day1_action['item_id'])).fetchone()
+        receipt = json.loads(stored[0])['source_receipt']
+        assert receipt['source_email_id'] == 'mail-1'
+        assert receipt['source_mailbox_user_id'] == 'mailbox-a'
+        assert receipt['source_body_digest'] == (
+            hashlib.sha256(source['body'].encode()).hexdigest())
+
+        snapshot = db.get_briefing_memory_snapshot(
+            memory['user_id'], '2026-09-16')
+        for field, value in (('_memory_ref', 'mem-tampered'),
+                             ('_memory_revision', 99)):
+            tampered = dict(day2_action)
+            tampered['source_kind'] = 'memory'
+            tampered[field] = value
+            tampered['_memory_source_receipt'] = None
+            oneshot_digest._bind_typed_memory_rows(
+                {'events': [], 'action_items': [tampered]}, snapshot)
+            assert tampered.get('_stored_memory_identity') is not True
+            assert tampered.get('_memory_source_receipt') is None
+            assert tampered.get('_memory_binding_error') == 'memory_identity_mismatch'
+    finally:
+        _cleanup_replay(root)
 
 
 def test_persistence_verifier_rejects_missing_returned_id_even_with_same_title(
