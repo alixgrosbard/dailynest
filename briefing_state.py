@@ -135,6 +135,27 @@ def _clock_hhmm(value):
     return ''
 
 
+_SOURCE_URL_RE = re.compile(r'(?:https?://|www\.)[^\s)\]>]+', re.IGNORECASE)
+
+
+def _source_quote_in_body(body, quote):
+    """Match exact quote words, allowing only an embedded URL as a gap."""
+    normalized_quote = ' '.join(''.join(
+        char if char.isalnum() else ' '
+        for char in str(quote or '').casefold()).split())
+    if not normalized_quote:
+        return False
+    raw = str(body or '').casefold()
+    raw_words = ' '.join(''.join(
+        char if char.isalnum() else ' ' for char in raw).split())
+    if normalized_quote in raw_words:
+        return True
+    without_urls = _SOURCE_URL_RE.sub(' ', raw)
+    without_url_words = ' '.join(''.join(
+        char if char.isalnum() else ' ' for char in without_urls).split())
+    return normalized_quote in without_url_words
+
+
 def _child(value):
     return str(value or '').strip().casefold()
 
@@ -434,7 +455,7 @@ def _source_receipt_for_item(target, kind, item_id, source):
             or str(candidate.get('source_email_id') or '').strip() != source_id
             or str(candidate.get('source_mailbox_user_id') or '').strip() != mailbox
             or not quote
-            or quote.casefold() not in str(source.get('body') or '').casefold()):
+            or not _source_quote_in_body(source.get('body'), quote)):
         return None
     source_subject = str(source.get('subject') or '').strip()
     source_sender = str(source.get('sender') or '').strip()

@@ -10,6 +10,7 @@ from typing import Any, Dict
 from briefing_state import (
     _clock_value,
     _normalized_schedule_value,
+    _source_quote_in_body,
     _source_clock,
 )
 
@@ -1458,12 +1459,9 @@ def _source_for_decision(fact, decision, current_sources):
 
 
 def _source_quote_is_present(source, quote):
-    quote = _normalized_quote(quote)
-    if not quote:
-        return False
-    haystack = _normalized_quote("\n".join(
-        str(source.get(key) or "") for key in ("subject", "body")))
-    return quote in haystack
+    return _source_quote_in_body(
+        "\n".join(str(source.get(key) or "") for key in ("subject", "body")),
+        quote)
 
 
 def _source_is_newer(fact, source):

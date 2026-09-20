@@ -264,6 +264,36 @@ def test_replay_restore_accepts_identity_split_only_by_source_link():
     assert restored['action_items'][0]['source_email_id'] == 'mail-1'
 
 
+def test_persisted_receipt_accepts_verified_quote_split_by_source_link():
+    from briefing_state import _source_receipt_for_item
+
+    source = {
+        'gmail_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'subject': 'Synthetic school note', 'sender': 'school@example.test',
+        'body': 'RSVP (https://school.example.test/homecoming) by Tuesday 9/22.',
+    }
+    source['_source_receipt'] = {
+        'kind': 'action', 'item_id': 'action-1',
+        'source_email_id': 'mail-1', 'source_mailbox_user_id': 'mailbox-a',
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_quote': 'RSVP by Tuesday 9/22',
+        'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+        'child': 'Maya',
+    }
+    target = {
+        'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+        'child_name': 'Maya', 'source_email_id': 'mail-1',
+    }
+
+    receipt = _source_receipt_for_item(
+        target, 'action', 'action-1', source)
+
+    assert receipt is not None
+    source['body'] = 'RSVP for childcare at the school.'
+    assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
+
+
 @pytest.mark.parametrize(('field', 'value'), [
     ('source_subject', 'Tampered subject'),
     ('source_sender', 'attacker@example.org'),
