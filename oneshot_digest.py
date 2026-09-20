@@ -3813,30 +3813,43 @@ def _derive_verified_pre_event_deadlines(parsed, sources=None):
                 action['deadline'] = None
             continue
         source_body = str(bound_sources[0].get('body') or '')
-        matches = list(_PRE_EVENT_INTERVAL_RE.finditer(source_body))
+        # Embedded links can contain periods that are not sentence endings.
+        # Remove complete URLs only for clause-boundary analysis, while still
+        # requiring the original source itself to be complete and bound.
+        sentence_body = re.sub(r'https?://\S+', ' ', source_body)
+        matches = list(_PRE_EVENT_INTERVAL_RE.finditer(sentence_body))
         identity_re = re.compile(
             r'\b(?:childcare|after[- ]?school|babysitter|nanny|'
             r'register\w*|enroll\w*)\b', re.I)
         related_matches = []
         for candidate in matches:
-            start = max(source_body.rfind('.', 0, candidate.start()),
-                        source_body.rfind('!', 0, candidate.start()),
-                        source_body.rfind('?', 0, candidate.start())) + 1
+            start = max(sentence_body.rfind('.', 0, candidate.start()),
+                        sentence_body.rfind('!', 0, candidate.start()),
+                        sentence_body.rfind('?', 0, candidate.start())) + 1
             end_candidates = [value for value in (
-                source_body.find('.', candidate.end()),
-                source_body.find('!', candidate.end()),
-                source_body.find('?', candidate.end())) if value >= 0]
-            end = min(end_candidates) if end_candidates else len(source_body)
-            sentence = source_body[start:end]
+                sentence_body.find('.', candidate.end()),
+                sentence_body.find('!', candidate.end()),
+                sentence_body.find('?', candidate.end())) if value >= 0]
+            end = min(end_candidates) if end_candidates else len(sentence_body)
+            sentence = sentence_body[start:end]
             if (identity_re.search(sentence) and
                     not re.search(r'\b(?:business|weekday|working)\b',
                                   candidate.group(0), re.I)):
                 related_matches.append(candidate)
         match = related_matches[0] if len(related_matches) == 1 else None
-        related = _normalize_date(action.get('related_event_date'))
-        if not related:
+        related_claim = _normalize_date(action.get('related_event_date'))
+        bound_events = [event for event in events
+                        if str(event.get('source_email_id') or
+                               event.get('gmail_id') or '').strip() == source_id
+                        and str(event.get('source_mailbox_user_id') or '').strip() == mailbox]
+        if related_claim:
+            related_matches = [event for event in bound_events
+                               if _normalize_date(event.get('date')) == related_claim]
+            related = related_claim if len(related_matches) == 1 else None
+        else:
+            related = None
             tokens = _significant_tokens(task)
-            matches = [event for event in events if tokens & _significant_tokens(
+            matches = [event for event in bound_events if tokens & _significant_tokens(
                 event.get('title') or '')]
             if len(matches) == 1:
                 related = _normalize_date(matches[0].get('date'))

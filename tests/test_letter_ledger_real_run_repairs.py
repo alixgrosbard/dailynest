@@ -272,3 +272,56 @@ def test_receipt_registration_stays_off_for_ordinary_calls(temp_db):
             "SELECT COUNT(*) FROM briefing_item_state WHERE user_id=?",
             (user_id,)).fetchone()[0]
     assert count == 0
+
+
+def test_saved_memory_items_generate_exact_signed_urls_and_fail_closed(temp_db, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    import digest_sender
+    from source_email_links import verify_item_email_token
+
+    monkeypatch.setenv("SECRET_KEY", "task-only-link-secret")
+    owner = temp_db.create_user("link-owner@example.com", "link-owner-google")
+    partner = temp_db.create_user("link-partner@example.com", "link-partner-google")
+    outsider = temp_db.create_user("link-outsider@example.com", "link-outsider-google")
+    temp_db.update_user(partner, household_id=temp_db.get_user(owner)["household_id"],
+                        role="partner")
+    source = "a" * 32
+    event_id = "event-link-proof"
+    action_id = "action-link-proof"
+    temp_db.add_pending_event(
+        event_id=event_id, title="School pickup", start_time="2026-09-20 09:00:00",
+        child_name="Jack", source_email_id=source,
+        source_mailbox_user_id=partner, source_subject="Pickup plan", user_id=owner)
+    temp_db.add_action_item(
+        item_id=action_id, task="Bring the form", user_id=owner,
+        deadline="2026-09-20", child_name="Jack", source_email_id=source,
+        source_mailbox_user_id=partner, source_subject="Pickup plan")
+    sender = digest_sender.DigestSender(None, "https://dailynest.test", temp_db, owner)
+    event = temp_db.get_pending_event(event_id)
+    action = temp_db.get_action_item(action_id)
+    event_url = sender._v2_source_url(source, item=event)
+    action_url = sender._v2_source_url(source, item=action)
+
+    for kind, item_id, url in (("event", event_id, event_url),
+                               ("action", action_id, action_url)):
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        assert parsed.path.endswith(f"/email/item/{kind}/{item_id}")
+        assert verify_item_email_token(owner, kind, item_id, source,
+                                       query["t"][0])
+        tampered = query["t"][0][:-1] + (
+            "0" if query["t"][0][-1] != "0" else "1")
+        assert not verify_item_email_token(owner, kind, item_id, source, tampered)
+
+    wrong_owner = digest_sender.DigestSender(
+        None, "https://dailynest.test", temp_db, outsider)
+    assert wrong_owner._v2_source_url(source, item=event) == ""
+    assert wrong_owner._v2_source_url(source, item=action) == ""
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET source_mailbox_user_id=? "
+                     "WHERE event_id=?", (outsider, event_id))
+        conn.execute("UPDATE action_items SET source_mailbox_user_id=? "
+                     "WHERE item_id=?", (outsider, action_id))
+    assert sender._v2_source_url(source, item=temp_db.get_pending_event(event_id)) == ""
+    assert sender._v2_source_url(source, item=temp_db.get_action_item(action_id)) == ""

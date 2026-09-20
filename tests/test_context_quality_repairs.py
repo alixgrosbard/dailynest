@@ -26,7 +26,9 @@ def test_childcare_registration_rsvp_does_not_guess_event_day_as_deadline():
 def test_verified_two_day_childcare_cutoff_precedes_event_day():
     parsed = {
         "events": [{"title": "Childcare registration event",
-                    "date": "2026-09-24"}],
+                    "date": "2026-09-24", "source_email_id": "mail-quote",
+                    "gmail_id": "mail-quote",
+                    "source_mailbox_user_id": "mailbox-quote"}],
         "action_items": [{
             "task": "RSVP for childcare registration",
             "deadline": "2026-09-24",
@@ -51,7 +53,9 @@ def test_verified_two_day_childcare_cutoff_precedes_event_day():
 def test_bound_original_source_supplies_interval_when_model_evidence_has_date_only():
     parsed = {
         "events": [{"title": "Childcare registration event",
-                    "date": "2026-09-24"}],
+                    "date": "2026-09-24", "source_email_id": "mail-bound",
+                    "gmail_id": "mail-bound",
+                    "source_mailbox_user_id": "mailbox-bound"}],
         "action_items": [{
             "task": "RSVP for childcare",
             "deadline": "2026-09-24",
@@ -68,7 +72,8 @@ def test_bound_original_source_supplies_interval_when_model_evidence_has_date_on
     sources = [{
         "gmail_id": "mail-bound",
         "source_mailbox_user_id": "mailbox-bound",
-        "body": "Submit the childcare signup at least two days prior to the event.",
+        "body": ("See https://school.example.org/forms/childcare.v2 for details, "
+                 "Submit the childcare signup at least two days prior to the event."),
     }]
 
     _derive_verified_pre_event_deadlines(parsed, sources)
@@ -125,6 +130,31 @@ def test_other_rsvp_interval_cannot_supply_childcare_cutoff():
         "body": ("Homecoming RSVP is due at least two days prior to the event. "
                  "Childcare RSVP is listed for Thursday 9/24."),
     }]
+
+    _derive_verified_pre_event_deadlines(parsed, sources)
+
+    assert parsed["action_items"][0]["deadline"] is None
+
+
+def test_model_related_date_must_match_bound_event_date():
+    parsed = {
+        "events": [{"title": "Childcare registration event",
+                    "date": "2026-09-25", "source_email_id": "mail-date",
+                    "gmail_id": "mail-date",
+                    "source_mailbox_user_id": "mailbox-date"}],
+        "action_items": [{
+            "task": "RSVP for childcare",
+            "deadline": "2026-09-24",
+            "related_event_date": "2026-09-24",
+            "source_email_id": "mail-date", "gmail_id": "mail-date",
+            "source_mailbox_user_id": "mailbox-date", "source_quote": "",
+            "source_evidence": {"date": "Thursday 9/24"},
+            "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        }],
+    }
+    sources = [{"gmail_id": "mail-date",
+                "source_mailbox_user_id": "mailbox-date",
+                "body": "Childcare signup is at least two days prior to the event."}]
 
     _derive_verified_pre_event_deadlines(parsed, sources)
 
