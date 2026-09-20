@@ -822,10 +822,16 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
                                 if candidate[:2] == (source_id, mailbox)]
             statuses.append(len(identity_matches) == 1)
             if len(identity_matches) == 1:
-                # Proof validation can fail for a bad clock or quote even when
-                # the proposal identifies a real source. That entire source
-                # group is incomplete and cannot be certified from a subset.
-                blocked_groups.add(identity_matches[0])
+                # This proposal is independently rejected, but its exact
+                # source identity is known. Keep independently proven sibling
+                # proposals eligible for admission; only unknown or
+                # ambiguous identities can make the source envelope unsafe.
+                # A duplicate response reference is different: it makes the
+                # source group's identity ambiguous and must block that group.
+                if item.get("reason") in {
+                        "duplicate_response_ref",
+                        "conflicting_duplicate_response_ref"}:
+                    blocked_groups.add(identity_matches[0])
             else:
                 # An absent, unknown, or ambiguous identity cannot be safely
                 # attached to a group, so no new source group may be certified

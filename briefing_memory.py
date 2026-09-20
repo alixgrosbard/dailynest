@@ -648,7 +648,9 @@ def _context_evidence(fields, decision, source, *, allow_partial=False):
                          "source_version": source[3],
                          "evidence_quote": quote.strip(),
                          "evidence_status": "verified"}
-    if allow_partial and not any(field != "context_type" for field in result):
+    # Classification alone is not a durable fact. Require at least one
+    # source-proven field before admitting a context row.
+    if not any(field != "context_type" for field in result):
         return None
     return result
 

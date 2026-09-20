@@ -3620,6 +3620,8 @@ def _stamp_parsed_clocks(parsed):
 
 _RSVP_ACTION_RE = re.compile(
     r'\b(?:rsvp|reply to|respond to|please rsvp)\b', re.I)
+_CHILDCARE_RSVP_RE = re.compile(
+    r'\b(?:childcare|after[- ]?school|babysitter|nanny)\b', re.I)
 _STOP_TOKENS = frozenset({
     'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
     'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from',
@@ -3745,6 +3747,11 @@ def _stamp_implied_action_deadlines(parsed):
             continue
         task = a.get('task') or ''
         if not _RSVP_ACTION_RE.search(task):
+            continue
+        # A registration or care cutoff can precede the event by days. If the
+        # source did not provide a deadline, keep it unknown instead of
+        # guessing that the event day is the cutoff.
+        if _CHILDCARE_RSVP_RE.search(task):
             continue
         ttoks = _significant_tokens(task)
         if not ttoks:

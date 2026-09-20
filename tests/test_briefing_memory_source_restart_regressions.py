@@ -137,7 +137,7 @@ def _forbidden_writer(*_args):
     raise AssertionError("writer/provider was called after durable state existed")
 
 
-def test_known_source_malformed_sibling_blocks_valid_sibling(tmp_path):
+def test_known_source_malformed_sibling_does_not_block_valid_sibling(tmp_path):
     db, user_id, _store, context = _fixture(tmp_path)
     source = _source()
     malformed = _proposal(source, ref="malformed", instruction="Call Jordan")
@@ -148,11 +148,11 @@ def test_known_source_malformed_sibling_blocks_valid_sibling(tmp_path):
         _writer_for(source, [_proposal(source, ref="valid"), malformed]),
         acceptance_time="2026-09-15 12:00:00",
     )
-    assert result["memory"]["applied"] == []
+    assert len(result["memory"]["applied"]) == 1
     assert result["memory"]["incomplete"] is True
     assert any(item.get("reason") == "source_quote_not_found"
                for item in result["memory"]["rejected"])
-    assert _count(db.db_path, "briefing_context_facts", user_id) == 0
+    assert _count(db.db_path, "briefing_context_facts", user_id) == 1
 
 
 def test_crash_after_source_freeze_reuses_canonical_ids_when_writer_changes(
