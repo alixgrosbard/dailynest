@@ -290,6 +290,9 @@ def test_persisted_receipt_accepts_verified_quote_split_by_source_link():
         target, 'action', 'action-1', source)
 
     assert receipt is not None
+    source['_source_receipt']['source_quote'] = 'RSVP, by Tuesday 9/22'
+    assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
+    source['_source_receipt']['source_quote'] = 'RSVP by Tuesday 9/22'
     source['body'] = 'RSVP for childcare at the school.'
     assert _source_receipt_for_item(target, 'action', 'action-1', source) is None
 

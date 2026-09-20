@@ -1459,6 +1459,13 @@ def _source_for_decision(fact, decision, current_sources):
 
 
 def _source_quote_is_present(source, quote):
+    quote = _normalized_quote(quote)
+    if not quote:
+        return False
+    haystack = _normalized_quote("\n".join(
+        str(source.get(key) or "") for key in ("subject", "body")))
+    if quote in haystack:
+        return True
     return _source_quote_in_body(
         "\n".join(str(source.get(key) or "") for key in ("subject", "body")),
         quote)

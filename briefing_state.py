@@ -135,25 +135,24 @@ def _clock_hhmm(value):
     return ''
 
 
+_SOURCE_WRAPPED_URL_RE = re.compile(
+    r'\(\s*(?:https?://|www\.)[^\s)\]>]+\s*\)', re.IGNORECASE)
 _SOURCE_URL_RE = re.compile(r'(?:https?://|www\.)[^\s)\]>]+', re.IGNORECASE)
 
 
 def _source_quote_in_body(body, quote):
     """Match exact quote words, allowing only an embedded URL as a gap."""
-    normalized_quote = ' '.join(''.join(
-        char if char.isalnum() else ' '
-        for char in str(quote or '').casefold()).split())
+    normalized_quote = re.sub(r'\s+', ' ', str(quote or '').strip()).casefold()
     if not normalized_quote:
         return False
     raw = str(body or '').casefold()
-    raw_words = ' '.join(''.join(
-        char if char.isalnum() else ' ' for char in raw).split())
-    if normalized_quote in raw_words:
+    raw_normalized = re.sub(r'\s+', ' ', raw).strip()
+    if normalized_quote in raw_normalized:
         return True
-    without_urls = _SOURCE_URL_RE.sub(' ', raw)
-    without_url_words = ' '.join(''.join(
-        char if char.isalnum() else ' ' for char in without_urls).split())
-    return normalized_quote in without_url_words
+    without_urls = _SOURCE_WRAPPED_URL_RE.sub(' ', raw)
+    without_urls = _SOURCE_URL_RE.sub(' ', without_urls)
+    without_urls = re.sub(r'\s+', ' ', without_urls).strip()
+    return normalized_quote in without_urls
 
 
 def _child(value):
