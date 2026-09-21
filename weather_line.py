@@ -65,8 +65,14 @@ from datetime import date as _date, datetime, timedelta
 FLAG = 'WEATHER_LINE_ENABLED'
 ACCOUNTS_ENV = 'WEATHER_LINE_ACCOUNTS'
 
-# Founder first, as she asked. The env list above may only narrow this.
-WEATHER_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Founder 2026-09-20, then 2026-09-21: "let's add to mine, jkafenbaym and
+# beckykatzdavis starting tomorrow." Same three accounts the day-highlights
+# pilot uses. The env list above may only narrow this, never widen it.
+WEATHER_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+})
 
 # Rendered marker so tests and graders can find the line without parsing
 # the surrounding inline styles.

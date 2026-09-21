@@ -23114,6 +23114,69 @@ def admin_weather_preview():
     }
 
 
+@app.route('/admin/weather/pilot')
+def admin_weather_pilot():
+    """Can we actually place every account the weather line is on for?
+
+    One read-only answer for the whole pilot: the flag, each account's
+    ZIP or school, whether we can place them, and the line their next
+    letter would carry. Built because a family we cannot place gets no
+    line and says nothing about it -- which is the right behaviour and
+    the wrong thing to discover from a silent letter.
+
+    Usage: /admin/weather/pilot?key=$ADMIN_KEY
+           optional: &live=1  actually fetch each forecast (slower)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import weather_line
+    import school_location
+    live = (request.args.get('live') or '').strip() == '1'
+    db = Database()
+    accounts = []
+    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+        user = db.get_user_by_email(email)
+        if not user:
+            accounts.append({'user': email, 'status': 'no such account'})
+            continue
+        children = db.get_user_children(user['id']) or []
+        zip_code, source = school_location.resolve_zip(user, children)
+        row = {
+            'user': email,
+            'flag_on_for_user': weather_line.enabled_for(email),
+            'typed_zip': user.get('zip_code') or None,
+            'schools_on_file': [c.get('school') for c in children
+                                if c.get('school')],
+            'placed_at': zip_code,
+            'location_source': source or None,
+        }
+        if not zip_code:
+            row['status'] = 'NO LINE — no ZIP typed and no school we can place'
+            row['fix'] = ('type a ZIP at /admin/weather/set-zip, or place '
+                          'their school at /admin/weather/set-school-zip')
+        elif live:
+            try:
+                import pytz
+                tz = pytz.timezone((user.get('timezone') or '').strip()
+                                   or 'America/New_York')
+                today = datetime.now(tz).date()
+            except Exception:
+                today = datetime.now().date()
+            line = weather_line.line_for(zip_code, today)
+            row['line'] = line
+            row['status'] = ('ok' if line
+                             else 'NO LINE — the forecast did not answer')
+        else:
+            row['status'] = 'placed; add &live=1 to see the real line'
+        accounts.append(row)
+    return {'flag_on': weather_line.enabled(),
+            'narrowed_by_env': (os.environ.get(weather_line.ACCOUNTS_ENV)
+                                or None),
+            'accounts': accounts}
+
+
 @app.route('/admin/weather/set-school-zip')
 def admin_weather_set_school_zip():
     """Place a SCHOOL on the map, so every family at it gets weather even

@@ -24,6 +24,7 @@ import weather_line as wl
 from digest_sender import DigestSender
 
 FOUNDER = 'alixgrosbard@gmail.com'
+FRIENDLY = 'beckykatzdavis@gmail.com'
 STRANGER = 'someone.else@example.com'
 ZIP = '10024'
 THURSDAY = date(2026, 9, 10)
@@ -86,12 +87,16 @@ def test_flag_is_off_by_default(monkeypatch):
     assert wl.enabled_for(FOUNDER) is False
 
 
-def test_flag_on_is_founder_only(monkeypatch):
+def test_flag_on_admits_the_pilot_and_nobody_else(monkeypatch):
+    # Founder 2026-09-21: her account plus Jordan and Becky. The same
+    # three the day-highlights pilot runs on.
     monkeypatch.setenv(wl.FLAG, '1')
     monkeypatch.delenv(wl.ACCOUNTS_ENV, raising=False)
-    assert wl.enabled_for(FOUNDER) is True
+    for allowed in (FOUNDER, FRIENDLY, 'jpkafenbaum@gmail.com'):
+        assert wl.enabled_for(allowed) is True, allowed
     assert wl.enabled_for(STRANGER) is False
     assert wl.enabled_for('') is False
+    assert len(wl.WEATHER_ALLOWLIST) == 3
 
 
 def test_accounts_env_can_only_narrow(monkeypatch):
