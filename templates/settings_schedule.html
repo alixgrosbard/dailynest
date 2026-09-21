@@ -97,6 +97,23 @@
             </select>
         </div>
 
+        {# ZIP code (2026-09-20). The only thing that tells us where a family
+           lives, so the briefing can say what to dress the kids in. Optional
+           and blank by default: no ZIP simply means no weather line. We never
+           derive it from the timezone -- Eastern covers Boston to Miami. #}
+        <div class="form-group">
+            <label for="zip_code">ZIP code <span class="text-muted" style="font-weight: 400;">(optional)</span></label>
+            <input type="text" id="zip_code" name="zip_code" inputmode="numeric"
+                   pattern="[0-9]{5}" maxlength="5" placeholder="10024"
+                   value="{{ user.zip_code or '' }}"
+                   style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5; margin: 8px 0 0;">
+                Add this and your briefing will tell you the morning and afternoon
+                temperature and what to put the kids in. Leave it blank and nothing
+                changes.
+            </p>
+        </div>
+
         <div class="form-group">
             <label for="digest_frequency">Frequency</label>
             {#- "Twice daily" is retired: new signups are no longer offered it
