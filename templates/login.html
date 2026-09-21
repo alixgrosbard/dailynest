@@ -208,7 +208,7 @@
         {% if gmail_retry|default(false) %}
         <div class="login-headline">We still need Gmail</div>
         {% elif v2 %}
-        <div class="login-headline login-headline-v2">Now let's find <em>your kids' emails.</em></div>
+        <div class="login-headline login-headline-v2">Let's find the <em>school emails</em> buried in your inbox.</div>
         {% elif kids_waiting|default(false) %}
         <div class="login-headline">{% if inapp|default(false) %}Open this in your browser{% else %}Connect Gmail{% endif %}</div>
         {% else %}
@@ -228,7 +228,7 @@
             {% elif kids_waiting|default(false) and inapp|default(false) %}
             <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
             {% elif v2 %}
-            <p>That's where school, camp, and activities send everything. Google will ask if we can view your Gmail. It's read-only: we can't send, delete, or move anything.</p>
+            <p>Permission slips, practice changes, pack lists — they all land in your Gmail. When you continue, Google will ask you to approve read-only access for DailyNest. Read-only means we can read messages, but we can't send, delete, or move anything, ever.</p>
             {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             {% else %}
@@ -265,11 +265,12 @@
                 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
                 <path fill="none" d="M0 0h48v48H0z"/>
             </svg>
-            {% if v2 %}Connect Gmail{% else %}Continue with Google{% endif %}
+            Continue with Google
         </a>
         {% endif %}
 
         {% if v2 %}
+        <p class="v2-under">We only use emails from school, camp, and activities. Everything else is ignored.</p>
         <p class="v2-under">30 days free. Use a school-only inbox if you have one.</p>
         <p class="v2-under"><a href="{{ url_for('signup_start') }}">Not ready? Start without Gmail</a> and forward or text things in.</p>
         <div class="v2-founder">
