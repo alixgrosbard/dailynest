@@ -422,6 +422,45 @@ def test_an_unreadable_board_is_never_a_clean_sweep(repo):
     assert 'notion is down' in out['reason']
 
 
+def test_one_unreadable_board_does_not_block_the_other(repo):
+    """The real first run: Cursor Tasks was not shared with the
+    integration, and aborting there would have left the whole Production
+    Log backlog untouched for a reason that has nothing to do with it."""
+
+    class HalfBroken(FakeNotion):
+        def query_database_pages(self, db):
+            if db == bs.CURSOR_TASKS_DB:
+                raise RuntimeError('Could not find database with ID')
+            return super().query_database_pages(db)
+
+    client = HalfBroken(cards=[_card('c1', bs.CARD_FROM, PR7)],
+                        rows=[_row('r1', bs.ROW_FROM, repo['B'])])
+    out = bs.sweep(client, deployed=repo['D'], repo_dir=repo['dir'],
+                   write=True, branch='main')
+
+    # The half it could prove got done...
+    assert client.writes == [('r1', bs.ROW_FIELD, bs.ROW_TO)]
+    assert len(out['rows']['moved']) == 1
+    # ...and the half it could not is named, not silently empty.
+    assert out['cards']['checked'] == 0
+    assert 'Could not find database' in out['cards']['error']
+    # The run is still not clean, so it retries rather than recording the
+    # deploy as swept.
+    assert out['ok'] is False
+    assert 'Cursor Tasks' in out['reason']
+
+
+def test_an_unopened_board_never_reads_as_having_nothing_waiting(repo):
+    """A failure returns None, not [] -- otherwise an outage on a board
+    would look exactly like a board with no work on it."""
+
+    class Broken:
+        def query_database_pages(self, db):
+            raise RuntimeError('boom')
+
+    assert bs._read_board(Broken(), bs.CURSOR_TASKS_DB)[0] is None
+
+
 # -------------------------------------------------- trigger + idempotency ---
 
 def test_the_trigger_is_the_running_commit_changing():

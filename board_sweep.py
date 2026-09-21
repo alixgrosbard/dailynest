@@ -550,6 +550,19 @@ def _left_alone(name, url, verdict, detail):
     return {'name': name, 'url': url, 'verdict': verdict, 'why': detail}
 
 
+def _read_board(client, db_id):
+    """Every row of one board, or (None, why it could not be read).
+
+    Returns None rather than [] on failure, so an outage can never be
+    mistaken for "that board had nothing waiting" -- which would read as a
+    clean sweep of a board we never actually opened.
+    """
+    try:
+        return client.query_database_pages(db_id), None
+    except Exception as e:
+        return None, str(e)
+
+
 def sweep(client, deployed=None, repo_dir=None, write=False,
           max_writes=DEFAULT_MAX_WRITES, run_at=None, branch='origin/main'):
     """Flip what the deployed commit proves, leave the rest, report both.
@@ -606,12 +619,20 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
 
     writes = 0
 
+    # The two boards are read INDEPENDENTLY. One being unreadable -- not
+    # shared with the integration, a Notion outage -- must not stop the
+    # other from being swept, because the work it can prove is still work
+    # it should do. The run is still `ok=False` and still records no
+    # marker, so it retries until both boards answer: a partial pass is
+    # reported as partial, never as a clean sweep.
+    problems = []
+
     # ---- Cursor Tasks: merged and waiting -> on the site ----------------
-    try:
-        cards = client.query_database_pages(CURSOR_TASKS_DB)
-    except Exception as e:
-        result['reason'] = f'could not read Cursor Tasks: {e}'
-        return result
+    cards, why = _read_board(client, CURSOR_TASKS_DB)
+    if cards is None:
+        cards = []
+        result['cards']['error'] = why
+        problems.append(f'could not read Cursor Tasks: {why}')
 
     for card in cards:
         props = card.get('properties') or {}
@@ -645,11 +666,11 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
             {'name': name, 'url': card.get('url'), 'why': detail})
 
     # ---- Production Log: verifying -> verified --------------------------
-    try:
-        rows = client.query_database_pages(PRODUCTION_LOG_DB)
-    except Exception as e:
-        result['reason'] = f'could not read the Production Log: {e}'
-        return result
+    rows, why = _read_board(client, PRODUCTION_LOG_DB)
+    if rows is None:
+        rows = []
+        result['rows']['error'] = why
+        problems.append(f'could not read the Production Log: {why}')
 
     for row in rows:
         props = row.get('properties') or {}
@@ -682,7 +703,8 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
         result['rows']['moved'].append(
             {'name': name, 'url': row.get('url'), 'why': detail})
 
-    result['ok'] = True
+    result['ok'] = not problems
+    result['reason'] = '; '.join(problems) or None
     result['writes'] = writes
     if run_at:
         result['run_at'] = run_at
@@ -733,18 +755,22 @@ def run_scheduled(force=False, write=True, repo_dir=None,
                    max_writes=max_writes, run_at=run_at)
 
     moved = len(result['cards']['moved']) + len(result['rows']['moved'])
-    if not result.get('ok'):
-        print(f"[board-sweep] could NOT establish the answer: "
-              f"{result.get('reason')}")
-        return result
-
     left = len(result['cards']['left']) + len(result['rows']['left'])
+
+    # Always say what was done, even on a partial run -- a board we could
+    # not open does not erase the work on the one we could.
     print(f"[board-sweep] deploy {deployed[:12]}: moved {moved} "
           f"({len(result['cards']['moved'])} cards, "
           f"{len(result['rows']['moved'])} log rows), left {left} alone, "
           f"history={result['history']}"
           + (' (write cap hit, continuing next tick)'
              if result.get('capped') else ''))
+
+    if not result.get('ok'):
+        # Never a clean claim, and never a marker: this retries until every
+        # board answers.
+        print(f"[board-sweep] INCOMPLETE, will retry: {result.get('reason')}")
+        return result
 
     if write and not result.get('capped'):
         write_state(deployed, run_at,
