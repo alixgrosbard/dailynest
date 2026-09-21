@@ -108,12 +108,122 @@ def _same_game_target(action, events):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def build_context_rows(events, actions, visible):
+# A to-do nests under an event by its own words only when the event's
+# distinctive words are mostly there: at least this many shared words and
+# at least this share of the event's words. Founder 2026-09-21 (Meg
+# Vlasto's Sunday letter): "make sure context is not a separate event,
+# it's under the event."
+NAMED_MIN_SHARED = 2
+NAMED_MIN_COVERAGE = 0.5
+
+
+def _compatible_or_unlabelled(event, action):
+    """The explicit rule needs the kids to agree exactly. For an inferred
+    link a school-wide event (blank / Family) may carry one kid's to-do
+    and a kid's event may carry an unlabelled to-do; two DIFFERENT named
+    kids never nest."""
+    if _compatible_child(event, action):
+        return True
+    event_child = _text(event.get('child'))
+    action_child = _text(action.get('child'))
+    generic = _GENERIC_AUDIENCE | {'family'}
+    if event_child in generic or action_child in generic:
+        return True
+    return False
+
+
+def _named_tokens(title, kid_names, org_names):
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return frozenset()
+    bare = _rh.strip_org_prefix(str(title or ''), org_names)
+    return _rh.significant_tokens(bare, kid_names, org_names)
+
+
+def _named_event_target(action, events, kid_names=(), org_names=()):
+    """The one event a to-do is plainly about, read off its own words.
+
+    "Send Eddie in athletic shoes for Green Chimneys" and "Complete Green
+    Chimneys dismissal form" belong under "Green Chimneys field trip";
+    "RSVP to Aiden's 10th birthday party" belongs under the party. The
+    writer is asked for ``related_event_title`` and often leaves it out,
+    so the words decide, conservatively: the event is dated, the to-do is
+    due on or before it (or undated), the kids do not disagree, neither
+    side carries a status word the other lacks, the event's distinctive
+    words (org prefix, kid names, years and stopwords aside) are at least
+    half present in the to-do with at least two shared, and exactly one
+    event qualifies. Anything less stays a standalone row.
+    """
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return None
+    task = str(action.get('task') or '').strip()
+    action_tokens = _named_tokens(task, kid_names, org_names)
+    if len(action_tokens) < NAMED_MIN_SHARED:
+        return None
+    action_day = _day(action.get('deadline'))
+    matches = []
+    for event in events:
+        event_day = _day(event.get('date'))
+        if not event_day or _event_is_terminal(event):
+            continue
+        if action_day and action_day > event_day:
+            continue
+        if not _compatible_or_unlabelled(event, action):
+            continue
+        best = 0.0
+        for title in _event_titles(event):
+            if _rh.status_conflict(title, task):
+                continue
+            event_tokens = _named_tokens(title, kid_names, org_names)
+            if len(event_tokens) < NAMED_MIN_SHARED:
+                continue
+            shared = event_tokens & action_tokens
+            if len(shared) < NAMED_MIN_SHARED:
+                continue
+            best = max(best, len(shared) / float(len(event_tokens)))
+        if best >= NAMED_MIN_COVERAGE:
+            matches.append(event)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _labelled_kids(rows):
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return ()
+    names = set()
+    for row in rows:
+        for name in _rh.kid_set(str(row.get('child') or '')):
+            names.add(name)
+    return sorted(names)
+
+
+def _is_game_duty(action):
+    """A snack / carpool / gear duty for a team game belongs to the strict
+    same-day game rule above, never to the looser word match."""
+    try:
+        from oneshot_digest import _one_brain_game_row_kind
+    except Exception:
+        return False
+    action_as_event = dict(action, title=action.get('task') or '',
+                           date=_day(action.get('deadline')))
+    try:
+        return _one_brain_game_row_kind(action_as_event) == 'duty'
+    except Exception:
+        return False
+
+
+def build_context_rows(events, actions, visible, kid_names=(), org_names=()):
     """Return ``(event_copies, standalone_action_copies)`` for one letter.
 
     ``visible`` is the caller's canonical parent-state rule.  Hidden/done
     rows remain absent; a task with an invalid, ambiguous, or unavailable
-    target stays standalone.  No input object is changed.
+    target stays standalone.  No input object is changed. ``kid_names`` /
+    ``org_names`` sharpen the word match for an inferred link; when the
+    caller has no roster the kid labels on the rows themselves stand in.
     """
     event_copies = [dict(event) for event in (events or [])
                     if isinstance(event, dict) and visible(event)]
@@ -124,10 +234,15 @@ def build_context_rows(events, actions, visible):
     action_copies = [dict(action) for action in (actions or [])
                      if isinstance(action, dict) and visible(action)]
     attached = set()
+    kid_names = list(kid_names or ()) or _labelled_kids(event_copies + action_copies)
+    org_names = list(org_names or ())
     for action_index, action in enumerate(action_copies):
         target = _explicit_target(action, event_copies)
         if target is None and not _has_explicit_relation(action):
             target = _same_game_target(action, event_copies)
+        if (target is None and not _has_explicit_relation(action)
+                and not _is_game_duty(action)):
+            target = _named_event_target(action, event_copies, kid_names, org_names)
         if target is None:
             continue
         target.setdefault('_context_actions', []).append(action)

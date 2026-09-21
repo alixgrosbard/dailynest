@@ -374,3 +374,45 @@ def test_one_word_title_needs_the_clock_to_agree():
         _ev('ECFS Picnic', '2026-09-26', '', time='11:30 AM'),
         _ev('ECFS Homecoming 2026', '2026-09-26', '', time='11:30 AM'),
         'event', [], orgs)
+
+
+def test_school_wide_closure_folded_with_a_kid_row_loses_the_kid_pill():
+    """Founder 2026-09-21: "why would school closed just be Eddie? We set
+    it so it is blank when unsure. She has 3 kids at the same school."
+    The writer's row was the fold survivor, so its Eddie pill rode out
+    on top of the calendar's three-kid audience."""
+    published = _published_closure(
+        'ECFS: Yom Kippur (school closed)', '2026-09-21',
+        ['Eddie', 'Louie', 'Charlie'])
+    published['child'] = 'Family'
+    writer = _ev('Yom Kippur - school closed', '2026-09-21', 'Eddie',
+                 sender='Fieldston Middle <news@ecfs.org>', sid='g3')
+    parsed = {'events': [published, writer], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, _MEG_KIDS, '2026-09-20')
+    assert len(parsed['events']) == 1
+    assert rh.kid_set(parsed['events'][0]['child']) == frozenset()
+
+
+def test_closure_pilled_one_sibling_at_a_shared_school_goes_blank():
+    kids = [{'name': 'Ana', 'school': 'PS 41'}, {'name': 'Ben', 'school': 'PS 41'},
+            {'name': 'Cal', 'school': 'Riverside Day School'}]
+    parsed = {'events': [
+        _ev('No school - Rosh Hashanah', '2026-09-23', 'Ana', sid='g9'),
+        # Cal is the only registered kid at Riverside: the pill is sure.
+        _ev('No school - Rosh Hashanah', '2026-09-23', 'Cal', sid='g10',
+            location='Riverside Day School'),
+    ], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, kids, '2026-09-20')
+    by_kid = {r['child'] for r in parsed['events']}
+    assert 'Ana' not in by_kid and 'Cal' in by_kid
+
+
+def test_a_closure_that_names_the_kid_or_a_grade_keeps_its_pill():
+    kids = [{'name': 'Ana', 'school': 'PS 41'}, {'name': 'Ben', 'school': 'PS 41'}]
+    parsed = {'events': [
+        _ev('Kindergarten closed Friday for screening', '2026-09-25', 'Ana', sid='g11'),
+        _ev("No school for Ana's class (teacher conference)", '2026-09-28', 'Ana', sid='g12'),
+        _ev('Fall Picnic', '2026-09-26', 'Ana', sid='g13'),
+    ], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, kids, '2026-09-20')
+    assert [r['child'] for r in parsed['events']] == ['Ana', 'Ana', 'Ana']
