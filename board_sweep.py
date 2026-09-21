@@ -233,35 +233,73 @@ def _is_shallow(repo_dir=None):
     return (out or '').strip() == 'true'
 
 
+def _commit_count(repo_dir=None):
+    """How many commits this checkout can actually see. 0 if it cannot say."""
+    out, _ = _git(['rev-list', '--count', 'HEAD'], repo_dir=repo_dir,
+                  timeout=30)
+    try:
+        return int((out or '0').strip())
+    except ValueError:
+        return 0
+
+
 def ensure_history(repo_dir=None, deepen=DEEPEN_COMMITS):
-    """Deepen a shallow checkout once, so ancestry is answerable.
+    """Get enough history that ancestry is answerable. Once per process.
 
-    Render clones shallow. On a shallow graph an old-but-live commit is
-    absent, and `--is-ancestor` would answer "no" for a change that has
-    been on the site for weeks -- the one way this module could lie. So we
-    deepen before judging anything, at most once per process.
+    Render checks out SHALLOW. On a shallow graph an old-but-live commit
+    is simply absent, and `--is-ancestor` would answer "no" for a change
+    that has been on the site for weeks -- the one way this module could
+    lie. It does not lie, because an unresolvable commit reads `unknown`
+    and its row is left alone; but a permanently shallow checkout means
+    the backlog can never drain, so getting real history is the whole
+    difference between a sweep that works and one that only ever abstains.
 
-    Returns 'full', 'deepened', or 'shallow' (we tried and could not).
-    A 'shallow' answer does not stop the sweep: it makes old commits read
-    as `unknown`, which leaves their rows alone and says why.
+    `--unshallow` first, because `--deepen` on a repo with thousands of
+    commits leaves it shallow anyway and there is no depth that is
+    reliably "enough". `--deepen` is the fallback for when unshallow is
+    refused.
+
+    Returns 'full', 'deepened' (more history than before, still not all),
+    or 'shallow' (no more than we started with). ALWAYS logs the commit
+    count before and after plus any git complaint, because the first live
+    run reported `history=shallow` with no error at all and there was no
+    way to tell a refused fetch from one that quietly did nothing.
     """
     if _HISTORY_STATE['checked']:
         return _HISTORY_STATE['depth']
     _HISTORY_STATE['checked'] = True
+
     if not _is_shallow(repo_dir):
         _HISTORY_STATE['depth'] = 'full'
         return 'full'
-    _, why = _git(['fetch', f'--deepen={int(deepen)}', '--quiet'],
-                  repo_dir=repo_dir, timeout=300)
-    if why or _is_shallow(repo_dir):
-        # Still shallow is fine and common; say so rather than guessing.
-        _HISTORY_STATE['depth'] = 'shallow'
-        if why:
-            print(f"[board-sweep] could not deepen history ({why}); old "
-                  f"commits will read as unknown, not as not-live")
-        return 'shallow'
-    _HISTORY_STATE['depth'] = 'deepened'
-    return 'deepened'
+
+    before = _commit_count(repo_dir)
+    _, why = _git(['fetch', '--unshallow', '--quiet'], repo_dir=repo_dir,
+                  timeout=600)
+    if why:
+        _, why2 = _git(['fetch', f'--deepen={int(deepen)}', '--quiet'],
+                       repo_dir=repo_dir, timeout=300)
+        why = f'unshallow: {why}; deepen: {why2}' if why2 else f'{why} (deepen worked)'
+
+    after = _commit_count(repo_dir)
+    still_shallow = _is_shallow(repo_dir)
+    if not still_shallow:
+        depth = 'full'
+    elif after > before:
+        depth = 'deepened'
+    else:
+        depth = 'shallow'
+
+    print(f"[board-sweep] history: {before} -> {after} commits, "
+          f"shallow={still_shallow}, result={depth}"
+          + (f" | git said: {why}" if why else ""))
+    if depth == 'shallow':
+        print("[board-sweep] no more history than we started with, so any "
+              "commit older than this checkout reads as unknown and its "
+              "row is left alone. Nothing is flipped on a guess.")
+
+    _HISTORY_STATE['depth'] = depth
+    return depth
 
 
 def resolve_commit(sha, repo_dir=None):

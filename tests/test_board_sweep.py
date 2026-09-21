@@ -501,3 +501,73 @@ def test_turning_it_off_stops_it_before_it_reads_anything(monkeypatch):
     monkeypatch.setenv('BOARD_SWEEP_ENABLED', '0')
     out = bs.run_scheduled()
     assert out['skipped'] is True
+
+
+# ------------------------------------------------------- history depth ---
+
+def test_a_full_checkout_is_left_alone(repo, monkeypatch):
+    """The test repo is not shallow, so nothing should be fetched."""
+    bs._HISTORY_STATE.update({'checked': False, 'depth': 'unknown'})
+    calls = []
+    real_git = bs._git
+
+    def spy(args, **kw):
+        calls.append(list(args))
+        return real_git(args, **kw)
+
+    monkeypatch.setattr(bs, '_git', spy)
+    assert bs.ensure_history(repo['dir']) == 'full'
+    assert not any(a[0] == 'fetch' for a in calls)
+
+
+def test_a_shallow_checkout_that_gains_nothing_says_shallow(repo, monkeypatch):
+    """The live first run: git exited 0 and deepened nothing, and the old
+    code could not tell that from a refused fetch."""
+    bs._HISTORY_STATE.update({'checked': False, 'depth': 'unknown'})
+    monkeypatch.setattr(bs, '_is_shallow', lambda d=None: True)
+    monkeypatch.setattr(bs, '_commit_count', lambda d=None: 1)
+    monkeypatch.setattr(bs, '_git', lambda args, **kw: ('', None))
+    assert bs.ensure_history(repo['dir']) == 'shallow'
+
+
+def test_a_shallow_checkout_that_gains_history_says_deepened(repo, monkeypatch):
+    bs._HISTORY_STATE.update({'checked': False, 'depth': 'unknown'})
+    counts = iter([1, 900])
+    monkeypatch.setattr(bs, '_is_shallow', lambda d=None: True)
+    monkeypatch.setattr(bs, '_commit_count', lambda d=None: next(counts))
+    monkeypatch.setattr(bs, '_git', lambda args, **kw: ('', None))
+    assert bs.ensure_history(repo['dir']) == 'deepened'
+
+
+def test_unshallow_is_tried_before_deepen(repo, monkeypatch):
+    bs._HISTORY_STATE.update({'checked': False, 'depth': 'unknown'})
+    fetches = []
+    monkeypatch.setattr(bs, '_is_shallow', lambda d=None: True)
+    monkeypatch.setattr(bs, '_commit_count', lambda d=None: 1)
+
+    def fake(args, **kw):
+        if args and args[0] == 'fetch':
+            fetches.append(args[1])
+        return ('', None)
+
+    monkeypatch.setattr(bs, '_git', fake)
+    bs.ensure_history(repo['dir'])
+    assert fetches == ['--unshallow']
+
+
+def test_a_refused_unshallow_falls_back_to_deepen(repo, monkeypatch):
+    bs._HISTORY_STATE.update({'checked': False, 'depth': 'unknown'})
+    fetches = []
+    monkeypatch.setattr(bs, '_is_shallow', lambda d=None: True)
+    monkeypatch.setattr(bs, '_commit_count', lambda d=None: 1)
+
+    def fake(args, **kw):
+        if args and args[0] == 'fetch':
+            fetches.append(args[1])
+            if args[1] == '--unshallow':
+                return (None, 'git failed: --unshallow on a complete repository')
+        return ('', None)
+
+    monkeypatch.setattr(bs, '_git', fake)
+    bs.ensure_history(repo['dir'])
+    assert fetches == ['--unshallow', f'--deepen={bs.DEEPEN_COMMITS}']
