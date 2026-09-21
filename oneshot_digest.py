@@ -11053,12 +11053,22 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                 continue
             if proof and not id_exact and date and not rd:
                 continue
+            # THE PILL IS A CLAIM; STORE IDENTITY IS A DIFFERENT QUESTION.
+            # `_one_brain_audit_kid_pills` blanks a pill the row cannot
+            # prove, and a blanked pill must not cost the row its own
+            # stored twin (and with it the real "See email" link). The
+            # label it wore before the audit still matches here.
             item_child = str(item.get('child') or '').strip().casefold()
+            item_children = {item_child}
+            was = str(item.get('_kid_tag_was') or '').strip().casefold()
+            if was:
+                item_children.add(was)
             row_child = str(row.get('child_name') or row.get('child')
                             or '').strip().casefold()
-            if id_exact and item_child != row_child:
+            if id_exact and row_child not in item_children:
                 continue
-            if not id_exact and item_child and row_child and item_child != row_child:
+            if (not id_exact and item_child and row_child
+                    and row_child not in item_children):
                 continue
             if kind == 'event':
                 item_clock = _parse_clock_to_hhmm(item.get('time'))
@@ -11774,72 +11784,282 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
-_CLOSURE_SCOPE_WORD_RE = re.compile(
-    r"\b(?:grade|grades|kindergarten|pre-?k|nursery|lower|middle|upper|"
-    r"division|campus|\d+(?:st|nd|rd|th)|k-\d+|[1-9]|1[0-2])\b", re.I)
+# A grade or a division in the row's own words says the row is one SLICE
+# of the school, not the whole of it -- "Kindergarten closed Friday for
+# screening" is one kid's day, and the writer read the kid off the grade
+# exactly the way we want it to. Deliberately narrow: a bare "Middle" or
+# "Lower" is half the school names in New York ("Fieldston Middle"), so
+# the school's own name is subtracted before this is read and a division
+# word only counts with "school" or "division" behind it.
+_KID_SCOPE_WORD_RE = re.compile(
+    r"\b(?:pre-?k|kindergarten|nursery|"
+    r"\d{1,2}(?:st|nd|rd|th)\s+grade|grades?\s+\d{1,2}|"
+    r"(?:lower|middle|upper)\s+(?:school|division)|"
+    r"\d{1,2}[a-z]\b|k-\d{1,2})\b", re.I)
 
 
-def _one_brain_blank_school_wide_closure_pills(parsed, children):
-    """A no-school day pilled with ONE kid, when the school it closes has
-    siblings too, loses the pill (founder 2026-09-21: blank when unsure).
+def _one_brain_scope_words(row, text_key, children):
+    """The row's words with every school name subtracted.
 
-    Two proofs that the closure is school-wide, either is enough:
-      (a) the row carries (or folded with) a published calendar whose
-          audience names two or more kids -- the merged row keeps the
-          calendar's own label (Family, which renders as no pill);
-      (b) two or more registered kids share the pilled kid's registered
-          school -- the row goes blank (Unknown).
-    Never touched: a row whose own words name the kid or a grade /
-    division ("Kindergarten closed Friday for screening" is one kid's
-    day and the writer deduced the kid from the grade), a curated row,
-    or a row that is not a closure at all.
+    A school's own name carries division words ("Fieldston Middle",
+    "Riverside Lower School") that say nothing about which child this row
+    is for. Reading them as scope is how the anchor row kept its pill.
+    """
+    words = _one_brain_pill_evidence(row, text_key)
+    title = str(row.get(text_key) or row.get('title') or row.get('task') or '')
+    names = [str(row.get('location') or ''),
+             str(row.get('_school_calendar_key') or ''),
+             str(row.get('school_calendar_key') or '')]
+    if ':' in title:
+        names.append(title.split(':', 1)[0])
+    for child in children or []:
+        if isinstance(child, dict):
+            names.append(str(child.get('school') or ''))
+    for name in names:
+        name = ' '.join(str(name or '').split()).strip()
+        if len(name) < 3:
+            continue
+        words = re.sub(re.escape(name), ' ', words, flags=re.I)
+    return words
+
+
+def _one_brain_pill_evidence(row, text_key=''):
+    """Everything THIS ROW says about itself.
+
+    The kid tag is judged on the row's own evidence and nothing else: its
+    title, its detail line, its place, the sender's verbatim subject, and
+    any quote the writer cited from the source mail. Yesterday's pill is
+    not evidence; neither is a sibling row.
+    """
+    keys = ('title', 'task', 'change', 'item', 'description', 'location',
+            'source_subject', 'source_quote', 'quote', 'evidence',
+            'source_excerpt')
+    if text_key and text_key not in keys:
+        keys = (text_key,) + keys
+    return ' '.join(str(row.get(k) or '') for k in keys)
+
+
+def _one_brain_roster_firsts(children):
+    """Registered first names, in roster order, deduped."""
+    out = []
+    seen = set()
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        if first and first.lower() not in seen:
+            seen.add(first.lower())
+            out.append(first)
+    return out
+
+
+def _one_brain_registered_schools(children):
+    """{canonical school key: [registered first names]}."""
+    import school_calendar as _sc
+    out = {}
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip()
+        school = str(child.get('school') or '').strip()
+        key = _sc.school_key(school) if school else ''
+        if name and key:
+            out.setdefault(key, []).append(name.split()[0])
+    return out
+
+
+def _one_brain_calendar_audience(row, roster):
+    """Registered first names the published calendar itself names."""
+    audience = row.get('_school_calendar_children')
+    if not isinstance(audience, list):
+        try:
+            audience = json.loads(row.get('school_calendar_audience') or '[]')
+        except (TypeError, ValueError):
+            audience = []
+    if not isinstance(audience, list):
+        return []
+    want = {str(n or '').strip().split()[0].lower()
+            for n in audience if str(n or '').strip()}
+    return [first for first in roster if first.lower() in want]
+
+
+def _one_brain_named_school_kid(row, text_key, children, roster):
+    """The registered first name of the only kid at the school this row names.
+
+    The mirror of the school-wide rule, and the same evidence read the
+    other way: "No school - Rosh Hashanah" at Riverside Day School is
+    Cal's day when Cal is the only registered kid at Riverside. Two
+    siblings there and it proves nothing. Pure; returns '' on anything
+    it cannot place.
     """
     import school_calendar as _sc
-    import row_hygiene as _rh
+    schools = _one_brain_registered_schools(children)
+    title = str(row.get(text_key) or row.get('title') or row.get('task') or '')
+    candidates = [row.get('_school_calendar_key'),
+                  row.get('school_calendar_key'),
+                  row.get('location')]
+    if ':' in title:
+        candidates.append(title.split(':', 1)[0])
+    for candidate in candidates:
+        candidate = str(candidate or '').strip()
+        if not candidate:
+            continue
+        names = schools.get(_sc.school_key(candidate)) or []
+        if len(names) == 1:
+            first = names[0]
+            return next((n for n in roster if n.lower() == first.lower()), '')
+    return ''
 
-    roster = [c for c in (children or []) if isinstance(c, dict)
-              and str(c.get('name') or '').strip()]
-    by_name = {str(c.get('name')).strip().lower(): c for c in roster}
-    school_keys = {}
-    for c in roster:
-        school = str(c.get('school') or '').strip()
-        key = _sc.school_key(school) if school else ''
-        if key:
-            school_keys.setdefault(key, set()).add(str(c.get('name')).strip())
+
+def _one_brain_school_wide_label(row, text_key, children, pill_kids, roster):
+    """A whole-school day at a school two registered kids attend is NEVER
+    one kid's row (founder 2026-09-21, off Meg Vlasto's delivered Sunday
+    letter: "why would school closed just be Eddie? ... She has 3 kids at
+    the same school").
+
+    Returns the label the row should wear -- Family when every registered
+    kid is in scope, otherwise the names of the kids who are -- or None
+    when the row is not provably school-wide.
+    """
+    import school_calendar as _sc
+    from attribution_rules import is_all_school_title
+
+    title = str(row.get(text_key) or row.get('title') or row.get('task') or '')
+    kind = row.get('_school_calendar_kind') or _sc.classify(title)
+    if kind != 'no_school' and not is_all_school_title(title):
+        return None
+    if _KID_SCOPE_WORD_RE.search(
+            _one_brain_scope_words(row, text_key, children)):
+        return None
+
+    schools = _one_brain_registered_schools(children)
+    names = _one_brain_calendar_audience(row, roster)
+    if len(names) < 2:
+        key = ''
+        candidates = [row.get('_school_calendar_key'),
+                      row.get('school_calendar_key'),
+                      row.get('location')]
+        if ':' in title:
+            candidates.append(title.split(':', 1)[0])
+        for candidate in candidates:
+            candidate = str(candidate or '').strip()
+            if candidate and _sc.school_key(candidate) in schools:
+                key = _sc.school_key(candidate)
+                break
+        if not key and pill_kids:
+            for child in children or []:
+                if not isinstance(child, dict):
+                    continue
+                first = str(child.get('name') or '').strip().split()[:1]
+                if first and first[0].lower() in pill_kids:
+                    key = _sc.school_key(str(child.get('school') or '').strip())
+                    break
+        names = [n for n in roster
+                 if n.lower() in {m.lower() for m in (schools.get(key) or ())}]
+    if len(names) < 2:
+        return None
+    return 'Family' if len(names) == len(roster) else ','.join(names)
+
+
+def _one_brain_audit_kid_pills(parsed, children):
+    """ONE RULE FOR EVERY KID TAG IN THE LETTER (founder 2026-09-21).
+
+    A single kid's name only when the row's OWN evidence names that kid --
+    the name itself, a parent-typed nickname, a grade or division that
+    fits exactly one registered kid, a parent-typed programme only one kid
+    is signed up for, or a published calendar that says who it is for.
+    Family (or all the kids' names) when the words say the whole household
+    or every kid. Otherwise BLANK, which the one-brain renderer prints as
+    no pill at all.
+
+    One pass, after every fold, over every row whatever wrote its pill:
+    the writer, a store-carried row, the published-calendar injection, a
+    checker relabel, or a fold survivor that inherited its twin's name.
+    Blank is the default and the safest. Never FILLS a name. A curated
+    row and a parent's own retag are never touched. Fail-open per row.
+    """
+    import row_hygiene as _rh
+    from attribution_rules import (
+        _BLANK_UNSURE_FAMILY_BUCKETS, _roster_first_names_in_text,
+        attribution_ok_for_child, unique_kid_from_registered_program)
+
+    roster_children = [c for c in (children or []) if isinstance(c, dict)
+                       and str(c.get('name') or '').strip()]
+    roster = _one_brain_roster_firsts(roster_children)
     changed = 0
-    for row in parsed.get('events') or []:
-        if not isinstance(row, dict) or _rh.is_curated(row):
-            continue
-        kind = row.get('_school_calendar_kind') or _sc.classify(row.get('title'))
-        if kind != 'no_school':
-            continue
-        kids = _rh.kid_set(str(row.get('child') or ''))
-        if len(kids) != 1:
-            continue
-        kid = next(iter(kids))
-        words = ' '.join(str(row.get(f) or '') for f in ('title', 'description'))
-        if re.search(r"\b" + re.escape(kid) + r"\b", words, re.I):
-            continue
-        if _CLOSURE_SCOPE_WORD_RE.search(words):
-            continue
-        audience = row.get('_school_calendar_children')
-        names = {str(n).strip() for n in audience if str(n).strip()} \
-            if isinstance(audience, list) else set()
-        label = None
-        if len(names) >= 2:
-            label = 'Family'
-        else:
-            child = by_name.get(kid)
-            school = str((child or {}).get('school') or '').strip()
-            key = _sc.school_key(school) if school else ''
-            if key and len(school_keys.get(key) or ()) >= 2:
-                label = 'Unknown'
-        if label is None:
-            continue
-        print(f"[one-brain] school-wide closure: dropped the {row.get('child')!r} pill "
-              f"off {str(row.get('title') or '')[:80]!r}")
-        row['child'] = label
-        changed += 1
+    for bucket, text_key in _BLANK_UNSURE_FAMILY_BUCKETS:
+        for row in parsed.get(bucket) or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                # A person already answered this question.
+                if _rh.is_curated(row) or row.get('kid_write_source') == 'user':
+                    continue
+                field = 'child' if row.get('child') is not None else (
+                    'child_name' if row.get('child_name') is not None
+                    else 'child')
+                pill = str(row.get(field) or row.get('child')
+                           or row.get('child_name') or '').strip()
+                title = str(row.get(text_key) or row.get('title')
+                            or row.get('task') or '')
+                words = _one_brain_pill_evidence(row, text_key)
+                kids = _rh.kid_set(pill)
+                named = {n.lower()
+                         for n in _roster_first_names_in_text(
+                             words, roster_children)}
+
+                label = None
+                wide = _one_brain_school_wide_label(
+                    row, text_key, roster_children, kids, roster)
+                if wide is not None and len(named) != 1:
+                    # School-wide beats whatever one name rode in on the
+                    # fold. A row whose own words name exactly one kid is
+                    # left alone -- the letter must not contradict itself.
+                    label = wide
+                elif not pill or pill.lower() in ('unknown', 'none', '?'):
+                    label = None
+                else:
+                    proved = attribution_ok_for_child(
+                        pill, row.get('source_subject') or '', title,
+                        ' '.join(str(row.get(k) or '') for k in (
+                            'description', 'location', 'source_quote',
+                            'quote', 'evidence', 'source_excerpt')),
+                        roster_children)
+                    if not proved:
+                        # The published calendar named its own audience.
+                        audience = _one_brain_calendar_audience(row, roster)
+                        if audience and kids <= {a.lower() for a in audience}:
+                            proved = True
+                    if not proved and len(kids) == 1:
+                        unique = unique_kid_from_registered_program(
+                            words, roster_children)
+                        proved = bool(unique) and unique.lower() in kids
+                    if not proved and len(kids) == 1:
+                        only = _one_brain_named_school_kid(
+                            row, text_key, roster_children, roster)
+                        proved = bool(only) and only.lower() in kids
+                    if not proved:
+                        label = 'Unknown'
+                if label is None or label == pill:
+                    continue
+                shown = 'no pill' if label == 'Unknown' else label
+                print(f'[one-brain] kid tag: {pill!r} -> {shown} on '
+                      f'{title[:80]!r}')
+                # Remember what it wore, so a blanked pill still finds
+                # its own stored twin (see attach_source_from_store).
+                # Display only reads `child`; nothing renders this.
+                if pill and not row.get('_kid_tag_was'):
+                    row['_kid_tag_was'] = pill
+                row[field] = label
+                if field == 'child' and row.get('child_name') is not None:
+                    row['child_name'] = label
+                elif field == 'child_name' and row.get('child') is not None:
+                    row['child'] = label
+                changed += 1
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag skipped on one row '
+                      f'(non-fatal): {_kt_e}')
     return changed
 
 
@@ -12348,14 +12568,16 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
 
-    # A SCHOOL-WIDE CLOSURE NEVER WEARS ONE KID'S PILL (Meg Vlasto,
-    # delivered 2026-09-20: "Yom Kippur - school closed" pilled Eddie
-    # while Louie and Charlie are at the same school). Founder: "We set
-    # it so it is blank when unsure. She has 3 kids at the same school."
+    # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
+    # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
+    # closed" pilled Eddie while Louie and Charlie are at the same
+    # school). A name only when this row's own evidence names that kid;
+    # Family or all the kids when it is the whole household; otherwise
+    # blank, which renders as no pill.
     try:
-        _one_brain_blank_school_wide_closure_pills(parsed, children)
+        _one_brain_audit_kid_pills(parsed, children)
     except Exception as _cl_e:
-        print(f'[one-brain] closure pill check skipped (non-fatal): {_cl_e}')
+        print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -13960,6 +14182,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _amendment_reread_error:
                     print('[briefing-state] amendment checkpoint re-read '
                           f'skipped: {_amendment_reread_error}')
+            # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
+            # AFTER the finalizer: the empty-letter store fill and the
+            # opening letters' second read both mint rows with a pill.
+            # Same function, same rule, idempotent -- a row the finalizer
+            # already judged passes through unchanged.
+            try:
+                _one_brain_audit_kid_pills(parsed, children)
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
