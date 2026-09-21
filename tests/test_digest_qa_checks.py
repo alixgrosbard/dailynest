@@ -13,6 +13,8 @@ from digest_qa_checks import (
     Finding,
     check_clip_size,
     check_uneven_distribution,
+    check_repeat_rows,
+    check_orphaned_context,
     CLIP_HTML_WARN_BYTES,
     GMAIL_CLIP_ENCODED_BYTES,
     GMAIL_CLIP_HTML_BYTES,
@@ -143,3 +145,120 @@ class TestUnevenDistribution:
             registered_kids=["Maya", "Leo"],
             baseline_counts={"Maya": 4, "Leo": 4},
         ) == []
+
+
+def _html_row(title, nested=False, date="Thu, Sep 25", time=""):
+    attrs = ' data-dn-one-brain-row="1"'
+    if nested:
+        attrs += ' data-dn-context-action="1"'
+    date_html = f'<div class="dn-row-date">{date}</div>' if date else ''
+    time_html = (f'<span class="dn-row-time"> &middot; {time}</span>'
+                 if time else '')
+    return (
+        f'<table class="dn-row"{attrs}>'
+        f'{date_html}'
+        f'<div class="dn-row-title">{title}{time_html}</div>'
+        f'</table>'
+    )
+
+
+class TestRepeatRows:
+    def test_exact_twin_on_the_same_day_flags(self):
+        # Jordan, Sunday HTML: the pediatric visit twice at 3:30.
+        html = (
+            _html_row('Pediatric appointment for Juju and Spencer',
+                      date='Tue, Sep 22', time='3:30 PM to 4:30 PM')
+            + _html_row('Pediatric appointment for Juju and Spencer',
+                        date='Tue, Sep 22', time='3:30 PM to 4:30 PM')
+        )
+        findings = check_repeat_rows(html, user='parent@example.com')
+        assert len(findings) == 1
+        assert findings[0].check_id == 'repeat_row'
+        assert 'Pediatric appointment' in findings[0].message
+
+    def test_same_school_closed_twice_in_two_wordings_flags(self):
+        html = (
+            _html_row('PS 267: Yom Kippur — schools closed', date='Mon, Sep 21')
+            + _html_row('PS 267: no school (Yom Kippur)', date='Mon, Sep 21')
+        )
+        assert len(check_repeat_rows(html)) == 1
+
+    def test_two_schools_closed_the_same_day_are_not_repeats(self):
+        html = (
+            _html_row('The Brearley School: Yom Kippur — school closed',
+                      date='Mon, Sep 21')
+            + _html_row('Brownstone School: closed for Yom Kippur',
+                        date='Mon, Sep 21')
+        )
+        assert check_repeat_rows(html) == []
+
+    def test_two_days_of_the_same_trip_are_not_repeats(self):
+        html = (
+            _html_row('Fieldston Middle: 7th Grade Green Chimneys trip',
+                      date='Mon, Sep 28')
+            + _html_row('Fieldston Middle: 7th Grade Green Chimneys trip',
+                        date='Wed, Sep 30')
+        )
+        assert check_repeat_rows(html) == []
+
+    def test_homecoming_with_and_without_the_year_flags(self):
+        html = (
+            _html_row('ECFS Homecoming 2026', date='Sat, Sep 26', time='11:30 AM')
+            + _html_row('ECFS Homecoming', date='Sat, Sep 26',
+                        time='11:30 AM to 4:30 PM')
+        )
+        assert len(check_repeat_rows(html)) == 1
+
+    def test_nested_todo_is_not_a_repeat_of_its_event(self):
+        html = (
+            _html_row("Aiden's 10th birthday party", date='Sun, Sep 27')
+            + _html_row("To do: RSVP to Aiden's 10th birthday party",
+                        nested=True, date='Due Sun, Sep 27')
+        )
+        assert check_repeat_rows(html) == []
+
+
+class TestOrphanedContext:
+    def test_rsvp_beside_the_party_flags(self):
+        html = (
+            _html_row("Aiden's 10th birthday party", date='Sun, Sep 27')
+            + _html_row("RSVP to Aiden's 10th birthday party", date='Sun, Sep 27')
+        )
+        findings = check_orphaned_context(html, user='parent@example.com')
+        assert len(findings) == 1
+        assert findings[0].check_id == 'orphaned_context'
+        assert 'RSVP' in findings[0].message
+
+    def test_nested_rsvp_is_clean(self):
+        html = (
+            _html_row("Aiden's 10th birthday party", date='Sun, Sep 27')
+            + _html_row("To do: RSVP to Aiden's 10th birthday party",
+                        nested=True, date='Due Sun, Sep 27')
+        )
+        assert check_orphaned_context(html) == []
+
+    def test_form_beside_the_trip_flags(self):
+        html = (
+            _html_row('Fieldston Middle: 7th Grade Green Chimneys trip',
+                      date='Mon, Sep 28')
+            + _html_row('Complete Green Chimneys dismissal form',
+                        date='Thu, Sep 24')
+        )
+        findings = check_orphaned_context(html)
+        assert len(findings) == 1
+        assert 'Green Chimneys' in findings[0].message
+
+    def test_unrelated_todo_is_clean(self):
+        html = (
+            _html_row("Aiden's 10th birthday party", date='Sun, Sep 27')
+            + _html_row('Return library books', date='Wed, Sep 24')
+        )
+        assert check_orphaned_context(html) == []
+
+    def test_next_year_enroll_is_not_orphaned_under_one_more_day(self):
+        html = (
+            _html_row('Ramapo: One More Day of Camp', date='Sun, Oct 4')
+            + _html_row('Enroll Louie in Ramapo 2027 during early enrollment',
+                        date='Sun, Sep 27')
+        )
+        assert check_orphaned_context(html) == []

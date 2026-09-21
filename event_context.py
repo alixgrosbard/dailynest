@@ -116,6 +116,27 @@ def _same_game_target(action, events):
 NAMED_MIN_SHARED = 2
 NAMED_MIN_COVERAGE = 0.5
 
+# A row that is the ask for an event, not the event itself. Founder
+# 2026-09-21, fleet-wide, graded off delivered Resend HTML: RSVP / form /
+# shoes / pay / sign shipped as their own rows next to the party, the
+# trip, Homecoming, Open School Night. Verbs only — the words still have
+# to name one event in this letter.
+CONTEXT_VERBS = frozenset({
+    'rsvp', 'complete', 'bring', 'send', 'pay', 'sign', 'fill', 'submit',
+    'wear', 'have', 'follow', 'tell', 'watch', 'enroll', 'enrol',
+    'confirm', 'email', 'get', 'register',
+})
+
+# One shared word is only a link when it is the event's own name
+# ("Homecoming", "Sukkot") and appears on exactly one happening. School,
+# night, camp, form, book are too common (library book vs Book Fair).
+WEAK_MATCH_TOKENS = frozenset({
+    'class', 'school', 'night', 'day', 'camp', 'meeting', 'event', 'family',
+    'grade', 'first', 'open', 'book', 'library', 'form', 'photo', 'email',
+    'letter', 'parent', 'student', 'childcare', 'invitation', 'tryout',
+    'try', 'out', 'game', 'practice', 'closed', 'closure',
+})
+
 
 def _compatible_or_unlabelled(event, action):
     """The explicit rule needs the kids to agree exactly. For an inferred
@@ -137,34 +158,84 @@ def _named_tokens(title, kid_names, org_names):
         import row_hygiene as _rh
     except Exception:
         return frozenset()
-    bare = _rh.strip_org_prefix(str(title or ''), org_names)
-    return _rh.significant_tokens(bare, kid_names, org_names)
+    raw = str(title or '')
+    bare = _rh.strip_org_prefix(raw, org_names)
+    tokens = _rh.significant_tokens(bare, kid_names, org_names)
+    # A school before the colon is place, not the happening. A program
+    # name is the happening ("Petite Ballet: first class", "Yorkville
+    # Nutcracker: audition") — keep those words so a shoes / RSVP /
+    # slippers row can find it. Graded off delivered Sunday HTML.
+    prefix = _rh.org_prefix(raw)
+    if prefix:
+        school, _qualifier = _rh._school_prefix(prefix, org_names)
+        if not school:
+            tokens = tokens | _rh.significant_tokens(prefix, kid_names, org_names)
+    return tokens
+
+
+def context_title(title):
+    """True when this row is the ask for an event (RSVP, form, shoes)."""
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return False
+    raw = str(title or '').strip()
+    if raw.lower().startswith('to do:'):
+        raw = raw[6:].strip()
+    return _rh.leading_verb(raw) in CONTEXT_VERBS
+
+
+def _content_tokens(title, kid_names, org_names):
+    """The to-do's substance: drop the ask-verb so 'RSVP to Homecoming'
+    can match a row that never says RSVP."""
+    return _named_tokens(title, kid_names, org_names) - CONTEXT_VERBS
+
+
+def _event_as_action(event):
+    """Display-only: a writer-minted RSVP event is a to-do underneath."""
+    action = dict(event)
+    title = str(event.get('title') or event.get('task') or '').strip()
+    action['task'] = title
+    if not str(action.get('deadline') or '').strip():
+        action['deadline'] = event.get('date') or ''
+    return action
+
+
+def _same_happening_key(event, kid_names):
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return (str(event.get('title') or ''), str(event.get('child') or ''))
+    kid = _rh.effective_kid(event, 'event', kid_names)
+    tokens = tuple(sorted(_named_tokens(event.get('title'), kid_names, ())))
+    return (tokens or _rh.same_fact_title(event.get('title') or ''), kid)
 
 
 def _named_event_target(action, events, kid_names=(), org_names=()):
     """The one event a to-do is plainly about, read off its own words.
 
     "Send Eddie in athletic shoes for Green Chimneys" and "Complete Green
-    Chimneys dismissal form" belong under "Green Chimneys field trip";
-    "RSVP to Aiden's 10th birthday party" belongs under the party. The
-    writer is asked for ``related_event_title`` and often leaves it out,
-    so the words decide, conservatively: the event is dated, the to-do is
-    due on or before it (or undated), the kids do not disagree, neither
-    side carries a status word the other lacks, the event's distinctive
-    words (org prefix, kid names, years and stopwords aside) are at least
-    half present in the to-do with at least two shared, and exactly one
-    event qualifies. Anything less stays a standalone row.
+    Chimneys dismissal form" belong under the Green Chimneys trip, even
+    when the trip's title also names the school and the grade. "RSVP to
+    Aiden's 10th birthday party" belongs under the party. Coverage is of
+    the TO-DO's words, not the event's: a long event title must not block
+    a short ask. Two copies of the same happening (a two-day trip) count
+    as one target — the earliest day — so they do not look ambiguous.
+    Two different kids' same-titled trips stay two. Anything less stays
+    a standalone row.
     """
     try:
         import row_hygiene as _rh
     except Exception:
         return None
-    task = str(action.get('task') or '').strip()
-    action_tokens = _named_tokens(task, kid_names, org_names)
-    if len(action_tokens) < NAMED_MIN_SHARED:
+    task = str(action.get('task') or action.get('title') or '').strip()
+    if task.lower().startswith('to do:'):
+        task = task[6:].strip()
+    content = _content_tokens(task, kid_names, org_names)
+    if not content:
         return None
-    action_day = _day(action.get('deadline'))
-    matches = []
+    action_day = _day(action.get('deadline') or action.get('date'))
+    scored = []
     for event in events:
         event_day = _day(event.get('date'))
         if not event_day or _event_is_terminal(event):
@@ -173,20 +244,56 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
             continue
         if not _compatible_or_unlabelled(event, action):
             continue
-        best = 0.0
+        best_shared = frozenset()
+        best_event_tokens = frozenset()
         for title in _event_titles(event):
-            if _rh.status_conflict(title, task):
+            # A canceled event must not collect the form. A to-do that
+            # only WATCHES for rain / a cancellation still belongs under
+            # the live event (Stellar Soccer, delivered Sunday HTML).
+            event_words = set(_rh._WORD_RE.findall(title.lower()))
+            if (event_words & _rh.STATUS_WORDS
+                    and _rh.status_conflict(title, task)):
                 continue
             event_tokens = _named_tokens(title, kid_names, org_names)
-            if len(event_tokens) < NAMED_MIN_SHARED:
+            if not event_tokens:
                 continue
-            shared = event_tokens & action_tokens
-            if len(shared) < NAMED_MIN_SHARED:
-                continue
-            best = max(best, len(shared) / float(len(event_tokens)))
-        if best >= NAMED_MIN_COVERAGE:
-            matches.append(event)
-    return matches[0] if len(matches) == 1 else None
+            shared = event_tokens & content
+            if len(shared) > len(best_shared):
+                best_shared = shared
+                best_event_tokens = event_tokens
+        if not best_shared:
+            continue
+        content_cover = len(best_shared) / float(len(content))
+        event_cover = (len(best_shared) / float(len(best_event_tokens))
+                       if best_event_tokens else 0.0)
+        distinctive = best_shared - WEAK_MATCH_TOKENS
+        if len(best_shared) >= NAMED_MIN_SHARED and (
+                content_cover >= NAMED_MIN_COVERAGE
+                or event_cover >= NAMED_MIN_COVERAGE):
+            scored.append((event, best_shared))
+        elif (len(best_shared) == 1 and distinctive
+                and content_cover >= NAMED_MIN_COVERAGE):
+            scored.append((event, best_shared))
+    if not scored:
+        return None
+    # "RSVP to Aiden's 10th birthday party" also shares birthday/party
+    # with Ian's party. Keep only the uniquely strongest match so a
+    # second kid's party does not make the link look ambiguous.
+    def _strength(shared):
+        return (len(shared - WEAK_MATCH_TOKENS), len(shared))
+    best = max(_strength(shared) for _event, shared in scored)
+    scored = [(event, shared) for event, shared in scored
+              if _strength(shared) == best]
+    groups = {}
+    for event, shared in scored:
+        groups.setdefault(_same_happening_key(event, kid_names), []).append(
+            (event, shared))
+    if len(groups) != 1:
+        return None
+    members = next(iter(groups.values()))
+    members.sort(key=lambda pair: (_day(pair[0].get('date')) or '9999',
+                                   str(pair[0].get('title') or '')))
+    return members[0][0]
 
 
 def _labelled_kids(rows):
@@ -236,27 +343,44 @@ def build_context_rows(events, actions, visible, kid_names=(), org_names=()):
     attached = set()
     kid_names = list(kid_names or ()) or _labelled_kids(event_copies + action_copies)
     org_names = list(org_names or ())
+    happening = [event for event in event_copies
+                 if not context_title(event.get('title'))]
+    context_events = [event for event in event_copies
+                      if context_title(event.get('title'))]
     for action_index, action in enumerate(action_copies):
-        target = _explicit_target(action, event_copies)
+        target = _explicit_target(action, happening)
         if target is None and not _has_explicit_relation(action):
-            target = _same_game_target(action, event_copies)
+            target = _same_game_target(action, happening)
         if (target is None and not _has_explicit_relation(action)
                 and not _is_game_duty(action)):
-            target = _named_event_target(action, event_copies, kid_names, org_names)
+            target = _named_event_target(action, happening, kid_names, org_names)
         if target is None:
             continue
         target.setdefault('_context_actions', []).append(action)
         attached.add(action_index)
 
-    for event in event_copies:
+    leftover_events = list(happening)
+    for event in context_events:
+        as_action = _event_as_action(event)
+        if _is_game_duty(as_action):
+            leftover_events.append(event)
+            continue
+        target = _named_event_target(as_action, happening, kid_names, org_names)
+        if target is None:
+            leftover_events.append(event)
+            continue
+        target.setdefault('_context_actions', []).append(as_action)
+
+    for event in leftover_events:
         nested = event.get('_context_actions') or []
         event_day = _day(event.get('date'))
-        deadlines = [_day(action.get('deadline')) for action in nested]
+        deadlines = [_day(action.get('deadline') or action.get('date'))
+                     for action in nested]
         deadlines = [day for day in deadlines if day]
         earliest = min([event_day] + deadlines) if event_day and deadlines else (
             min(deadlines) if deadlines else event_day)
         if earliest and event_day and earliest < event_day:
             event['_context_promoted'] = True
             event['_context_display_date'] = earliest
-    return event_copies, [action for index, action in enumerate(action_copies)
-                          if index not in attached]
+    return leftover_events, [action for index, action in enumerate(action_copies)
+                             if index not in attached]

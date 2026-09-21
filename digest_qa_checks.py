@@ -568,3 +568,133 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
                         can_pre_send=False,
                     ))
     return findings
+
+
+# ------------------------------------------------------------------ letter
+# rows (repeats + orphaned context)
+# Nightly QA, graded off the HTML a parent actually got. A repeat is the
+# same happening twice; an orphan is an RSVP / form / shoes row sitting
+# beside its event instead of under it. Founder 2026-09-21.
+
+_ROW_RE = re.compile(
+    r'<table class="dn-row"([^>]*)>(.*?)<div class="dn-row-title">(.*?)</div>',
+    re.I | re.S)
+_TAG_RE = re.compile(r'<[^>]+>')
+_DATE_RE = re.compile(r'class="dn-row-date">(.*?)</div>', re.I | re.S)
+_TIME_RE = re.compile(r'<span class="dn-row-time">(.*?)</span>', re.I | re.S)
+
+
+def _clean_html_text(value):
+    text = _TAG_RE.sub('', str(value or ''))
+    text = (text.replace('&middot;', '·').replace('&nbsp;', ' ')
+            .replace('&#39;', "'").replace('&#x27;', "'").replace('&amp;', '&'))
+    return ' '.join(text.split())
+
+
+def visible_letter_rows(html):
+    """``(title, nested, date, clock)`` for every one-brain row in the HTML."""
+    rows = []
+    for match in _ROW_RE.finditer(html or ''):
+        nested = 'data-dn-context-action' in (match.group(1) or '')
+        prefix = match.group(2) or ''
+        date_m = _DATE_RE.search(prefix)
+        date = _clean_html_text(date_m.group(1)) if date_m else ''
+        title_html = match.group(3) or ''
+        time_m = _TIME_RE.search(title_html)
+        clock_raw = _clean_html_text(time_m.group(1)) if time_m else ''
+        title_html = _TIME_RE.sub('', title_html)
+        title = _clean_html_text(title_html)
+        if not title:
+            continue
+        try:
+            import row_hygiene as _rh
+            clock = _rh.row_clock({'time': clock_raw}) if clock_raw else ''
+        except Exception:
+            clock = clock_raw
+        rows.append((title, nested, date, clock))
+    return rows
+
+
+def check_repeat_rows(html, user=""):
+    """The same happening twice in one letter, however it was worded.
+
+    Two days of one trip, or two schools closed for the same holiday, are
+    not repeats. Graded off delivered Sunday HTML (Jordan's two pediatric
+    rows; Meg's Homecoming with and without the year; Allison's Brearley
+    vs Brownstone Yom Kippur).
+    """
+    try:
+        import row_hygiene as _rh
+    except Exception:
+        return []
+    findings = []
+    seen = []
+    for title, nested, date, clock in visible_letter_rows(html):
+        if nested:
+            continue
+        key = _rh.same_fact_title(title)
+        tokens = _rh.significant_tokens(title)
+        for prev_title, prev_key, prev_tokens, prev_date, prev_clock in seen:
+            if date != prev_date:
+                continue
+            if clock and prev_clock and clock != prev_clock:
+                continue
+            if _rh.org_prefixes_conflict(title, prev_title):
+                continue
+            same = bool(key and key == prev_key)
+            same = same or bool(tokens and tokens == prev_tokens)
+            same = same or (
+                min(len(tokens), len(prev_tokens)) >= 3
+                and _rh.token_overlap(tokens, prev_tokens) >= 0.75)
+            if not same:
+                continue
+            findings.append(Finding(
+                check_id="repeat_row",
+                layer="gate",
+                severity="medium",
+                message=("This briefing said the same thing twice: "
+                         f"“{prev_title}” and “{title}”."),
+                user=user,
+                bucket="known",
+                can_pre_send=False,
+            ))
+            break
+        seen.append((title, key, tokens, date, clock))
+    return findings
+
+
+def check_orphaned_context(html, user=""):
+    """An RSVP / form / shoes row that belongs under an event in this letter."""
+    try:
+        import event_context as _ec
+    except Exception:
+        return []
+    rows = visible_letter_rows(html)
+    happening = []
+    for title, nested, _date, _clock in rows:
+        if nested or _ec.context_title(title):
+            continue
+        happening.append({
+            'title': title,
+            'date': '2099-01-01',
+            'child': '',
+        })
+    findings = []
+    for title, nested, _date, _clock in rows:
+        if nested or not _ec.context_title(title):
+            continue
+        action = {'task': title, 'deadline': '', 'child': ''}
+        target = _ec._named_event_target(action, happening)
+        if target is None:
+            continue
+        findings.append(Finding(
+            check_id="orphaned_context",
+            layer="gate",
+            severity="medium",
+            message=("A to-do is sitting beside its event instead of under it: "
+                     f"“{title}” belongs with “{target.get('title')}”."),
+            user=user,
+            bucket="known",
+            can_pre_send=False,
+        ))
+    return findings

@@ -21,6 +21,8 @@ from digest_qa_checks import (
     check_clip_size,
     check_uneven_distribution,
     check_camp_coverage,
+    check_repeat_rows,
+    check_orphaned_context,
     count_kids_without_camp,
 )
 from digest_spotcheck import review_digest
@@ -1600,6 +1602,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
 
         findings = []
         findings += check_clip_size(html, user=email)
+        findings += check_repeat_rows(html, user=email)
+        findings += check_orphaned_context(html, user=email)
 
         children = _safe(lambda: db.get_user_children(uid), [])
         events = _safe(lambda: db.get_week_ahead_events(uid), [])

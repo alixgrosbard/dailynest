@@ -7083,10 +7083,23 @@ class DigestSender:
         sequence = 0
         try:
             from event_context import build_context_rows
+            kid_names, org_names = [], []
+            try:
+                if self.db and self.user_id:
+                    for child in (self.db.get_user_children(self.user_id) or []):
+                        name = str((child or {}).get('name') or '').strip()
+                        if name:
+                            kid_names.append(name)
+                        school = str((child or {}).get('school') or '').strip()
+                        if school and school not in org_names:
+                            org_names.append(school)
+            except Exception:
+                pass
             context_events, context_actions = build_context_rows(
                 parsed_data.get('events') or [],
                 parsed_data.get('action_items') or [],
-                self._one_brain_row_is_visible)
+                self._one_brain_row_is_visible,
+                kid_names=kid_names, org_names=org_names)
         except Exception as context_error:
             print(f'[one-brain] event context skipped (non-fatal): {context_error}')
             context_events = [item for item in (parsed_data.get('events') or [])
