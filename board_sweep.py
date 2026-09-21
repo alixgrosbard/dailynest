@@ -125,9 +125,16 @@ _PR_URL_RE = re.compile(
 _MERGE_SUBJECT_RE = re.compile(r'^Merge pull request #(\d+)(?![0-9])')
 _SQUASH_SUBJECT_RE = re.compile(r'\(#(\d+)\)\s*$')
 
+# Git's own revert body line: `This reverts commit <full sha>.`
+_REVERTS_RE = re.compile(r'This reverts commit ([0-9a-f]{40})', re.IGNORECASE)
+
 # Set once per process by `ensure_history`, so a deploy deepens at most one
 # time however many ticks run against it.
 _HISTORY_STATE = {'checked': False, 'depth': 'unknown'}
+
+# Resolved commit SHAs, remembered for the life of the process. Positive
+# answers only -- see `resolve_commit`.
+_RESOLVED = {}
 
 
 def board_sweep_enabled():
@@ -257,13 +264,33 @@ def ensure_history(repo_dir=None, deepen=DEEPEN_COMMITS):
     return 'deepened'
 
 
-def commit_exists(sha, repo_dir=None):
-    """Can this repo resolve that SHA to a commit at all?"""
+def resolve_commit(sha, repo_dir=None):
+    """The full SHA this repo resolves `sha` to, or '' if it cannot.
+
+    Positive answers are remembered for the life of the process: git
+    objects are immutable, so a commit that resolved once always will.
+    A MISS is never cached, because `ensure_history` can deepen a shallow
+    checkout and make a previously-absent commit resolvable -- caching the
+    miss would freeze in the wrong answer, which for this module means
+    leaving a live row at Verifying forever.
+    """
     if not sha:
-        return False
+        return ''
+    key = (repo_dir or '', sha.lower())
+    hit = _RESOLVED.get(key)
+    if hit:
+        return hit
     out, _ = _git(['rev-parse', '--verify', '--quiet', f'{sha}^{{commit}}'],
                   repo_dir=repo_dir, timeout=20)
-    return bool((out or '').strip())
+    full = (out or '').strip().lower()
+    if full:
+        _RESOLVED[key] = full
+    return full
+
+
+def commit_exists(sha, repo_dir=None):
+    """Can this repo resolve that SHA to a commit at all?"""
+    return bool(resolve_commit(sha, repo_dir=repo_dir))
 
 
 def is_ancestor(sha, deployed, repo_dir=None):
@@ -300,7 +327,36 @@ def sha_liveness(sha, deployed, repo_dir=None):
     return 'unknown'
 
 
-def reverted_in(sha, deployed, repo_dir=None):
+def build_revert_index(deployed, repo_dir=None):
+    """{reverted full sha: the commit that reverted it} inside the deploy.
+
+    One `git log` for the whole history instead of one per commit we ask
+    about, which matters: a backlog sweep asks about several hundred.
+
+    Returns {} when nothing was reverted or the log cannot be read. An
+    empty index can only make the sweep LESS conservative, so it is paired
+    with the per-commit fallback in `reverted_in` rather than trusted as
+    the only answer.
+    """
+    # Record separator \x1e, field separator \x1f, because a commit BODY is
+    # multi-line by definition: splitting the log on newlines would strand
+    # the "This reverts commit" line in a chunk with no SHA in front of it,
+    # and the revert would silently go unseen.
+    out, _ = _git(['log', deployed, '--format=%x1e%H%x1f%b',
+                   '--grep=This reverts commit'],
+                  repo_dir=repo_dir, timeout=120)
+    index = {}
+    for chunk in (out or '').split('\x1e'):
+        sha, _, body = chunk.partition('\x1f')
+        sha = sha.strip().lower()
+        if not sha:
+            continue
+        for m in _REVERTS_RE.finditer(body):
+            index.setdefault(m.group(1).lower(), sha)
+    return index
+
+
+def reverted_in(sha, deployed, repo_dir=None, revert_index=None):
     """The commit that `git revert`ed this one inside the deploy, or None.
 
     "In the deploy" and "still doing something" are different questions,
@@ -309,20 +365,23 @@ def reverted_in(sha, deployed, repo_dir=None):
     survived, so ancestry alone would call an undone change confirmed.
 
     Git writes `This reverts commit <full sha>.` into the body of a
-    revert, which is what this reads. It is a BEST-EFFORT guard and only
-    ever makes the sweep more conservative: a hand-written undo (a fix
-    that quietly removes the code, a restore PR) carries no such line and
-    is not caught here, which is why a found revert LEAVES THE ROW ALONE
-    for a person rather than setting `Reverted` itself. Marking a row
-    Reverted is a claim about intent, and this only sees a commit.
+    revert, which is what this reads -- from a prebuilt index when the
+    caller has one, otherwise with its own log.
+
+    It is a BEST-EFFORT guard and only ever makes the sweep more
+    conservative: a hand-written undo (a fix that quietly removes the
+    code, a restore PR) carries no such line and is not caught here, which
+    is why a found revert LEAVES THE ROW ALONE for a person rather than
+    setting `Reverted` itself. Marking a row Reverted is a claim about
+    intent, and this only sees a commit.
     """
     if not sha or not deployed:
         return None
-    full, _ = _git(['rev-parse', '--verify', '--quiet', f'{sha}^{{commit}}'],
-                   repo_dir=repo_dir, timeout=20)
-    full = (full or '').strip()
+    full = resolve_commit(sha, repo_dir=repo_dir)
     if not full:
         return None
+    if revert_index is not None:
+        return revert_index.get(full)
     out, _ = _git(['log', deployed, '--format=%H',
                    f'--grep=This reverts commit {full}'],
                   repo_dir=repo_dir, timeout=60)
@@ -348,7 +407,7 @@ def shas_in_commit_field(text):
     return out
 
 
-def commit_field_verdict(text, deployed, repo_dir=None):
+def commit_field_verdict(text, deployed, repo_dir=None, revert_index=None):
     """Is the change this row records live? -> (verdict, detail).
 
     Verdicts: 'live', 'not_live', 'unknown', 'no_commit'.
@@ -377,7 +436,8 @@ def commit_field_verdict(text, deployed, repo_dir=None):
         return 'unknown', f"this checkout cannot resolve: {', '.join(unknown)}"
 
     for sha in live:
-        undone = reverted_in(sha, deployed, repo_dir=repo_dir)
+        undone = reverted_in(sha, deployed, repo_dir=repo_dir,
+                             revert_index=revert_index)
         if undone:
             return 'reverted_later', (
                 f"{sha} shipped but {undone[:7]} reverted it — a person "
@@ -445,7 +505,8 @@ def build_pr_index(ref, repo_dir=None):
     return index, None
 
 
-def card_verdict(link, live_index, deployed, repo_dir=None, main_index=None):
+def card_verdict(link, live_index, deployed, repo_dir=None, main_index=None,
+                 revert_index=None):
     """Is the work on this card live? -> (verdict, detail).
 
     Verdicts: 'live', 'not_live', 'unknown', 'ambiguous', 'reverted_later',
@@ -468,7 +529,8 @@ def card_verdict(link, live_index, deployed, repo_dir=None, main_index=None):
         if len(shas) > 1:
             return 'ambiguous', (f"PR #{n} is claimed by {len(shas)} commits: "
                                  f"{', '.join(s[:7] for s in shas)}")
-        undone = reverted_in(shas[0], deployed, repo_dir=repo_dir)
+        undone = reverted_in(shas[0], deployed, repo_dir=repo_dir,
+                             revert_index=revert_index)
         if undone:
             return 'reverted_later', (
                 f"PR #{n} landed as {shas[0][:7]} but {undone[:7]} reverted "
@@ -537,6 +599,11 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
     main_index, _ = build_pr_index(branch, repo_dir=repo_dir)
     result['main_ref'] = 'read' if main_index is not None else 'unavailable'
 
+    # One log for every revert in the deploy, instead of one question per
+    # commit -- a backlog sweep asks about several hundred.
+    revert_index = build_revert_index(deployed, repo_dir=repo_dir)
+    result['reverts_seen'] = len(revert_index)
+
     writes = 0
 
     # ---- Cursor Tasks: merged and waiting -> on the site ----------------
@@ -554,7 +621,7 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
         name = card.get('title') or props.get('Name') or '(untitled)'
         verdict, detail = card_verdict(
             props.get('Link'), live_index, deployed, repo_dir=repo_dir,
-            main_index=main_index)
+            main_index=main_index, revert_index=revert_index)
         if verdict != 'live':
             result['cards']['left'].append(
                 _left_alone(name, card.get('url'), verdict, detail))
@@ -591,7 +658,8 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
         result['rows']['checked'] += 1
         name = row.get('title') or props.get('What') or '(untitled)'
         verdict, detail = commit_field_verdict(
-            props.get('Commit'), deployed, repo_dir=repo_dir)
+            props.get('Commit'), deployed, repo_dir=repo_dir,
+            revert_index=revert_index)
         if verdict != 'live':
             result['rows']['left'].append(
                 _left_alone(name, row.get('url'), verdict, detail))

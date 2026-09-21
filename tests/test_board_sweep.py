@@ -137,6 +137,58 @@ def test_a_reverted_commit_is_not_verified(repo):
     assert 'person' in why
 
 
+def test_the_revert_index_agrees_with_asking_one_commit_at_a_time(repo):
+    """The index exists only to save several hundred git calls on a
+    backlog sweep. If the two paths could disagree it would be a second
+    opinion, not a cache."""
+    d = repo['dir']
+    _commit(d, 'Revert the useful thing',
+            f"This reverts commit {repo['B']}.")
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=d,
+                          capture_output=True, text=True).stdout.strip()
+    index = bs.build_revert_index(head, d)
+    for key in ('A', 'B', 'C'):
+        one_at_a_time = bs.reverted_in(repo[key], head, d)
+        from_index = bs.reverted_in(repo[key], head, d, revert_index=index)
+        assert one_at_a_time == from_index, key
+    assert index.get(repo['B'].lower())
+    assert repo['A'].lower() not in index
+
+
+def test_a_short_sha_is_matched_against_the_revert_index(repo):
+    """Rows record 7-character SHAs; reverts name the full 40."""
+    d = repo['dir']
+    _commit(d, 'Revert it', f"This reverts commit {repo['B']}.")
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=d,
+                          capture_output=True, text=True).stdout.strip()
+    index = bs.build_revert_index(head, d)
+    assert bs.reverted_in(repo['B'][:7], head, d, revert_index=index)
+
+
+def test_a_revert_is_seen_when_the_line_is_not_first_in_the_body(repo):
+    """A commit body is multi-line, and a real revert often explains
+    itself before it names what it undid."""
+    d = repo['dir']
+    body = ('Backing this out for now, it broke the evening letter.\n\n'
+            f"This reverts commit {repo['B']}.\n")
+    _commit(d, 'Revert the useful thing', body)
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=d,
+                          capture_output=True, text=True).stdout.strip()
+    assert bs.build_revert_index(head, d).get(repo['B'].lower())
+    assert bs.commit_field_verdict(repo['B'], head, d)[0] == 'reverted_later'
+
+
+def test_an_unresolvable_sha_is_not_cached_as_missing(repo):
+    """A shallow checkout can be deepened mid-run, so a miss must stay
+    open. Caching it would freeze a live row at Verifying forever."""
+    bs._RESOLVED.clear()
+    assert bs.resolve_commit('deadbee', repo['dir']) == ''
+    assert not any(k[1] == 'deadbee' for k in bs._RESOLVED)
+    # A hit is remembered.
+    assert bs.resolve_commit(repo['B'], repo['dir']) == repo['B'].lower()
+    assert (repo['dir'], repo['B'].lower()) in bs._RESOLVED
+
+
 # --------------------------------------------------- Cursor Tasks cards ---
 
 def test_pr_number_is_read_only_from_a_pull_request_link():
