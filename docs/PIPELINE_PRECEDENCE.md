@@ -24,8 +24,8 @@ computed at render from (resolved date, render day, parent timezone).
 | `seed_from_parsed` | `letter_ledger_engine.py` | no | yes (unproved → blank) | no | no | no |
 | `scrub_unsure_kids` | `letter_ledger_engine.py` | no | yes (stored unproved → blank) | no | no | no |
 | `stamp_attribution_evidence` | `attribution_rules.py` | no | no | no | no | no |
-| `add_pending_event` | `database.py` | canonicalize name | no | no | no | no |
-| `add_action_item` | `database.py` | canonicalize name | no | no | no | no |
+| `add_pending_event` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |
+| `add_action_item` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |
 | `_dedup_scope_asymmetry_blocks` | `database.py` | no | no | no (blocks a silent fold) | no | no |
 | `apply_grade_mismatch_guard` | `grade_utils.py` | no | no | yes (recoverable) | no | no |
 | `matches_hidden_topic_strict` | `canonical_assembly.py` | no | no | yes (topic rematch) | no | no |

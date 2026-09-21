@@ -583,3 +583,18 @@ def test_get_week_ahead_events_default_window_is_unchanged():
         assert 'Winter recital' in wide_titles           # 90d window
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_postgres_twin_signature_parity():
+    """A backend cutover with only the SQLite side updated would TypeError
+    on the first thin-store Remember read."""
+    import inspect
+    import database
+    import database_pg
+    lite = inspect.signature(
+        database.Database.get_week_ahead_events).parameters
+    pg = inspect.signature(
+        database_pg.PostgresDatabase.get_week_ahead_events).parameters
+    assert 'horizon_days' in lite and 'horizon_days' in pg
+    assert (lite['horizon_days'].default is None
+            and pg['horizon_days'].default is None)

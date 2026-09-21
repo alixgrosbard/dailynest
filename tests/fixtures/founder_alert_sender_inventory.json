@@ -84,6 +84,14 @@
       "policy": "Administrative notice when stale jobs need attention; runtime path must not send customer content."
     },
     {
+      "module": "database_pg.py",
+      "qualname": "PostgresDatabase.expire_stale_digest_jobs",
+      "callee": "_send_admin_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Postgres twin of Database.expire_stale_digest_jobs; same administrative notice, same no-customer-content rule. Dark/unused twin, not on the live send path."
+    },
+    {
       "module": "deletion_flow.py",
       "qualname": "apply_retention_coupon",
       "callee": "send_alert_email",

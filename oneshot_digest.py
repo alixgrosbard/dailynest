@@ -4665,7 +4665,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     older slice does not overlap the recent 30 days.
     """
     from auth import get_user_credentials
-    from gmail_client import GmailClient
+    from gmail_client import GmailClient, _execute_read
 
     gmail = gmail_client
     creds = None
@@ -4859,10 +4859,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         if max_results <= 0:
             complete = True
             break
-        resp = gmail.service.users().messages().list(
+        resp = _execute_read(gmail.service.users().messages().list(
             userId='me', q=query, maxResults=max_results,
             pageToken=page_token,
-        ).execute()
+        ))
         for message in (resp.get('messages') or []):
             mid = str(message.get('id') or '')
             if mid and mid not in seen_ids:
@@ -5316,7 +5316,7 @@ def stored_window_parsed(db, user_id, days=7):
     Not a fresh extraction run — label the comparison accordingly."""
     since = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
     # 2026-09-09: was two raw SELECTs against a raw SQLite handle
-    # (SQLite-only placeholders); now database.py's
+    # (SQLite-only placeholders); now database.py/database_pg.py's
     # get_pipeline_stored_since, which already fails soft to empty lists.
     stored = db.get_pipeline_stored_since(user_id, since)
     return {'summary': '', 'events': stored['events'],
@@ -8460,7 +8460,7 @@ _QUOTE_MIN_CHARS = 5
 _QUOTE_MIN_WITH_DIGIT = 3
 
 # One predicate, imported by name (measurement-parity rule — same idiom
-# as the persistence layer's shared predicates): "is this
+# as database_pg importing _dedup_scope_asymmetry_blocks): "is this
 # email a machine round-up" has exactly one definition, in
 # roundup_source. A round-up body must never become a row's evidence —
 # quoting a robot summary to justify touching a row is the laundering

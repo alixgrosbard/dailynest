@@ -13,8 +13,9 @@ restamp column exists. A parent's own edit (kid_write_source='user') and a
 real clue (door_kid_source in _DOOR_REAL_CLUE_SOURCES) are never cleared.
 Dismissed twins belong to DEDUP_SCOPE_ASYMMETRY_GUARD, not this flag.
 
-Every assertion runs against the shared predicate and orchestrator in
-database.py.
+Every assertion runs against the SHARED predicate + orchestrator
+(database._dedup_revive_blank_unconfirms / _maybe_unconfirm_blank_survivor,
+which database_pg imports by name), so SQLite and Postgres cannot drift.
 """
 import uuid
 
@@ -128,6 +129,34 @@ def test_predicate_fails_open_on_bad_input(flag_on):
         _Boom(), 'blank', 'Lucie', None, None, None) is False
 
 
+# ---- database_pg parity ----------------------------------------------------
+
+def test_database_pg_imports_the_same_objects():
+    """Parity is by IMPORT, not by re-implementation, so the two backends
+    cannot drift. If someone forks the logic, this test is the tripwire."""
+    import database_pg
+    import database
+    assert database_pg._dedup_revive_blank_unconfirms \
+        is database._dedup_revive_blank_unconfirms
+    assert database_pg._maybe_unconfirm_blank_survivor \
+        is database._maybe_unconfirm_blank_survivor
+
+
+def test_both_backends_call_the_helper_at_every_fold():
+    """Three action stages (2b/2c/2) + two event folds (rescan-drift,
+    same-date) per backend. A missing call site would silently keep the
+    guessed name at that fold, which is exactly the failure this pins."""
+    import inspect
+    import database_pg
+    import database
+    for mod, cls in ((database, database.Database),
+                     (database_pg, database_pg.PostgresDatabase)):
+        actions = inspect.getsource(cls.add_action_item)
+        events = inspect.getsource(cls.add_pending_event)
+        assert actions.count('_maybe_unconfirm_blank_survivor(') == 3, \
+            f"{mod.__name__}: expected 3 action call sites"
+        assert events.count('_maybe_unconfirm_blank_survivor(') == 2, \
+            f"{mod.__name__}: expected 2 event call sites"
 
 
 # ---- end-to-end, actions (SQLite) -----------------------------------------
