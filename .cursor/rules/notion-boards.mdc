@@ -7,6 +7,8 @@ alwaysApply: true
 
 Alix reads these boards. If you skip them, she has to reconstruct the session from git. That is a shipping defect.
 
+They answer three different questions, and mixing them up is what makes her distrust them: **Cursor Tasks** = where a piece of work is right now. **Roadmap** = the project list. **Production Log** = what is live.
+
 **Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
 
 Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
@@ -21,19 +23,21 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property 
 
 - Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. **`Who's on it` = `Cursor`** — this is how Alix tells her parallel sessions apart. Name it in words Alix would say. Put the PR in `Link`.
 - Stopping with the card unfinished: `Who's on it` = `Nobody right now`, and write the exact next step on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
-- Merged, not on the site yet: Column `Done`. Status `Done`. `Where it is` = `Merged — waiting to ship`. Your job on the card ends here; do not wait for the deploy.
-- Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. A sweep by whoever ships: flip every `Merged — waiting to ship` card in one pass.
+- Merged, not on the site yet: Column `Done`. Status `Done`. `Where it is` = `Merged — waiting to ship`, and the **PR URL in `Link`**. Your job on the card ends here; do not wait for the deploy, and do not write a Production Log row yet — the change is not live.
+- Live: `Where it is` = `On the site`. **Nobody does this by hand.** The board sweep on the web service notices the running commit changed and flips every card the deploy proves, matching each one through the PR number in its `Link`. A card with no PR link, or one it cannot place with confidence, is left exactly as it is and named in the report. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default).
 - Lane is the workstream (`Digest 2.0`, `CRM`, `Cleanup`, `Site`, `How to use`).
 
 Her one-page overview of all of this is "What's happening now — start here": https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d — live views, nothing to maintain, but it only tells the truth if `Who's on it` is set.
 
-## 2. Production Log — what happened to the system
+## 2. Production Log — what is LIVE
 
 Data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`. Full field list lives in `CLAUDE.md`.
 
-A row when a product change **merges to `main` or goes live** (fix, feature, schema, revert, prod data cleanup, diagnosis). Same day. “It started as WIP” is not a skip. Status `Verifying` until `/health` matches the SHA. Title and AI Summary in words Alix would say to a friend — no flag names.
+A row when a product change **goes live** (fix, feature, schema, revert, prod data cleanup, closed finding) — **not when it merges** (founder 2026-09-20: this board is what customers can already see, and logging at merge is why it filled with work nobody could see). A change closed out another way — reverted, killed, superseded — gets its row then. Same day. “It started as WIP” is not a skip.
 
-Docs-only / rename-only / a draft that has not merged and is not live can skip this log.
+Status `Verifying` is the normal starting value; the board sweep flips it to `Verified` once the deployed commit provably carries your `Commit` SHAs, so **record every SHA** — that field is the only thing that lets the machine prove the row is live. Title and AI Summary in words Alix would say to a friend — no flag names.
+
+Skip this log for: docs-only, rename-only, a draft that has not merged, and anything merged but not yet on the site (that lives on its Cursor Tasks card at `Merged — waiting to ship`).
 
 Also in `AGENTS.md`. Keep the copies in sync.
 

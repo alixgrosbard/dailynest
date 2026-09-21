@@ -1591,6 +1591,31 @@ def _start_scheduler():
         )
         print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
 
+        # BOARD SWEEP (2026-09-21): after a deploy, make Cursor Tasks and
+        # the Production Log say what is actually live, so nobody has to
+        # remember to sweep them by hand. Deploys are batched and can land
+        # at any hour, so this is an interval tick rather than a clock
+        # time -- and it is cheap, because the trigger is the running
+        # commit changing. Same SHA as the last sweep and it returns
+        # before it opens Notion at all, which is every tick but the first
+        # one after a deploy. Kill switch BOARD_SWEEP_ENABLED (unset = ON).
+        def _board_sweep_tick():
+            try:
+                import board_sweep as _bsw
+                _bsw.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board sweep failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_sweep_tick, 'board_sweep'),
+            trigger=IntervalTrigger(minutes=20),
+            id='board_sweep',
+            name='Flip the boards to live after a deploy',
+            replace_existing=True,
+        )
+        print("[Scheduler] board sweep started (every 20 min; "
+              "acts only when the deployed commit changes)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -27727,12 +27752,84 @@ def admin_production_log_audit():
         return {'ok': False, 'run_at': run_at,
                 'reason': f'Notion client unavailable: {e}'}, 500
 
+    # Live-only rule (founder 2026-09-20): the Production Log records what
+    # a customer can see, so the audit asks "what is on the site with
+    # nothing written down", not "what is merged". Deploys are batched, so
+    # against main everything merged since the last deploy would alarm as
+    # an unwritten row when it is really work waiting to ship.
+    import board_sweep as _bsw
+    ceiling = _bsw.deployed_commit() or None
+    if ceiling and not _bsw.commit_exists(ceiling):
+        ceiling = None
+
     result = pla.audit(
         client,
         days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
         write=request.args.get('execute') in ('1', 'true', 'yes'),
-        run_at=run_at)
+        run_at=run_at,
+        ceiling=ceiling)
     result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
+@app.route('/admin/board-sweep')
+def admin_board_sweep():
+    """Do the boards say what is actually live?
+
+    The same pass the scheduled tick runs, on demand. Read-only by
+    default: it names every card and row it WOULD flip, plus everything
+    it is leaving alone and why. `&execute=1` writes.
+
+    It only ever makes two moves -- a Cursor Tasks card from
+    `Merged — waiting to ship` to `On the site`, and a Production Log row
+    from `Verifying` to `Verified` -- and only when the deployed commit
+    proves the work is on the site. Anything it cannot place with
+    confidence is left exactly as it is and listed under `left`.
+
+    `&force=1` ignores the already-swept marker, which is what you want
+    when draining a backlog or re-reading after a Notion outage.
+    `&max=N` bounds the writes in one pass.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and no marker is
+    written, so the next tick tries again.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_sweep as _bsw
+    from datetime import datetime as _dt
+
+    write = request.args.get('execute') in ('1', 'true', 'yes')
+    force = request.args.get('force') in ('1', 'true', 'yes')
+
+    try:
+        max_writes = int(request.args.get('max') or _bsw.DEFAULT_MAX_WRITES)
+    except (TypeError, ValueError):
+        max_writes = _bsw.DEFAULT_MAX_WRITES
+    max_writes = max(1, min(1000, max_writes))
+
+    if write:
+        result = _bsw.run_scheduled(force=force, write=True,
+                                    max_writes=max_writes)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+
+    # Dry read: always runs, marker or not, because "show me the board"
+    # should never depend on whether a sweep already happened.
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = _bsw.sweep(client, write=False, max_writes=max_writes,
+                        run_at=run_at)
+    result['state'] = _bsw.read_state()
     return result, (200 if result.get('ok') else 500)
 
 
@@ -44371,6 +44468,15 @@ _KNOWN_FLAGS = (
     # saving rows and hide the buttons. SUNSET: retire when the Ledger's
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
+    # 2026-09-21: after a deploy, make the boards say what is actually
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged — waiting to
+    # ship" to "On the site", Production Log rows from Verifying to
+    # Verified, only where the deployed commit proves it. Unset = ON,
+    # because the whole point is that nobody has to remember. Set 0 to
+    # stop the tick; /admin/board-sweep still reads dry.
+    # SUNSET: permanent kill switch, so a bad sweep can be stopped from
+    # the Render dashboard without a deploy.
+    ('BOARD_SWEEP_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
