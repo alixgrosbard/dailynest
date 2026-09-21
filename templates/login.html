@@ -228,7 +228,7 @@
             {% elif kids_waiting|default(false) and inapp|default(false) %}
             <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
             {% elif v2 %}
-            <p>Permission slips, practice changes, pack lists — they all land in your Gmail. When you continue, Google will ask you to approve read-only access for DailyNest. Read-only means we can read messages, but we can't send, delete, or move anything, ever.</p>
+            <p>Permission slips, practice changes, pack lists — they all land in your Gmail. Google will ask for read-only access: we can read messages, but we can't send, delete, or move anything. We only use school, camp, and activity mail. Everything else is ignored.</p>
             {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             {% else %}
@@ -270,7 +270,6 @@
         {% endif %}
 
         {% if v2 %}
-        <p class="v2-under">We only use emails from school, camp, and activities. Everything else is ignored.</p>
         <p class="v2-under">30 days free. Use a school-only inbox if you have one.</p>
         <p class="v2-under"><a href="{{ url_for('signup_start') }}">Not ready? Start without Gmail</a> and forward or text things in.</p>
         <div class="v2-founder">
