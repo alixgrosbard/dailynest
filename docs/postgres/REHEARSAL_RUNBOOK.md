@@ -119,6 +119,59 @@ scratch to 0054, and `0028 -> 0054` also runs clean with rows already in
 in place than drop, the upgrade itself is safe. **The stale rows are still a
 problem either way**, so drop-and-recreate is the recommended path.
 
+### The one-paste version (for Alix)
+
+In Render: open **dailynest-dev-pg**, copy its **External Database URL**.
+Then open the **dailynest** web service, go to its **Shell** tab, and paste
+these two things, one after the other.
+
+First (with the real link pasted in place of the angle brackets):
+
+```bash
+export DATABASE_URL='<paste the External Database URL here>'
+```
+
+Then this, exactly as-is:
+
+```bash
+python3 - <<'PY'
+import os, subprocess, psycopg2
+conn = psycopg2.connect(os.environ['DATABASE_URL']); conn.autocommit = True
+cur = conn.cursor()
+cur.execute('SELECT current_database()')
+name = cur.fetchone()[0]
+if name != 'dailynest_dev_pg':
+    raise SystemExit('STOPPED: this is "%s", not the practice database. Nothing changed.' % name)
+try:
+    cur.execute('SELECT count(*) FROM users'); had = cur.fetchone()[0]
+except Exception:
+    had = '?'
+print('Emptying practice database "%s" (had %s users)...' % (name, had))
+cur.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
+print('Empty. Rebuilding it to match the code...')
+subprocess.run(['python3', '-m', 'alembic', 'upgrade', 'head'], check=True)
+cur.execute('SELECT version_num FROM alembic_version'); v = cur.fetchone()[0]
+cur.execute('SELECT count(*) FROM users'); u = cur.fetchone()[0]
+print('\nDONE. Version %s, users %s (both should look right: version 0054, users 0).' % (v, u))
+PY
+```
+
+It prints what it is about to empty, empties it, rebuilds it to match the
+code, and prints the result. It **refuses to touch anything whose
+`current_database()` is not `dailynest_dev_pg`**, so a wrong link pasted by
+mistake stops with "Nothing changed" instead of wiping a real database.
+Verified 2026-09-20 in both directions against a real Postgres: it takes a
+database seeded to the exact broken state (0028, 76 leftover users) to
+`0054` with 0 users, and it refuses and leaves a differently-named database
+untouched.
+
+Expect it to end with `DONE. Version 0054, users 0`. If the version it
+prints is not the repo's current head, say so before starting step 1 --
+the backfill will refuse anyway.
+
+A Shell session does not restart the web service, so this is safe to do
+outside a deploy window. It only ever touches the practice database.
+
 ## Step 0b — one read-only check against production SQLite
 
 SQLite lets a column declared `INTEGER` hold the text `"1st"`. Postgres does
