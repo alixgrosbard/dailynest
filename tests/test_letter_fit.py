@@ -248,3 +248,33 @@ def test_flag_is_registered_as_a_kill_switch():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(root, 'web_server.py')).read()
     assert "('ONE_BRAIN_FIT_LETTER', 'killsw', None)" in src
+
+
+def test_a_row_that_changed_since_yesterday_keeps_its_full_row(monkeypatch):
+    """A confirmed schedule change is "changed", which the must-know layer
+    covers: the row stays full so the notice and the new values show."""
+    monkeypatch.delenv('ONE_BRAIN_FIT_LETTER', raising=False)
+    from briefing_changes import build_snapshot
+    far = TODAY + timedelta(days=15)
+    row = _event(0, far, event_id='night', end_time='8:30 PM',
+                 description='Bring the folder.')
+    old = dict(row, end_time='8:00 PM')
+    sender = _sender()
+    sender._briefing_changes_baseline = build_snapshot(
+        [('event', old)], '2026-09-19T07:00:00-04:00')
+    parsed = {'_one_brain_two_layer': True, 'events': [row],
+              'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+    html = sender._generate_html_v2(parsed, 1)
+    assert 'data-dn-compact' not in html
+    assert 'Bring the folder.' in html
+
+
+def test_a_compact_row_still_shows_its_time_range(monkeypatch):
+    monkeypatch.delenv('ONE_BRAIN_FIT_LETTER', raising=False)
+    far = TODAY + timedelta(days=15)
+    parsed = {'_one_brain_two_layer': True,
+              'events': [_event(0, far, time='6:00 PM', end_time='8:30 PM')],
+              'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+    html = _sender()._generate_html_v2(parsed, 1)
+    assert 'data-dn-compact="1"' in html
+    assert '6:00 PM to 8:30 PM' in html

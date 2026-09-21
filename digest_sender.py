@@ -7139,6 +7139,13 @@ class DigestSender:
             if fit_on:
                 item['_fit_mode'] = _letter_fit.render_mode(
                     kind, item, day, today, int(fit.get('level') or 0))
+                # A row whose date, time, place or status changed since
+                # the last delivered letter is "changed", which the
+                # must-know layer covers: it keeps its full row so the
+                # change notice and the new values are both visible.
+                if (item['_fit_mode'] == 'compact'
+                        and self._one_brain_fit_row_changed(kind, item)):
+                    item['_fit_mode'] = 'full'
             if day < today:
                 heading = 'Earlier'
             elif day == today:
@@ -26305,6 +26312,19 @@ class DigestSender:
               f"{' still_over_clip=1' if size > GMAIL_CLIP_HTML_BYTES else ''}")
         return html
 
+    def _one_brain_fit_row_changed(self, kind: str, item: Dict) -> bool:
+        """True when the delivered baseline holds this row with different
+        parent-visible values (the briefing-changes comparison, one row)."""
+        baseline = getattr(self, '_briefing_changes_baseline', None)
+        if not baseline:
+            return False
+        try:
+            from briefing_changes import build_snapshot, compare_snapshots
+            current = build_snapshot([(kind, item)], '')
+            return bool(compare_snapshots(current, baseline))
+        except Exception:
+            return False
+
     def _one_brain_deferred_line_html(self) -> str:
         count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
         line = _letter_fit.deferred_line(count)
@@ -26324,6 +26344,24 @@ class DigestSender:
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
+        end_value = str(item.get('end_time') or '').strip()
+        if kind == 'event':
+            # Same clock handling as the full row: a stored datetime
+            # carries its own clock, and an end date on the same day is
+            # shown as a range ("6:00 PM to 8:30 PM").
+            try:
+                from briefing_changes import normalize_event_date_time
+                date_value, time_value = normalize_event_date_time(
+                    date_value, time_value)
+                if item.get('end_date') and not end_value:
+                    end_day, end_value = normalize_event_date_time(
+                        item.get('end_date'), '')
+                    if end_day != date_value:
+                        end_value = f'{end_day} {end_value}'.strip()
+            except Exception:
+                pass
+        if time_value and end_value:
+            time_value = f'{time_value} to {end_value}'
         try:
             date_label = datetime.strptime(
                 date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
