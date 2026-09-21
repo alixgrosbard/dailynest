@@ -40,6 +40,18 @@ def test_fieldston_alone_normalizes():
     assert normalize_school_name('Fieldston') == 'Ethical Culture Fieldston School'
 
 
+def test_fieldston_middle_normalizes_to_the_same_school():
+    """Meg typed Eddie as Fieldston Middle; it is still ECFS."""
+    assert normalize_school_name('Fieldston Middle') == (
+        'Ethical Culture Fieldston School')
+    assert normalize_school_name('Fieldston Lower') == (
+        'Ethical Culture Fieldston School')
+    from school_calendar import school_key
+    assert school_key('Fieldston Middle') == school_key('ECFS')
+    assert school_key('Fieldston Lower') == school_key(
+        'Ethical Culture Fieldston School')
+
+
 def test_already_canonical_idempotent():
     """Calling normalize on the canonical form returns the same string."""
     canonical = 'Ethical Culture Fieldston School'

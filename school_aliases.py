@@ -42,6 +42,14 @@ _SCHOOL_ALIASES = {
     'ethical culture fieldston school': 'Ethical Culture Fieldston School',
     'fieldston': 'Ethical Culture Fieldston School',
     'fieldston school': 'Ethical Culture Fieldston School',
+    # Meg Vlasto typed Eddie as Fieldston Middle; Louie as ECFS;
+    # Charlie as the full name. Same school, three campus spellings.
+    'fieldston middle': 'Ethical Culture Fieldston School',
+    'fieldston middle school': 'Ethical Culture Fieldston School',
+    'fieldston lower': 'Ethical Culture Fieldston School',
+    'fieldston lower school': 'Ethical Culture Fieldston School',
+    'fieldston upper': 'Ethical Culture Fieldston School',
+    'fieldston upper school': 'Ethical Culture Fieldston School',
 
     # ===== Brearley =====
     'brearley': 'The Brearley School',
