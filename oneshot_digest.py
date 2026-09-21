@@ -12317,6 +12317,23 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def refold_letter_rows(parsed, children):
+    """Run the paraphrase fold again over a letter that has since grown.
+
+    ``finalize_one_brain_letter`` folds what the writer produced, but rows
+    join the letter after it: the opening-letter second read, the stored
+    school days, the amendment reconciliation. Those rows were never
+    compared with anything. This is the same fold on the same comparator,
+    so a second pass over an already-folded letter changes nothing.
+    Fail-open: any error leaves the letter exactly as it was.
+    """
+    try:
+        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+    except Exception as exc:  # noqa: BLE001
+        print(f"[one-brain] refold skipped (non-fatal): {exc}")
+        return parsed
+
+
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
@@ -14020,6 +14037,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _amendment_reread_error:
                     print('[briefing-state] amendment checkpoint re-read '
                           f'skipped: {_amendment_reread_error}')
+            # One fact, one row -- including the rows that arrived AFTER
+            # the finalizer ran. The second read of an opening letter adds
+            # kid items the writer left out, and the school and amendment
+            # passes above add their own, so the fold has to run once more
+            # on the finished set or a row minted here ships beside its
+            # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
+            parsed = refold_letter_rows(parsed, children)
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(

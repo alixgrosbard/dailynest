@@ -185,8 +185,20 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
                 continue
             best = max(best, len(shared) / float(len(event_tokens)))
         if best >= NAMED_MIN_COVERAGE:
-            matches.append(event)
-    return matches[0] if len(matches) == 1 else None
+            matches.append((best, event_day == action_day, event))
+    if not matches:
+        return None
+    # Several events can share enough words ("RSVP to Ian's belated 9th
+    # birthday party" also half-matches Aiden's party the same afternoon;
+    # a Chromebook due on NWEA Math day also matches NWEA ELA the
+    # following Monday, Meg Vlasto and Jenna Wood 2026-09-20). The event
+    # whose own words are most fully in the to-do wins, and a tie is
+    # broken only by the to-do falling on that event's own day. Anything
+    # still tied is genuinely ambiguous and the to-do stays standing.
+    matches.sort(key=lambda m: (m[0], m[1]), reverse=True)
+    if len(matches) > 1 and matches[0][:2] == matches[1][:2]:
+        return None
+    return matches[0][2]
 
 
 def _labelled_kids(rows):
