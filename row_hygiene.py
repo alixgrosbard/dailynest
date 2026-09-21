@@ -151,6 +151,7 @@ GENERIC_MAIL_DOMAINS = frozenset({
 })
 
 _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’]*")
+_YEAR_RE = re.compile(r'(?:19|20)\d\d')
 _PAREN_RE = re.compile(r'\([^)]*\)|\[[^\]]*\]')
 _EMAIL_DOMAIN_RE = re.compile(r'@([A-Za-z0-9.-]+\.[A-Za-z]{2,})')
 
@@ -506,6 +507,11 @@ def significant_tokens(title: str, kid_names: Iterable[str] = (),
         w = w.split("'")[0].split('’')[0]
         if len(w) < 2 or w in drop:
             continue
+        # A bare year is presentation ("ECFS Homecoming 2026" next to
+        # "ECFS Homecoming", Meg Vlasto 2026-09-20): the date column
+        # already says which year. A row number or grade keeps its digits.
+        if _YEAR_RE.fullmatch(w):
+            continue
         out.add(_stem(w))
     return frozenset(out)
 
@@ -783,7 +789,16 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         if (ta ^ tb) & protected:
             return False
     if min(len(ta), len(tb)) < 2:
-        return False
+        # A title that is the school plus one word ("ECFS Homecoming")
+        # leaves one token once the school is dropped, and used to be
+        # unfoldable with anything (Meg Vlasto 2026-09-20: it sat beside
+        # "ECFS Homecoming 2026", same day, same 11:30 clock). One word is
+        # proof only when the day AND the clock agree and the short title
+        # is inside the longer one with at most two extra words.
+        if not (ta and tb and da and db_ and ca and cb):
+            return False
+        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return small <= large and len(large) - len(small) <= 2
     overlap = token_overlap(ta, tb)
     same_source = _same_source(ra, rb)
     only_a, only_b = ta - tb, tb - ta
