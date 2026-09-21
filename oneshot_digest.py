@@ -7023,15 +7023,46 @@ ADULT_ONLY_NEEDLES = (
 # Hiring help is the parent's own errand. "The nanny does pickup Tuesday"
 # is not -- so a caregiver word alone is never enough; it has to sit beside
 # hiring language.
+#
+# Widened for Jen Himmel's Saturday letter (2026-09-19 Resend HTML,
+# "Layla's 5th Birthday at SayNinja"): "Send Catherine the nanny salary
+# range" and "Review revised Nannies by Noa job spec" have a caregiver word
+# but no hire/interview/candidate -- the money and paperwork side of a
+# nanny search is still the parent's own errand.
 _CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
 _HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
            r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
            r'background\s+check|reference\s+check|payroll|job\s+post|'
+           r'job\s+specs?|salary|compensation|pay\s+range|hourly\s+rate|'
+           r'offer\s+letter|negotiat\w*|counter-?offer|'
            r'search|onboard)')
 _NANNY_HIRING_RE = re.compile(
     r'\b%s\b.{0,60}\b%s\b|\b%s\b.{0,60}\b%s\b'
     % (_CAREGIVER, _HIRING, _HIRING, _CAREGIVER),
     re.I | re.S,
+)
+
+# The salary/comp conversation itself, even with no caregiver word inside
+# 60 chars (a subject-only mention, or a row that only names the money).
+# Deliberately no bare "salary" or "pay" -- both are common outside hiring
+# ("field trip pay-what-you-can", "school's out, pay stub for camp").
+_SALARY_TALK_RE = re.compile(
+    r'\bsalary\s+(?:range|negotiation|talks?|expectations?|offer|band)\b|'
+    r'\bnegotiat\w*\b.{0,40}\b(?:salary|compensation|pay)\b|'
+    r'\bcompensation\s+(?:package|range|band)\b|'
+    r'\b(?:base|starting)\s+salary\b|'
+    r'\bhourly\s+rate\b|\bpay\s+range\b',
+    re.I | re.S,
+)
+
+# A caregiver-search agency by name, for a row that says "Agency" but has
+# no caregiver word within reach ("Complete the Yaya Agency intake form").
+_NANNY_AGENCY_NEEDLES = (
+    'nannies by noa',
+    'yaya agency',
+    'nanny agency',
+    'sitter agency',
+    'au pair agency',
 )
 
 # RETIREMENT-AGE CONTENT. A grandparent's inbox is a different distribution
@@ -7102,8 +7133,13 @@ def _adult_only_hit(blob):
     for n in ADULT_ONLY_NEEDLES:
         if n in low:
             return n
+    for n in _NANNY_AGENCY_NEEDLES:
+        if n in low:
+            return 'nanny agency'
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
+    if _SALARY_TALK_RE.search(text):
+        return 'salary talk'
     return _senior_only_hit(text)
 
 
@@ -7246,24 +7282,34 @@ def one_brain_parent_life_floor_enabled():
 
 
 def _one_brain_parent_life_hit(text):
-    """The needle a parent-life row matched, or None."""
+    """The needle a parent-life row matched, and which detector it came
+    from: ``(hit, source)`` where source is one of 'parent_life',
+    'adult_errand' or 'adult_only'. ``(None, None)`` for no hit.
+
+    The source matters downstream: an `adult_only` hit (caregiver hiring,
+    salary talk, a nanny agency) must not be waved through by the kid
+    VOCABULARY exemption, because "nanny"/"sitter" is itself the word
+    that makes the hit -- Jen Himmel's "Zoom with Sara" (nanny interview
+    in the description) and "Send Catherine the nanny salary range"
+    (2026-09-19 Resend HTML) both shipped because that vocabulary
+    exemption fired on the very word that flagged them."""
     blob = text or ''
     m = _PARENT_LIFE_ROW_RE.search(blob)
     if m:
-        return m.group(0).lower()
+        return m.group(0).lower(), 'parent_life'
     try:
         hit = _adult_errand_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_errand'
     except Exception:
         pass
     try:
         hit = _adult_only_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_only'
     except Exception:
         pass
-    return None
+    return None, None
 
 
 def _one_brain_row_is_store_carried(row):
@@ -7273,7 +7319,8 @@ def _one_brain_row_is_store_carried(row):
                 or row.get('_empty_fill'))
 
 
-def _one_brain_row_is_kid_shaped(row, title, blob, children):
+def _one_brain_row_is_kid_shaped(row, title, blob, children,
+                                  skip_kid_vocab=False):
     """Registered kid anywhere in the row's WORDS, school-shaped text,
     or kid vocabulary. The kid PILL alone never exempts a row: the
     Rosenbergs' Paris hotel, Eiffel tickets and passport check shipped
@@ -7282,7 +7329,16 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
     carries no store marker), and neither time did a kid appear in
     their words. A pill is whoever last guessed; the words are the
     evidence. Unreadable roster reads as kid-shaped: this floor must
-    never guess a kid row away."""
+    never guess a kid row away.
+
+    ``skip_kid_vocab`` (Jen Himmel, 2026-09-19 Resend HTML) drops the
+    generic kid-vocabulary check for an `adult_only` hit: "nanny" and
+    "sitter" ARE kid vocabulary, but they are also the exact words that
+    made "Zoom with Sara" (a nanny interview) and "Send Catherine the
+    nanny salary range" match as caregiver hiring / salary talk in the
+    first place. A registered kid's own name or a school-shaped row
+    still exempts either way -- this only removes the second-chance
+    vocabulary net for a class that vocabulary net was built to defeat."""
     try:
         from attribution_rules import (
             _registered_first_names, _registered_names_in_text)
@@ -7300,6 +7356,8 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
             return True
     except Exception:
         return True
+    if skip_kid_vocab:
+        return False
     return bool(_ONE_BRAIN_KID_VOCAB_RE.search(blob or ''))
 
 
@@ -7332,14 +7390,16 @@ def one_brain_parent_life_findings(parsed, children=None):
                 continue
             needle_text = ' '.join(
                 str(row.get(k) or '') for k in (title_key, 'description'))
-            hit = _one_brain_parent_life_hit(needle_text)
+            hit, hit_source = _one_brain_parent_life_hit(needle_text)
             if not hit:
                 continue
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'source_subject',
                           'location'))
-            if _one_brain_row_is_kid_shaped(row, title, blob, children):
+            if _one_brain_row_is_kid_shaped(
+                    row, title, blob, children,
+                    skip_kid_vocab=(hit_source == 'adult_only')):
                 continue
             findings.append({
                 'kind': kind, 'idx': idx, 'title': title,

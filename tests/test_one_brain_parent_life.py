@@ -284,6 +284,120 @@ def test_league_proof_of_age_is_kid_paperwork_not_a_passport(monkeypatch):
         'Check passport validity for the Paris trip'}
 
 
+HIMMEL_CHILDREN = [
+    {'name': 'Ari', 'school': 'Rodeph Sholom'},
+    {'name': 'Isabel', 'school': 'Rodeph Sholom'},
+    {'name': 'Layla', 'school': 'Rodeph Sholom'},
+]
+
+
+def _himmel_letter():
+    """Jen Himmel's Saturday letter (Resend HTML id
+    01a0b953-e622-70ad-9b71-5aa7b0f088a2, "DailyNest: Layla's 5th
+    Birthday at SayNinja - Sep 19", delivered 7:01am ET). A nanny-search
+    thread ran alongside the kids' real week: the parent's hiring,
+    salary and agency rows shipped next to a real scheduled sitter and
+    a real nanny pickup."""
+    return {
+        'summary': '', 'schedule_changes': [], 'items_to_bring': [],
+        'coming_up': [],
+        'events': [
+            {'title': "Layla's 5th Birthday at SayNinja",
+             'date': '2026-09-19', 'child': 'Layla'},
+            {'title': 'Rodeph Sholom closed', 'date': '2026-09-19',
+             'child': ''},
+            {'title': 'Zoom with Sara', 'date': '2026-09-19', 'child': '',
+             'description': 'Catherine confirmed a nanny interview with '
+                             'Sara and sent sample questions.'},
+            {'title': 'Gabriella babysitter', 'date': '2026-09-19',
+             'child': '', 'description': 'Saturday 6:00-11:00 pm.'},
+            {'title': 'Lyndsey (babysitter)', 'date': '2026-09-20',
+             'child': '', 'description': 'Sunday 5:00-9:00 pm.'},
+        ],
+        'action_items': [
+            {'task': 'Send Catherine the nanny salary range',
+             'deadline': '2026-09-20', 'child': ''},
+            {'task': 'Review nanny candidates Sara and Amaya',
+             'deadline': '2026-09-21', 'child': '',
+             'description': 'Nannies by Noa sent Sara and Amaya.'},
+            {'task': 'Review revised Nannies by Noa job spec',
+             'deadline': '2026-09-22', 'child': ''},
+            {'task': 'Complete the Yaya Agency intake form',
+             'deadline': '2026-09-22', 'child': ''},
+            {'task': 'Connect with nanny candidate on background and rates',
+             'deadline': '2026-09-23', 'child': ''},
+            {'task': 'Keep the nanny search moving for an ASAP start',
+             'deadline': None, 'child': ''},
+            {'task': 'Nanny does pickup Tuesday at 3',
+             'deadline': '2026-09-22', 'child': ''},
+            {'task': 'Pay the sitter for Friday',
+             'deadline': '2026-09-25', 'child': ''},
+            {'task': 'Leave a note for the babysitter about the peanut '
+                     'allergy', 'deadline': '2026-09-19', 'child': ''},
+            {'task': "Interview a nanny candidate for Isabel's afternoons",
+             'deadline': '2026-09-24', 'child': ''},
+        ],
+    }
+
+
+def test_himmel_nanny_hiring_hides_and_real_childcare_stays(monkeypatch):
+    monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
+    parsed = _himmel_letter()
+    findings = od.one_brain_parent_life_findings(parsed, HIMMEL_CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert titles == {
+        'Zoom with Sara',
+        'Send Catherine the nanny salary range',
+        'Review nanny candidates Sara and Amaya',
+        'Review revised Nannies by Noa job spec',
+        'Complete the Yaya Agency intake form',
+        'Connect with nanny candidate on background and rates',
+        'Keep the nanny search moving for an ASAP start',
+    }
+    # cls is 'parent_life' -- it is on _ONE_BRAIN_FLOOR_CLASSES, so
+    # persist actually stores these rows hidden.
+    assert all(f['action'] == 'hide' and f['cls'] == 'parent_life'
+               for f in findings)
+
+
+def test_himmel_finalizer_hides_hiring_and_keeps_everything_else(monkeypatch):
+    monkeypatch.delenv('ONE_BRAIN_PARENT_LIFE_FLOOR', raising=False)
+    parsed = od.finalize_one_brain_letter(
+        _himmel_letter(), HIMMEL_CHILDREN, today_iso='2026-09-19')
+    hidden = _hidden_titles(parsed)
+    assert hidden == {
+        'Zoom with Sara',
+        'Send Catherine the nanny salary range',
+        'Review nanny candidates Sara and Amaya',
+        'Review revised Nannies by Noa job spec',
+        'Complete the Yaya Agency intake form',
+        'Connect with nanny candidate on background and rates',
+        'Keep the nanny search moving for an ASAP start',
+    }
+    # Scheduled sitters and real childcare stay.
+    assert 'Gabriella babysitter' not in hidden
+    assert 'Lyndsey (babysitter)' not in hidden
+    assert 'Nanny does pickup Tuesday at 3' not in hidden
+    assert 'Pay the sitter for Friday' not in hidden
+    assert 'Leave a note for the babysitter about the peanut allergy' \
+        not in hidden
+    # Names a registered kid in the row's own words: stays even though
+    # it is a hiring row.
+    assert "Interview a nanny candidate for Isabel's afternoons" \
+        not in hidden
+    # School row stays.
+    assert 'Rodeph Sholom closed' not in hidden
+    assert "Layla's 5th Birthday at SayNinja" not in hidden
+
+
+def test_himmel_kill_switch_restores_the_letter(monkeypatch):
+    monkeypatch.setenv('ONE_BRAIN_PARENT_LIFE_FLOOR', '0')
+    parsed = od.finalize_one_brain_letter(
+        _himmel_letter(), HIMMEL_CHILDREN, today_iso='2026-09-19')
+    assert _hidden_titles(parsed) == set()
+    assert '_one_brain_hidden' not in parsed
+
+
 def test_flights_and_crib_rentals_are_needles(monkeypatch):
     """Himmel: a cancelled Tradewind flight led the subject. Julie
     Gessin: a BabyQuip crib rental sat in the to-dos."""
