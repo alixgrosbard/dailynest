@@ -95,6 +95,17 @@ _CAMP_STOPWORDS = {
 }
 
 
+def _mailed_bytes(html):
+    """Bytes as Resend gets them. Imported lazily so this module keeps its
+    no-dependency posture; falls back to the raw count if letter_fit is
+    unavailable, which can only over-report, never under-report."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(html)
+    except Exception:
+        return len((html or "").encode("utf-8"))
+
+
 @dataclass(frozen=True)
 class Finding:
     """One QA observation about one digest (or one household, for coverage).
@@ -123,8 +134,10 @@ def check_clip_size(html, user=""):
 
     Measures raw-HTML UTF-8 bytes (not characters) against GMAIL_CLIP_HTML_BYTES
     — the raw size that inflates past Gmail's on-wire limit once encoded.
+    Measured on the MAILED bytes (letter_fit.mailed_bytes): the stored copy
+    carries an invisible snapshot comment the provider never gets.
     """
-    size = len((html or "").encode("utf-8"))
+    size = _mailed_bytes(html)
     if size >= CLIP_HTML_WARN_BYTES:
         return [Finding(
             check_id="clip_size",

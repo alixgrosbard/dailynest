@@ -11505,13 +11505,74 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
-def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
-    """Writer row vs published calendar: same school, not a studio twin."""
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None,
+                                     calendar_row=None, children=None):
+    """Writer row vs published calendar: same school, not a studio twin.
+
+    The school's own mail rarely names the school (Meg Vlasto, delivered
+    2026-09-20: "Yom Kippur - school closed" pilled Eddie, no location,
+    beside the published "ECFS: Yom Kippur (school closed)"; the same
+    pair for Indigenous Peoples' Day). A registered kid on the row is
+    school evidence too: the kid is in the calendar's own audience, or
+    the kid's registered school is the calendar's school. A studio's
+    closure on the same holiday still names the studio, not the kid's
+    school, and stays its own row.
+    """
     try:
         import school_calendar as _sc
-        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
+        if _sc._row_names_this_school(row, calendar_key,
+                                      calendar_name=calendar_name):
+            return True
     except Exception:
         return False
+    try:
+        return _row_kid_attends_published_school(
+            row, calendar_key, calendar_row, children)
+    except Exception:
+        return False
+
+
+def _row_kid_attends_published_school(row, calendar_key, calendar_row=None,
+                                      children=None):
+    """The row's registered kid is one the published calendar is for."""
+    import school_calendar as _sc
+    if not isinstance(row, dict) or not calendar_key:
+        return False
+    # A row that names another organisation is that organisation's row;
+    # the kid cannot move it into the school's calendar.
+    title = str(row.get('title') or '')
+    location = str(row.get('location') or '').strip()
+    prefix = title.split(':', 1)[0].strip() if ':' in title else ''
+    if prefix and _sc.school_key(prefix) not in (
+            '', _sc.school_key(calendar_key)):
+        return False
+    if location and _sc.school_key(location) != _sc.school_key(calendar_key):
+        return False
+    kids = {k.strip().casefold() for k in str(row.get('child') or '').split(',')
+            if k.strip()}
+    kids.discard('family'); kids.discard('both'); kids.discard('unknown')
+    if not kids:
+        return False
+    audience = []
+    if isinstance(calendar_row, dict):
+        audience = calendar_row.get('_school_calendar_children')
+        if not isinstance(audience, list):
+            try:
+                audience = json.loads(
+                    calendar_row.get('school_calendar_audience') or '[]')
+            except (TypeError, ValueError):
+                audience = []
+    if any(str(a or '').strip().casefold() in kids for a in audience or []):
+        return True
+    want = _sc.school_key(calendar_key)
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip().casefold()
+        school = str(child.get('school') or '').strip()
+        if name in kids and school and _sc.school_key(school) == want:
+            return True
+    return False
 
 
 def _one_brain_calendar_scope(row):
@@ -11536,7 +11597,7 @@ def _one_brain_calendar_scope(row):
             tuple(sorted(audience)))
 
 
-def _one_brain_published_closure_twin(row, calendar_row):
+def _one_brain_published_closure_twin(row, calendar_row, children=None):
     """An exact named occasion with different closure labels is one day off."""
     import school_calendar as sc
     import row_hygiene as rh
@@ -11549,7 +11610,8 @@ def _one_brain_published_closure_twin(row, calendar_row):
             return False
     scope = _one_brain_calendar_scope(calendar_row)
     if not scope or not scope[0] or not _row_belongs_to_published_school(
-            row, scope[0], calendar_row.get('location')):
+            row, scope[0], calendar_row.get('location'),
+            calendar_row=calendar_row, children=children):
         return False
     row_scope = _one_brain_calendar_scope(row)
     if row_scope is not None and row_scope != scope:
@@ -11772,6 +11834,75 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
+_CLOSURE_SCOPE_WORD_RE = re.compile(
+    r"\b(?:grade|grades|kindergarten|pre-?k|nursery|lower|middle|upper|"
+    r"division|campus|\d+(?:st|nd|rd|th)|k-\d+|[1-9]|1[0-2])\b", re.I)
+
+
+def _one_brain_blank_school_wide_closure_pills(parsed, children):
+    """A no-school day pilled with ONE kid, when the school it closes has
+    siblings too, loses the pill (founder 2026-09-21: blank when unsure).
+
+    Two proofs that the closure is school-wide, either is enough:
+      (a) the row carries (or folded with) a published calendar whose
+          audience names two or more kids -- the merged row keeps the
+          calendar's own label (Family, which renders as no pill);
+      (b) two or more registered kids share the pilled kid's registered
+          school -- the row goes blank (Unknown).
+    Never touched: a row whose own words name the kid or a grade /
+    division ("Kindergarten closed Friday for screening" is one kid's
+    day and the writer deduced the kid from the grade), a curated row,
+    or a row that is not a closure at all.
+    """
+    import school_calendar as _sc
+    import row_hygiene as _rh
+
+    roster = [c for c in (children or []) if isinstance(c, dict)
+              and str(c.get('name') or '').strip()]
+    by_name = {str(c.get('name')).strip().lower(): c for c in roster}
+    school_keys = {}
+    for c in roster:
+        school = str(c.get('school') or '').strip()
+        key = _sc.school_key(school) if school else ''
+        if key:
+            school_keys.setdefault(key, set()).add(str(c.get('name')).strip())
+    changed = 0
+    for row in parsed.get('events') or []:
+        if not isinstance(row, dict) or _rh.is_curated(row):
+            continue
+        kind = row.get('_school_calendar_kind') or _sc.classify(row.get('title'))
+        if kind != 'no_school':
+            continue
+        kids = _rh.kid_set(str(row.get('child') or ''))
+        if len(kids) != 1:
+            continue
+        kid = next(iter(kids))
+        words = ' '.join(str(row.get(f) or '') for f in ('title', 'description'))
+        if re.search(r"\b" + re.escape(kid) + r"\b", words, re.I):
+            continue
+        if _CLOSURE_SCOPE_WORD_RE.search(words):
+            continue
+        audience = row.get('_school_calendar_children')
+        names = {str(n).strip() for n in audience if str(n).strip()} \
+            if isinstance(audience, list) else set()
+        label = None
+        if len(names) >= 2:
+            label = 'Family'
+        else:
+            child = by_name.get(kid)
+            school = str((child or {}).get('school') or '').strip()
+            key = _sc.school_key(school) if school else ''
+            if key and len(school_keys.get(key) or ()) >= 2:
+                label = 'Unknown'
+        if label is None:
+            continue
+        print(f"[one-brain] school-wide closure: dropped the {row.get('child')!r} pill "
+              f"off {str(row.get('title') or '')[:80]!r}")
+        row['child'] = label
+        changed += 1
+    return changed
+
+
 def _one_brain_fold_paraphrase_twins(parsed, children):
     """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
 
@@ -11850,14 +11981,15 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         continue
                     matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
                         if (not cal_key or _row_belongs_to_published_school(
-                            row, cal_key, calendar_row.get('location')))
+                            row, cal_key, calendar_row.get('location'),
+                            calendar_row=calendar_row, children=children))
                         and (kind != 'event' or _sc._published_date_span(row)
                              == _sc._published_date_span(calendar_row))]
                     if not matching_calendar_rows:
                         continue
                     closure = next((calendar_row for calendar_row in matching_calendar_rows
                                     if kind == 'event' and _one_brain_published_closure_twin(
-                                        row, calendar_row)), None)
+                                        row, calendar_row, children=children)), None)
                     if closure is not None:
                         folded.append((row, closure))
                         used_unscoped.add(id(row))
@@ -12275,6 +12407,15 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+
+    # A SCHOOL-WIDE CLOSURE NEVER WEARS ONE KID'S PILL (Meg Vlasto,
+    # delivered 2026-09-20: "Yom Kippur - school closed" pilled Eddie
+    # while Louie and Charlie are at the same school). Founder: "We set
+    # it so it is blank when unsure. She has 3 kids at the same school."
+    try:
+        _one_brain_blank_school_wide_closure_pills(parsed, children)
+    except Exception as _cl_e:
+        print(f'[one-brain] closure pill check skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
