@@ -7074,10 +7074,23 @@ class DigestSender:
         sequence = 0
         try:
             from event_context import build_context_rows
+            # The roster sharpens the word match: a kid's own name and the
+            # school in front of the colon are presentation, not the words
+            # that say which event a to-do belongs to.
+            _roster = []
+            try:
+                if self.db and self.user_id:
+                    _roster = self.db.get_user_children(self.user_id) or []
+            except Exception:
+                _roster = []
             context_events, context_actions = build_context_rows(
                 parsed_data.get('events') or [],
                 parsed_data.get('action_items') or [],
-                self._one_brain_row_is_visible)
+                self._one_brain_row_is_visible,
+                [str(c.get('name') or '').strip()
+                 for c in _roster if str(c.get('name') or '').strip()],
+                sorted({str(c.get('school') or '').strip()
+                        for c in _roster if str(c.get('school') or '').strip()}))
         except Exception as context_error:
             print(f'[one-brain] event context skipped (non-fatal): {context_error}')
             context_events = [item for item in (parsed_data.get('events') or [])
