@@ -980,6 +980,7 @@ def _release_expired_review_holds():
             elif release['claimed'] and not release.get('primary_delivered'):
                 print(f"[send-hold] hold_id={hold['id']} release incomplete; "
                       f"snapshot requeued for idempotent retry: {errors}")
+                _note_stuck_hold(hold, errors, now=now)
             elif release['claimed'] and not release['released']:
                 print(f"[send-hold] hold_id={hold['id']} primary delivered; "
                       f"remaining recipients will retry: {errors}")
@@ -38810,6 +38811,71 @@ def admin_send_hold_list():
                 request.url_root.rstrip('/'), r.get('id'), r.get('user_id')),
         })
     return jsonify({'held': out, 'count': len(out)})
+
+
+# A parked letter that cannot be released retries once a minute, forever,
+# and until 2026-09-22 nobody was ever told. The watchdog reads digest jobs,
+# the STILL HELD alarm skips a snapshot parked for a future slot, and the
+# agent pager only ever watched letters that failed to be WRITTEN, never one
+# that failed to go OUT. Hold 1429 sat stuck for over three hours and the
+# only trace was a log line. A letter this late is not coming on its own, so
+# hand it to the same pager: one founder email on the first household, a
+# Cursor agent once a second household hits the same class the same day.
+_STUCK_HOLD_MINUTES = 15
+
+
+def _stuck_hold_minutes():
+    try:
+        value = int(os.environ.get('STUCK_HOLD_ALERT_MINUTES')
+                    or _STUCK_HOLD_MINUTES)
+    except (TypeError, ValueError):
+        return _STUCK_HOLD_MINUTES
+    return max(5, min(value, 180))
+
+
+def _note_stuck_hold(hold, errors, now=None):
+    """Page for a parked letter that is late and still will not release."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    try:
+        moment = now or _dt.now(_tz.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=_tz.utc)
+        # Give a transient failure room to clear itself before we wake
+        # anyone. Only a letter that is genuinely late is an incident.
+        due = None
+        for field in ('release_at', 'created_at'):
+            try:
+                raw = str(hold.get(field) or '').replace('Z', '+00:00')
+                due = _dt.fromisoformat(raw) if raw else None
+            except (TypeError, ValueError):
+                due = None
+            if due is not None:
+                break
+        if due is None:
+            return False
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=_tz.utc)
+        if moment - due < _td(minutes=_stuck_hold_minutes()):
+            return False
+        detail = '; '.join(
+            str((item or {}).get('error') or '') for item in (errors or []))
+        detail = detail.strip() or 'release failed with no reason recorded'
+        subject = (f"[DailyNest Alert] {hold.get('user_email')} letter parked "
+                   f"and not sending")
+        body = (f"Hold {hold.get('id')} has been ready since {due.isoformat()} "
+                f"and still will not release: {detail}")
+        from letter_outage_pager import note_failclosed
+        result = note_failclosed(subject, body, now=moment,
+                                 household_id=hold.get('household_id')) or {}
+        if result.get('email'):
+            _alert_held_delivery_failure(hold, detail, now=moment)
+        print(f"[send-hold] hold_id={hold.get('id')} STUCK "
+              f"families={result.get('families')} paged={result.get('paged')} "
+              f"status={result.get('status')}")
+        return True
+    except Exception as err:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] stuck-hold page failed (non-fatal): {err}")
+        return False
 
 
 def _held_digest_recipients(hold):
