@@ -346,3 +346,13 @@ def test_renderer_prints_two_chips_for_two_siblings_at_the_closed_school():
 def test_renderer_never_fills_a_blank():
     s = _renderer(MEG_KIDS)
     assert _printed(s, _ev('ECFS Homecoming 2026', '', date='2026-09-26')) == []
+
+
+def test_homecoming_is_the_whole_school_not_the_kid_whose_class_note_mentioned_it():
+    """Meg, delivered 2026-09-22: "ECFS Homecoming" tagged Charlie because
+    the detail said "from the 4S weekly announcements" and 4S is his class
+    code. Homecoming is everyone's day."""
+    parsed = _run([_ev('ECFS Homecoming', 'Charlie', date='2026-09-26',
+                       location='Ethical Culture Fieldston School',
+                       description='RSVP from the 4S weekly announcements.')])
+    assert _pills(parsed) == ['Family']
