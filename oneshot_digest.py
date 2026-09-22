@@ -1442,10 +1442,12 @@ def _writer_body_limit(source_count, one_brain):
                WRITER_SOURCE_PROSE_BUDGET_CHARS // count)
 
 
-def _writer_visible_source_emails(emails, *, one_brain=False):
+def _writer_visible_source_emails(emails, *, one_brain=False,
+                                  source_count=None):
     """Return exactly the clean source bodies the writer is allowed to read."""
     source = list(emails or [])
-    limit = _writer_body_limit(len(source), one_brain)
+    limit = _writer_body_limit(
+        len(source) if source_count is None else source_count, one_brain)
     if one_brain:
         # ``trim_body`` appends a marker after a cut. Reserve that marker so
         # the aggregate visible prose remains within the hard budget.
@@ -2142,26 +2144,34 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
-    emails = _stamp_calendar_facts(list(emails or []), today_iso, children)
+    raw_emails = _stamp_calendar_facts(list(emails or []), today_iso, children)
 
     from digest_controls_config import enabled as _source_controls_enabled
     source_one_brain = (one_brain_two_layer_enabled_for(
         user_profile.get('email')) if one_brain_override is None
         else bool(one_brain_override))
-    emails = _writer_visible_source_emails(
-        emails, one_brain=source_one_brain)
-    visible_body_limit = _writer_body_limit(len(emails), source_one_brain)
-    if source_one_brain:
-        visible_body_limit = max(1, visible_body_limit - len(' [truncated]'))
     source_controls = source_one_brain and _source_controls_enabled()
     source_registry = None
     if source_controls:
         from oneshot_source_binding import build_registry
         source_registry = build_registry(
-            emails, user_profile.get('email') or user_profile.get('id') or '')
-        roots = {(entry.mailbox_user_id, entry.root_gmail_id): entry
-                 for entry in source_registry.entries
-                 if not entry.parent_ref}
+            raw_emails, user_profile.get('email') or user_profile.get('id') or '')
+    source_block_count = len(raw_emails)
+    if source_registry is not None:
+        # The aggregate prose budget covers every rendered root and child
+        # source block. Attachments retain their separate cap in trim_body.
+        source_block_count = len(source_registry.entries)
+    visible_emails = _writer_visible_source_emails(
+        raw_emails, one_brain=source_one_brain,
+        source_count=source_block_count)
+    visible_body_limit = _writer_body_limit(
+        source_block_count, source_one_brain)
+    if source_one_brain:
+        visible_body_limit = max(1, visible_body_limit - len(' [truncated]'))
+    emails = visible_emails
+    roots = {(entry.mailbox_user_id, entry.root_gmail_id): entry
+             for entry in (source_registry.entries if source_registry else ())
+             if not entry.parent_ref}
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
         root = roots.get((str(em.get('source_mailbox_user_id') or ''),
@@ -2179,11 +2189,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             for child in source_registry.entries:
                 if child.parent_ref != root.source_ref:
                     continue
+                child_body = trim_body(
+                    child.body, max_chars=visible_body_limit)
                 email_blocks.append(
                     f"--- EXTRACTED SOURCE {child.source_ref} ({child.kind}) ---\n"
                     f"Parent source ref: {root.source_ref}\n"
-                    f"Title: {child.subject}\nBody:\n{trim_body(
-                        child.body, max_chars=visible_body_limit)}")
+                    f"Title: {child.subject}\nBody:\n{child_body}")
     emails_block = '\n\n'.join(email_blocks) if email_blocks else '(no emails)'
 
     child_values = ', '.join(f"'{n}'" for n in kid_names) or "(none registered)"
@@ -5689,8 +5700,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
     source = _stamp_calendar_facts(source, today_iso, children)
-    writer_source = _writer_visible_source_emails(
-        source, one_brain=one_brain)
+    # Keep raw source bodies for binding and checkpoint replay. The prompt
+    # builder creates the bounded clean display copy.
+    writer_source = source
     checkpoint_extra = {'caller': caller, 'kind': 'daily'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -5726,8 +5738,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
         prompted_source = _lean_emails(source)
-        writer_source = _writer_visible_source_emails(
-            prompted_source, one_brain=one_brain)
+        writer_source = prompted_source
         prompted_source = writer_source
         prompt = build_oneshot_prompt(
             user, children, prompted_source, today_iso,
@@ -6221,8 +6232,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                     parsed, children, today_iso=today_iso)
             return parsed
 
-        writer_source = _writer_visible_source_emails(
-            emails, one_brain=one_brain)
+        writer_source = emails
         prompt = build_oneshot_prompt(user, children, writer_source, today_iso,
                                       variant_override=variant_override)
         model = _oneshot_model(model)
@@ -17456,8 +17466,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if one_brain is None:
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
-    writer_source = _writer_visible_source_emails(
-        emails, one_brain=one_brain)
+    writer_source = emails
     checkpoint_extra = {'caller': caller, 'kind': 'chunk'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -17618,10 +17627,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            visible_emails = _writer_visible_source_emails(
-                emails, one_brain=one_brain)
             return _restore_source_binding_proofs(
-                saved['parsed'], visible_emails, user_id,
+                saved['parsed'], emails, user_id,
                 account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):

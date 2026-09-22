@@ -151,6 +151,29 @@ def test_writer_visible_source_budget_scales_for_crowded_window():
                for index, email in enumerate(visible))
 
 
+def test_one_brain_prompt_binds_raw_source_and_counts_child_blocks():
+    from oneshot_source_binding import build_registry
+
+    tail = 'LONG_TAIL_ACTION_9z ' * 1200
+    email = {
+        'gmail_id': 'mail-long-action',
+        'source_mailbox_user_id': 'parent@example.test',
+        'sender': 'school@example.test', 'subject': 'Action notice',
+        'date': '', 'body': 'Lead-in. ' + tail,
+        'source_parts': [{'kind': 'attachment', 'locator': 'calendar.pdf',
+                          'body': 'PART_ACTION same day September 30 2026'}],
+    }
+    expected = build_registry([email], 'parent@example.test')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.test'}, [], [email], '2026-09-22',
+        one_brain_override=True)
+
+    assert expected.entries[0].source_ref in prompt
+    assert expected.entries[1].source_ref in prompt
+    assert 'LONG_TAIL_ACTION_9z LONG_TAIL_ACTION_9z' in prompt
+    assert 'PART_ACTION same day September 30 2026' in prompt
+
+
 def test_legacy_writer_keeps_existing_body_cap():
     email = {'sender': 'school@example.test', 'subject': 'Legacy notice',
              'date': '', 'body': 'legacy-tail ' * 3000}
