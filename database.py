@@ -1940,6 +1940,18 @@ class Database:
                     "ALTER TABLE users ADD COLUMN trial_card_arm TEXT")
             except sqlite3.OperationalError:
                 pass
+
+            # WEATHER_LINE_ENABLED (2026-09-20, founder ask "so they know
+            # what to dress kids in"). The 5-digit US ZIP the parent types
+            # on Digest Settings. It is the ONLY thing that says where a
+            # family lives -- `timezone` covers Boston to Miami, so a
+            # confident forecast built from it would be for the wrong
+            # town. Empty means no weather line, never a guess.
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN zip_code TEXT")
+            except sqlite3.OperationalError:
+                pass
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS trial_experiment_log (
                     user_id TEXT PRIMARY KEY,
@@ -5395,7 +5407,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at', 'onboarding_completed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at', 'onboarding_completed_at', 'zip_code']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False

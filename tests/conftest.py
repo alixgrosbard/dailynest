@@ -162,6 +162,22 @@ _creds_mod.Credentials = _FakeCredentials
 if "gmail_client" not in sys.modules:
     _gmail_mod = types.ModuleType("gmail_client")
     _gmail_mod.GmailClient = MagicMock
+    _gmail_mod.GMAIL_READ_RETRIES = 3
+
+    def _stub_execute_read(request):
+        """Mirrors the real gmail_client._execute_read so callers that do
+        `from gmail_client import _execute_read` (oneshot_digest,
+        roundup_corroboration) keep working against this lightweight
+        stub and against test fakes whose execute() takes no kwargs."""
+        try:
+            return request.execute(num_retries=_gmail_mod.GMAIL_READ_RETRIES)
+        except TypeError as e:
+            msg = str(e)
+            if 'num_retries' not in msg or 'unexpected keyword' not in msg:
+                raise
+            return request.execute()
+
+    _gmail_mod._execute_read = _stub_execute_read
     sys.modules["gmail_client"] = _gmail_mod
 
 # Provide HttpError on the googleapiclient.errors mock

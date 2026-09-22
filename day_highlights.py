@@ -485,10 +485,34 @@ def _row_signature(row, day_field):
             'source_mailbox_user_id', '_source_binding_ref')]
 
 
+# Position of the kid label inside _row_signature's list.
+_CHILD_SIGNATURE_INDEX = 4
+
+
+def _signature_candidates(row, day_field):
+    """The signature forms that still describe THIS row.
+
+    The kid-tag audit (`oneshot_digest._one_brain_audit_kid_pills`) blanks
+    a pill the row's own evidence cannot prove. That is a change of CLAIM,
+    not of fact: same title, same day, same time, same source. A tag
+    validated against the older label still describes this event, so the
+    pre-audit label is an accepted form here -- otherwise blanking a pill
+    would silently drop the row's day highlight.
+    """
+    expected = _row_signature(row, day_field)
+    forms = [expected]
+    was = _clean(row.get('_kid_tag_was'))
+    if was and was != expected[_CHILD_SIGNATURE_INDEX]:
+        relabelled = list(expected)
+        relabelled[_CHILD_SIGNATURE_INDEX] = was
+        forms.append(relabelled)
+    return forms
+
+
 def _signature_matches_row(stored, row, day_field):
     """Accept the pre-clock-stamp event form without hiding fact changes."""
-    expected = _row_signature(row, day_field)
-    if stored == expected:
+    forms = _signature_candidates(row, day_field)
+    if stored in forms:
         return True
     if day_field != 'date' or not isinstance(stored, list):
         return False
@@ -497,13 +521,16 @@ def _signature_matches_row(stored, row, day_field):
     time_clock = _clock_signature(row.get('time'))
     if stamped_clock and stamped_clock != time_clock:
         return False
-    legacy = list(expected)
-    legacy[1] = raw_date
-    if stored == legacy:
-        return True
     day = raw_date[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', raw_date) else raw_date
-    legacy[1] = day
-    return stored == legacy
+    for form in forms:
+        legacy = list(form)
+        legacy[1] = raw_date
+        if stored == legacy:
+            return True
+        legacy[1] = day
+        if stored == legacy:
+            return True
+    return False
 
 
 def _fallback_source_proof(row):

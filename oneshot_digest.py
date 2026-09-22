@@ -5842,7 +5842,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     older slice does not overlap the recent 30 days.
     """
     from auth import get_user_credentials
-    from gmail_client import GmailClient
+    from gmail_client import GmailClient, _execute_read
 
     gmail = gmail_client
     creds = None
@@ -6036,10 +6036,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         if max_results <= 0:
             complete = True
             break
-        resp = gmail.service.users().messages().list(
+        resp = _execute_read(gmail.service.users().messages().list(
             userId='me', q=query, maxResults=max_results,
             pageToken=page_token,
-        ).execute()
+        ))
         for message in (resp.get('messages') or []):
             mid = str(message.get('id') or '')
             if mid and mid not in seen_ids:
@@ -8202,15 +8202,46 @@ ADULT_ONLY_NEEDLES = (
 # Hiring help is the parent's own errand. "The nanny does pickup Tuesday"
 # is not -- so a caregiver word alone is never enough; it has to sit beside
 # hiring language.
+#
+# Widened for Jen Himmel's Saturday letter (2026-09-19 Resend HTML,
+# "Layla's 5th Birthday at SayNinja"): "Send Catherine the nanny salary
+# range" and "Review revised Nannies by Noa job spec" have a caregiver word
+# but no hire/interview/candidate -- the money and paperwork side of a
+# nanny search is still the parent's own errand.
 _CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
 _HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
            r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
            r'background\s+check|reference\s+check|payroll|job\s+post|'
+           r'job\s+specs?|salary|compensation|pay\s+range|hourly\s+rate|'
+           r'offer\s+letter|negotiat\w*|counter-?offer|'
            r'search|onboard)')
 _NANNY_HIRING_RE = re.compile(
     r'\b%s\b.{0,60}\b%s\b|\b%s\b.{0,60}\b%s\b'
     % (_CAREGIVER, _HIRING, _HIRING, _CAREGIVER),
     re.I | re.S,
+)
+
+# The salary/comp conversation itself, even with no caregiver word inside
+# 60 chars (a subject-only mention, or a row that only names the money).
+# Deliberately no bare "salary" or "pay" -- both are common outside hiring
+# ("field trip pay-what-you-can", "school's out, pay stub for camp").
+_SALARY_TALK_RE = re.compile(
+    r'\bsalary\s+(?:range|negotiation|talks?|expectations?|offer|band)\b|'
+    r'\bnegotiat\w*\b.{0,40}\b(?:salary|compensation|pay)\b|'
+    r'\bcompensation\s+(?:package|range|band)\b|'
+    r'\b(?:base|starting)\s+salary\b|'
+    r'\bhourly\s+rate\b|\bpay\s+range\b',
+    re.I | re.S,
+)
+
+# A caregiver-search agency by name, for a row that says "Agency" but has
+# no caregiver word within reach ("Complete the Yaya Agency intake form").
+_NANNY_AGENCY_NEEDLES = (
+    'nannies by noa',
+    'yaya agency',
+    'nanny agency',
+    'sitter agency',
+    'au pair agency',
 )
 
 # RETIREMENT-AGE CONTENT. A grandparent's inbox is a different distribution
@@ -8281,8 +8312,13 @@ def _adult_only_hit(blob):
     for n in ADULT_ONLY_NEEDLES:
         if n in low:
             return n
+    for n in _NANNY_AGENCY_NEEDLES:
+        if n in low:
+            return 'nanny agency'
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
+    if _SALARY_TALK_RE.search(text):
+        return 'salary talk'
     return _senior_only_hit(text)
 
 
@@ -8425,24 +8461,34 @@ def one_brain_parent_life_floor_enabled():
 
 
 def _one_brain_parent_life_hit(text):
-    """The needle a parent-life row matched, or None."""
+    """The needle a parent-life row matched, and which detector it came
+    from: ``(hit, source)`` where source is one of 'parent_life',
+    'adult_errand' or 'adult_only'. ``(None, None)`` for no hit.
+
+    The source matters downstream: an `adult_only` hit (caregiver hiring,
+    salary talk, a nanny agency) must not be waved through by the kid
+    VOCABULARY exemption, because "nanny"/"sitter" is itself the word
+    that makes the hit -- Jen Himmel's "Zoom with Sara" (nanny interview
+    in the description) and "Send Catherine the nanny salary range"
+    (2026-09-19 Resend HTML) both shipped because that vocabulary
+    exemption fired on the very word that flagged them."""
     blob = text or ''
     m = _PARENT_LIFE_ROW_RE.search(blob)
     if m:
-        return m.group(0).lower()
+        return m.group(0).lower(), 'parent_life'
     try:
         hit = _adult_errand_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_errand'
     except Exception:
         pass
     try:
         hit = _adult_only_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_only'
     except Exception:
         pass
-    return None
+    return None, None
 
 
 def _one_brain_row_is_store_carried(row):
@@ -8452,7 +8498,8 @@ def _one_brain_row_is_store_carried(row):
                 or row.get('_empty_fill'))
 
 
-def _one_brain_row_is_kid_shaped(row, title, blob, children):
+def _one_brain_row_is_kid_shaped(row, title, blob, children,
+                                  skip_kid_vocab=False):
     """Registered kid anywhere in the row's WORDS, school-shaped text,
     or kid vocabulary. The kid PILL alone never exempts a row: the
     Rosenbergs' Paris hotel, Eiffel tickets and passport check shipped
@@ -8461,7 +8508,16 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
     carries no store marker), and neither time did a kid appear in
     their words. A pill is whoever last guessed; the words are the
     evidence. Unreadable roster reads as kid-shaped: this floor must
-    never guess a kid row away."""
+    never guess a kid row away.
+
+    ``skip_kid_vocab`` (Jen Himmel, 2026-09-19 Resend HTML) drops the
+    generic kid-vocabulary check for an `adult_only` hit: "nanny" and
+    "sitter" ARE kid vocabulary, but they are also the exact words that
+    made "Zoom with Sara" (a nanny interview) and "Send Catherine the
+    nanny salary range" match as caregiver hiring / salary talk in the
+    first place. A registered kid's own name or a school-shaped row
+    still exempts either way -- this only removes the second-chance
+    vocabulary net for a class that vocabulary net was built to defeat."""
     try:
         from attribution_rules import (
             _registered_first_names, _registered_names_in_text)
@@ -8479,6 +8535,8 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
             return True
     except Exception:
         return True
+    if skip_kid_vocab:
+        return False
     return bool(_ONE_BRAIN_KID_VOCAB_RE.search(blob or ''))
 
 
@@ -8511,14 +8569,16 @@ def one_brain_parent_life_findings(parsed, children=None):
                 continue
             needle_text = ' '.join(
                 str(row.get(k) or '') for k in (title_key, 'description'))
-            hit = _one_brain_parent_life_hit(needle_text)
+            hit, hit_source = _one_brain_parent_life_hit(needle_text)
             if not hit:
                 continue
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'source_subject',
                           'location'))
-            if _one_brain_row_is_kid_shaped(row, title, blob, children):
+            if _one_brain_row_is_kid_shaped(
+                    row, title, blob, children,
+                    skip_kid_vocab=(hit_source == 'adult_only')):
                 continue
             findings.append({
                 'kind': kind, 'idx': idx, 'title': title,
@@ -12240,12 +12300,22 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                 continue
             if proof and not id_exact and date and not rd:
                 continue
+            # THE PILL IS A CLAIM; STORE IDENTITY IS A DIFFERENT QUESTION.
+            # `_one_brain_audit_kid_pills` blanks a pill the row cannot
+            # prove, and a blanked pill must not cost the row its own
+            # stored twin (and with it the real "See email" link). The
+            # label it wore before the audit still matches here.
             item_child = str(item.get('child') or '').strip().casefold()
+            item_children = {item_child}
+            was = str(item.get('_kid_tag_was') or '').strip().casefold()
+            if was:
+                item_children.add(was)
             row_child = str(row.get('child_name') or row.get('child')
                             or '').strip().casefold()
-            if id_exact and item_child != row_child:
+            if id_exact and row_child not in item_children:
                 continue
-            if not id_exact and item_child and row_child and item_child != row_child:
+            if (not id_exact and item_child and row_child
+                    and row_child not in item_children):
                 continue
             if kind == 'event':
                 item_clock = _parse_clock_to_hhmm(item.get('time'))
@@ -12632,13 +12702,74 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
-def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
-    """Writer row vs published calendar: same school, not a studio twin."""
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None,
+                                     calendar_row=None, children=None):
+    """Writer row vs published calendar: same school, not a studio twin.
+
+    The school's own mail rarely names the school (Meg Vlasto, delivered
+    2026-09-20: "Yom Kippur - school closed" pilled Eddie, no location,
+    beside the published "ECFS: Yom Kippur (school closed)"; the same
+    pair for Indigenous Peoples' Day). A registered kid on the row is
+    school evidence too: the kid is in the calendar's own audience, or
+    the kid's registered school is the calendar's school. A studio's
+    closure on the same holiday still names the studio, not the kid's
+    school, and stays its own row.
+    """
     try:
         import school_calendar as _sc
-        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
+        if _sc._row_names_this_school(row, calendar_key,
+                                      calendar_name=calendar_name):
+            return True
     except Exception:
         return False
+    try:
+        return _row_kid_attends_published_school(
+            row, calendar_key, calendar_row, children)
+    except Exception:
+        return False
+
+
+def _row_kid_attends_published_school(row, calendar_key, calendar_row=None,
+                                      children=None):
+    """The row's registered kid is one the published calendar is for."""
+    import school_calendar as _sc
+    if not isinstance(row, dict) or not calendar_key:
+        return False
+    # A row that names another organisation is that organisation's row;
+    # the kid cannot move it into the school's calendar.
+    title = str(row.get('title') or '')
+    location = str(row.get('location') or '').strip()
+    prefix = title.split(':', 1)[0].strip() if ':' in title else ''
+    if prefix and _sc.school_key(prefix) not in (
+            '', _sc.school_key(calendar_key)):
+        return False
+    if location and _sc.school_key(location) != _sc.school_key(calendar_key):
+        return False
+    kids = {k.strip().casefold() for k in str(row.get('child') or '').split(',')
+            if k.strip()}
+    kids.discard('family'); kids.discard('both'); kids.discard('unknown')
+    if not kids:
+        return False
+    audience = []
+    if isinstance(calendar_row, dict):
+        audience = calendar_row.get('_school_calendar_children')
+        if not isinstance(audience, list):
+            try:
+                audience = json.loads(
+                    calendar_row.get('school_calendar_audience') or '[]')
+            except (TypeError, ValueError):
+                audience = []
+    if any(str(a or '').strip().casefold() in kids for a in audience or []):
+        return True
+    want = _sc.school_key(calendar_key)
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip().casefold()
+        school = str(child.get('school') or '').strip()
+        if name in kids and school and _sc.school_key(school) == want:
+            return True
+    return False
 
 
 def _one_brain_calendar_scope(row):
@@ -12663,7 +12794,7 @@ def _one_brain_calendar_scope(row):
             tuple(sorted(audience)))
 
 
-def _one_brain_published_closure_twin(row, calendar_row):
+def _one_brain_published_closure_twin(row, calendar_row, children=None):
     """An exact named occasion with different closure labels is one day off."""
     import school_calendar as sc
     import row_hygiene as rh
@@ -12676,7 +12807,8 @@ def _one_brain_published_closure_twin(row, calendar_row):
             return False
     scope = _one_brain_calendar_scope(calendar_row)
     if not scope or not scope[0] or not _row_belongs_to_published_school(
-            row, scope[0], calendar_row.get('location')):
+            row, scope[0], calendar_row.get('location'),
+            calendar_row=calendar_row, children=children):
         return False
     row_scope = _one_brain_calendar_scope(row)
     if row_scope is not None and row_scope != scope:
@@ -12899,6 +13031,18 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
+def _one_brain_audit_kid_pills(parsed, children):
+    """ONE RULE FOR EVERY KID TAG IN THE LETTER (founder 2026-09-21).
+
+    The rule itself lives in ``kid_tag`` and is imported by name, because
+    the renderer applies the same function to every row it prints; this
+    is the pipeline-side pass that also fixes the STORED label, after
+    every fold and again before persist. See kid_tag.decide.
+    """
+    from kid_tag import audit_letter
+    return audit_letter(parsed, children)
+
+
 def _one_brain_fold_paraphrase_twins(parsed, children):
     """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
 
@@ -12977,14 +13121,15 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         continue
                     matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
                         if (not cal_key or _row_belongs_to_published_school(
-                            row, cal_key, calendar_row.get('location')))
+                            row, cal_key, calendar_row.get('location'),
+                            calendar_row=calendar_row, children=children))
                         and (kind != 'event' or _sc._published_date_span(row)
                              == _sc._published_date_span(calendar_row))]
                     if not matching_calendar_rows:
                         continue
                     closure = next((calendar_row for calendar_row in matching_calendar_rows
                                     if kind == 'event' and _one_brain_published_closure_twin(
-                                        row, calendar_row)), None)
+                                        row, calendar_row, children=children)), None)
                     if closure is not None:
                         folded.append((row, closure))
                         used_unscoped.add(id(row))
@@ -13312,6 +13457,23 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def refold_letter_rows(parsed, children):
+    """Run the paraphrase fold again over a letter that has since grown.
+
+    ``finalize_one_brain_letter`` folds what the writer produced, but rows
+    join the letter after it: the opening-letter second read, the stored
+    school days, the amendment reconciliation. Those rows were never
+    compared with anything. This is the same fold on the same comparator,
+    so a second pass over an already-folded letter changes nothing.
+    Fail-open: any error leaves the letter exactly as it was.
+    """
+    try:
+        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+    except Exception as exc:  # noqa: BLE001
+        print(f"[one-brain] refold skipped (non-fatal): {exc}")
+        return parsed
+
+
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
@@ -13402,6 +13564,17 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+
+    # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
+    # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
+    # closed" pilled Eddie while Louie and Charlie are at the same
+    # school). A name only when this row's own evidence names that kid;
+    # Family or all the kids when it is the whole household; otherwise
+    # blank, which renders as no pill.
+    try:
+        _one_brain_audit_kid_pills(parsed, children)
+    except Exception as _cl_e:
+        print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -15216,6 +15389,22 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _amendment_reread_error:
                     print('[briefing-state] amendment checkpoint re-read '
                           f'skipped: {_amendment_reread_error}')
+            # One fact, one row -- including the rows that arrived AFTER
+            # the finalizer ran. The second read of an opening letter adds
+            # kid items the writer left out, and the school and amendment
+            # passes above add their own, so the fold has to run once more
+            # on the finished set or a row minted here ships beside its
+            # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
+            parsed = refold_letter_rows(parsed, children)
+            # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
+            # AFTER the finalizer: the empty-letter store fill and the
+            # opening letters' second read both mint rows with a pill.
+            # Same function, same rule, idempotent -- a row the finalizer
+            # already judged passes through unchanged.
+            try:
+                _one_brain_audit_kid_pills(parsed, children)
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
             if persist:
                 if memory_normal_path and not _valid_memory_display_before_persist(
                         db, user_id, parsed, today_iso):

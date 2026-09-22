@@ -401,6 +401,7 @@ from database import Database
 from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
                               FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
                               HARD_FIT_CEILING as _HARD_FIT_CEILING)
+import letter_fit as _letter_fit
 from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
@@ -5978,6 +5979,14 @@ class DigestSender:
                 print(f"[digest] recipient unsub-url skipped (non-fatal): "
                       f"{_unsub_err}")
 
+            # LETTER FIT rule 1 (2026-09-20): the invisible "what changed"
+            # snapshot comment (28 KB on Meg Vlasto's letter, a quarter of
+            # the mailed bytes) never rides to Resend. digest_history was
+            # written from base_html above and keeps it, so tomorrow's
+            # comparison still has its baseline. Before the body hash on
+            # purpose: the idempotency key describes the bytes that ship.
+            html_to_send = _letter_fit.mailed_html(html_to_send)
+
             # Per-day date stamp so each digest starts its OWN Gmail thread
             # instead of piling into one ever-growing conversation. Covers
             # every subject path (v3 states, Saturday recap, Sunday, legacy).
@@ -7125,10 +7134,23 @@ class DigestSender:
         sequence = 0
         try:
             from event_context import build_context_rows
+            # The roster sharpens the word match: a kid's own name and the
+            # school in front of the colon are presentation, not the words
+            # that say which event a to-do belongs to.
+            _roster = []
+            try:
+                if self.db and self.user_id:
+                    _roster = self.db.get_user_children(self.user_id) or []
+            except Exception:
+                _roster = []
             context_events, context_actions = build_context_rows(
                 parsed_data.get('events') or [],
                 parsed_data.get('action_items') or [],
-                self._one_brain_row_is_visible)
+                self._one_brain_row_is_visible,
+                [str(c.get('name') or '').strip()
+                 for c in _roster if str(c.get('name') or '').strip()],
+                sorted({str(c.get('school') or '').strip()
+                        for c in _roster if str(c.get('school') or '').strip()}))
         except Exception as context_error:
             print(f'[one-brain] event context skipped (non-fatal): {context_error}')
             context_events = [item for item in (parsed_data.get('events') or [])
@@ -7168,20 +7190,60 @@ class DigestSender:
                     dated.append((day, _clock_rank(item), sequence, kind, item))
                 sequence += 1
 
+        # LETTER FIT (2026-09-20, letter_fit.py): the near window is the
+        # letter, further out is a glance. Rows past NEAR_DAYS get their
+        # own heading and, unless they still need the parent, render as
+        # one compact line. The byte ladder in _generate_html_v2_one_brain
+        # sets the notch (self._one_brain_fit); the text twin reads the
+        # same state so both surfaces agree. OFF = the old four groups.
+        fit = getattr(self, '_one_brain_fit', None)
+        fit_on = isinstance(fit, dict)
+        far_rows = []
         for day, _clock, _sequence, kind, item in sorted(dated):
+            if fit_on:
+                item['_fit_mode'] = _letter_fit.render_mode(
+                    kind, item, day, today, int(fit.get('level') or 0))
+                # A row whose date, time, place or status changed since
+                # the last delivered letter is "changed", which the
+                # must-know layer covers: it keeps its full row so the
+                # change notice and the new values are both visible.
+                if (item['_fit_mode'] == 'compact'
+                        and self._one_brain_fit_row_changed(kind, item)):
+                    item['_fit_mode'] = 'full'
             if day < today:
                 heading = 'Earlier'
             elif day == today:
                 heading = 'Today'
             elif day == tomorrow:
                 heading = 'Tomorrow'
+            elif fit_on and _letter_fit.is_far(day, today):
+                heading = _letter_fit.FURTHER_OUT_HEADING
+                far_rows.append((day, kind, item))
             else:
                 heading = 'Later'
-            grouped[heading].append((kind, item))
+            grouped.setdefault(heading, []).append((kind, item))
+
+        if fit_on:
+            # Deferral (ladder step 3): the farthest-out rows carrying no
+            # obligation wait for a later morning; the letter says how
+            # many. Never a must-know, a to-do, a closure or a curated row.
+            self._one_brain_fit_deferrable = sum(
+                1 for _day, kind, item in far_rows
+                if _letter_fit.deferrable(kind, item))
+            drop = _letter_fit.plan_deferrals(
+                far_rows, int(fit.get('defer') or 0))
+            if drop:
+                dropped = {id(far_rows[idx][2]) for idx in drop}
+                grouped[_letter_fit.FURTHER_OUT_HEADING] = [
+                    (kind, item) for kind, item
+                    in grouped[_letter_fit.FURTHER_OUT_HEADING]
+                    if id(item) not in dropped]
+            self._one_brain_fit_deferred = len(drop)
 
         return [(heading, grouped[heading]) for heading in (
             'Earlier', 'Today', 'Tomorrow', 'Later',
-            'Date to confirm', 'To do') if grouped[heading]]
+            _letter_fit.FURTHER_OUT_HEADING,
+            'Date to confirm', 'To do') if grouped.get(heading)]
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
@@ -7313,6 +7375,100 @@ class DigestSender:
             lines.append(f'{title}{(" · " + detail) if detail else ""}')
         return lines + ['']
 
+    def _one_brain_letter_day(self):
+        """The calendar day this letter LANDS on, in the family's clock.
+
+        Usually today. For a parked letter (a family's first letters, or
+        one held overnight until 6:01am) the build clock and the delivery
+        clock are different days -- a letter built at 11pm Monday for a
+        Tuesday 6am release is about Tuesday. The park already carries
+        its release stamp, which is the same fact `_evening_letter_active`
+        reads for the hour; this reads the date off it."""
+        local_now = self._v2_now_local()
+        park = getattr(self, '_freeze_park', None) or {}
+        release = park.get('release_at')
+        if release:
+            try:
+                from datetime import datetime as _dt, timezone as _tz
+                import pytz
+                stamp = _dt.fromisoformat(
+                    str(release).replace('Z', '+00:00'))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=_tz.utc)
+                tz_name = 'America/New_York'
+                if self.db and self.user_id:
+                    user = self.db.get_user(self.user_id) or {}
+                    tz_name = (user.get('timezone') or tz_name).strip()
+                return stamp.astimezone(pytz.timezone(tz_name)).date()
+            except Exception as e:                      # noqa: BLE001
+                print(f'[weather] park date unreadable (non-fatal): {e}')
+        return local_now.date()
+
+    def _one_brain_weather_sentence(self) -> str:
+        """WEATHER_LINE_ENABLED -- one line of real forecast numbers and
+        what to put the kids in. '' when off, when there is no ZIP on
+        file, or on any failure at all. See `weather_line.py`.
+
+        Computed ONCE per render and cached on self, so the HTML and the
+        plain-text twin carry the same sentence by construction rather
+        than by two matching fetches (the surface-parity rule)."""
+        if hasattr(self, '_one_brain_weather_cache'):
+            return self._one_brain_weather_cache
+        sentence = ''
+        try:
+            # A strict shadow render must make no outbound call of any
+            # kind -- it is a measurement of what WOULD ship, run beside
+            # the real letter, and a forecast fetch from it is a side
+            # effect the gate exists to forbid.
+            if (self._is_oneshot_render()
+                    and not getattr(self, '_strict_shadow_render', False)):
+                import weather_line
+                email = self._cached_user_email
+                if email is None and self.db and self.user_id:
+                    email = (self.db.get_user(self.user_id) or {}).get('email')
+                if weather_line.enabled_for(email):
+                    import school_location
+                    user, children = {}, []
+                    if self.db and self.user_id:
+                        user = self.db.get_user(self.user_id) or {}
+                        children = self.db.get_user_children(self.user_id) or []
+                    # A typed ZIP always wins. Falling back to a
+                    # registered school is the founder's call
+                    # (2026-09-20, "consider it home"): it is where the
+                    # kids are at drop-off and pickup, which is the
+                    # moment the line is about. See school_location.py
+                    # for what it refuses to place.
+                    zip_code, source = school_location.resolve_zip(
+                        user, children)
+                    sentence = weather_line.line_for(
+                        zip_code,
+                        self._one_brain_letter_day(),
+                        evening=self._evening_letter_active())
+                    print('[weather] %s for %s (location: %s)' % (
+                        'line rendered' if sentence else 'no line',
+                        email or self.user_id, source or 'unknown'))
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] sentence skipped (non-fatal): {e}')
+            sentence = ''
+        self._one_brain_weather_cache = sentence
+        return sentence
+
+    def _one_brain_weather_html(self) -> str:
+        try:
+            import weather_line
+            return weather_line.render_html(self._one_brain_weather_sentence())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_weather_text(self) -> list:
+        try:
+            import weather_line
+            return weather_line.render_text(self._one_brain_weather_sentence())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[weather] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
         if not self._one_brain_sunday_planning_active():
             return []
@@ -7403,6 +7559,7 @@ class DigestSender:
                    if self._one_brain_sunday_planning_active()
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
+        lines.extend(self._one_brain_weather_text())
         lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
@@ -7441,6 +7598,11 @@ class DigestSender:
                         if value and value.lower() != 'unknown']
                 if meta:
                     lines.append('  ' + ' | '.join(meta))
+                if item.get('_fit_mode') == 'compact':
+                    # LETTER FIT: the HTML shows this far-out row as one
+                    # line, so the text twin does too.
+                    lines.append('')
+                    continue
                 description = str(item.get('description') or '').strip()
                 if self._briefing_upgrades_enabled():
                     state_status = str(
@@ -7481,6 +7643,17 @@ class DigestSender:
                             lines.append('    ' + self._v2_source_link_label(action)
                                          + ': ' + action_source_url)
                 lines.append('')
+            if heading == _letter_fit.FURTHER_OUT_HEADING:
+                deferred_line = _letter_fit.deferred_line(
+                    int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+                if deferred_line:
+                    lines.extend([deferred_line, ''])
+        if (not any(heading == _letter_fit.FURTHER_OUT_HEADING
+                    for heading, _rows in sections)):
+            deferred_line = _letter_fit.deferred_line(
+                int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+            if deferred_line:
+                lines.extend([deferred_line, ''])
         feedback_line = (
             'What did you still have to look up after reading today’s briefing?'
             if self._briefing_upgrades_enabled()
@@ -13526,6 +13699,30 @@ class DigestSender:
         # byte-identical).
         if self._is_oneshot_render():
             try:
+                # THE KID TAG RULE, AT THE PIXELS (founder 2026-09-21, the
+                # tenth attempt at "blank when unsure"). Every earlier pass
+                # lived somewhere a row could route around: the parser, a
+                # promoter, the checker, a closure-only pass, the pipeline
+                # audit that runs before persist. This is the one place
+                # every printed row is guaranteed to pass, so the SAME
+                # function the pipeline uses (kid_tag.decide, imported by
+                # name) judges the row here too. It reads only the row's
+                # own words and the roster; it never fills a name.
+                from kid_tag import decide as _kid_tag_decide, BLANK as _KT_BLANK
+                # Judge the title this render is about to print: callers
+                # hand it separately and a bare dict may not carry one.
+                _judged = dict(item)
+                if title and not (_judged.get('title') or _judged.get('task')):
+                    _judged['title'] = title
+                _verdict = _kid_tag_decide(_judged, self._render_children())
+                if _verdict is not None:
+                    # The rule's own answer is final: a whole-school day
+                    # earned its Family (or its siblings) from the roster,
+                    # not from the words, so the explicit-audience check
+                    # below must not take it back.
+                    _pill = None if _verdict == _KT_BLANK else _verdict
+                    self._v2_log_pill_decision(item, _pill, 'oneshot:kid-tag-rule')
+                    return (_pill, title)
                 from attribution_rules import is_explicit_family_audience
                 low_raw = (raw or '').strip().lower()
                 if (not raw) or low_raw in ('unknown', 'none', '?'):
@@ -26758,6 +26955,187 @@ class DigestSender:
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
+        """Chronological letter, fitted to Gmail (letter_fit.py).
+
+        OFF: one render, the pre-fit letter. ON: render at the product
+        notch; if the MAILED bytes (snapshot comment stripped) are over
+        the renderer's soft budget, tighten one notch and re-render; if
+        still over the hard ceiling, defer the farthest obligation-free
+        rows a few at a time until it fits or nothing more may go.
+        """
+        if not _letter_fit.enabled():
+            self._one_brain_fit = None
+            return self._generate_html_v2_one_brain_once(
+                parsed_data, email_count)
+        self._one_brain_fit = {'level': _letter_fit.LEVEL_PRODUCT,
+                               'defer': 0}
+        self._one_brain_fit_deferrable = 0
+        self._one_brain_fit_deferred = 0
+        html = self._generate_html_v2_one_brain_once(parsed_data, email_count)
+        size = _letter_fit.mailed_bytes(html)
+        start_size = size
+        for level in (_letter_fit.LEVEL_FAR_ALL_COMPACT,
+                      _letter_fit.LEVEL_WEEK_COMPACT):
+            if size <= _FINAL_BYTE_BUDGET:
+                break
+            self._one_brain_fit['level'] = level
+            html = self._generate_html_v2_one_brain_once(
+                parsed_data, email_count)
+            size = _letter_fit.mailed_bytes(html)
+        passes = 0
+        while (size > _HARD_FIT_CEILING
+               and passes < _letter_fit.MAX_DEFER_PASSES):
+            already = int(self._one_brain_fit.get('defer') or 0)
+            room = int(getattr(self, '_one_brain_fit_deferrable', 0) or 0)
+            if already >= room:
+                break
+            need = max(1, (size - _HARD_FIT_CEILING)
+                       // _letter_fit.COMPACT_ROW_BYTES + 1)
+            self._one_brain_fit['defer'] = min(room, already + need)
+            html = self._generate_html_v2_one_brain_once(
+                parsed_data, email_count)
+            size = _letter_fit.mailed_bytes(html)
+            passes += 1
+        print(f"[letter-fit] user={self._cached_user_email or self.user_id} "
+              f"level={self._one_brain_fit.get('level')} "
+              f"deferred={int(getattr(self, '_one_brain_fit_deferred', 0) or 0)} "
+              f"bytes={size} start={start_size} "
+              f"rows={len(getattr(self, '_v2_rendered_op_rows', None) or [])}"
+              f"{' still_over_clip=1' if size > GMAIL_CLIP_HTML_BYTES else ''}")
+        return html
+
+    def _one_brain_fit_row_changed(self, kind: str, item: Dict) -> bool:
+        """True when the delivered baseline holds this row with different
+        parent-visible values (the briefing-changes comparison, one row)."""
+        baseline = getattr(self, '_briefing_changes_baseline', None)
+        if not baseline:
+            return False
+        try:
+            from briefing_changes import build_snapshot, compare_snapshots
+            current = build_snapshot([(kind, item)], '')
+            return bool(compare_snapshots(current, baseline))
+        except Exception:
+            return False
+
+    def _one_brain_deferred_line_html(self) -> str:
+        count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
+        line = _letter_fit.deferred_line(count)
+        if not line:
+            return ''
+        return ('<div data-dn-deferred="' + str(count) + '" '
+                'style="font-family:Nunito,Arial,sans-serif;font-size:13px;'
+                'color:#8A8A94;margin:4px 0 12px 0;">'
+                + _esc(line) + '</div>')
+
+    def _v2_one_brain_row_compact(self, item: Dict, kind: str) -> str:
+        """One line for a far-out row that carries no obligation yet:
+        date, title, clock, kid, and the source link. The same fact, in
+        the same chronological spine, at a third of the bytes. It renders
+        as a full row once its date enters the near window. Rows enter
+        the same ledgers as full rows so counts and the text twin agree."""
+        title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
+        date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
+        time_value = str(item.get('time') or '').strip()
+        end_value = str(item.get('end_time') or '').strip()
+        if kind == 'event':
+            # Same clock handling as the full row: a stored datetime
+            # carries its own clock, and an end date on the same day is
+            # shown as a range ("6:00 PM to 8:30 PM").
+            try:
+                from briefing_changes import normalize_event_date_time
+                date_value, time_value = normalize_event_date_time(
+                    date_value, time_value)
+                if item.get('end_date') and not end_value:
+                    end_day, end_value = normalize_event_date_time(
+                        item.get('end_date'), '')
+                    if end_day != date_value:
+                        end_value = f'{end_day} {end_value}'.strip()
+            except Exception:
+                pass
+        if time_value and end_value:
+            time_value = f'{time_value} to {end_value}'
+        try:
+            date_label = datetime.strptime(
+                date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
+        except (TypeError, ValueError):
+            date_label = ''
+        child = str(item.get('child') or '').strip()
+        pill = ''
+        if child and child.lower() not in ('unknown', 'none', '?', 'family',
+                                           'both'):
+            chips = []
+            for name in [n.strip() for n in child.split(',') if n.strip()]:
+                colors = self._v2_kid_pill_colors(name)
+                chips.append(
+                    f'<span class="dn-kid" style="background:{colors["bg"]};'
+                    f'color:{colors["fg"]};">{_esc(name)}</span>')
+            pill = ' ' + '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
+        links = []
+        source_url = self._v2_source_url(
+            str(item.get('gmail_id') or item.get('source_email_id') or ''),
+            str(item.get('source_subject') or ''), item=item)
+        source_label = self._v2_source_link_label(item)
+        if not source_url and source_label == 'See email':
+            source_url = self._v2_gmail_search_url(item)
+        if source_url and source_label:
+            links.append((source_label, source_url))
+        item_id = (item.get('event_id') or item.get('_event_id')
+                   if kind == 'event' else
+                   item.get('_action_id') or item.get('item_id'))
+        ledger_id = str(item.get('_ledger_id') or '').strip()
+        if ledger_id and self.user_id:
+            try:
+                hide_url = signed_ledger_dismiss_url(
+                    self.base_url, self.user_id, ledger_id)
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        elif item_id and self.user_id and self.db:
+            try:
+                hide_url = (signed_dismiss_url(self.base_url, self.user_id, item_id)
+                            if kind == 'event' else
+                            signed_action_dismiss_url(self.base_url, self.user_id,
+                                                      item_id))
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        links_html = ' · '.join(
+            f'<a href="{_esc(href)}" class="dn-quiet-link">{_esc(label)}</a>'
+            for label, href in links)
+        time_html = (f'<span class="dn-row-time"> &middot; {_esc(time_value)}</span>'
+                     if time_value else '')
+        row_html = (
+            '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1">'
+            '<!--dn-row-->'
+            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell" '
+            'style="padding:0 0 12px;">'
+            '<div class="dn-row-title" style="font-size:15px;">'
+            + (f'<span class="dn-row-date" style="display:inline;margin:0 8px 0 0;'
+               f'font-size:11px;">{_esc(date_label)}</span>' if date_label else '')
+            + _esc(title) + time_html + pill
+            + (f' <span class="dn-row-links" style="display:inline;margin:0 0 0 6px;">'
+               f'{links_html}</span>' if links_html else '')
+            + '</div></td></tr></table>')
+        try:
+            import render_manifest as _rm
+            ledger = getattr(self, '_manifest_rows', None)
+            if ledger is not None and self._manifest_write_allowed():
+                key = self._manifest_mint_key(ledger)
+                row_html = _rm.marker(key) + row_html
+                ledger.append((key, kind, _rm.item_attrs(item)))
+        except Exception:
+            pass
+        try:
+            self._v2_rendered_op_rows.append(row_html)
+            self._v2_rendered_op_items.append((kind, item))
+        except Exception:
+            pass
+        return row_html
+
+    def _generate_html_v2_one_brain_once(self, parsed_data: Dict,
+                                         email_count: int) -> str:
         """Chronological letter projected through the adaptive date horizon."""
         parsed_data = self._one_brain_render_projection(parsed_data)
         self._v2_rendered_op_rows = []
@@ -26798,10 +27176,14 @@ class DigestSender:
                     f'{len(rows)} open</span>')
             rendered_parts = []
             for kind, item in rows:
+                if item.get('_fit_mode') == 'compact':
+                    rendered_parts.append(
+                        self._v2_one_brain_row_compact(item, kind))
+                    continue
                 if kind == "context":
                     rendered_parts.append(self._v2_render_context_row(item))
                     continue
-                if kind == "event" and item.get("_context_promoted"):
+                if kind == 'event' and item.get('_context_promoted'):
                     try:
                         event_is_past = datetime.strptime(str(item.get("date") or "")[:10], "%Y-%m-%d").date() < self._v2_now_local().date()
                     except (TypeError, ValueError):
@@ -26813,6 +27195,8 @@ class DigestSender:
                     nested = "".join(self._v2_one_brain_row(action, "action", todo=True, context_nested=True) for action in item.get("_context_actions") or [])
                     rendered_parts.append("<div style=\"margin:0 0 0 18px;padding-left:10px;border-left:2px solid #E8E1D8;\">" + nested + "</div>")
             rendered = "".join(rendered_parts)
+            if title == _letter_fit.FURTHER_OUT_HEADING:
+                rendered += self._one_brain_deferred_line_html()
             return (
                 '<!--dn-eyebrow-->'
                 f'<div class="dn-section-heading" style="font-family:Nunito,'
@@ -26821,10 +27205,18 @@ class DigestSender:
                 f'text-transform:uppercase;margin:26px 0 10px 0;">'
                 f'{heading}</div>{rendered}')
 
+        chronological = self._one_brain_chronological_sections(parsed_data)
         sections = ''.join(
             _section(title, rows)
             for title, rows in self._one_brain_sections_with_context(
                 parsed_data))
+        if (not any(title == _letter_fit.FURTHER_OUT_HEADING
+                    for title, _rows in chronological)):
+            sections += self._one_brain_deferred_line_html()
+        if (not any(title == _letter_fit.FURTHER_OUT_HEADING
+                    for title, _rows in chronological)):
+            # Every far row was deferred: the count still has to be said.
+            sections += self._one_brain_deferred_line_html()
         # SUNDAY_WEEK_VIEW (2026-09-06, founder-only): on a Sunday the
         # letter opens with Monday-to-Sunday at a glance, built from the
         # same visible rows. '' on every other day and when OFF.
@@ -26978,7 +27370,8 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{self._one_brain_day_highlights_html(parsed_data)}'
+            f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
             f'{explanation_html}{sections}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'

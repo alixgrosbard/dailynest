@@ -1591,6 +1591,31 @@ def _start_scheduler():
         )
         print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
 
+        # BOARD SWEEP (2026-09-21): after a deploy, make Cursor Tasks and
+        # the Production Log say what is actually live, so nobody has to
+        # remember to sweep them by hand. Deploys are batched and can land
+        # at any hour, so this is an interval tick rather than a clock
+        # time -- and it is cheap, because the trigger is the running
+        # commit changing. Same SHA as the last sweep and it returns
+        # before it opens Notion at all, which is every tick but the first
+        # one after a deploy. Kill switch BOARD_SWEEP_ENABLED (unset = ON).
+        def _board_sweep_tick():
+            try:
+                import board_sweep as _bsw
+                _bsw.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board sweep failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_sweep_tick, 'board_sweep'),
+            trigger=IntervalTrigger(minutes=20),
+            id='board_sweep',
+            name='Flip the boards to live after a deploy',
+            replace_existing=True,
+        )
+        print("[Scheduler] board sweep started (every 20 min; "
+              "acts only when the deployed commit changes)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -7343,6 +7368,27 @@ def settings_digest():
     # only when the checkbox is checked, so absent == off.
     saturday_recap_enabled = 1 if request.form.get('saturday_recap_enabled') else 0
 
+    # ZIP code (2026-09-20) -- the only thing that says where a family
+    # lives, so the briefing can say what to dress the kids in. Same
+    # "absent means UNCHANGED" rule as the time and timezone above: a
+    # form that never rendered the field must not erase what she typed.
+    # An empty string IS a deliberate erase (she cleared the box) and a
+    # value that is not five US digits keeps her stored one rather than
+    # storing something that would forecast the wrong town.
+    zip_updates = {}
+    if 'zip_code' in request.form:
+        import weather_line
+        posted_zip = (request.form.get('zip_code') or '').strip()
+        if not posted_zip:
+            zip_updates['zip_code'] = None
+        else:
+            cleaned = weather_line.normalize_zip(posted_zip)
+            if cleaned:
+                zip_updates['zip_code'] = cleaned
+            else:
+                flash('That ZIP code did not look like five digits, so we '
+                      'kept the one you had.', 'error')
+
     db.update_user(
         user_id,
         digest_time=digest_time,
@@ -7350,6 +7396,7 @@ def settings_digest():
         digest_frequency=digest_frequency,
         digest_days=digest_days,
         saturday_recap_enabled=saturday_recap_enabled,
+        **zip_updates,
     )
 
     # Push the schedule into the household row the scheduler actually reads.
@@ -23105,6 +23152,225 @@ def admin_dedupe_timeline():
 
 
 
+@app.route('/admin/weather-preview')
+def admin_weather_preview():
+    """WEATHER LINE preview (2026-09-20). Does the real forecast fetch for
+    a family's ZIP and shows the sentence the letter would carry, both
+    surfaces. No Gmail read, no model call, no write, no send.
+
+    Usage: /admin/weather-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &zip=10024      try a ZIP without saving it
+                     &day=YYYY-MM-DD the day the letter lands
+                     &evening=1      render the evening (tomorrow) line
+
+    Does not check the flag or the allowlist: it is a preview of a line,
+    not a customer surface. It reports every reason a line came back
+    empty, because "no line" is the outcome most worth explaining.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+
+    import weather_line
+    import school_location
+    children = db.get_user_children(user['id']) or []
+    forced = weather_line.normalize_zip((request.args.get('zip') or '').strip())
+    if forced:
+        zip_code, source = forced, 'query'
+    else:
+        zip_code, source = school_location.resolve_zip(user, children)
+    if not zip_code:
+        return {'user': target_email, 'zip_code': None, 'line': '',
+                'location_source': '',
+                'schools_on_file': [c.get('school') for c in children
+                                    if c.get('school')],
+                'reason': ('no ZIP on file, and no registered school we can '
+                           'place; add a ZIP on Digest Settings or place the '
+                           'school with /admin/weather/set-school-zip'),
+                'flag_on_for_user': weather_line.enabled_for(target_email)}
+
+    day_raw = (request.args.get('day') or '').strip()
+    try:
+        letter_day = datetime.strptime(day_raw, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        try:
+            import pytz
+            tz = pytz.timezone((user.get('timezone') or '').strip()
+                               or 'America/New_York')
+            letter_day = datetime.now(tz).date()
+        except Exception:
+            letter_day = datetime.now().date()
+    evening = (request.args.get('evening') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    point = weather_line.point_for_zip(zip_code)
+    sentence = weather_line.line_for(zip_code, letter_day, evening=evening)
+    covers = weather_line.target_day(letter_day, evening=evening)
+    reason = ''
+    if not sentence:
+        reason = ('could not resolve that ZIP to a forecast point'
+                  if not point
+                  else 'the forecast has no hourly coverage for that day')
+    return {
+        'user': target_email,
+        'zip_code': zip_code,
+        'location_source': source,
+        'schools_on_file': [c.get('school') for c in children
+                            if c.get('school')],
+        'flag_on_for_user': weather_line.enabled_for(target_email),
+        'letter_day': letter_day.strftime('%Y-%m-%d'),
+        'evening': evening,
+        'covers_day': covers.strftime('%Y-%m-%d') if covers else None,
+        'forecast_point': point,
+        'line': sentence,
+        'reason': reason,
+        'html': weather_line.render_html(sentence),
+        'text': weather_line.render_text(sentence),
+    }
+
+
+@app.route('/admin/weather/pilot')
+def admin_weather_pilot():
+    """Can we actually place every account the weather line is on for?
+
+    One read-only answer for the whole pilot: the flag, each account's
+    ZIP or school, whether we can place them, and the line their next
+    letter would carry. Built because a family we cannot place gets no
+    line and says nothing about it -- which is the right behaviour and
+    the wrong thing to discover from a silent letter.
+
+    Usage: /admin/weather/pilot?key=$ADMIN_KEY
+           optional: &live=1  actually fetch each forecast (slower)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import weather_line
+    import school_location
+    live = (request.args.get('live') or '').strip() == '1'
+    db = Database()
+    accounts = []
+    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+        user = db.get_user_by_email(email)
+        if not user:
+            accounts.append({'user': email, 'status': 'no such account'})
+            continue
+        children = db.get_user_children(user['id']) or []
+        zip_code, source = school_location.resolve_zip(user, children)
+        row = {
+            'user': email,
+            'flag_on_for_user': weather_line.enabled_for(email),
+            'typed_zip': user.get('zip_code') or None,
+            'schools_on_file': [c.get('school') for c in children
+                                if c.get('school')],
+            'placed_at': zip_code,
+            'location_source': source or None,
+        }
+        if not zip_code:
+            row['status'] = 'NO LINE — no ZIP typed and no school we can place'
+            row['fix'] = ('type a ZIP at /admin/weather/set-zip, or place '
+                          'their school at /admin/weather/set-school-zip')
+        elif live:
+            try:
+                import pytz
+                tz = pytz.timezone((user.get('timezone') or '').strip()
+                                   or 'America/New_York')
+                today = datetime.now(tz).date()
+            except Exception:
+                today = datetime.now().date()
+            line = weather_line.line_for(zip_code, today)
+            row['line'] = line
+            row['status'] = ('ok' if line
+                             else 'NO LINE — the forecast did not answer')
+        else:
+            row['status'] = 'placed; add &live=1 to see the real line'
+        accounts.append(row)
+    return {'flag_on': weather_line.enabled(),
+            'narrowed_by_env': (os.environ.get(weather_line.ACCOUNTS_ENV)
+                                or None),
+            'accounts': accounts}
+
+
+@app.route('/admin/weather/set-school-zip')
+def admin_weather_set_school_zip():
+    """Place a SCHOOL on the map, so every family at it gets weather even
+    with no typed ZIP (founder 2026-09-20: "consider it home").
+
+    Usage: /admin/weather/set-school-zip?key=$ADMIN_KEY
+               &school=Ethical Culture Fieldston School&zip=10023
+           add &execute=1 to save it; dry-run by default.
+
+    Writes to a small overlay on the persistent disk, so a school can be
+    placed without shipping code. A family's own typed ZIP still wins
+    over this, always.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import school_location
+    import weather_line
+    school = (request.args.get('school') or '').strip()
+    if not school:
+        return {'error': "missing 'school' query parameter"}, 400
+    zip_code = weather_line.normalize_zip(request.args.get('zip'))
+    if not zip_code:
+        return {'error': "missing or malformed 'zip' (five US digits)"}, 400
+    canonical = school_location.canonical_name(school)
+    if not (request.args.get('execute') or '').strip() == '1':
+        return {'dry_run': True, 'school': school, 'canonical': canonical,
+                'current_zip': school_location.zip_for_school(canonical),
+                'would_set': zip_code,
+                'distinctive': school_location.is_distinctive(canonical),
+                'note': 'add &execute=1 to save'}
+    saved = school_location.remember_school_zip(canonical, zip_code)
+    if not saved:
+        return {'error': 'could not save that school'}, 500
+    return {'saved': True, 'school': canonical, 'zip_code': zip_code,
+            'forecast_point': weather_line.point_for_zip(zip_code)}
+
+
+@app.route('/admin/weather/set-zip')
+def admin_weather_set_zip():
+    """Type a family's ZIP for them (the founder pilot, 2026-09-20).
+
+    Usage: /admin/weather/set-zip?key=$ADMIN_KEY&user=EMAIL&zip=10024
+           add &execute=1 to actually save it; dry-run by default.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    import weather_line
+    zip_code = weather_line.normalize_zip(request.args.get('zip'))
+    if not zip_code:
+        return {'error': "missing or malformed 'zip' (five US digits)"}, 400
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    execute = (request.args.get('execute') or '').strip() == '1'
+    if not execute:
+        return {'dry_run': True, 'user': target_email,
+                'current_zip': user.get('zip_code'), 'would_set': zip_code,
+                'note': 'add &execute=1 to save'}
+    db.update_user(user['id'], zip_code=zip_code)
+    return {'saved': True, 'user': target_email, 'zip_code': zip_code,
+            'forecast_point': weather_line.point_for_zip(zip_code)}
+
+
 @app.route('/admin/week-view-preview')
 def admin_week_view_preview():
     """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
@@ -27584,12 +27850,84 @@ def admin_production_log_audit():
         return {'ok': False, 'run_at': run_at,
                 'reason': f'Notion client unavailable: {e}'}, 500
 
+    # Live-only rule (founder 2026-09-20): the Production Log records what
+    # a customer can see, so the audit asks "what is on the site with
+    # nothing written down", not "what is merged". Deploys are batched, so
+    # against main everything merged since the last deploy would alarm as
+    # an unwritten row when it is really work waiting to ship.
+    import board_sweep as _bsw
+    ceiling = _bsw.deployed_commit() or None
+    if ceiling and not _bsw.commit_exists(ceiling):
+        ceiling = None
+
     result = pla.audit(
         client,
         days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
         write=request.args.get('execute') in ('1', 'true', 'yes'),
-        run_at=run_at)
+        run_at=run_at,
+        ceiling=ceiling)
     result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
+@app.route('/admin/board-sweep')
+def admin_board_sweep():
+    """Do the boards say what is actually live?
+
+    The same pass the scheduled tick runs, on demand. Read-only by
+    default: it names every card and row it WOULD flip, plus everything
+    it is leaving alone and why. `&execute=1` writes.
+
+    It only ever makes two moves -- a Cursor Tasks card from
+    `Merged — waiting to ship` to `On the site`, and a Production Log row
+    from `Verifying` to `Verified` -- and only when the deployed commit
+    proves the work is on the site. Anything it cannot place with
+    confidence is left exactly as it is and listed under `left`.
+
+    `&force=1` ignores the already-swept marker, which is what you want
+    when draining a backlog or re-reading after a Notion outage.
+    `&max=N` bounds the writes in one pass.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and no marker is
+    written, so the next tick tries again.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_sweep as _bsw
+    from datetime import datetime as _dt
+
+    write = request.args.get('execute') in ('1', 'true', 'yes')
+    force = request.args.get('force') in ('1', 'true', 'yes')
+
+    try:
+        max_writes = int(request.args.get('max') or _bsw.DEFAULT_MAX_WRITES)
+    except (TypeError, ValueError):
+        max_writes = _bsw.DEFAULT_MAX_WRITES
+    max_writes = max(1, min(1000, max_writes))
+
+    if write:
+        result = _bsw.run_scheduled(force=force, write=True,
+                                    max_writes=max_writes)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+
+    # Dry read: always runs, marker or not, because "show me the board"
+    # should never depend on whether a sweep already happened.
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = _bsw.sweep(client, write=False, max_writes=max_writes,
+                        run_at=run_at)
+    result['state'] = _bsw.read_state()
     return result, (200 if result.get('ok') else 500)
 
 
@@ -38718,10 +39056,14 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
         return sent, errors
     for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
+            # LETTER FIT rule 1: the stored hold keeps its invisible "what
+            # changed" snapshot (the history row is written from
+            # hold['html']); the copy Resend gets does not carry it.
+            import letter_fit as _letter_fit
             provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=html_to_send,
+                html_body=_letter_fit.mailed_html(html_to_send),
                 text_body=text_to_send,
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
@@ -43678,6 +44020,19 @@ _KNOWN_FLAGS = (
     #   letter). Set 0 for the old bytes. SUNSET: retire after two
     #   clean weeks; keep the rule.
     ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   ONE_BRAIN_FIT_LETTER -- KILL SWITCH, unset = ON. Every one-brain
+    #   letter fits in Gmail and reads as what matters now (founder
+    #   2026-09-20, Meg Vlasto's 60-row, 107 KB Sunday letter). The
+    #   invisible "what changed" snapshot comment stays in the stored
+    #   copy and leaves the mailed copy; rows past the next week render
+    #   as one compact line under "Further out" unless they still need
+    #   the parent (must-know, to-dos, school closures, curated); a
+    #   letter still over the renderer's budget tightens one notch at a
+    #   time and, past the hard ceiling, defers the farthest
+    #   obligation-free rows with an honest count. Set 0 for the pre-fit
+    #   letter byte for byte. SUNSET: retire after two clean fleet
+    #   weeks; keep the near-window rule. See letter_fit.py.
+    ('ONE_BRAIN_FIT_LETTER', 'killsw', None),
     #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
     #   family's first two letters (one-brain engine) get a second
     #   read for what the writer LEFT OUT or DOUBLED: missing kid
@@ -43922,6 +44277,23 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
+    #     saying the morning and afternoon temperature and what to put
+    #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
+    #     WEATHER_LINE_ACCOUNTS may only narrow. Numbers then clothes
+    #     (founder's pick). Morning letter = today, evening letter =
+    #     tomorrow, so the line can never disagree with the rows under
+    #     it. Written by code from National Weather Service numbers; the
+    #     model never sees the forecast, so it cannot invent a shower and
+    #     the AI bill does not move. Needs users.zip_code — no ZIP, no
+    #     line, and never a guess from the timezone (Eastern covers
+    #     Boston to Miami). Fail-open: any timeout or bad payload means
+    #     the line is absent and the letter still sends. OFF =
+    #     byte-identical. SUNSET: retire once ON two clean founder weeks
+    #     graded off delivered Resend HTML with no wrong-town and no
+    #     wrong-day line, then widen to every family with a ZIP; delete
+    #     the flag when it is the default. Keep the ZIP field forever.
+    ('WEATHER_LINE_ENABLED', 'bool', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
@@ -44217,6 +44589,15 @@ _KNOWN_FLAGS = (
     # saving rows and hide the buttons. SUNSET: retire when the Ledger's
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
+    # 2026-09-21: after a deploy, make the boards say what is actually
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged — waiting to
+    # ship" to "On the site", Production Log rows from Verifying to
+    # Verified, only where the deployed commit proves it. Unset = ON,
+    # because the whole point is that nobody has to remember. Set 0 to
+    # stop the tick; /admin/board-sweep still reads dry.
+    # SUNSET: permanent kill switch, so a bad sweep can be stopped from
+    # the Render dashboard without a deploy.
+    ('BOARD_SWEEP_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.

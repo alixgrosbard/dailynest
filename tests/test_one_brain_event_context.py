@@ -207,3 +207,118 @@ def test_terminal_parent_and_hidden_or_done_task_do_not_nest():
         assert not any(row.get('_context_actions') for row in grouped_events)
         expected = [] if task.get('done') or task.get('_check_hidden') else [task]
         assert top_actions == expected
+
+
+# ---------------------------------------------------------------------------
+# Meg Vlasto, delivered Sunday 2026-09-20 (Resend HTML). Founder 2026-09-21:
+# "make sure context is not a separate event, it's under the event." The
+# writer left related_event_title off these rows, so the words decide.
+# ---------------------------------------------------------------------------
+_MEG_EVENTS = [
+    ('Green Chimneys field trip', '2026-09-25', 'Eddie', 'E1'),
+    ("Aiden's 10th birthday party", '2026-09-27', 'Louie', 'E2'),
+    ('ECFS Homecoming', '2026-09-26', '', 'E3'),
+]
+
+
+def _meg_events():
+    return [_event(title, date, child, event_id=eid)
+            for title, date, child, eid in _MEG_EVENTS]
+
+
+def _nested(grouped, title):
+    for event in grouped:
+        if event['title'] == title:
+            return [a['task'] for a in event.get('_context_actions') or []]
+    raise AssertionError(title)
+
+
+def test_a_todo_that_names_its_event_nests_under_it_without_a_related_title():
+    actions = [
+        _action('Send Eddie in athletic shoes for Green Chimneys', '2026-09-25', 'Eddie', item_id='A1'),
+        _action('Complete Green Chimneys dismissal form', '2026-09-23', '', item_id='A2'),
+        _action("RSVP to Aiden's 10th birthday party", '2026-09-22', 'Louie', item_id='A3'),
+    ]
+    grouped, standalone = event_context.build_context_rows(
+        _meg_events(), actions, _visible,
+        kid_names=['Eddie', 'Louie', 'Charlie'],
+        org_names=['Ethical Culture Fieldston School'])
+    assert _nested(grouped, 'Green Chimneys field trip') == [
+        'Send Eddie in athletic shoes for Green Chimneys',
+        'Complete Green Chimneys dismissal form']
+    assert _nested(grouped, "Aiden's 10th birthday party") == [
+        "RSVP to Aiden's 10th birthday party"]
+    assert standalone == []
+    # The event moves up to its earliest to-do so the ask is never buried
+    # past its own deadline.
+    trip = next(e for e in grouped if e['title'] == 'Green Chimneys field trip')
+    assert trip['_context_display_date'] == '2026-09-23'
+
+
+def test_an_unrelated_todo_and_a_todo_due_after_the_event_stay_standalone():
+    actions = [
+        _action('Return library books', '2026-09-24', 'Eddie', item_id='A1'),
+        _action('Pay for Green Chimneys photos', '2026-10-02', 'Eddie', item_id='A2'),
+    ]
+    grouped, standalone = event_context.build_context_rows(
+        _meg_events(), actions, _visible)
+    assert all(not e.get('_context_actions') for e in grouped)
+    assert [a['task'] for a in standalone] == [
+        'Return library books', 'Pay for Green Chimneys photos']
+
+
+def test_one_shared_word_is_not_a_link():
+    events = [_event('ECFS: Book Fair', '2026-10-01', '', event_id='E1')]
+    actions = [_action('ECFS: return library book', '2026-09-29', '', item_id='A1')]
+    grouped, standalone = event_context.build_context_rows(events, actions, _visible)
+    assert not grouped[0].get('_context_actions')
+    assert len(standalone) == 1
+
+
+def test_two_different_named_kids_never_nest():
+    events = [_event('Green Chimneys field trip', '2026-09-25', 'Charlie', event_id='E1')]
+    actions = [_action('Complete Green Chimneys dismissal form', '2026-09-23', 'Eddie', item_id='A1')]
+    grouped, standalone = event_context.build_context_rows(events, actions, _visible)
+    assert not grouped[0].get('_context_actions')
+    assert len(standalone) == 1
+
+
+def test_two_matching_events_is_ambiguous_and_stays_standalone():
+    events = [_event('Green Chimneys field trip', '2026-09-25', 'Eddie', event_id='E1'),
+              _event('Green Chimneys field trip', '2026-10-02', 'Louie', event_id='E2')]
+    actions = [_action('Complete Green Chimneys dismissal form', '2026-09-23', '', item_id='A1')]
+    grouped, standalone = event_context.build_context_rows(events, actions, _visible)
+    assert all(not e.get('_context_actions') for e in grouped)
+    assert len(standalone) == 1
+
+
+def test_a_cancelled_event_does_not_collect_the_todo():
+    events = [_event('Green Chimneys field trip CANCELED', '2026-09-25', 'Eddie', event_id='E1')]
+    actions = [_action('Complete Green Chimneys dismissal form', '2026-09-23', 'Eddie', item_id='A1')]
+    grouped, standalone = event_context.build_context_rows(events, actions, _visible)
+    assert not grouped[0].get('_context_actions')
+    assert len(standalone) == 1
+
+
+def test_inferred_nesting_renders_the_todo_under_the_event_once(monkeypatch):
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [_event('Green Chimneys field trip', '2026-09-25', 'Eddie', event_id='E1')],
+        'action_items': [_action('Complete Green Chimneys dismissal form',
+                                 '2026-09-23', 'Eddie', item_id='A1',
+                                 _done_url='/done/A1')],
+    }
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=object(), user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 9, 21, 7, 0)
+    sender._cached_user_email = 'parent@example.test'
+    sender._v2_source_url = lambda *_args, **_kwargs: ''
+    monkeypatch.setattr(digest_sender, 'signed_action_dismiss_url',
+                        lambda _base, _user, action_id: '/hide/' + action_id)
+    html = sender._generate_html_v2_one_brain(parsed, 2)
+    text = sender._generate_text_one_brain(parsed)
+    assert html.count('Complete Green Chimneys dismissal form') == 1
+    assert 'data-dn-context-action="1"' in html
+    assert html.index('Green Chimneys field trip') < html.index(
+        'Complete Green Chimneys dismissal form')
+    assert '  To do: Complete Green Chimneys dismissal form' in text

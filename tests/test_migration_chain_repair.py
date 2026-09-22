@@ -6,6 +6,7 @@ read the application's DATABASE_URL or the shared PG_TEST_URL.
 """
 
 import os
+import re
 import uuid
 from io import StringIO
 
@@ -52,6 +53,36 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     assert script.get_revision("0053").down_revision == "0052"
     assert script.get_revision("0054").down_revision == "0053"
     assert script.get_revision("0055").down_revision == "0054"
+    # Zip code on the family (weather line) landed after the Sept 20
+    # rehearsal write-up, which still talked about 0054 as head.
+    assert script.get_revision("0054").down_revision == "0053"
+    assert script.get_revision("0055").down_revision == "0054"
+
+
+def test_rehearsal_reset_paste_expects_the_real_head():
+    """The one-paste practice-database reset used to tell the operator the
+    rebuild was right only if the version was 0054. Head moved. The paste
+    must read the same head Alembic does, and it must do that before it
+    empties anything."""
+    runbook = open(
+        os.path.join(ROOT, "docs", "postgres", "REHEARSAL_RUNBOOK.md"),
+        encoding="utf-8",
+    ).read()
+    paste = runbook.split("python3 - <<'PY'", 1)[1].split("\nPY\n", 1)[0]
+    assert "both should look right: version 0054" not in paste
+    assert "0054" not in paste
+    assert paste.index("if not expected:") < paste.index("DROP SCHEMA")
+    start = paste.index("def repo_head():")
+    end = paste.index("\nexpected = repo_head()")
+    ns = {"os": os, "re": re}
+    exec(paste[start:end], ns)
+    script = ScriptDirectory.from_config(_alembic_config())
+    old = os.getcwd()
+    try:
+        os.chdir(ROOT)
+        assert ns["repo_head"]() == script.get_heads()[0]
+    finally:
+        os.chdir(old)
 
 
 def test_reconciliation_offline_sql_is_duplicate_column_safe():

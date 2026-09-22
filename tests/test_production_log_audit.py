@@ -552,6 +552,50 @@ class TestMergeDetectionIsByParentCount(unittest.TestCase):
         self.assertTrue(expanded, 'expected some merges to expand')
 
 
+class TestTheAuditMeasuresAgainstWhatIsLive(unittest.TestCase):
+    """Live-only rule (founder 2026-09-20). The Production Log records
+    what a customer can see, so "shipped with nothing written down" has to
+    mean shipped, not merged. Deploys here are batched, so against `main`
+    everything merged since the last deploy would alarm as an unwritten
+    row when it is really work correctly waiting for its deploy."""
+
+    def test_a_ceiling_narrows_the_walk_to_that_commit(self):
+        everything, why = pla.read_units(30)
+        if everything is None:
+            self.skipTest(f'no git history here: {why}')
+        if len(everything) < 3:
+            self.skipTest('not enough history to have a ceiling below the tip')
+        # Pretend the deploy stopped a couple of changes back.
+        older = everything[2]['sha']
+        narrowed, why = pla.read_units(30, ceiling=older)
+        self.assertIsNotNone(narrowed, why)
+        self.assertLess(len(narrowed), len(everything))
+        shipped = {u['sha'] for u in narrowed}
+        # The changes above the ceiling are merged but not live, so the
+        # audit must not be able to see them at all.
+        self.assertNotIn(everything[0]['sha'], shipped)
+        self.assertIn(older, shipped)
+
+    def test_the_result_says_which_question_it_answered(self):
+        class _Ok:
+            def query_database_pages(self, db_id):
+                return []
+
+        head, _ = pla._git(['rev-parse', 'HEAD'])
+        if not head:
+            self.skipTest('no git history here')
+        head = head.strip()
+
+        with_ceiling = pla.audit(_Ok(), days=1, ceiling=head)
+        self.assertIn(head[:12], with_ceiling['measured_against'])
+
+        without = pla.audit(_Ok(), days=1)
+        # A clean answer must never leave a reader guessing whether it
+        # came from the site or from main.
+        self.assertIn('main', without['measured_against'])
+        self.assertIn('unreadable', without['measured_against'])
+
+
 class TestStaleHistoryIsRefusedNotReportedClean(unittest.TestCase):
     """The web service reads a DEPLOY-TIME checkout and deploys are
     batched, so without a fetch everything merged since the last deploy is
