@@ -78,6 +78,10 @@ _ALL_SCHOOL_PATTERNS = [
     # Field Day (school-wide tradition)
     re.compile(r'\bfield\s+day\b', re.IGNORECASE),
 
+    # Homecoming (Meg Vlasto, delivered 2026-09-22: "ECFS Homecoming"
+    # tagged Charlie off his class's weekly note; the whole school goes)
+    re.compile(r'\bhomecoming\b', re.IGNORECASE),
+
     # Memorial Day / Holiday school closures
     re.compile(r'\bmemorial\s+day\b', re.IGNORECASE),
 

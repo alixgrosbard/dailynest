@@ -194,9 +194,20 @@ def school_wide_label(row, text_key, children, pill_kids, roster):
 
     title = row_title(row, text_key)
     kind = row.get('_school_calendar_kind') or _sc.classify(title)
-    if kind != 'no_school' and not is_all_school_title(title):
+    all_school = is_all_school_title(title)
+    if kind != 'no_school' and not all_school:
         return None
-    if _KID_SCOPE_WORD_RE.search(_scope_words(row, text_key, children)):
+    # A title that SAYS whole-school (Homecoming, Field Day, All-School
+    # Shabbat) is not narrowed by a class code in its detail line: "RSVP
+    # from the 4S weekly announcements" says where the note came from,
+    # not who the day is for (Meg Vlasto, delivered 2026-09-22). A
+    # closure, whose title says nothing about scope, still reads every
+    # word, so "Kindergarten closed Friday" stays one kid's day.
+    scope_row = {'title': title, 'location': row.get('location'),
+                 '_school_calendar_key': row.get('_school_calendar_key'),
+                 'school_calendar_key': row.get('school_calendar_key')} \
+        if all_school else row
+    if _KID_SCOPE_WORD_RE.search(_scope_words(scope_row, 'title', children)):
         return None
 
     schools = registered_schools(children)
