@@ -714,3 +714,22 @@ chain, source SQLite built by `database.py:_init_db()`):
 Tests: `tests/test_postgres_backfill_preflight.py`, 12 cases, all against a
 real Postgres. Full migration-tooling suite after the change: **38 passed**
 (26 pre-existing + 12 new), ruff clean.
+
+## 2026-09-22, the reset paste must not freeze yesterday's version
+
+The Sept 20 write-up above is still true for that day: head was `0054`.
+The next morning the zip-code column shipped as migration `0055`, and the
+chain test on `main` was left expecting `0054`, so it failed the moment
+both files were in the same tree. The one-paste reset in the runbook would
+have rebuilt the practice database to `0055` and then told Alix to look for
+`0054`.
+
+The paste now reads the version from the migration files on the machine it
+runs on — the same question the backfill's schema guard asks — and it reads
+that **before** it empties anything. A rebuild that does not land on that
+version, or that still has users, stops instead of printing a success line.
+The chain test's newest revision is `0055`, hanging off `0054`. The Sept 20
+evidence above is left as that day's measurement.
+
+Rechecked the same day: the seven letter-send files named in the Sept 20
+evidence still have no raw SQLite calls.

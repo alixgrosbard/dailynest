@@ -49,7 +49,8 @@ Two things are wrong with `dailynest_dev_pg` right now, measured directly
 against it on 2026-09-20 via a read-only query:
 
 1. **It is 26 migrations behind.** `alembic_version` says `0028`; the repo's
-   head is `0054`. It has 79 tables; a database at head has 96 that the
+   head that day was `0054` (it has since moved; the paste below reads the
+   current one). It has 79 tables; a database at that head has 96 that the
    backfill wants to fill. Every table added since 0028 simply is not there,
    and the backfill would report them as "sqlite-only, not backfilled" and
    move on — silently losing them from the rehearsal.
@@ -107,7 +108,8 @@ psql "<the dailynest_dev_pg connection string>" -c \
 cd /opt/render/project/src
 DATABASE_URL="<the dailynest_dev_pg connection string>" python3 -m alembic upgrade head
 
-# Confirm: expect 0054 (or whatever `alembic heads` says today) and 0 users.
+# Confirm: the version should match `alembic heads`, and users should be 0.
+# Do not expect a frozen number. Head was 0054 on 2026-09-20 and has moved.
 psql "<the dailynest_dev_pg connection string>" -c \
   "SELECT (SELECT version_num FROM alembic_version) AS head,
           (SELECT count(*) FROM users) AS users;"
@@ -135,7 +137,36 @@ Then this, exactly as-is:
 
 ```bash
 python3 - <<'PY'
-import os, subprocess, psycopg2
+import os, re, subprocess, psycopg2
+
+def repo_head():
+    """Same question the copy tool asks: the one revision nothing else
+    names as its parent. Read from the files on this machine, so a newer
+    migration does not leave this paste expecting yesterday's number."""
+    versions = os.path.join(os.getcwd(), 'migrations', 'versions')
+    rev_re = re.compile(r"""^revision(?::\s*str)?\s*=\s*['"]([^'"]+)['"]""", re.M)
+    down_re = re.compile(
+        r"""^down_revision(?::\s*[^=\n]+)?\s*=\s*(?:['"]([^'"]+)['"]|None)""", re.M)
+    revisions, parents = set(), set()
+    if not os.path.isdir(versions):
+        return ''
+    for name in sorted(os.listdir(versions)):
+        if not name.endswith('.py') or name.startswith('__'):
+            continue
+        text = open(os.path.join(versions, name), encoding='utf-8').read()
+        match = rev_re.search(text)
+        if not match:
+            continue
+        revisions.add(match.group(1))
+        for down in down_re.finditer(text):
+            if down.group(1):
+                parents.add(down.group(1))
+    heads = revisions - parents
+    return heads.pop() if len(heads) == 1 else ''
+
+expected = repo_head()
+if not expected:
+    raise SystemExit('STOPPED: could not read the version this code expects. Nothing changed.')
 conn = psycopg2.connect(os.environ['DATABASE_URL']); conn.autocommit = True
 cur = conn.cursor()
 cur.execute('SELECT current_database()')
@@ -146,13 +177,15 @@ try:
     cur.execute('SELECT count(*) FROM users'); had = cur.fetchone()[0]
 except Exception:
     had = '?'
-print('Emptying practice database "%s" (had %s users)...' % (name, had))
+print('Emptying practice database "%s" (had %s users). Rebuilding to version %s...' % (name, had, expected))
 cur.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
 print('Empty. Rebuilding it to match the code...')
 subprocess.run(['python3', '-m', 'alembic', 'upgrade', 'head'], check=True)
 cur.execute('SELECT version_num FROM alembic_version'); v = cur.fetchone()[0]
 cur.execute('SELECT count(*) FROM users'); u = cur.fetchone()[0]
-print('\nDONE. Version %s, users %s (both should look right: version 0054, users 0).' % (v, u))
+if v != expected or u != 0:
+    raise SystemExit('STOPPED: version %s (wanted %s), users %s (wanted 0). Do not start the copy.' % (v, expected, u))
+print('\nDONE. Version %s matches the code, users 0.' % v)
 PY
 ```
 
@@ -160,14 +193,20 @@ It prints what it is about to empty, empties it, rebuilds it to match the
 code, and prints the result. It **refuses to touch anything whose
 `current_database()` is not `dailynest_dev_pg`**, so a wrong link pasted by
 mistake stops with "Nothing changed" instead of wiping a real database.
+It also refuses to start if it cannot read a single version from the
+migration files on that machine, and it stops with a loud line if the
+rebuild did not land on that version with zero users.
+
 Verified 2026-09-20 in both directions against a real Postgres: it takes a
 database seeded to the exact broken state (0028, 76 leftover users) to
-`0054` with 0 users, and it refuses and leaves a differently-named database
-untouched.
+the then-current head (`0054`) with 0 users, and it refuses and leaves a
+differently-named database untouched. On 2026-09-22 the zip-code migration
+moved head to `0055`, so the paste no longer names a version. It reads
+whatever this checkout's files say, which is the same checkout
+`alembic upgrade head` builds.
 
-Expect it to end with `DONE. Version 0054, users 0`. If the version it
-prints is not the repo's current head, say so before starting step 1 --
-the backfill will refuse anyway.
+Expect it to end with `DONE. Version <that version> matches the code, users 0`.
+If it stops instead, do not start step 1. The backfill would refuse anyway.
 
 A Shell session does not restart the web service, so this is safe to do
 outside a deploy window. It only ever touches the practice database.
