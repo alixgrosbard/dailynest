@@ -51,8 +51,6 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     # 0051 repair -> 0052 attachment_transcripts -> 0053 claude_calls.
     assert script.get_revision("0052").down_revision == "0051"
     assert script.get_revision("0053").down_revision == "0052"
-    assert script.get_revision("0054").down_revision == "0053"
-    assert script.get_revision("0055").down_revision == "0054"
     # Zip code on the family (weather line) landed after the Sept 20
     # rehearsal write-up, which still talked about 0054 as head.
     assert script.get_revision("0054").down_revision == "0053"

@@ -26655,13 +26655,19 @@ class DigestSender:
     def _one_brain_sections_with_context(self, parsed_data: Dict):
         if '_memory_context_rows' not in (parsed_data or {}):
             return self._one_brain_chronological_sections(parsed_data)
-        grouped = {title: list(rows) for title, rows in
-                   self._one_brain_chronological_sections(parsed_data)}
+        chronological = self._one_brain_chronological_sections(parsed_data)
+        grouped = {title: list(rows) for title, rows in chronological}
+        context_sections = []
         for section, row in self._memory_context_rows_for_render(parsed_data):
             grouped.setdefault(section, []).append(('context', row))
-        return [(title, grouped[title]) for title in
-                ('Earlier', 'Today', 'Tomorrow', 'Later',
-                 'Date to confirm', 'To do') if grouped.get(title)]
+            if section not in context_sections:
+                context_sections.append(section)
+        ordered = [title for title, _rows in chronological]
+        for section in context_sections:
+            if section not in ordered:
+                ordered.append(section)
+        return [(title, grouped[title]) for title in ordered
+                if grouped.get(title)]
 
     def _memory_context_sections(self, parsed_data: Dict):
         grouped = {}
@@ -27176,12 +27182,12 @@ class DigestSender:
                     f'{len(rows)} open</span>')
             rendered_parts = []
             for kind, item in rows:
+                if kind == "context":
+                    rendered_parts.append(self._v2_render_context_row(item))
+                    continue
                 if item.get('_fit_mode') == 'compact':
                     rendered_parts.append(
                         self._v2_one_brain_row_compact(item, kind))
-                    continue
-                if kind == "context":
-                    rendered_parts.append(self._v2_render_context_row(item))
                     continue
                 if kind == 'event' and item.get('_context_promoted'):
                     try:
@@ -27210,9 +27216,6 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_sections_with_context(
                 parsed_data))
-        if (not any(title == _letter_fit.FURTHER_OUT_HEADING
-                    for title, _rows in chronological)):
-            sections += self._one_brain_deferred_line_html()
         if (not any(title == _letter_fit.FURTHER_OUT_HEADING
                     for title, _rows in chronological)):
             # Every far row was deferred: the count still has to be said.

@@ -216,6 +216,7 @@ def test_a_whale_defers_the_farthest_obligation_free_rows_and_says_so(monkeypatc
     deferred = sender._one_brain_fit_deferred
     assert deferred > 0
     assert f'{deferred} more things further out.' in html
+    assert html.count(f'{deferred} more things further out.') == 1
     rendered = html.count('data-dn-one-brain-row="1"')
     assert rendered + deferred == 220
     # Never deferred: must-know rows and every to-do.
@@ -226,6 +227,21 @@ def test_a_whale_defers_the_farthest_obligation_free_rows_and_says_so(monkeypatc
     # Farthest first: the last-dated worth-knowing rows are the ones waiting.
     assert events[-1]['title'] not in html
     assert lint_digest_html(html, {'oneshot': True}) == []
+
+
+def test_memory_context_keeps_the_further_out_section(monkeypatch):
+    sender = _sender()
+    far = _event(0, TODAY + timedelta(days=30))
+    context = {'title': 'School policy', 'fields': {'description': 'Bring ID'}}
+    monkeypatch.setattr(
+        sender, '_memory_context_rows_for_render',
+        lambda _parsed: [('Today', context)])
+    monkeypatch.setattr(
+        sender, '_one_brain_chronological_sections',
+        lambda _parsed: [('Today', [('context', context)]),
+                         ('Further out', [('event', far)])])
+    sections = sender._one_brain_sections_with_context({'_memory_context_rows': []})
+    assert [title for title, _rows in sections] == ['Today', 'Further out']
 
 
 def test_deferral_picks_farthest_rows_and_never_an_obligation():
