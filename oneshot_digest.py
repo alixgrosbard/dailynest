@@ -11113,12 +11113,22 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                 continue
             if proof and not id_exact and date and not rd:
                 continue
+            # THE PILL IS A CLAIM; STORE IDENTITY IS A DIFFERENT QUESTION.
+            # `_one_brain_audit_kid_pills` blanks a pill the row cannot
+            # prove, and a blanked pill must not cost the row its own
+            # stored twin (and with it the real "See email" link). The
+            # label it wore before the audit still matches here.
             item_child = str(item.get('child') or '').strip().casefold()
+            item_children = {item_child}
+            was = str(item.get('_kid_tag_was') or '').strip().casefold()
+            if was:
+                item_children.add(was)
             row_child = str(row.get('child_name') or row.get('child')
                             or '').strip().casefold()
-            if id_exact and item_child != row_child:
+            if id_exact and row_child not in item_children:
                 continue
-            if not id_exact and item_child and row_child and item_child != row_child:
+            if (not id_exact and item_child and row_child
+                    and row_child not in item_children):
                 continue
             if kind == 'event':
                 item_clock = _parse_clock_to_hhmm(item.get('time'))
@@ -11834,73 +11844,16 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
-_CLOSURE_SCOPE_WORD_RE = re.compile(
-    r"\b(?:grade|grades|kindergarten|pre-?k|nursery|lower|middle|upper|"
-    r"division|campus|\d+(?:st|nd|rd|th)|k-\d+|[1-9]|1[0-2])\b", re.I)
+def _one_brain_audit_kid_pills(parsed, children):
+    """ONE RULE FOR EVERY KID TAG IN THE LETTER (founder 2026-09-21).
 
-
-def _one_brain_blank_school_wide_closure_pills(parsed, children):
-    """A no-school day pilled with ONE kid, when the school it closes has
-    siblings too, loses the pill (founder 2026-09-21: blank when unsure).
-
-    Two proofs that the closure is school-wide, either is enough:
-      (a) the row carries (or folded with) a published calendar whose
-          audience names two or more kids -- the merged row keeps the
-          calendar's own label (Family, which renders as no pill);
-      (b) two or more registered kids share the pilled kid's registered
-          school -- the row goes blank (Unknown).
-    Never touched: a row whose own words name the kid or a grade /
-    division ("Kindergarten closed Friday for screening" is one kid's
-    day and the writer deduced the kid from the grade), a curated row,
-    or a row that is not a closure at all.
+    The rule itself lives in ``kid_tag`` and is imported by name, because
+    the renderer applies the same function to every row it prints; this
+    is the pipeline-side pass that also fixes the STORED label, after
+    every fold and again before persist. See kid_tag.decide.
     """
-    import school_calendar as _sc
-    import row_hygiene as _rh
-
-    roster = [c for c in (children or []) if isinstance(c, dict)
-              and str(c.get('name') or '').strip()]
-    by_name = {str(c.get('name')).strip().lower(): c for c in roster}
-    school_keys = {}
-    for c in roster:
-        school = str(c.get('school') or '').strip()
-        key = _sc.school_key(school) if school else ''
-        if key:
-            school_keys.setdefault(key, set()).add(str(c.get('name')).strip())
-    changed = 0
-    for row in parsed.get('events') or []:
-        if not isinstance(row, dict) or _rh.is_curated(row):
-            continue
-        kind = row.get('_school_calendar_kind') or _sc.classify(row.get('title'))
-        if kind != 'no_school':
-            continue
-        kids = _rh.kid_set(str(row.get('child') or ''))
-        if len(kids) != 1:
-            continue
-        kid = next(iter(kids))
-        words = ' '.join(str(row.get(f) or '') for f in ('title', 'description'))
-        if re.search(r"\b" + re.escape(kid) + r"\b", words, re.I):
-            continue
-        if _CLOSURE_SCOPE_WORD_RE.search(words):
-            continue
-        audience = row.get('_school_calendar_children')
-        names = {str(n).strip() for n in audience if str(n).strip()} \
-            if isinstance(audience, list) else set()
-        label = None
-        if len(names) >= 2:
-            label = 'Family'
-        else:
-            child = by_name.get(kid)
-            school = str((child or {}).get('school') or '').strip()
-            key = _sc.school_key(school) if school else ''
-            if key and len(school_keys.get(key) or ()) >= 2:
-                label = 'Unknown'
-        if label is None:
-            continue
-        print(f"[one-brain] school-wide closure: dropped the {row.get('child')!r} pill "
-              f"off {str(row.get('title') or '')[:80]!r}")
-        row['child'] = label
-        changed += 1
-    return changed
+    from kid_tag import audit_letter
+    return audit_letter(parsed, children)
 
 
 def _one_brain_fold_paraphrase_twins(parsed, children):
@@ -12425,14 +12378,16 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
 
-    # A SCHOOL-WIDE CLOSURE NEVER WEARS ONE KID'S PILL (Meg Vlasto,
-    # delivered 2026-09-20: "Yom Kippur - school closed" pilled Eddie
-    # while Louie and Charlie are at the same school). Founder: "We set
-    # it so it is blank when unsure. She has 3 kids at the same school."
+    # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
+    # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
+    # closed" pilled Eddie while Louie and Charlie are at the same
+    # school). A name only when this row's own evidence names that kid;
+    # Family or all the kids when it is the whole household; otherwise
+    # blank, which renders as no pill.
     try:
-        _one_brain_blank_school_wide_closure_pills(parsed, children)
+        _one_brain_audit_kid_pills(parsed, children)
     except Exception as _cl_e:
-        print(f'[one-brain] closure pill check skipped (non-fatal): {_cl_e}')
+        print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -14044,6 +13999,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # on the finished set or a row minted here ships beside its
             # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
             parsed = refold_letter_rows(parsed, children)
+            # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
+            # AFTER the finalizer: the empty-letter store fill and the
+            # opening letters' second read both mint rows with a pill.
+            # Same function, same rule, idempotent -- a row the finalizer
+            # already judged passes through unchanged.
+            try:
+                _one_brain_audit_kid_pills(parsed, children)
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(

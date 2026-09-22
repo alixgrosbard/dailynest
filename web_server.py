@@ -38958,10 +38958,14 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
         return sent, errors
     for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
+            # LETTER FIT rule 1: the stored hold keeps its invisible "what
+            # changed" snapshot (the history row is written from
+            # hold['html']); the copy Resend gets does not carry it.
+            import letter_fit as _letter_fit
             provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=html_to_send,
+                html_body=_letter_fit.mailed_html(html_to_send),
                 text_body=text_to_send,
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
@@ -43918,6 +43922,19 @@ _KNOWN_FLAGS = (
     #   letter). Set 0 for the old bytes. SUNSET: retire after two
     #   clean weeks; keep the rule.
     ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   ONE_BRAIN_FIT_LETTER -- KILL SWITCH, unset = ON. Every one-brain
+    #   letter fits in Gmail and reads as what matters now (founder
+    #   2026-09-20, Meg Vlasto's 60-row, 107 KB Sunday letter). The
+    #   invisible "what changed" snapshot comment stays in the stored
+    #   copy and leaves the mailed copy; rows past the next week render
+    #   as one compact line under "Further out" unless they still need
+    #   the parent (must-know, to-dos, school closures, curated); a
+    #   letter still over the renderer's budget tightens one notch at a
+    #   time and, past the hard ceiling, defers the farthest
+    #   obligation-free rows with an honest count. Set 0 for the pre-fit
+    #   letter byte for byte. SUNSET: retire after two clean fleet
+    #   weeks; keep the near-window rule. See letter_fit.py.
+    ('ONE_BRAIN_FIT_LETTER', 'killsw', None),
     #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
     #   family's first two letters (one-brain engine) get a second
     #   read for what the writer LEFT OUT or DOUBLED: missing kid
