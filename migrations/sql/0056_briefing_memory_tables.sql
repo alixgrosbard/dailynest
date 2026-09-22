@@ -1,4 +1,4 @@
--- 0055_briefing_memory_tables
+-- 0056_briefing_memory_tables
 --
 -- Durable Letter Ledger context and source-admission tables. These tables
 -- were added to SQLite in database.py and must exist in the Postgres schema

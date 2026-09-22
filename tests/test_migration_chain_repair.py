@@ -29,13 +29,18 @@ def _alembic_config(url=None):
 
 # The newest revision. Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0055"
+HEAD = "0056"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     script = ScriptDirectory.from_config(_alembic_config())
 
     assert script.get_heads() == [HEAD]
+    assert script.get_revision("0055").down_revision == "0054"
+    assert script.get_revision("0056").down_revision == "0055"
+    assert script.get_revision("0055").path.endswith("0055_users_zip_code.py")
+    assert script.get_revision("0056").path.endswith(
+        "0056_briefing_memory_tables.py")
     assert script.get_revision("0046").down_revision == "0045"
     assert script.get_revision(
         "0046_school_calendar_event_scope"
@@ -54,7 +59,6 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     # Zip code on the family (weather line) landed after the Sept 20
     # rehearsal write-up, which still talked about 0054 as head.
     assert script.get_revision("0054").down_revision == "0053"
-    assert script.get_revision("0055").down_revision == "0054"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

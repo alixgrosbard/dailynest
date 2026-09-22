@@ -1,12 +1,12 @@
 """briefing memory context and source-admission tables
 
-Revision 0055 mirrors the durable Letter Ledger tables created by
+Revision 0056 mirrors the durable Letter Ledger tables created by
 database.py's SQLite schema.
 
-See migrations/sql/0055_briefing_memory_tables.sql for the DDL.
+See migrations/sql/0056_briefing_memory_tables.sql for the DDL.
 
-Revision ID: 0055
-Revises: 0054
+Revision ID: 0056
+Revises: 0055
 Create Date: 2026-09-20 00:00:00.000000
 """
 import os
@@ -15,14 +15,14 @@ from typing import Sequence, Union
 from alembic import op
 
 
-revision: str = '0055'
-down_revision: Union[str, Sequence[str], None] = '0054'
+revision: str = '0056'
+down_revision: Union[str, Sequence[str], None] = '0055'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(
     os.path.dirname(__file__), '..', 'sql',
-    '0055_briefing_memory_tables.sql')
+    '0056_briefing_memory_tables.sql')
 
 
 def _statements():
