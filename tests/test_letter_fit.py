@@ -232,16 +232,30 @@ def test_a_whale_defers_the_farthest_obligation_free_rows_and_says_so(monkeypatc
 def test_memory_context_keeps_the_further_out_section(monkeypatch):
     sender = _sender()
     far = _event(0, TODAY + timedelta(days=30))
-    context = {'title': 'School policy', 'fields': {'description': 'Bring ID'}}
+    context = {
+        'title': 'School policy',
+        'fields': {'description': 'Bring ID'},
+        '_fit_mode': 'compact',
+    }
     monkeypatch.setattr(
         sender, '_memory_context_rows_for_render',
         lambda _parsed: [('Today', context)])
-    monkeypatch.setattr(
-        sender, '_one_brain_chronological_sections',
-        lambda _parsed: [('Today', [('context', context)]),
-                         ('Further out', [('event', far)])])
-    sections = sender._one_brain_sections_with_context({'_memory_context_rows': []})
-    assert [title for title, _rows in sections] == ['Today', 'Further out']
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_memory_context_rows': [context],
+        'events': [far], 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+    html = sender._generate_html_v2(parsed, 1)
+    body = _body_only(html)
+    assert body.index('School policy') < body.index(far['title'])
+    assert body.count('School policy') == 1
+    assert body.count(far['title']) == 1
+    assert 'data-dn-context-row="context-0"' in body
+    context_start = body.index('data-dn-context-row="context-0"')
+    context_end = body.index('</table>', context_start)
+    assert 'data-dn-compact="1"' not in body[context_start:context_end]
+    assert 'See email' in body and 'Unavailable' in body
 
 
 def test_deferral_picks_farthest_rows_and_never_an_obligation():

@@ -26663,9 +26663,23 @@ class DigestSender:
             if section not in context_sections:
                 context_sections.append(section)
         ordered = [title for title, _rows in chronological]
+        canonical_order = {
+            'Earlier': 0, 'Today': 1, 'Tomorrow': 2, 'Later': 3,
+            _letter_fit.FURTHER_OUT_HEADING: 4, 'Date to confirm': 5,
+            'To do': 6,
+        }
         for section in context_sections:
-            if section not in ordered:
+            if section in ordered:
+                continue
+            section_rank = canonical_order.get(section)
+            if section_rank is None:
                 ordered.append(section)
+                continue
+            insert_at = next(
+                (index for index, title in enumerate(ordered)
+                 if canonical_order.get(title, 99) > section_rank),
+                len(ordered))
+            ordered.insert(insert_at, section)
         return [(title, grouped[title]) for title in ordered
                 if grouped.get(title)]
 
