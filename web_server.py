@@ -38864,9 +38864,36 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
             db=(db if db is not None else Database()),
             base_url='https://dailynest.io', diagnostics=_source_diagnostics)
     except SourceControlViolation as contract_error:
-        _log_source_contract_diagnostics(_source_diagnostics)
-        return sent, [{'to': '', 'error': 'source controls invalid: '
-                       + contract_error.reason}]
+        # One unprovable See email button is not a reason to withhold a
+        # family's whole briefing. Disable just those controls and send the
+        # rest of the letter byte for byte; a snapshot that still fails
+        # afterwards is refused exactly as before.
+        _source_diagnostics = []
+        _neutralized = None
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                hold.get('html') or '', owner_id=hold.get('user_id'),
+                db=(db if db is not None else Database()),
+                base_url='https://dailynest.io')
+            if _disabled_codes:
+                assert_source_controls(
+                    _safe_html, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io',
+                    diagnostics=_source_diagnostics)
+                _neutralized = _safe_html
+                print(f"[held-send] hold_id={hold.get('id')} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception:
+            _neutralized = None
+        if _neutralized is None:
+            _log_source_contract_diagnostics(_source_diagnostics)
+            return sent, [{'to': '', 'error': 'source controls invalid: '
+                           + contract_error.reason}]
+        hold = dict(hold)
+        hold['html'] = _neutralized
     except Exception:
         _log_source_contract_diagnostics(_source_diagnostics)
         return sent, [{'to': '', 'error': 'source controls unavailable: '
@@ -39221,6 +39248,32 @@ def _claim_and_release_held_digest(db, hold, recipients):
     # Validate the stored legacy bytes before reserving any release state. A
     # failed check returns the row to `held`, keeping it reviewable and
     # preventing an invalid snapshot from consuming an attempt.
+    #
+    # First, though: a family is never left without their briefing because
+    # ONE row's See email button can no longer be proven to point at their
+    # own mail. Before giving up on the whole letter, disable just the
+    # controls that fail and keep every other byte. Hold 1429 (2026-09-21)
+    # sat unsendable for hours over a single button, retrying every minute,
+    # while the repair path below - which exists to fix exactly this - was
+    # gated behind the very check it was built to satisfy. Neutralizing
+    # first turns the offending link back into the inert span that repair
+    # path already knows how to upgrade, so a provable row is relinked in
+    # the same pass and an unprovable one simply loses its button. Nothing
+    # here invents a link, so the gate stays as strict as it ever was.
+    if _source_contract_error(claimed):
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                db=db, base_url='https://dailynest.io')
+            if _disabled_codes:
+                claimed['html'] = _safe_html
+                print(f"[held-release] hold_id={hold_id} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception as _neutralize_err:  # noqa: BLE001
+            print(f"[held-release] hold_id={hold_id} control disable skipped "
+                  f"(non-fatal): {_neutralize_err}")
     _source_error = _source_contract_error(claimed)
     if _source_error:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
