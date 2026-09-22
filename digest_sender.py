@@ -13520,6 +13520,30 @@ class DigestSender:
         # byte-identical).
         if self._is_oneshot_render():
             try:
+                # THE KID TAG RULE, AT THE PIXELS (founder 2026-09-21, the
+                # tenth attempt at "blank when unsure"). Every earlier pass
+                # lived somewhere a row could route around: the parser, a
+                # promoter, the checker, a closure-only pass, the pipeline
+                # audit that runs before persist. This is the one place
+                # every printed row is guaranteed to pass, so the SAME
+                # function the pipeline uses (kid_tag.decide, imported by
+                # name) judges the row here too. It reads only the row's
+                # own words and the roster; it never fills a name.
+                from kid_tag import decide as _kid_tag_decide, BLANK as _KT_BLANK
+                # Judge the title this render is about to print: callers
+                # hand it separately and a bare dict may not carry one.
+                _judged = dict(item)
+                if title and not (_judged.get('title') or _judged.get('task')):
+                    _judged['title'] = title
+                _verdict = _kid_tag_decide(_judged, self._render_children())
+                if _verdict is not None:
+                    # The rule's own answer is final: a whole-school day
+                    # earned its Family (or its siblings) from the roster,
+                    # not from the words, so the explicit-audience check
+                    # below must not take it back.
+                    _pill = None if _verdict == _KT_BLANK else _verdict
+                    self._v2_log_pill_decision(item, _pill, 'oneshot:kid-tag-rule')
+                    return (_pill, title)
                 from attribution_rules import is_explicit_family_audience
                 low_raw = (raw or '').strip().lower()
                 if (not raw) or low_raw in ('unknown', 'none', '?'):

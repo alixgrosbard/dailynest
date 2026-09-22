@@ -288,3 +288,61 @@ def test_a_blanked_pill_still_finds_its_own_stored_twin():
         'start_time': '2026-09-18', 'child_name': 'Alex',
         'source_email_id': 'original', 'source_subject': 'Family calendar'}])
     assert parsed['events'][0].get('source_email_id') == 'original'
+
+
+# --- the same rule at the pixels ------------------------------------------
+
+def _renderer(kids):
+    import digest_sender as ds
+    s = ds.DigestSender.__new__(ds.DigestSender)
+    s._is_oneshot_render = lambda: True
+    s._is_refresh = lambda: False
+    s._is_new_variant = lambda: False
+    s._render_children = lambda: kids
+    s._general_school_children = lambda: []
+    s._v2_log_pill_decision = lambda *a, **k: None
+    return s
+
+
+def _printed(s, row):
+    import re
+    pill, _ = s._v2_resolve_pill(dict(row), row.get('title') or row.get('task'))
+    html = s._v2_kid_pill(pill) if pill else ''
+    return [t for t in re.sub(r'<[^>]+>', '|', html).split('|') if t.strip()]
+
+
+def test_renderer_refuses_an_unproved_pill_whatever_path_it_came_by():
+    """The pipeline never saw this row (a re-injection net, say). The
+    printed pill still obeys the rule."""
+    s = _renderer(MEG_KIDS)
+    assert _printed(s, _ev("Ethan's 7th birthday party", 'Louie',
+                           date='2026-10-04')) == []
+    assert _printed(s, _ev('SWFS: Yom Kippur Children and Parents Torah '
+                           'Service', 'Charlie')) == []
+
+
+def test_renderer_keeps_a_proved_pill_and_prints_the_family():
+    s = _renderer(MEG_KIDS)
+    assert _printed(s, _ev("Send Charlie's evaluation report", 'Charlie')) == ['Charlie']
+    assert _printed(s, _ev('Ethical Culture: 1st Grade Open School Night',
+                           'Louie', date='2026-10-01')) == ['Louie']
+    assert _printed(s, _ev('Yom Kippur - school closed', 'Eddie',
+                           location='Fieldston Middle')) == ['Family']
+    kol = _ev('SWFS: Family Kol Nidre', 'Family',
+              description='Charlie helps lead Barchu and Eddie the Shema')
+    assert _printed(s, kol) == ['Family']
+
+
+def test_renderer_prints_two_chips_for_two_siblings_at_the_closed_school():
+    kids = [{'name': 'Eddie', 'school': 'Fieldston Middle'},
+            {'name': 'Louie', 'school': 'Fieldston Middle'},
+            {'name': 'Charlie', 'school': 'Stephen Wise Free School'}]
+    s = _renderer(kids)
+    chips = _printed(s, _ev('Yom Kippur - school closed', 'Eddie',
+                            location='Fieldston Middle'))
+    assert [c for c in chips if c.strip() not in ('·',)] == ['Eddie', 'Louie']
+
+
+def test_renderer_never_fills_a_blank():
+    s = _renderer(MEG_KIDS)
+    assert _printed(s, _ev('ECFS Homecoming 2026', '', date='2026-09-26')) == []
